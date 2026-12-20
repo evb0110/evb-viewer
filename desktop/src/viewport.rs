@@ -1007,7 +1007,8 @@ impl Viewer {
                     self.close(cx);
                 }
             }
-            (true, "s") => self.save_copy(cx),
+            (true, "s") if modifiers.shift => self.save_as(cx),
+            (true, "s") => self.save(cx),
             (true, "h") if modifiers.shift => self.highlight(cx),
             (true, "n") if modifiers.shift => self.place_note(cx),
             (true, "=" | "+") => {

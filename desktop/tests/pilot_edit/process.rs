@@ -1,7 +1,11 @@
 //! Run with the pilot modules and the real evb-engine next to this test
 //! executable. Point PILOT_EDIT_DIR at a fresh directory for readback.py, and
 //! EVB_NEXT_STORE_DIR at a fresh absolute document-store folder.
-use crate::{engine, layout::PageBox, pilot_edit::PilotEdit};
+use crate::{
+    engine,
+    layout::PageBox,
+    pilot_edit::{PilotEdit, Saved},
+};
 use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf};
 
@@ -41,15 +45,10 @@ fn saved_undo_and_redo() {
     assert_eq!(session.displays().count(), 1);
     let changed = root.join("changed.pdf");
     assert_eq!(
-        session.save_copy(&changed, "stale").unwrap_err().code,
+        session.save(Some(&changed), "stale").unwrap_err().code,
         "revision"
     );
     assert!(!changed.exists());
-    assert!(
-        session
-            .save_copy(&source, &engine::file_revision(&source).unwrap())
-            .is_err()
-    );
     assert_eq!(fs::read(&source).unwrap(), original);
 
     let mut previous = source.clone();
@@ -72,7 +71,7 @@ fn saved_undo_and_redo() {
         assert!(session.dirty());
         assert_eq!(session.source(), previous);
         session
-            .save_copy(&output, &engine::file_revision(&previous).unwrap())
+            .save(Some(&output), &engine::file_revision(&previous).unwrap())
             .unwrap();
         assert!(!session.dirty());
         assert!(session.appearance().is_none());
@@ -119,12 +118,45 @@ fn saved_undo_and_redo() {
     let unchanged = root.join("unchanged.pdf");
     assert_eq!(
         session
-            .save_copy(&unchanged, &engine::file_revision(&previous).unwrap())
+            .save(Some(&unchanged), &engine::file_revision(&previous).unwrap())
             .unwrap_err()
             .code,
         "unchanged"
     );
     assert!(!unchanged.exists());
+
+    // In place: Save writes the destination itself, after its bytes.
+    let in_place = root.join("in-place.pdf");
+    assert!(session.undo());
+    let restored = fs::read(&previous).unwrap();
+    session.save(Some(&in_place), "unused").unwrap();
+    assert_eq!(fs::read(&previous).unwrap(), restored);
+    let before = fs::read(&in_place).unwrap();
+    assert!(session.redo());
+    assert_eq!(session.save(None, "unused").unwrap(), Saved::Done);
+    let after = fs::read(&in_place).unwrap();
+    assert!(after.starts_with(&before) && after.len() > before.len());
+    assert!(!session.dirty());
+    let previous = in_place;
+
+    // A20: another program changes the file after an edit. Save refuses, both versions stay.
+    assert!(session.undo());
+    let outside = [after.as_slice(), b"% changed elsewhere\n"].concat();
+    fs::write(&previous, &outside).unwrap();
+    assert_eq!(session.save(None, "unused").unwrap_err().code, "conflict");
+    assert_eq!(fs::read(&previous).unwrap(), outside);
+    assert!(session.dirty());
+    // S2a: the refused Save left the edit in the working revision; Save As publishes it once.
+    let elsewhere = root.join("elsewhere.pdf");
+    assert_eq!(
+        session.save(Some(&elsewhere), "unused").unwrap(),
+        Saved::Done
+    );
+    assert!(!session.dirty());
+    assert_eq!(fs::read(&previous).unwrap(), outside);
+    let published = fs::read(&elsewhere).unwrap();
+    assert!(published.starts_with(&after) && published.len() > after.len());
+    assert_eq!(fs::read(&source).unwrap(), original);
 }
 
 fn page() -> PageBox {

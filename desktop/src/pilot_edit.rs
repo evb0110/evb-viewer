@@ -403,18 +403,11 @@ impl PilotEdit {
     /// Save As `destination` through the store. The engine writes the frozen edits onto the document's
     /// current bytes; the store commits them as the working revision (S2a) and publishes. Edits made
     /// after the frontier, and edits a refused publication left in the working revision, stay unsaved.
-    pub fn save_copy(&mut self, destination: &Path, revision: &str) -> Result<Saved, Error> {
+    pub fn save(&mut self, save_as: Option<&Path>, revision: &str) -> Result<Saved, Error> {
         if !self.dirty() {
             return Err(Error::new(
                 "unchanged",
                 "There are no pending edits to save",
-            ));
-        }
-        // A copy takes a fresh name; it never replaces an earlier file.
-        if destination.symlink_metadata().is_ok() {
-            return Err(Error::new(
-                "exists",
-                "A file with that name exists. Choose a new name; your edits are still open.",
             ));
         }
         let document = self.directory(revision)?;
@@ -449,61 +442,31 @@ impl PilotEdit {
                 _ => {}
             }
         }
-        let mut payload = json!({});
-        if !deletes.is_empty() {
-            let targets = resolve_targets(&input, &deletes.iter().collect::<Vec<_>>())?;
-            payload["deletes"] = json!(
-                targets
-                    .iter()
-                    .map(|t| json!({
-                        "pageIndex": t.page_index, "objectNumber": t.object_number,
-                        "generationNumber": t.generation_number,
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        for id in &written {
-            let entity = annotations.get(&id.name).unwrap();
-            match entity.kind {
-                Kind::TextMarkup => payload["markup"] = json!({"hints": [mutation(entity)]}),
-                _ => payload["textBoxes"] = json!([mutation(entity)]),
-            }
-        }
-        let job = json!({"kind": "pdf-operation", "options": {
-            "operation": "saveMutations", "payload": payload
-        }});
-        let scratch = Scratch::create()?;
-        let result = engine::run(&[&input], &scratch, job)?;
-        drop(lease);
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
-        let bytes = File::open(&output)?.metadata()?.len();
-        if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
-            return Err(Error::new("protocol", "Incomplete PDF save result"));
-        }
-        // Bind against the new bytes before publication. An unresolved
-        // annotation must not advance the save frontier or lose the draft.
-        let targets = resolve_targets(&output, &written.iter().collect::<Vec<_>>())?;
-        let bindings: Vec<Binding> = written
-            .iter()
-            .zip(targets)
-            .map(|(id, target)| Binding {
-                annotation_id: id.name.clone(),
-                pdf_ref: format!("{} {} R", target.object_number, target.generation_number),
-            })
-            .collect();
+        // After a refused publication the working revision already holds every edit: publish it as it is.
+        let output = if deletes.is_empty() && written.is_empty() {
+            drop(lease);
+            None
+        } else {
+            Some(self.write(&input, &deletes, &written, lease)?)
+        };
+        let (scratch, output, bindings) = match output {
+            Some((scratch, output, bindings)) => (Some(scratch), Some(output), bindings),
+            None => (None, None, Vec::new()),
+        };
         let outcome = document.save(SaveOptions {
             expected,
             byte_revision: Some(state.byte_revision),
-            commit: Some(Mutation::new(Change::Rewrite {
-                source: Source::Path(&output),
-                imported: false,
-                open_only: false,
-                destination: None,
-            })),
-            save_as: Some(destination),
+            commit: output.as_deref().map(|output| {
+                Mutation::new(Change::Rewrite {
+                    source: Source::Path(output),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })
+            }),
+            save_as,
         });
+        drop(scratch);
         // S2a: once the working revision holds the edits, a failed publication leaves them there.
         let committed = document.state().current.map(|current| current.id) != expected;
         let unsaved = if committed {
@@ -524,11 +487,17 @@ impl PilotEdit {
                     (None, None) => Saved::Done,
                 }),
             ),
-            Ok(SaveResult::Conflict { .. }) => (
+            Ok(SaveResult::Conflict { kept_original, .. }) => (
                 unsaved,
                 Err(Error::new(
                     "conflict",
-                    "The file changed in another program. Your edits are still open: save a copy under another name.",
+                    match kept_original {
+                        Some(kept) => format!(
+                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
+                            kept.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
+                    },
                 )),
             ),
             Ok(SaveResult::Stale { .. }) => (
@@ -556,6 +525,64 @@ impl PilotEdit {
             .settle(save, settled)
             .map_err(|error| Error::new("history", error))?;
         result
+    }
+}
+
+impl PilotEdit {
+    /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
+    fn write(
+        &self,
+        input: &Path,
+        deletes: &[Identity],
+        written: &[Identity],
+        lease: Option<store::lease::ReadLease>,
+    ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+        let annotations = self.history.annotations();
+        let mut payload = json!({});
+        if !deletes.is_empty() {
+            let targets = resolve_targets(input, &deletes.iter().collect::<Vec<_>>())?;
+            payload["deletes"] = json!(
+                targets
+                    .iter()
+                    .map(|t| json!({
+                        "pageIndex": t.page_index, "objectNumber": t.object_number,
+                        "generationNumber": t.generation_number,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        for id in written {
+            let entity = annotations.get(&id.name).unwrap();
+            match entity.kind {
+                Kind::TextMarkup => payload["markup"] = json!({"hints": [mutation(entity)]}),
+                _ => payload["textBoxes"] = json!([mutation(entity)]),
+            }
+        }
+        let job = json!({"kind": "pdf-operation", "options": {
+            "operation": "saveMutations", "payload": payload
+        }});
+        let scratch = Scratch::create()?;
+        let result = engine::run(&[input], &scratch, job)?;
+        drop(lease);
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
+        let bytes = File::open(&output)?.metadata()?.len();
+        if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
+            return Err(Error::new("protocol", "Incomplete PDF save result"));
+        }
+        // Bind against the new bytes before publication. An unresolved
+        // annotation must not advance the save frontier or lose the draft.
+        let targets = resolve_targets(&output, &written.iter().collect::<Vec<_>>())?;
+        let bindings: Vec<Binding> = written
+            .iter()
+            .zip(targets)
+            .map(|(id, target)| Binding {
+                annotation_id: id.name.clone(),
+                pdf_ref: format!("{} {} R", target.object_number, target.generation_number),
+            })
+            .collect();
+        Ok((scratch, output, bindings))
     }
 }
 
