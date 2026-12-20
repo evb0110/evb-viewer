@@ -598,3 +598,41 @@ fn a_refused_save_does_not_retain_an_undone_creation() {
     assert!(history.annotations().get("n").is_none());
     assert!(!history.dirty());
 }
+
+/// M20: a file entry is one step of the same timeline; its inverse is the caller's store restore.
+#[test]
+fn file_entries_replay_through_the_store_and_keep_twenty_states() {
+    use super::document::{DocumentHistory, MAX_FILE_STATES};
+    use super::ledger::{Direction, Outcome};
+    let mut history = DocumentHistory::default();
+    history.record_file(1, 2);
+    assert!(history.can_undo());
+    let mut seen = Vec::new();
+    assert!(
+        history.step_with(Direction::Undo, &mut |checkpoint, direction| {
+            seen.push((checkpoint.before, checkpoint.after, direction));
+            Outcome::Done
+        })
+    );
+    assert!(history.can_redo());
+    assert!(
+        history.step_with(Direction::Redo, &mut |checkpoint, direction| {
+            seen.push((checkpoint.before, checkpoint.after, direction));
+            Outcome::Done
+        })
+    );
+    assert_eq!(seen, [(1, 2, Direction::Undo), (1, 2, Direction::Redo)]);
+    // Bytes another change replaced: the entry finds no work and leaves.
+    assert!(!history.step_with(Direction::Undo, &mut |_, _| Outcome::NoWork));
+    assert!(!history.can_undo() && !history.can_redo());
+    // 20 file states at most: the oldest goes, and the store is told what to keep.
+    for after in 2..=30 {
+        history.record_file(after - 1, after);
+    }
+    let kept = history.file_revisions();
+    assert_eq!(kept.len(), MAX_FILE_STATES);
+    assert_eq!(kept.first(), Some(&11));
+    assert_eq!(kept.last(), Some(&30));
+    // The plain step, which has no store, never replays a file entry.
+    assert!(!history.undo());
+}

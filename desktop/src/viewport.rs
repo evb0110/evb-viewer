@@ -2015,6 +2015,7 @@ impl Render for Viewer {
         let status = self.notice(cx);
         let sidebar = self.sidebar_element(cx);
         let update = self.update_notice(cx);
+        let ocr = self.ocr_notice(cx);
         let modal = self.overlay(window, cx);
         let hint = self.area_armed.then(|| {
             div()
@@ -2334,6 +2335,7 @@ impl Render for Viewer {
             .child(toolbar)
             .children(status)
             .children(update)
+            .children(ocr)
             .child(
                 div()
                     .flex()

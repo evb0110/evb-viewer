@@ -217,6 +217,8 @@ impl Action {
             Reader(NavigateBack) => (open, focus.back && !focus.composing),
             Reader(NavigateForward) => (open, focus.forward && !focus.composing),
             Reader(ToggleSidebar) => (open, true),
+            // A12 (M20): the result joins the document's history, so it needs an editable PDF.
+            Reader(Ocr) => (focus.pdf, editing),
             NewTab | Quit => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),

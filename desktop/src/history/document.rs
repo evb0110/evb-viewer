@@ -9,17 +9,40 @@ use super::annotations::{AnnotationCommand, AnnotationStore, Binding, Entity, Er
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::plan::{self, Plan};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
-/// One ledger entry. File checkpoints and metadata inverses join with M18.
+/// Electron's `MAX_HISTORY_ENTRIES`: 20 file states, so at most 19 file changes can be undone.
+pub const MAX_FILE_STATES: usize = 20;
+
+/// One change of the document's bytes between two revisions its store keeps (M20; Electron
+/// `createDocumentHistory`'s file command). Undo makes `before` current again and Redo `after`; nothing
+/// is copied. Revision 1 is the destination's own bytes. M18 builds on this entry and adds the page
+/// identity delta of a page operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileCheckpoint {
+    pub before: u64,
+    pub after: u64,
+    key: u64,
+}
+
+impl FileCheckpoint {
+    fn entity(&self) -> String {
+        format!("file-{}", self.key)
+    }
+}
+
+/// One ledger entry. Metadata inverses join with M18.
 #[derive(Clone)]
 pub enum Command {
     Annotation(AnnotationCommand),
+    File(FileCheckpoint),
 }
 
 #[derive(Clone, Default)]
 pub struct DocumentHistory {
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
+    next_file: u64,
 }
 
 /// A Save in progress: what it writes, frozen when it started.
@@ -78,6 +101,8 @@ impl DocumentHistory {
         for command in discarded {
             match command {
                 Command::Annotation(command) => self.annotations.release(&command.ids),
+                // The store keeps what `file_revisions` names; the caller retains them again.
+                Command::File(_) => {}
             }
         }
     }
@@ -111,9 +136,60 @@ impl DocumentHistory {
         Ok(())
     }
 
+    /// Records a change of the bytes from revision `before` to `after`.
+    pub fn record_file(&mut self, before: u64, after: u64) {
+        self.next_file += 1;
+        let checkpoint = FileCheckpoint {
+            before,
+            after,
+            key: self.next_file,
+        };
+        let registration = Registration {
+            source: Source::File,
+            bytes: None,
+            entities: Some(BTreeSet::from([checkpoint.entity()])),
+            command: Command::File(checkpoint),
+        };
+        let discarded = self.ledger.register(registration);
+        self.release(discarded);
+        // `pushHistoryEntry`: the oldest file state goes once there are as many as the bound.
+        loop {
+            let files: Vec<&FileCheckpoint> = self.files().collect();
+            if files.len() <= 1 || files.len() < MAX_FILE_STATES {
+                break;
+            }
+            let oldest = BTreeSet::from([files[0].entity()]);
+            let discarded = self.ledger.forget(Source::File, &oldest);
+            self.release(discarded);
+        }
+    }
+
+    fn files(&self) -> impl Iterator<Item = &FileCheckpoint> {
+        self.ledger.commands().filter_map(|command| match command {
+            Command::File(checkpoint) => Some(checkpoint),
+            Command::Annotation(_) => None,
+        })
+    }
+
+    /// The store revisions the file entries name: what the store must keep.
+    pub fn file_revisions(&self) -> BTreeSet<u64> {
+        self.files()
+            .flat_map(|checkpoint| [checkpoint.before, checkpoint.after])
+            .collect()
+    }
+
     /// Reverses the latest transaction, or replays the next undone one. Returns whether it changed
-    /// anything.
+    /// anything. A file entry has no bytes here, so it finds no work; see `step_with`.
     pub fn step(&mut self, direction: Direction) -> bool {
+        self.step_with(direction, &mut |_, _| Outcome::NoWork)
+    }
+
+    /// As `step`, with `file` making a file entry's revision current in the store.
+    pub fn step_with(
+        &mut self,
+        direction: Direction,
+        file: &mut dyn FnMut(&FileCheckpoint, Direction) -> Outcome,
+    ) -> bool {
         let begun = match direction {
             Direction::Undo => self.ledger.begin_undo(),
             Direction::Redo => self.ledger.begin_redo(),
@@ -121,12 +197,15 @@ impl DocumentHistory {
         let Some((ticket, command)) = begun else {
             return false;
         };
-        match command {
-            Command::Annotation(command) => self
-                .annotations
-                .replay(command, direction == Direction::Undo),
-        }
-        let (moved, retired) = self.ledger.finish(ticket, Outcome::Done);
+        let outcome = match command {
+            Command::Annotation(command) => {
+                self.annotations
+                    .replay(command, direction == Direction::Undo);
+                Outcome::Done
+            }
+            Command::File(checkpoint) => file(checkpoint, direction),
+        };
+        let (moved, retired) = self.ledger.finish(ticket, outcome);
         self.release(retired.into_iter().collect());
         moved
     }

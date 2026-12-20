@@ -1,0 +1,404 @@
+//! OCR against the real engine, without a window (section 11.1 items 4 and 5). Run with evb-engine
+//! beside the test executable, `EVB_OCR_CHECK_DIR` naming a fresh folder holding `scanned.pdf` (an
+//! image-only page reading "Hello World / English Test 123") and `EVB_NEXT_STORE_DIR` a fresh
+//! absolute store folder. Models download into `EVB_OCR_CHECK_DIR/tessdata` on first use.
+use super::{
+    chooser::{Pages, Settings},
+    models::Models,
+    run::{self, Event, Finish, Phase, Request},
+};
+use crate::{jobs, pilot_edit::PilotEdit, store::Store};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    time::Duration,
+};
+
+struct Check {
+    root: PathBuf,
+    source: PathBuf,
+    original: Vec<u8>,
+    store: Store,
+    models: Models,
+}
+
+fn check(name: &str) -> Check {
+    check_of(name, "scanned.pdf")
+}
+
+fn check_of(name: &str, fixture: &str) -> Check {
+    let root = PathBuf::from(env::var_os("EVB_OCR_CHECK_DIR").unwrap());
+    let fixture = root.join(fixture);
+    let source = root.join(format!("doc-{name}.pdf"));
+    fs::copy(&fixture, &source).unwrap();
+    let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+    let store = Store::open(&stores.join(name)).unwrap();
+    Check {
+        original: fs::read(&source).unwrap(),
+        models: Models::new(root.join("tessdata")),
+        root,
+        source,
+        store,
+    }
+}
+
+fn text_of(pdf: &Path) -> String {
+    let out = Command::new("pdftotext")
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Runs OCR of every page; `on` sees each phase on the run's thread and may stop it.
+fn recognize(
+    check: &Check,
+    edits: &PilotEdit,
+    on: impl Fn(&Phase, &run::Handle) + Send + 'static,
+) -> (Finish, run::Handle) {
+    recognize_with(check, edits, Settings::default(), 1, on)
+}
+
+fn recognize_with(
+    check: &Check,
+    edits: &PilotEdit,
+    settings: Settings,
+    pages: u32,
+    on: impl Fn(&Phase, &run::Handle) + Send + 'static,
+) -> (Finish, run::Handle) {
+    let basis = edits.ocr_basis().unwrap();
+    let handle: Arc<OnceLock<run::Handle>> = Arc::default();
+    let seen = handle.clone();
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let started = run::start(
+        Request {
+            input: basis.input.clone(),
+            pages: Pages::All { count: pages },
+            settings,
+            owner: 7,
+        },
+        check.models.clone(),
+        jobs::app().unwrap(),
+        move |event| match event {
+            Event::Phase(phase) => {
+                if let Some(handle) = seen.get() {
+                    on(&phase, handle);
+                }
+            }
+            Event::Finished(finish) => {
+                let _ = tx.lock().unwrap().send(finish);
+            }
+        },
+    );
+    let _ = handle.set(started.clone());
+    (rx.recv_timeout(Duration::from_secs(300)).unwrap(), started)
+}
+
+fn unchanged(check: &Check, edits: &PilotEdit) {
+    assert_eq!(
+        fs::read(&check.source).unwrap(),
+        check.original,
+        "the original is untouched"
+    );
+    assert!(!edits.dirty(), "nothing was claimed");
+    assert!(
+        edits.working().is_none(),
+        "no working revision was published"
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a_validated_result_becomes_the_working_revision_and_saves() {
+    let check = check("adopt");
+    let revision = crate::engine::file_revision(&check.source).unwrap();
+    let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+    let basis = edits.ocr_basis().unwrap();
+    let (finish, _) = recognize(&check, &edits, |_, _| {});
+    let Finish::Written(candidate, outline) = finish else {
+        panic!("OCR wrote nothing");
+    };
+    assert!(outline.errors.is_empty(), "{:?}", outline.errors);
+    let adopted = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    drop(candidate);
+    edits.ocr_adopted(adopted);
+    assert!(edits.dirty());
+    let working = edits
+        .working()
+        .expect("the searchable copy is the working revision");
+    let read = text_of(&working.path);
+    assert!(read.contains("Hello") && read.contains("123"), "{read}");
+    drop(working);
+    assert_eq!(
+        fs::read(&check.source).unwrap(),
+        check.original,
+        "the original waits for Save"
+    );
+    // A12: Undo returns to the bytes as opened, Redo to the searchable copy; nothing is copied.
+    assert!(edits.undo());
+    assert!(!edits.dirty(), "the bytes are the destination's again");
+    assert!(edits.working().is_none());
+    assert!(edits.redo());
+    assert!(edits.dirty());
+    let again = text_of(&edits.working().unwrap().path);
+    assert!(again.contains("Hello"), "{again}");
+    // Save publishes the searchable copy; an independent reader finds its text in the file.
+    let letter = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    edits.save(None, &revision, &[letter]).unwrap();
+    assert!(!edits.dirty());
+    let saved = text_of(&check.source);
+    assert!(
+        saved.contains("Hello") && saved.contains("World"),
+        "{saved}"
+    );
+    fs::copy(&check.source, check.root.join("adopt-saved.pdf")).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a_stop_at_each_point_publishes_nothing() {
+    // Model load: the run stops while it reads or fetches its models.
+    let models_check = check("stop-models");
+    let edits = PilotEdit::new(
+        models_check.source.clone(),
+        Some(models_check.store.clone()),
+    );
+    let (finish, _) = recognize(&models_check, &edits, |phase, handle| {
+        if matches!(phase, Phase::Models(_)) {
+            handle.cancel();
+        }
+    });
+    assert!(matches!(finish, Finish::Cancelled));
+    unchanged(&models_check, &edits);
+
+    // Page processing: the engine is stopped while it recognizes.
+    let pages = check("stop-pages");
+    let edits = PilotEdit::new(pages.source.clone(), Some(pages.store.clone()));
+    let (finish, _) = recognize(&pages, &edits, |phase, handle| {
+        if matches!(phase, Phase::Processing { .. }) {
+            handle.cancel();
+        }
+    });
+    assert!(matches!(finish, Finish::Cancelled));
+    unchanged(&pages, &edits);
+    assert_eq!(jobs::app().unwrap().running(), 0, "no engine is left");
+
+    // Candidate validation: the copy was written but is never offered.
+    let validation = check("stop-validation");
+    let edits = PilotEdit::new(validation.source.clone(), Some(validation.store.clone()));
+    let (finish, _) = recognize(&validation, &edits, |phase, handle| {
+        if *phase == Phase::Validating {
+            handle.cancel();
+        }
+    });
+    assert!(matches!(finish, Finish::Cancelled));
+    unchanged(&validation, &edits);
+
+    // Adoption: a stop that arrives before the commit leaves the document as it was.
+    let adoption = check("stop-adoption");
+    let revision = crate::engine::file_revision(&adoption.source).unwrap();
+    let edits = PilotEdit::new(adoption.source.clone(), Some(adoption.store.clone()));
+    let basis = edits.ocr_basis().unwrap();
+    let (finish, _) = recognize(&adoption, &edits, |_, _| {});
+    let Finish::Written(candidate, _) = finish else {
+        panic!("OCR wrote nothing");
+    };
+    let refused = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| true,
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, "cancelled");
+    unchanged(&adoption, &edits);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a_result_for_bytes_that_changed_is_refused() {
+    let check = check("stale");
+    let revision = crate::engine::file_revision(&check.source).unwrap();
+    let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+    let basis = edits.ocr_basis().unwrap();
+    let (finish, _) = recognize(&check, &edits, |_, _| {});
+    let Finish::Written(candidate, _) = finish else {
+        panic!("OCR wrote nothing");
+    };
+    // A first result lands, so the second one's bytes are no longer current.
+    let adopted = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    let current = edits.working().unwrap().path.clone();
+    let before = fs::read(&current).unwrap();
+    let refused = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, "revision");
+    assert_eq!(
+        fs::read(edits.working().unwrap().path.clone()).unwrap(),
+        before
+    );
+    // A file changed by another program before the first commit is refused the same way.
+    let external = check_external();
+    assert_eq!(external, "revision");
+}
+
+fn check_external() -> String {
+    let check = check("external");
+    let revision = crate::engine::file_revision(&check.source).unwrap();
+    let edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+    let basis = edits.ocr_basis().unwrap();
+    let (finish, _) = recognize(&check, &edits, |_, _| {});
+    let Finish::Written(candidate, _) = finish else {
+        panic!("OCR wrote nothing");
+    };
+    let mut bytes = fs::read(&check.source).unwrap();
+    bytes.extend_from_slice(b"\n% another program\n");
+    fs::write(&check.source, &bytes).unwrap();
+    let code = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap_err()
+        .code;
+    assert_eq!(
+        fs::read(&check.source).unwrap(),
+        bytes,
+        "the other program's bytes stay"
+    );
+    assert!(edits.working().is_none());
+    code
+}
+
+fn describe(finish: &Finish) -> String {
+    match finish {
+        Finish::Written(..) => "written".into(),
+        Finish::NothingToDo(outline) => format!("nothing to do {outline:?}"),
+        Finish::Failed { code, outline } => format!("failed {code} {outline:?}"),
+        Finish::Cancelled => "cancelled".into(),
+    }
+}
+
+fn page_text(pdf: &Path, page: u32) -> String {
+    let out = Command::new("pdftotext")
+        .args(["-f", &page.to_string(), "-l", &page.to_string()])
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Section 11.1: each policy against a usable current EVB layer, and born-digital text kept.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn policies_follow_the_existing_text() {
+    use crate::ocr::chooser::Policy;
+    // A first run gives the Chapter / Alpha / Bravo page a current EVB layer.
+    let check = check_of("policy", "chapter.pdf");
+    let revision = crate::engine::file_revision(&check.source).unwrap();
+    let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+    let basis = edits.ocr_basis().unwrap();
+    let Finish::Written(candidate, _) = recognize(&check, &edits, |_, _| {}).0 else {
+        panic!("OCR wrote nothing");
+    };
+    let adopted = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    drop(candidate);
+    edits.ocr_adopted(adopted);
+    let layered = page_text(&edits.working().unwrap().path, 1);
+    assert!(
+        layered.contains("Chapter") && layered.contains("Bravo"),
+        "{layered}"
+    );
+    let with = |policy| Settings {
+        policy,
+        ..Settings::default()
+    };
+    // Missing-only keeps a usable layer: nothing to do.
+    let (finish, _) = recognize_with(&check, &edits, with(Policy::MissingOnly), 1, |_, _| {});
+    let Finish::NothingToDo(outline) = finish else {
+        panic!("missing-only processed a page with a usable EVB layer");
+    };
+    assert_eq!(outline.kept_pages(), 1);
+    // Replace-EVB reads the page again.
+    let (finish, _) = recognize_with(&check, &edits, with(Policy::ReplaceEvb), 1, |_, _| {});
+    let Finish::Written(candidate, _) = finish else {
+        panic!("replace-evb skipped the EVB layer: {}", describe(&finish));
+    };
+    let again = page_text(candidate.path(), 1);
+    assert!(again.contains("Alpha"), "{again}");
+    assert_eq!(
+        again.matches("Alpha").count(),
+        1,
+        "one layer, not two: {again}"
+    );
+    // Replace-all without its acknowledgement is refused by the engine.
+    let mut unacknowledged = crate::ocr::run::engine_options(
+        &Pages::All { count: 1 },
+        &with(Policy::ReplaceAll),
+        &[],
+        true,
+    );
+    unacknowledged["options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("replaceAllAcknowledged");
+    let scratch = crate::engine::Scratch::create().unwrap();
+    let input = edits.working().unwrap().path.clone();
+    assert!(crate::engine::run(&[&input], &scratch, unacknowledged).is_err());
+
+    // A mixed book: the scan gains text, the born-digital page keeps its own.
+    let mixed = check_of("mixed", "mixed.pdf");
+    let edits = PilotEdit::new(mixed.source.clone(), Some(mixed.store.clone()));
+    let (finish, _) = recognize_with(&mixed, &edits, Settings::default(), 2, |_, _| {});
+    let Finish::Written(candidate, outline) = finish else {
+        panic!("OCR wrote nothing: {}", describe(&finish));
+    };
+    assert_eq!(page_text(candidate.path(), 1), "Born digital preface text");
+    assert!(page_text(candidate.path(), 2).contains("Page number 2"));
+    assert_eq!(outline.kept_pages(), 1, "{outline:?}");
+}

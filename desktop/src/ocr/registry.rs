@@ -6,7 +6,6 @@ pub struct Language {
     pub code: &'static str,
     /// The writing system: `latin`, `cyrillic`, `greek`, `georgian`, `hebrew`, `arabic` or `syriac`.
     pub script: &'static str,
-    pub rtl: bool,
     pub name_key: &'static str,
     /// The canonical English name, which search also matches in other interface languages.
     pub english: &'static str,
@@ -27,10 +26,6 @@ include!(concat!(env!("OUT_DIR"), "/ocr_registry.rs"));
 
 pub fn language(code: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|language| language.code == code)
-}
-
-pub fn language_index(code: &str) -> Option<usize> {
-    LANGUAGES.iter().position(|language| language.code == code)
 }
 
 pub fn model(code: &str) -> Option<&'static Model> {
@@ -68,23 +63,6 @@ pub fn with_sublanguages<'a>(codes: impl IntoIterator<Item = &'a str>) -> Vec<&'
         }
     }
     out
-}
-
-/// The models a run in `languages` reads: required (with sub-languages) and the optional early-print
-/// models a Latin-only selection adds (`collectOcrSelectionModels`).
-pub fn selection_models(languages: &[&str]) -> (Vec<&'static str>, Vec<&'static str>) {
-    let required = with_sublanguages(languages.iter().copied());
-    let mut optional = Vec::new();
-    if !languages.is_empty() && languages.iter().all(|code| is_latin(code)) {
-        for code in languages {
-            for model in early_print_models(code) {
-                if !required.contains(model) && !optional.contains(model) {
-                    optional.push(*model);
-                }
-            }
-        }
-    }
-    (required, optional)
 }
 
 #[cfg(test)]
@@ -131,13 +109,10 @@ mod tests {
         // `~srp_latn` keeps that recognizer out: Serbian reads only its own model.
         assert_eq!(with_sublanguages(["srp"]), ["srp"]);
         assert_eq!(
-            selection_models(&["lat", "eng"]),
-            (vec!["lat", "eng"], vec!["ita_old", "fra", "lat_dictionary"])
+            early_print_models("lat"),
+            ["ita_old", "fra", "lat_dictionary"]
         );
-        assert_eq!(selection_models(&["fra"]), (vec!["fra"], vec!["ita_old"]));
-        assert_eq!(
-            selection_models(&["eng", "rus"]),
-            (vec!["eng", "rus"], vec![])
-        );
+        assert_eq!(early_print_models("eng"), ["ita_old", "fra"]);
+        assert!(early_print_models("rus").is_empty());
     }
 }

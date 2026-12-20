@@ -36,6 +36,8 @@ use std::{
 
 pub(crate) mod geometry;
 pub(crate) mod kinds;
+mod ocr;
+pub use ocr::Adopted;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -141,6 +143,8 @@ pub struct PilotEdit {
     generation: u64,
     /// The bytes' annotations are in the history; editing waits for them.
     imported: bool,
+    /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
+    bytes: u64,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -265,6 +269,7 @@ impl PilotEdit {
             appearances: HashMap::new(),
             generation: 0,
             imported: false,
+            bytes: 0,
         }
     }
 
@@ -599,13 +604,13 @@ impl PilotEdit {
     }
 
     pub fn undo(&mut self) -> bool {
-        let changed = self.history.undo();
+        let changed = self.step(crate::history::ledger::Direction::Undo);
         self.generation += u64::from(changed);
         changed
     }
 
     pub fn redo(&mut self) -> bool {
-        let changed = self.history.redo();
+        let changed = self.step(crate::history::ledger::Direction::Redo);
         self.generation += u64::from(changed);
         changed
     }

@@ -19,6 +19,7 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+mod ocr;
 mod view;
 
 enum Panel {
@@ -34,6 +35,8 @@ enum Panel {
         changes: Changes,
     },
     Page(Entity<Field>),
+    /// A12 (M20): OCR of the document.
+    Ocr(Box<ocr::OcrDialog>),
 }
 
 struct Dialog {
@@ -52,7 +55,11 @@ pub(super) struct Controls {
 
 impl Controls {
     pub(super) fn entering_page(&self) -> bool {
-        matches!(self.dialog.as_ref().map(|d| &d.panel), Some(Panel::Page(_)))
+        // Typed text belongs to the dialog's field.
+        matches!(
+            self.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::Page(_) | Panel::Ocr(_))
+        )
     }
 
     pub(super) fn new(cx: &App) -> Self {
@@ -215,6 +222,9 @@ impl Viewer {
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let focus = match &panel {
             Panel::Page(field) => field.focus_handle(cx),
+            Panel::Ocr(dialog) => dialog
+                .focus(cx)
+                .unwrap_or_else(|| self.controls.modal.clone()),
             _ => self.controls.modal.clone(),
         };
         self.controls.dialog = Some(Dialog {
@@ -400,6 +410,7 @@ impl Viewer {
                 self.navigate(crate::workspace::navigation::Step::Forward, cx)
             }
             Reader(ToggleSidebar) => self.toggle_sidebar(window, cx),
+            Reader(Ocr) => self.open_ocr(window, cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
             | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
@@ -476,6 +487,7 @@ impl Viewer {
                 }
             }
             Panel::Page(_) => self.commit_page(window, cx),
+            Panel::Ocr(_) => {}
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -514,6 +526,12 @@ impl Viewer {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
+        if matches!(
+            self.controls.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::Ocr(_))
+        ) {
+            return self.ocr_key(event, window, cx);
+        }
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Settings => LABELS.len() + usize::from(update::supported(cx)),
@@ -521,6 +539,7 @@ impl Viewer {
                 Panel::ConfirmClose { .. } => 2,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
+                Panel::Ocr(_) => unreachable!("handled above"),
             };
             let selected = dialog.selected;
             match key {
