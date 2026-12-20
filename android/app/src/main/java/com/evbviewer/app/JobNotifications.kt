@@ -22,7 +22,7 @@ internal fun Context.postAlert(title: Int, route: String = ENGINE_ROUTE) {
     manager.createNotificationChannel(NotificationChannel(ALERTS, getString(R.string.alert_channel), NotificationManager.IMPORTANCE_DEFAULT))
     if (!manager.areNotificationsEnabled()) return
     val notification = Notification.Builder(this, ALERTS)
-        .setSmallIcon(R.mipmap.ic_launcher)
+        .setSmallIcon(R.drawable.ic_folio_notification)
         .setContentTitle(getString(title))
         .setAutoCancel(true)
         .setContentIntent(openRoute(route))
