@@ -249,6 +249,10 @@ fn pump(cx: &mut App) {
         cx.spawn(async move |cx| {
             cx.update(|cx| match result {
                 Ok(opened) => session::present(opened, cx),
+                // M18: a protected or damaged PDF opens through its working copy.
+                Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
+                    session::open_prepared(path, cx)
+                }
                 Err(_) => session::show_error("errors.file.open", Some(path), cx),
             });
             cx.update(|cx| {

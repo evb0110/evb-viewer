@@ -5,6 +5,10 @@
 use super::witness;
 use serde_json::{Map, Value};
 
+/// The manifest key that marks a working revision an open made itself (M18): a protected PDF's decrypted
+/// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
+pub const PREPARED_OPEN: &str = "evbPreparedOpen";
+
 pub const DOCUMENTS_DIR: &str = "documents";
 pub const MANIFEST_NAME: &str = "manifest.json";
 
@@ -198,6 +202,11 @@ impl Manifest {
             && revision.foreign.is_none()
             && revision.witness.is_some()
             && witness::same(revision.witness.as_deref(), self.baseline.as_deref())
+    }
+
+    /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.
+    pub fn is_unedited_prepared_open(&self) -> bool {
+        self.extra.get(PREPARED_OPEN) == Some(&Value::Bool(true)) && self.has_no_user_edits()
     }
 
     /// `hasNoUserEdits`.

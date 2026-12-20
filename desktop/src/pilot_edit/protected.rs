@@ -1,0 +1,226 @@
+//! Signed, protected and damaged inputs (M18, section 9.2), after `preparePdf` in
+//! `documentWorkingCopyHandlers.ts`. A password-protected or restricted PDF opens as the engine's
+//! decrypted copy, a damaged one (`corrupt-xref`) as its repaired copy. Either copy becomes the
+//! document's working revision, marked as the open's own (`open_only`, `evbPreparedOpen`), with the
+//! source as its destination: the source stays as it was until the reader saves, and a copy nobody
+//! edited is neither restored after a crash nor kept when its last view closes. A signed source, or one
+//! whose signatures cannot be read, needs Save As, since a plain Save rewrites the whole file.
+//!
+//! The password is a trust-boundary value: it lives in a `Secret` that wipes its bytes when dropped,
+//! reaches the engine only on its standard input, and is never logged, stored, drafted or shown.
+use super::{Error, PilotEdit, store_error};
+use crate::{
+    engine::{self, Scratch},
+    store::{
+        Store,
+        directory::{
+            Change, DocumentDirectory, DraftsAfter, Init, Mutation, MutationResult, Name, Source,
+        },
+    },
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
+pub(super) const MAX_PASSWORD_BYTES: usize = 1024;
+
+/// A typed password. Its bytes are wiped when it is dropped; it has no `Debug` or `Display`.
+#[derive(Default)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn push(&mut self, text: &str) {
+        if self.0.len() + text.len() <= MAX_PASSWORD_BYTES {
+            self.0.push_str(text);
+        }
+    }
+
+    pub fn pop(&mut self) {
+        self.0.pop();
+    }
+
+    pub fn clear(&mut self) {
+        wipe(&mut self.0);
+    }
+
+    /// The number of characters, for the dots the field shows.
+    pub fn chars(&self) -> usize {
+        self.0.chars().count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Moves the typed password out, leaving this one empty.
+    pub fn take(&mut self) -> Self {
+        Self(std::mem::take(&mut self.0))
+    }
+}
+
+fn wipe(text: &mut String) {
+    // SAFETY: zero bytes are valid UTF-8, and the string is emptied right after.
+    unsafe { text.as_bytes_mut().fill(0) };
+    text.clear();
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
+fn signed_or_inconclusive(path: &Path) -> bool {
+    let Ok(scratch) = Scratch::create() else {
+        return true;
+    };
+    let job =
+        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
+    engine::run(&[path], &scratch, job)
+        .ok()
+        .and_then(|result| result.report["data"]["isSigned"].as_bool())
+        .unwrap_or(true)
+}
+
+/// What one attempt to open a protected PDF found.
+pub enum Unlock {
+    /// Decrypted: the document, its working revision the decrypted copy.
+    Opened(Box<PilotEdit>),
+    /// The PDF needs a password, or the one given was not accepted.
+    NeedsPassword,
+    /// It is encrypted in a way the engine cannot decrypt.
+    Unsupported,
+    /// It turned out not to be encrypted: open it as it is.
+    Plain,
+}
+
+impl PilotEdit {
+    /// Decrypts the PDF at `source` with `password`, or without one for restrictions alone, into a new
+    /// store directory. Runs the engine and the store: call it on a worker.
+    pub fn unlock(
+        source: &Path,
+        store: &Store,
+        password: Option<&Secret>,
+    ) -> Result<Unlock, Error> {
+        let scratch = Scratch::create()?;
+        let mut options = json!({"operation": "decryptFile"});
+        if let Some(password) = password.filter(|password| !password.is_empty()) {
+            options["payload"] = Value::String(password.0.clone());
+        }
+        let job = json!({"kind": "pdf-operation", "options": options});
+        let run = engine::run(&[source], &scratch, job);
+        let result = match run {
+            Ok(result) => result,
+            Err(error) if error.code == "needs-password" => return Ok(Unlock::NeedsPassword),
+            Err(error) if matches!(error.code.as_str(), "encrypted" | "unsupported-filter") => {
+                return Ok(Unlock::Unsupported);
+            }
+            Err(error) => return Err(error),
+        };
+        let data = &result.report["data"];
+        if data["format"] != "evb-pdf-decrypt" || data["schemaVersion"] != 1 {
+            return Err(Error::new("protocol", "Unknown decrypt report"));
+        }
+        match (data["outcome"].as_str(), result.output) {
+            (Some("opened"), _) => Ok(Unlock::Plain),
+            (Some("rewritten"), Some(output)) => {
+                let edits = Self::from_prepared(source, store, &output)?;
+                Ok(Unlock::Opened(Box::new(edits)))
+            }
+            _ => Err(Error::new("protocol", "Malformed decrypt report")),
+        }
+    }
+
+    /// `normalizePdfAppendBase` at open: the PDF at `source`, whose cross-reference table is damaged,
+    /// as its repaired copy in a new store directory. On a worker.
+    pub fn repair_open(source: &Path, store: &Store) -> Result<Self, Error> {
+        let (_scratch, repaired) = repaired_copy(source, None)?;
+        Self::from_prepared(source, store, &repaired)
+    }
+
+    /// A document whose working revision is the open's own copy at `prepared` of `source`.
+    fn from_prepared(source: &Path, store: &Store, prepared: &Path) -> Result<Self, Error> {
+        let name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".into());
+        let mut directory =
+            DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
+                .map_err(store_error)?;
+        let committed = directory.mutate(
+            None,
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(prepared),
+                    imported: false,
+                    open_only: true,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Clear,
+                inherit_text_identity: false,
+            },
+        );
+        match committed {
+            Ok(MutationResult::Committed(_)) => {
+                let marked = directory.mark_prepared_open().and_then(|()| {
+                    // A plain Save rewrites the whole file: a signed original needs Save As.
+                    if signed_or_inconclusive(prepared) {
+                        directory.protect_signed_original(source)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = marked {
+                    let _ = directory.remove();
+                    return Err(store_error(error));
+                }
+            }
+            other => {
+                let _ = directory.remove();
+                return Err(match other {
+                    Err(error) => store_error(error),
+                    _ => Error::new("revision", "The file changed while it was being opened."),
+                });
+            }
+        }
+        let edits = Self::new(PathBuf::from(source), Some(store.clone()));
+        *edits.document.directory.lock().unwrap() = Some(directory);
+        Ok(edits)
+    }
+}
+
+/// The open failures a working copy answers: a password or restrictions, and a damaged
+/// cross-reference table.
+pub fn opens_prepared(code: &str) -> bool {
+    matches!(code, "encrypted" | "corrupt-xref")
+}
+
+/// Rebuilds the structure of `input` into a scratch copy (`conformance-repair`, which keeps object
+/// numbers) and validates it: the engine's structure check passes and its pages read, `pages` of them
+/// when given. Anything else is `validation`, and nothing is written.
+pub(super) fn repaired_copy(
+    input: &Path,
+    pages: Option<usize>,
+) -> Result<(Scratch, PathBuf), Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({"kind": "pdf-structure", "options": {"kind": "conformance-repair"}});
+    let repaired = engine::run(&[input], &scratch, job)?
+        .output
+        .ok_or_else(|| Error::new("protocol", "No repaired PDF was produced"))?;
+    let check = Scratch::create()?;
+    let checked = engine::run(
+        &[&repaired],
+        &check,
+        json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
+    );
+    let read = engine::read_page_sizes(&repaired).map(|sizes| sizes.pages.len());
+    match (checked, read) {
+        (Ok(_), Ok(count)) if count > 0 && pages.is_none_or(|pages| pages == count) => {
+            Ok((scratch, repaired))
+        }
+        _ => Err(Error::new(
+            "validation",
+            "The repaired PDF did not pass its validity check, so nothing was written.",
+        )),
+    }
+}
