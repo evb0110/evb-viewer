@@ -10,6 +10,7 @@ use evb_updater::{
     APP_VERSION, Channel, Refusal, ReleaseTag,
     health::{CandidateHealth, CandidateStatus},
 };
+use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{path::PathBuf, time::Duration};
 
@@ -215,15 +216,23 @@ pub(crate) fn accepting(cx: &App) -> bool {
         .is_none_or(|owner| owner.updates.accepts_mutations())
 }
 
-pub(crate) fn notice(cx: &App) -> Option<(String, bool)> {
-    let notice = cx.try_global::<Owner>()?.notice.as_ref()?;
+pub(crate) fn notice(cx: &App) -> Option<(String, bool, Option<u8>)> {
+    let owner = cx.try_global::<Owner>()?;
+    let notice = owner.notice.as_ref()?;
     let text = cx.global::<Settings>().active.strings.text(notice.key);
+    if let State::Downloading { tag, percent } = owner.updates.state() {
+        let message = text
+            .replace("{version}", tag.version())
+            .replace("{percent}", &percent.to_string());
+        return Some((message, false, Some(*percent)));
+    }
     Some((
         match &notice.version {
             Some(version) => text.replace("{version}", version),
             None => text.to_owned(),
         },
         notice.error,
+        None,
     ))
 }
 
@@ -262,7 +271,21 @@ impl Command {
         Self::Cancel,
     ];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(self, cx: &App) -> &'static str {
+        let owner = cx.global::<Owner>();
+        if self == Self::Download
+            && matches!(owner.updates.state(), State::Available(_))
+            && owner
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.key == "updates.downloadFailed")
+        {
+            return "updates.retryStatus";
+        }
+        self.default_label()
+    }
+
+    fn default_label(self) -> &'static str {
         match self {
             Self::Check => "settings.checkForUpdates",
             Self::Download => "updates.downloadAction",
@@ -297,7 +320,7 @@ impl Command {
             Self::Install => matches!(state, Ready(_)),
             Self::Cancel => matches!(
                 state,
-                Checking | Downloading(_) | Preserving(_) | Held { .. } | Rechecking(_)
+                Checking | Downloading { .. } | Preserving(_) | Held { .. } | Rechecking(_)
             ),
         }
     }
@@ -317,8 +340,23 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             skip(offer.tag.clone(), cx);
         }
         Command::Download => {
-            if let Some(job) = owner.updates.download() {
-                owner.notice = Some(Notice::label("updates.downloadingTitle"));
+            // At most one message per whole percentage. The owner rejects
+            // late reports from a cancelled download, including same-tag retries.
+            let (tx, mut rx) = mpsc::unbounded();
+            if let Some(job) = owner.updates.download(move |progress| {
+                let _ = tx.unbounded_send(progress);
+            }) {
+                owner.notice = Some(Notice::label("updates.downloadingDescription"));
+                cx.spawn(async move |cx| {
+                    while let Some(progress) = rx.next().await {
+                        cx.update(|cx| {
+                            if cx.global_mut::<Owner>().updates.advance(progress) {
+                                cx.refresh_windows();
+                            }
+                        });
+                    }
+                })
+                .detach();
                 run(job, true, cx);
             }
         }
@@ -410,7 +448,7 @@ fn run(job: Job, manual: bool, cx: &mut App) {
         let completion = work.await;
         cx.update(|cx| {
             let owner = cx.global_mut::<Owner>();
-            let download = matches!(owner.updates.state(), State::Downloading(_));
+            let download = matches!(owner.updates.state(), State::Downloading { .. });
             let installing = matches!(owner.updates.state(), State::Rechecking(_));
             let event = owner.updates.finish(completion);
             if event == Event::Stale {
@@ -482,7 +520,10 @@ mod tests {
         assert_eq!(allowed(State::Idle), [Command::Check]);
         assert_eq!(allowed(State::Checking), [Command::Cancel]);
         assert_eq!(
-            allowed(State::Downloading(version.clone())),
+            allowed(State::Downloading {
+                tag: version.clone(),
+                percent: 100
+            }),
             [Command::Cancel]
         );
         assert_eq!(allowed(State::Ready(version.clone())), [Command::Install]);
@@ -510,7 +551,7 @@ mod tests {
     fn every_update_control_and_notice_uses_the_existing_locales() {
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
-            for key in Command::ALL.into_iter().map(Command::label).chain([
+            for key in Command::ALL.into_iter().map(Command::default_label).chain([
                 "settings.updates",
                 "menu.checkForUpdates",
                 "updates.channelHelp",
@@ -519,7 +560,8 @@ mod tests {
                 "updates.installPreparationFailed",
                 "updates.installFailed",
                 "updates.appliedTitle",
-                "updates.downloadingTitle",
+                "updates.downloadingDescription",
+                "updates.retryStatus",
                 "updates.checkingStatus",
                 "updates.nightlyUnavailable",
                 "updates.channelSaveFailed",
@@ -539,7 +581,10 @@ mod tests {
                 let text = strings.text(key);
                 assert!(text != key && !text.trim().is_empty(), "{code} {key}");
                 assert!(
-                    !text.replace("{version}", APP_VERSION).contains('{'),
+                    !text
+                        .replace("{version}", APP_VERSION)
+                        .replace("{percent}", "50")
+                        .contains('{'),
                     "{code} {key}"
                 );
             }

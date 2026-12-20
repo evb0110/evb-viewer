@@ -4,7 +4,7 @@ use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, ap
 use crate::application::update;
 use crate::shell::{
     commands::Focus,
-    icons,
+    icons, status,
     theme::{KeyboardControl, Theme},
 };
 use crate::workspace::{recent::Entry, session};
@@ -14,6 +14,19 @@ use gpui::{
 };
 
 struct Tip(String, Theme);
+
+fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+    let (message, error, percent) = update::notice(cx)?;
+    let row = match percent {
+        Some(value) => status::progress(id, message.clone(), Some((value.into(), 100.))),
+        None => status::outcome(id, message.clone(), error),
+    };
+    Some(
+        row.text_color(if error { theme.warning } else { theme.text })
+            .whitespace_normal()
+            .child(message),
+    )
+}
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -580,8 +593,8 @@ impl Viewer {
     }
 
     pub(in crate::viewport) fn update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (message, error) = update::notice(cx)?;
         let theme = Theme::new(cx.global::<Settings>().active.dark);
+        let message = update_message("update-status", theme, cx)?;
         let mut bar = div()
             .flex()
             .flex_none()
@@ -592,17 +605,7 @@ impl Viewer {
             .bg(theme.overlay)
             .text_sm()
             .text_color(theme.primary)
-            .child(
-                div()
-                    .id("update-status")
-                    .role(if error { Role::Alert } else { Role::Status })
-                    .aria_label(message.clone())
-                    .text_color(if error { theme.warning } else { theme.text })
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(message),
-            );
+            .child(message.flex_1().min_w_0());
         if update::supported(cx) {
             bar = bar.child(
                 div()
@@ -856,7 +859,7 @@ impl Viewer {
             Panel::Updates => {
                 let mut rows = update::Command::ALL
                     .into_iter()
-                    .map(|command| (text(cx, command.label()), command.value(cx)))
+                    .map(|command| (text(cx, command.label(cx)), command.value(cx)))
                     .collect::<Vec<_>>();
                 rows.push((text(cx, "common.close"), "Esc".to_owned()));
                 ("settings.updates", rows)
@@ -999,18 +1002,13 @@ impl Viewer {
                     .child(warning),
             );
         }
-        if matches!(dialog.panel, Panel::Updates)
-            && let Some((message, error)) = update::notice(cx)
-        {
-            panel = panel.child(
-                div()
-                    .id("update-dialog-status")
-                    .role(if error { Role::Alert } else { Role::Status })
-                    .aria_label(message.clone())
-                    .text_color(if error { theme.warning } else { theme.primary })
-                    .whitespace_normal()
-                    .child(message),
-            );
+        if matches!(dialog.panel, Panel::Updates) {
+            // Reserve two lines so a check result does not move its own button.
+            panel = panel.child(div().min_h(px(48. * scale)).children(update_message(
+                "update-dialog-status",
+                theme,
+                cx,
+            )));
         }
         if matches!(
             dialog.panel,

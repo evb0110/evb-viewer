@@ -171,7 +171,7 @@ fn ready(app: &mut Updates) {
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Available);
     assert_eq!(app.cohort(), Some(COHORT));
-    let download = app.download().unwrap();
+    let download = app.download(|_| {}).unwrap();
     assert_eq!(app.finish(download.run()), Event::Ready);
     assert_eq!(
         app.state(),
@@ -191,7 +191,7 @@ fn preserved(app: &mut Updates, ticket: PreservationTicket) -> Job {
 fn checking_next_never_downloads_or_visits_an_electron_feed() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
-    assert!(app.download().is_none());
+    assert!(app.download(|_| {}).is_none());
     let job = app.check().unwrap();
     assert_eq!(app.finish(job.run()), Event::Available);
     assert!(app.begin_install().is_none());
@@ -209,11 +209,69 @@ fn checking_next_never_downloads_or_visits_an_electron_feed() {
             .any(|(url, _)| url.ends_with(ARTIFACT))
     );
     assert!(!probe.dir.exists());
-    let download = app.download().unwrap();
-    assert!(app.download().is_none());
+    let download = app.download(|_| {}).unwrap();
+    assert!(app.download(|_| {}).is_none());
     assert!(app.cancel_check());
     assert_eq!(app.finish(download.run()), Event::Stale);
     assert!(!probe.dir.exists());
+    probe.uncharged();
+}
+
+#[test]
+fn retry_keeps_the_offer_but_rechecks_it_before_install() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let path = format!("/assets/{ARTIFACT}");
+    server.set(&path, Response::status(503));
+    let failed = app.download(|_| panic!("no bytes")).unwrap();
+    assert!(matches!(
+        app.finish(failed.run()),
+        Event::Refused(Refusal::Unavailable(_))
+    ));
+    assert!(matches!(app.state(), State::Available(_)));
+    assert!(app.begin_install().is_none());
+
+    server.set(&path, Response::ok(BYTES));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let retried = app.download(move |p| tx.send(p).unwrap()).unwrap();
+    let completion = retried.run();
+    let last = rx.into_iter().last().unwrap();
+    assert!(app.advance(last));
+    assert!(matches!(
+        app.state(),
+        State::Downloading { percent: 100, .. }
+    ));
+    assert!(app.begin_install().is_none());
+    assert_eq!(app.finish(completion), Event::Ready);
+    probe.uncharged();
+}
+
+#[test]
+fn progress_from_a_cancelled_transfer_cannot_update_a_new_attempt() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let download = app.download(move |p| tx.send(p).unwrap()).unwrap();
+    let completion = download.run();
+    let late = rx.into_iter().last().unwrap();
+    assert!(app.cancel_check());
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let new = app.download(|_| {}).unwrap();
+    assert!(!app.advance(late));
+    assert_eq!(app.finish(completion), Event::Stale);
+    assert!(matches!(app.state(), State::Downloading { percent: 0, .. }));
+    server.set(LATEST, Response::status(503));
+    assert!(matches!(
+        app.finish(new.run()),
+        Event::Refused(Refusal::Withdrawn { .. })
+    ));
+    assert_eq!(app.state(), &State::Idle);
+    assert!(app.download(|_| {}).is_none());
     probe.uncharged();
 }
 
@@ -284,7 +342,7 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     assert_eq!(app.finish(checked), Event::Stale);
     let checked = app.check().unwrap().run();
     assert_eq!(app.finish(checked), Event::Available);
-    let staged = app.download().unwrap().run();
+    let staged = app.download(|_| {}).unwrap().run();
     assert!(app.cancel_check());
     assert_eq!(app.finish(staged), Event::Stale);
     ready(&mut app);
