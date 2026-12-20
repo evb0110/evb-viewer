@@ -79,6 +79,13 @@ struct Queue<T> {
 }
 
 impl<T> Queue<T> {
+    fn single_file(&self) -> Option<&std::ffi::OsStr> {
+        if self.items.len() != 1 {
+            return None;
+        }
+        self.items.front()?.path.file_name()
+    }
+
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Option<u64> {
         if self.items.len() + paths.len() > MAX_FILES {
             return None;
@@ -147,6 +154,10 @@ impl Global for Workspace {}
 
 pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
+}
+
+pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
+    cx.global::<Workspace>().queue.single_file()
 }
 
 pub fn cancel(cx: &mut App) {
@@ -399,19 +410,21 @@ mod tests {
         };
         let last = queue
             .enqueue(vec![
-                "stall.pdf".into(),
+                "folder/stall.pdf".into(),
                 "ok.djvu".into(),
                 "bad".into(),
                 "ok.djvu".into(),
             ])
             .unwrap();
         assert_eq!(queue.start().len(), 3);
+        assert!(queue.single_file().is_none());
         queue.complete(3, "bad");
         queue.complete(2, "ok");
         assert!(queue.ready().is_none());
         queue.expire(last);
         assert_eq!(queue.ready().unwrap().1, "ok");
         assert_eq!(queue.ready().unwrap().1, "bad");
+        assert_eq!(queue.single_file().unwrap(), "stall.pdf");
         assert!(queue.start().is_empty());
         queue.complete(1, "first");
         assert_eq!(queue.ready().unwrap().1, "first");
@@ -420,6 +433,7 @@ mod tests {
         let id = queue.start()[0].0;
         queue.items.clear();
         queue.complete(id, "late");
+        assert!(queue.single_file().is_none());
         assert!(queue.ready().is_none());
         assert_eq!(queue.active, 0);
     }

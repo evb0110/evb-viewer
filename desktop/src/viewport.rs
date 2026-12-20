@@ -560,6 +560,7 @@ impl Viewer {
 
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close(cx);
+        self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.next_document += 1;
         let id = self.next_document;
@@ -661,6 +662,7 @@ impl Viewer {
             .is_some_and(|doc| doc.labels.present());
         self.record(json!({"event": "page-labels", "present": present}));
         self.status = Status::Open;
+        self.painted_frames = 0;
         // attach() gives a transferred view, recovery or a matching recent
         // position precedence over the document's own destination.
         self.page = reader
@@ -1761,6 +1763,11 @@ impl Viewer {
         let mut dropped = Vec::new();
         if !keys.is_empty() {
             self.painted_frames += 1;
+            // Dismiss the opening indicator on the frame after the first
+            // successful page draw. Thumbnail paint alone cannot finish it.
+            if self.painted_frames == 1 {
+                cx.notify();
+            }
         }
         keys.extend(self.rail.take_painted());
         if let Some(document) = self.document.as_mut() {
@@ -2037,6 +2044,7 @@ impl Render for Viewer {
         let hint_text = settings.strings.text("zoom.zoomToAreaHint").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
         let style_strip = self.style_strip(cx);
         if style_strip.is_none() {
@@ -2324,6 +2332,7 @@ impl Render for Viewer {
                 .size_full(),
             )
             .children(text_status)
+            .children(opening)
             .children(style_strip);
         div()
             .id("viewer")
