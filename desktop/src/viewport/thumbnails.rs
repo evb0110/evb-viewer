@@ -47,6 +47,18 @@ impl Rail {
         std::mem::take(&mut self.painted)
     }
 
+    /// Page and window logical bounds of each thumbnail, for the lanes.
+    pub(super) fn logged(&self) -> Vec<(usize, [f32; 4])> {
+        self.items
+            .iter()
+            .map(|item| {
+                let b = item.bounds;
+                let rect = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
+                (item.page, rect)
+            })
+            .collect()
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
