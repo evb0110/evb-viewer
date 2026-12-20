@@ -415,9 +415,7 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| {
-                    document::find(&grant, cx).filter(|d| !from_disk || !d.read(cx).dirty())
-                })
+                .or_else(|| document::find(&grant, from_disk, cx))
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
