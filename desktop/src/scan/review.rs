@@ -74,6 +74,12 @@ pub struct Review {
     pub output: Option<gpui::Entity<crate::workspace::document::SharedDocument>>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
     pub made: Option<Summary>,
+    /// The saved choices were read (or there is no profile to read them from).
+    pub loaded: bool,
+    /// The key of this document's saved choices: the SHA-256 of the bytes they were read for.
+    pub sha256: Option<String>,
+    /// Bumped by each edit; only the newest schedules a write of the saved choices.
+    pub saves: u64,
 }
 
 impl Review {
