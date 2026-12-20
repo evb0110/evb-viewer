@@ -751,7 +751,15 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let blank_scan_candidate = options.manual_content_boxes.is_empty()
         && options.manual_zones.picture.is_empty()
         && options.manual_zones.fill.is_empty()
-        && is_blank_scan_candidate(rotated, analysis_rgb);
+        && match acquisition_edge_mask.filter(|mask| mask.count_black() > 0) {
+            Some(mask) => {
+                let mut cleaned = rotated.clone();
+                let mut cleaned_rgb = analysis_rgb.cloned();
+                paper_cleanup::paint_owned_as_paper(&mut cleaned, cleaned_rgb.as_mut(), mask);
+                is_blank_scan_candidate(&cleaned, cleaned_rgb.as_ref())
+            }
+            None => is_blank_scan_candidate(rotated, analysis_rgb),
+        };
     let rotated_wolf = OnceCell::new();
     let layout_wolf_storage = OnceCell::new();
     let layout_wolf = if std::ptr::eq(rotated, layout_plane) {

@@ -845,3 +845,338 @@ fn pale_paper_shading_beside_outer_rail_neither_vetoes_junction_nor_splits_ribbo
         );
     }
 }
+
+#[test]
+fn outer_comb_binding_punch_holes_and_outboard_edge_are_owned_in_one_ribbon() {
+    let (w, h) = (1754usize, 1248usize);
+    let mut image = GrayImage::new(w, h, 255);
+    // 14 periodic comb-binding punch holes along OuterLeft (x = 18..37, h = 47, pitch = 84).
+    for idx in 0..14 {
+        let y0 = 10 + idx * 84;
+        for y in y0..y0 + 47 {
+            for x in 18..37 {
+                image.set(x, y, 0);
+            }
+        }
+    }
+    // Thin vertical tear fiber in the gap between hole 5 and hole 6, plus a
+    // tiny corner burr off hole 7 and a 1-px outer bed edge at x = 0.
+    for y in 478..512 {
+        image.set(27, y, 0);
+    }
+    for y in 646..650 {
+        for x in 38..41 {
+            image.set(x, y, 0);
+        }
+    }
+    for y in 10..260 {
+        image.set(0, y, 0);
+    }
+    // L-shaped right-edge + bottom-bar scanner perimeter component.
+    for x in 0..1748 {
+        for y in 1234..1240 {
+            image.set(x, y, 0);
+        }
+    }
+    for y in 400..1240 {
+        image.set(1747, y, 0);
+    }
+    // Interior body text on both halves.
+    for row in 0..20 {
+        let y0 = 90 + row * 50;
+        for col in 0..28 {
+            let lx = 180 + col * 22;
+            let rx = 1050 + col * 22;
+            for dy in 0..12 {
+                for dx in 0..10 {
+                    image.set(lx + dx, y0 + dy, 0);
+                    image.set(rx + dx, y0 + dy, 0);
+                }
+            }
+        }
+    }
+    let ink = local_ink(&image, DPI);
+    let search = TrackSearch {
+        raw: &image,
+        color: None,
+        ink: &ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(12.0),
+    };
+    let ownership = detect_vertical_tracks(&search);
+    let mask = ownership.mask(w, h);
+    for idx in 0..14 {
+        let mid_y = 10 + idx * 84 + 23;
+        assert!(
+            mask.get(27, mid_y),
+            "punch hole #{idx} at row {mid_y} must be owned"
+        );
+    }
+    assert!(
+        mask.get(0, 120),
+        "outboard raster-edge shadow beside punch holes must be absorbed"
+    );
+    assert!(
+        !covers_any(&mask, 175, 85, 620, 1020),
+        "body text must remain completely untouched"
+    );
+}
+
+#[test]
+fn fused_outer_comb_binding_band_with_hollow_cutouts_is_owned_while_uniform_frame_is_spared() {
+    let (w, h) = (1754usize, 1248usize);
+    let mut image = GrayImage::new(w, h, 255);
+    // Jagged fused comb-binding band along OuterLeft: alternating narrow
+    // notches (w = 18) and wide comb teeth (w = 46) with hollow punch cutouts
+    // inside the teeth and a 1-px outer hairline at x = 0.
+    for y in 12..1230 {
+        if y < 140 {
+            image.set(0, y, 0);
+        }
+        let phase = (y - 12) % 84;
+        if phase < 48 {
+            // Wide comb tooth with an internal 8-px white punch cutout.
+            for x in 12..34 {
+                image.set(x, y, 0);
+            }
+            for x in 42..58 {
+                image.set(x, y, 0);
+            }
+        } else {
+            // Narrower connecting tear between teeth.
+            for x in 14..32 {
+                image.set(x, y, 0);
+            }
+        }
+    }
+    // Interior body text starting well inboard.
+    for row in 0..18 {
+        let y0 = 100 + row * 52;
+        for col in 0..24 {
+            let x0 = 220 + col * 24;
+            for dy in 0..12 {
+                for dx in 0..10 {
+                    image.set(x0 + dx, y0 + dy, 0);
+                }
+            }
+        }
+    }
+    let ink = local_ink(&image, DPI);
+    let search = TrackSearch {
+        raw: &image,
+        color: None,
+        ink: &ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(12.0),
+    };
+    let ownership = detect_vertical_tracks(&search);
+    let mask = ownership.mask(w, h);
+    for y in [36, 120, 450, 900, 1200] {
+        assert!(
+            mask.get(22, y),
+            "fused comb-binding band must be owned at row {y}"
+        );
+    }
+    assert!(
+        mask.get(50, 36),
+        "outer tooth beyond hollow cutout must be owned"
+    );
+    assert!(!covers_any(&mask, 215, 95, 600, 960));
+
+    // Negative guard: a uniform-width flush outer frame wall (no comb width
+    // modulation) paired with horizontal frame bars must stay untouched.
+    let mut uniform_frame = GrayImage::new(w, h, 255);
+    for y in 0..h {
+        for x in 0..38 {
+            uniform_frame.set(x, y, 0);
+        }
+        for x in w - 38..w {
+            uniform_frame.set(x, y, 0);
+        }
+    }
+    for x in 0..w {
+        for y in 0..20 {
+            uniform_frame.set(x, y, 0);
+        }
+        for y in h - 20..h {
+            uniform_frame.set(x, y, 0);
+        }
+    }
+    let frame_ink = local_ink(&uniform_frame, DPI);
+    let frame_search = TrackSearch {
+        raw: &uniform_frame,
+        color: None,
+        ink: &frame_ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(12.0),
+    };
+    assert!(
+        detect_vertical_tracks(&frame_search).is_empty(),
+        "uniform-width flush outer frame must not be owned as a comb-binding band"
+    );
+}
+
+#[test]
+fn l_shaped_outer_perimeter_does_not_truncate_interior_binding_track() {
+    let (w, h) = (1754usize, 1248usize);
+    let mut image = GrayImage::new(w, h, 255);
+    // Straight solid spine line down the spread center.
+    for y in 20..1208 {
+        for x in 958..964 {
+            image.set(x, y, 0);
+        }
+    }
+    // L-shaped right-edge + bottom-bar component whose bounding box spans
+    // x = 70..1747, y = 200..1238 (crossing the spine's X range without any
+    // pixels near the spine on rows 200..1208).
+    for y in 1234..1239 {
+        for x in 70..1748 {
+            image.set(x, y, 0);
+        }
+    }
+    for y in 200..1239 {
+        image.set(1747, y, 0);
+    }
+    // Text blocks on both leaves away from the gutter.
+    for row in 0..18 {
+        let y0 = 100 + row * 52;
+        for col in 0..22 {
+            let lx = 200 + col * 24;
+            let rx = 1060 + col * 24;
+            for dy in 0..12 {
+                for dx in 0..10 {
+                    image.set(lx + dx, y0 + dy, 0);
+                    image.set(rx + dx, y0 + dy, 0);
+                }
+            }
+        }
+    }
+    let ink = local_ink(&image, DPI);
+    let search = TrackSearch {
+        raw: &image,
+        color: None,
+        ink: &ink,
+        dpi: DPI,
+        binding_hints: &[961.0],
+        seam_supported: true,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(12.0),
+    };
+    let ownership = detect_vertical_tracks(&search);
+    let mask = ownership.mask(w, h);
+    for y in [40, 250, 600, 950, 1180] {
+        assert!(
+            mask.get(961, y),
+            "spine track must stay owned across row {y} despite L-shaped outer perimeter"
+        );
+    }
+}
+
+#[test]
+fn marginal_numbers_beside_text_and_chromatic_or_protected_punches_are_not_owned() {
+    let (w, h) = (1754usize, 1248usize);
+    let mut image = GrayImage::new(w, h, 255);
+    // Column of solid rectangular-ish marginal markers along OuterLeft sitting
+    // on textual rows immediately beside body glyphs (within textual_reach).
+    // Height 24 px (~4.1 mm) satisfies punch-hole candidate dimensions while
+    // remaining glyph-scale (< 2.5 * x_height).
+    for idx in 0..10 {
+        let y0 = 100 + idx * 90;
+        for y in y0..y0 + 24 {
+            for x in 20..36 {
+                image.set(x, y, 0);
+            }
+        }
+        // Adjacent text line starting 16 px inboard (clear of inboard_clear
+        // yet inside textual_reach = 3 * x_height = 42 px).
+        for col in 0..16 {
+            let x0 = 52 + col * 18;
+            for y in y0 + 4..y0 + 20 {
+                for x in x0..x0 + 10 {
+                    image.set(x, y, 0);
+                }
+            }
+        }
+    }
+    let ink = local_ink(&image, DPI);
+    let search = TrackSearch {
+        raw: &image,
+        color: None,
+        ink: &ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(14.0),
+    };
+    assert!(
+        detect_vertical_tracks(&search).is_empty(),
+        "marginal marks beside textual rows must stay protected"
+    );
+
+    // Chromatic punch-like marks must never be owned.
+    let mut punch_gray = GrayImage::new(w, h, 255);
+    let mut punch_rgb = RgbImage::new(w, h, [255, 255, 255]);
+    for idx in 0..12 {
+        let y0 = 20 + idx * 84;
+        for y in y0..y0 + 44 {
+            for x in 18..36 {
+                punch_gray.set(x, y, 40);
+                punch_rgb.set(x, y, [200, 20, 20]);
+            }
+        }
+    }
+    let punch_ink = local_ink(&punch_gray, DPI);
+    let chromatic_search = TrackSearch {
+        raw: &punch_gray,
+        color: Some(&punch_rgb),
+        ink: &punch_ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(12.0),
+    };
+    assert!(
+        detect_vertical_tracks(&chromatic_search).is_empty(),
+        "chromatic outer marks must stay protected"
+    );
+
+    // Manual protection on punch-like marks must withhold ownership.
+    let mut manual = BinaryImage::new(w, h);
+    for y in 0..h {
+        for x in 0..50 {
+            manual.set(x, y, true);
+        }
+    }
+    let protected_search = TrackSearch {
+        raw: &punch_gray,
+        color: None,
+        ink: &punch_ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: Some(&manual),
+        x_height_px: Some(12.0),
+    };
+    assert!(
+        detect_vertical_tracks(&protected_search).is_empty(),
+        "manual protection must withhold punch-hole ownership"
+    );
+}

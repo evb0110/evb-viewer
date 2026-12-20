@@ -191,7 +191,7 @@ pub(super) fn resolve(
                 split,
                 &support,
                 || {
-                    let mut frame = scanner_frame_support(rotated, &binary);
+                    let mut frame = scanner_frame_support(rotated, &binary, effective_dpi);
                     if let Some(protected) = manual_protected {
                         frame = frame.subtract(protected);
                     }

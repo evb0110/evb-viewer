@@ -16,7 +16,9 @@ use super::{
     column_counts, KeepHalfSuggestion, LeafSide, CROSSING_COLUMN_SHARE, SPLIT_ANALYSIS_DPI,
 };
 use crate::domain::source_geometry::CutterCertification;
-use crate::edge_artifacts::border_artifact_mask_from_binary;
+use crate::edge_artifacts::{
+    border_artifact_mask_from_binary, padded_bilevel_horizontal_bars_from_binary,
+};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
 
 /// A cut keeps this share of the sheet width clear of protected content on
@@ -77,7 +79,9 @@ impl GutterProfile {
                 && component_height <= height * 0.08;
             component.area >= min_area && !seam_line && !edge_bar
         };
-        let map = ComponentMap::from_binary(binary);
+        let padded_bars = padded_bilevel_horizontal_bars_from_binary(binary, dpi, [true; 4]);
+        let cleaned = (padded_bars.count_black() > 0).then(|| binary.subtract(&padded_bars));
+        let map = ComponentMap::from_binary(cleaned.as_ref().unwrap_or(binary));
         let content = map.retain(protected);
         let columns = column_counts(&content);
         // A tall, slender stroke is a scanner's acquisition mark; a folio or
@@ -276,8 +280,16 @@ pub(crate) fn own_tonal_fold(
 }
 
 /// Evidence for the cutter when the first pass is blocked by a scanner frame.
-pub(crate) fn scanner_frame_support(raw: &GrayImage, binary: &BinaryImage) -> BinaryImage {
-    let frame = border_artifact_mask_from_binary(raw, binary);
+pub(crate) fn scanner_frame_support(
+    raw: &GrayImage,
+    binary: &BinaryImage,
+    dpi: f64,
+) -> BinaryImage {
+    let mut frame = border_artifact_mask_from_binary(raw, binary);
+    let padded_bars = padded_bilevel_horizontal_bars_from_binary(binary, dpi, [true; 4]);
+    if padded_bars.count_black() > 0 {
+        frame = frame.or(&padded_bars);
+    }
     if frame.count_black() == 0 {
         return frame;
     }

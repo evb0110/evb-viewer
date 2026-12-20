@@ -561,6 +561,448 @@ fn set_strip_pixel(mask: &mut BinaryImage, side: usize, u: usize, d: usize) {
     }
 }
 
+/// Detects inset horizontal scanner-edge bars on bilevel or white-padded
+/// scans, where flat pure-white canvas padding sits outboard of a thin dark
+/// copier/scanner platen bar (e.g. a scan padded to a larger canvas size).
+///
+/// Flush binary edge frames (such as `06-arabic-edge-frame`, `sur_depth < 2`),
+/// interior centered rules (reaching neither side edge), text-adjacent rules
+/// (failing inward white-margin clearance), and closed 3-sided/4-sided
+/// authored frames are explicitly spared.
+fn padded_bilevel_horizontal_bars_with_surround(
+    binary: &BinaryImage,
+    dpi: f64,
+    allowed_sides: [bool; 4],
+) -> (BinaryImage, [usize; 4]) {
+    let (w, h) = (binary.width(), binary.height());
+    let mut mask = BinaryImage::new(w, h);
+    if w < 32 || h < 32 || (!allowed_sides[1] && !allowed_sides[3]) {
+        return (mask, [0; 4]);
+    }
+
+    let sample_bit = |side: usize, u: usize, d: usize| -> bool {
+        match side {
+            0 => binary.get(d, u),
+            1 => binary.get(u, d),
+            2 => binary.get(w - 1 - d, u),
+            _ => binary.get(u, h - 1 - d),
+        }
+    };
+    let set_bit = |out: &mut BinaryImage, side: usize, u: usize, d: usize| match side {
+        0 => out.set(d, u, true),
+        1 => out.set(u, d, true),
+        2 => out.set(w - 1 - d, u, true),
+        _ => out.set(u, h - 1 - d, true),
+    };
+
+    // Measure empty white outer canvas padding on all four sides. When one
+    // horizontal side is a split cut (`!allowed_sides[0]` or `!allowed_sides[2]`),
+    // the opposite outer side represents half the sheet width, so double its
+    // search fraction to keep the same physical sheet-shift allowance.
+    let mut sur_depth = [0usize; 4];
+    for (side, depth_slot) in sur_depth.iter_mut().enumerate() {
+        let is_horiz = side == 1 || side == 3;
+        let extent = if is_horiz { h } else { w };
+        let span = if is_horiz { w } else { h };
+        let is_split_outer = (side == 0 && !allowed_sides[2]) || (side == 2 && !allowed_sides[0]);
+        let limit = if is_split_outer {
+            (extent / 7).max(2)
+        } else {
+            (extent / 14).max(2)
+        };
+        let mut d = 0usize;
+        while d < limit {
+            let black = (0..span).filter(|&u| sample_bit(side, u, d)).count();
+            if black.saturating_mul(200) <= span {
+                d += 1;
+            } else {
+                break;
+            }
+        }
+        *depth_slot = d;
+    }
+
+    let px_per_mm = dpi.max(72.0) / 25.4;
+    let max_padding = (h / 60).max(4);
+    let depth_max = (h / 25).max(12).min(h);
+    let max_bar_thick = ((4.5 * px_per_mm).round() as usize).clamp(6, (h / 35).max(6));
+    let clear_gap = ((1.2 * px_per_mm).round() as usize).clamp(4, (h / 50).max(4));
+    let inward_margin = ((2.5 * px_per_mm).round() as usize).clamp(8, (h / 40).max(8));
+    let max_gap_u = (3.5 * px_per_mm).round().max(8.0) as usize;
+    let bridge_gap_u = (12.0 * px_per_mm).round().max(24.0) as usize;
+    let edge_tol = (w / 50).max(4);
+    let corner_inset = (w / 60).max(6);
+    let corner_tol = (3.0 * px_per_mm).round().max(6.0) as usize;
+    let inward_turn_depth = (2.5 * px_per_mm).round().max(8.0) as usize;
+    let symmetric_leg_min = (h / 5).max(16);
+
+    struct CandidateBar {
+        side: usize,
+        u_start: usize,
+        u_end: usize,
+        med_d0: usize,
+        p90_d1: usize,
+        run_u: Vec<usize>,
+        d0_arr: Vec<Option<usize>>,
+        d1_arr: Vec<usize>,
+    }
+
+    let vertical_leg_span = |side: usize, u_center: usize, d_start: usize, max_depth: usize| {
+        let u_lo = u_center.saturating_sub(4);
+        let u_hi = (u_center + 5).min(w);
+        let d_end = (d_start + max_depth).min(h);
+        if d_end <= d_start {
+            return 0usize;
+        }
+        let mut run = 0usize;
+        let mut gap = 0usize;
+        for d in d_start..d_end {
+            if (u_lo..u_hi).any(|uu| sample_bit(side, uu, d)) {
+                run += 1;
+                gap = 0;
+            } else {
+                gap += 1;
+                if gap > 6 {
+                    break;
+                }
+            }
+        }
+        run
+    };
+
+    let mut candidates: [Option<CandidateBar>; 2] = [None, None];
+    for (slot, side) in [1usize, 3usize].into_iter().enumerate() {
+        let pad = sur_depth[side];
+        if pad < 2 || pad > max_padding {
+            continue;
+        }
+        let inset_end = (pad + 5).min(depth_max);
+        let mut d0_arr = vec![None::<usize>; w];
+        let mut d1_arr = vec![0usize; w];
+        for u in 0..w {
+            let Some(a) = (0..inset_end).find(|&d| sample_bit(side, u, d)) else {
+                continue;
+            };
+            if a < 2 || (0..a - 1).any(|d| sample_bit(side, u, d)) {
+                continue;
+            }
+            let mut b = a;
+            while b + 1 < depth_max {
+                if sample_bit(side, u, b + 1) {
+                    b += 1;
+                } else if b + 2 < depth_max && sample_bit(side, u, b + 2) {
+                    b += 2;
+                } else {
+                    break;
+                }
+            }
+            if b - a + 1 > max_bar_thick {
+                continue;
+            }
+            let gap_end = (b + 1 + clear_gap).min(h);
+            if (b + 1..gap_end).any(|d| sample_bit(side, u, d)) {
+                continue;
+            }
+            d0_arr[u] = Some(a);
+            d1_arr[u] = b;
+        }
+
+        // Link columns across short gaps, then merge collinear pieces along the
+        // same outer row across wider clean gaps (e.g. a thin broken platen line).
+        let mut raw_runs: Vec<Vec<usize>> = Vec::new();
+        let mut u = 0usize;
+        while u < w {
+            let Some(first_d0) = d0_arr[u] else {
+                u += 1;
+                continue;
+            };
+            let mut run_u = vec![u];
+            let mut last_u = u;
+            let mut last_d0 = first_d0;
+            let mut v = u + 1;
+            while v < w && v - last_u <= max_gap_u {
+                if let Some(next_d0) = d0_arr[v] {
+                    if next_d0.abs_diff(last_d0) <= 3 {
+                        run_u.push(v);
+                        last_u = v;
+                        last_d0 = next_d0;
+                    }
+                }
+                v += 1;
+            }
+            u = last_u + 1;
+            raw_runs.push(run_u);
+        }
+
+        let mut merged_runs: Vec<Vec<usize>> = Vec::new();
+        for run in raw_runs {
+            let can_merge = merged_runs.last().is_some_and(|prev| {
+                let prev_end = *prev.last().expect("run non-empty");
+                let next_start = run[0];
+                if next_start <= prev_end || next_start - prev_end > bridge_gap_u {
+                    return false;
+                }
+                let prev_d0 = d0_arr[prev_end].unwrap_or(0);
+                let next_d0 = d0_arr[next_start].unwrap_or(0);
+                if prev_d0.abs_diff(next_d0) > 2 {
+                    return false;
+                }
+                let check_d1 = d1_arr[prev_end].max(d1_arr[next_start]);
+                let check_hi = (check_d1 + clear_gap).min(h);
+                let check_lo = prev_d0.min(next_d0).saturating_sub(1);
+                let busy = (prev_end + 1..next_start)
+                    .filter(|&uu| (check_lo..check_hi).any(|d| sample_bit(side, uu, d)))
+                    .count();
+                busy.saturating_mul(4) < next_start - prev_end
+            });
+            if can_merge {
+                merged_runs
+                    .last_mut()
+                    .expect("merged_runs non-empty")
+                    .extend(run);
+            } else {
+                merged_runs.push(run);
+            }
+        }
+
+        let mut best: Option<CandidateBar> = None;
+        for run_u in merged_runs {
+            let u_start = run_u[0];
+            let u_end = *run_u.last().expect("run non-empty");
+            let u_span = u_end - u_start + 1;
+            if u_span.saturating_mul(2) < w
+                || run_u.len().saturating_mul(100) < u_span.saturating_mul(65)
+            {
+                continue;
+            }
+            let mut d0s: Vec<usize> = run_u.iter().filter_map(|&uu| d0_arr[uu]).collect();
+            let mut d1s: Vec<usize> = run_u.iter().map(|&uu| d1_arr[uu]).collect();
+            let med_d0 = percentile_usize(&mut d0s, 50, 100);
+            let p90_d1 = percentile_usize(&mut d1s, 90, 100);
+            if med_d0 < 2 || med_d0 > pad + 2 {
+                continue;
+            }
+            // Must anchor near at least one physical side edge (or cut edge).
+            let touches_near = u_start <= edge_tol;
+            let touches_far = u_end + 1 + edge_tol >= w;
+            if !touches_near && !touches_far {
+                continue;
+            }
+            // Sustained clean white margin immediately inboard across the bar's interior.
+            let inner_start = u_start + corner_inset;
+            let inner_end = u_end.saturating_sub(corner_inset);
+            if inner_start < inner_end {
+                let mut checked = 0usize;
+                let mut clear = 0usize;
+                for &uu in &run_u {
+                    if uu < inner_start || uu > inner_end {
+                        continue;
+                    }
+                    checked += 1;
+                    let b = d1_arr[uu];
+                    let hi = (b + 1 + inward_margin).min(h);
+                    if !(b + 1..hi).any(|d| sample_bit(side, uu, d)) {
+                        clear += 1;
+                    }
+                }
+                if checked > 0 && clear.saturating_mul(100) < checked.saturating_mul(95) {
+                    continue;
+                }
+            }
+            // Authored frame vetoes:
+            // 1. Non-corner inward-turning leg (interior box/table). Allow the
+            //    corner tolerance (`corner_tol`) so thick L-corner outer edges
+            //    excluded from `d0_arr` by `clear_gap` still recognize the
+            //    physical sheet corner.
+            let on_near_corner = u_start <= sur_depth[0] + corner_tol;
+            let on_far_corner = u_end + 1 + sur_depth[2] + corner_tol >= w;
+            let left_leg = vertical_leg_span(side, u_start, p90_d1 + 1, h / 2);
+            let right_leg = vertical_leg_span(side, u_end, p90_d1 + 1, h / 2);
+            if (!on_near_corner && left_leg >= inward_turn_depth)
+                || (!on_far_corner && right_leg >= inward_turn_depth)
+            {
+                continue;
+            }
+            // 2. Symmetric inset 3-sided authored border frame.
+            let left_inset = u_start;
+            let right_inset = w - 1 - u_end;
+            if left_inset >= 2
+                && right_inset >= 2
+                && left_inset.abs_diff(right_inset) <= edge_tol
+                && left_leg >= symmetric_leg_min
+                && right_leg >= symmetric_leg_min
+            {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_none_or(|prev| u_span > prev.u_end - prev.u_start + 1)
+            {
+                best = Some(CandidateBar {
+                    side,
+                    u_start,
+                    u_end,
+                    med_d0,
+                    p90_d1,
+                    run_u,
+                    d0_arr: d0_arr.clone(),
+                    d1_arr: d1_arr.clone(),
+                });
+            }
+        }
+        candidates[slot] = best;
+    }
+
+    // 4-sided closed authored-frame veto: matching inset bars on BOTH top and
+    // bottom connected by vertical walls on both sides.
+    if let (Some(top), Some(bot)) = (&candidates[0], &candidates[1]) {
+        let span_tol = (w / 40).max(8);
+        if top.u_start.abs_diff(bot.u_start) <= span_tol
+            && top.u_end.abs_diff(bot.u_end) <= span_tol
+        {
+            let side_wall = |u_center: usize| -> bool {
+                let u_lo = u_center.saturating_sub(4);
+                let u_hi = (u_center + 5).min(w);
+                let y0 = top.p90_d1 + 1;
+                let y1 = h.saturating_sub(bot.p90_d1 + 1);
+                if y1 <= y0 {
+                    return false;
+                }
+                let hits = (y0..y1)
+                    .filter(|&y| (u_lo..u_hi).any(|x| binary.get(x, y)))
+                    .count();
+                hits.saturating_mul(2) >= y1 - y0
+            };
+            if side_wall(top.u_start) && side_wall(top.u_end) {
+                return (mask, sur_depth);
+            }
+        }
+    }
+
+    for candidate in candidates.into_iter().flatten() {
+        if !allowed_sides[candidate.side] {
+            continue;
+        }
+        let mut prev_a = candidate.d0_arr[candidate.u_start].unwrap_or(candidate.med_d0);
+        let mut prev_b = candidate.d1_arr[candidate.u_start];
+        let mut cursor = 0usize;
+        for uu in candidate.u_start..=candidate.u_end {
+            let (a, b) = if candidate.run_u.get(cursor) == Some(&uu) {
+                cursor += 1;
+                let cur_a = candidate.d0_arr[uu].unwrap_or(prev_a);
+                prev_a = cur_a;
+                prev_b = candidate.d1_arr[uu];
+                (cur_a, prev_b)
+            } else {
+                (prev_a, prev_b)
+            };
+            for d in a..=b {
+                if sample_bit(candidate.side, uu, d) {
+                    set_bit(&mut mask, candidate.side, uu, d);
+                }
+            }
+        }
+        // Close L-corner bar pixels where an outer vertical scanner line meets
+        // the bar end, capped strictly at `p90_d1` so no vertical leg is climbed.
+        let close_corner = |mask: &mut BinaryImage, from: usize, to: usize| {
+            for uu in from..=to.min(w - 1) {
+                for d in candidate.med_d0.saturating_sub(1)..=candidate.p90_d1.min(h - 1) {
+                    if sample_bit(candidate.side, uu, d) {
+                        set_bit(mask, candidate.side, uu, d);
+                    }
+                }
+            }
+        };
+        if candidate.u_start <= sur_depth[0] + corner_tol {
+            close_corner(
+                &mut mask,
+                candidate.u_start.saturating_sub(corner_tol),
+                candidate.u_start,
+            );
+        }
+        if candidate.u_end + 1 + sur_depth[2] + corner_tol >= w {
+            close_corner(
+                &mut mask,
+                candidate.u_end,
+                (candidate.u_end + corner_tol).min(w - 1),
+            );
+        }
+    }
+
+    (mask, sur_depth)
+}
+
+/// Detects horizontal scanner-edge / platen-edge bars on padded bilevel scans
+/// (where white PDF canvas padding separates the scanned sheet's horizontal
+/// edge bar from the raster boundary).
+///
+/// Requires at least 2 px of pure-white outer canvas padding (`sur_depth >= 2`,
+/// immediately sparing flush binary frames such as `06-arabic-edge-frame`), a
+/// thin bar spanning at least half the width anchored near a side edge, a
+/// sustained clean white margin immediately inboard, and no 3-sided/4-sided
+/// authored frame or interior box legs.
+pub(crate) fn padded_bilevel_horizontal_bars_from_binary(
+    binary: &BinaryImage,
+    dpi: f64,
+    allowed_sides: [bool; 4],
+) -> BinaryImage {
+    padded_bilevel_horizontal_bars_with_surround(binary, dpi, allowed_sides).0
+}
+
+/// Detects padded bilevel horizontal scanner bars from a raw grayscale plane,
+/// returning the bar mask together with the physical sheet's outer horizontal
+/// bounds `(left_edge, right_edge)` when a padded horizontal bar positively
+/// corroborates the padded sheet boundary.
+pub(crate) fn padded_bilevel_sheet_bounds_and_bars(
+    raw: &GrayImage,
+    dpi: f64,
+) -> Option<(BinaryImage, usize, usize)> {
+    let (w, h) = (raw.width(), raw.height());
+    if w < 32 || h < 32 {
+        return None;
+    }
+    let mut midtones = 0usize;
+    let mut interior_hist = [0usize; 256];
+    let mut interior_count = 0usize;
+    let (pad_x, pad_y) = (w / 20, h / 20);
+    for y in 0..h {
+        let in_y = y >= pad_y && y < h - pad_y;
+        let row = raw.row(y);
+        for (x, &v) in row.iter().enumerate() {
+            if (21..=234).contains(&v) {
+                midtones += 1;
+            }
+            if in_y && x >= pad_x && x < w - pad_x {
+                interior_hist[usize::from(v)] += 1;
+                interior_count += 1;
+            }
+        }
+    }
+    let target = interior_count.saturating_mul(85) / 100;
+    let mut acc = 0usize;
+    let mut paper = 250u8;
+    for (value, &count) in interior_hist.iter().enumerate() {
+        acc += count;
+        if acc >= target {
+            paper = value as u8;
+            break;
+        }
+    }
+    let mid_frac = midtones as f64 / w.saturating_mul(h).max(1) as f64;
+    if paper < 245 || mid_frac >= 0.08 {
+        return None;
+    }
+    let dark_cut = 200u8.min(paper.saturating_sub(45));
+    let bilevel = threshold_global(raw, dark_cut);
+    let (mask, sur_depth) = padded_bilevel_horizontal_bars_with_surround(&bilevel, dpi, [true; 4]);
+    if mask.count_black() == 0 {
+        return None;
+    }
+    let left_edge = sur_depth[0];
+    let right_edge = w.saturating_sub(1 + sur_depth[2]).max(left_edge);
+    Some((mask, left_edge, right_edge))
+}
+
 /// Detects acquisition-edge scanner/backing bars along `allowed_sides`
 /// (`[left, top, right, bottom]`) of a raw pre-normalization leaf.
 ///
@@ -568,7 +1010,9 @@ fn set_strip_pixel(mask: &mut BinaryImage, side: usize, u: usize, d: usize) {
 /// with either a flat bright outer surround + corner/sheet-boundary step, or a
 /// flush continuous-tone backing bed with shaded penumbra), and vetoes inward-
 /// turning authored frames/tabs as well as any pixel protected by
-/// `manual_protected`.
+/// `manual_protected`. For bilevel / near-binary scans with flat white canvas
+/// padding, delegates horizontal outer platen bars to
+/// [`padded_bilevel_horizontal_bars_from_binary`].
 pub(crate) fn detect_acquisition_edge_bars(
     raw: &GrayImage,
     dpi: f64,
@@ -581,8 +1025,8 @@ pub(crate) fn detect_acquisition_edge_bars(
     }
 
     // Measure continuous-tone midtone density and interior paper reference.
-    // Bilevel / near-binary edge-frame scans (such as 06-arabic-edge-frame)
-    // lack continuous-tone paper shading and are excluded from this path.
+    // Flush bilevel edge-frame scans (such as 06-arabic-edge-frame) lack both
+    // continuous-tone shading and white canvas padding, and remain untouched.
     let mut midtones = 0usize;
     let mut interior_hist = [0usize; 256];
     let mut interior_count = 0usize;
@@ -600,10 +1044,6 @@ pub(crate) fn detect_acquisition_edge_bars(
             }
         }
     }
-    let mid_frac = midtones as f64 / w.saturating_mul(h).max(1) as f64;
-    if mid_frac < 0.035 {
-        return AcquisitionEdgeVerdict::empty(w, h);
-    }
     let paper = {
         let target = interior_count.saturating_mul(85) / 100;
         let mut acc = 0usize;
@@ -617,6 +1057,24 @@ pub(crate) fn detect_acquisition_edge_bars(
         }
         ref_val
     };
+    let mid_frac = midtones as f64 / w.saturating_mul(h).max(1) as f64;
+    let padded_bilevel = || {
+        let dark_cut = 200u8.min(paper.saturating_sub(45));
+        let bilevel = threshold_global(raw, dark_cut);
+        padded_bilevel_horizontal_bars_from_binary(&bilevel, dpi, allowed_sides)
+    };
+    if mid_frac < 0.035 {
+        let mut mask = if paper >= 245 && (allowed_sides[1] || allowed_sides[3]) {
+            padded_bilevel()
+        } else {
+            BinaryImage::new(w, h)
+        };
+        if let Some(protected) = manual_protected {
+            debug_assert_eq!((protected.width(), protected.height()), (w, h));
+            mask = mask.subtract(protected);
+        }
+        return AcquisitionEdgeVerdict { mask };
+    }
 
     let core_cut = (i32::from(paper) - 65).clamp(90, 185) as u8;
     let support_cut = (i32::from(paper) - 26).clamp(120, 222) as u8;
@@ -1047,6 +1505,15 @@ pub(crate) fn detect_acquisition_edge_bars(
                     }
                 }
             }
+        }
+    }
+
+    // Dense 1-bit scans downscaled with area averaging can cross `mid_frac >= 0.035`
+    // from antialiased glyph edges while keeping pure-white paper (`>= 248`).
+    if paper >= 248 && mid_frac < 0.08 && (allowed_sides[1] || allowed_sides[3]) {
+        let padded = padded_bilevel();
+        if padded.count_black() > 0 {
+            mask = mask.or(&padded);
         }
     }
 
