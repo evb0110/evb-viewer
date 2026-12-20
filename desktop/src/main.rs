@@ -8,7 +8,7 @@
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
 //! viewport. M15 adds `[--thumbnails] [--memory-mib MIB]`: the thumbnail
 //! rail until the workspace sidebar mounts it, and the section 5.5 tier of a
-//! host with that much memory. M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
+//! host with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
 //! without a window.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
@@ -161,7 +161,11 @@ fn main() {
         pause: std::time::Duration::ZERO,
         edits: None,
         thumbnails: false,
-        memory: None,
+        // Lanes that cannot pass arguments (the pilot) set the tier this way.
+        memory: std::env::var("EVB_MEMORY_MIB")
+            .ok()
+            .and_then(|mib| mib.parse::<u64>().ok())
+            .map(|mib| mib << 20),
     };
     let mut window_size = (1000.0, 800.0);
     let cwd = std::env::current_dir().unwrap_or_default();
