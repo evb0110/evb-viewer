@@ -777,8 +777,15 @@ impl Viewer {
             }
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
+                // P0: a tile the reader cancelled after a jump can fail while a
+                // page-text read is owed (read-ahead tiles run beside it).
+                // Handing the tile's failure to the text layer kept its
+                // in-flight slot forever: no further tile was ever requested.
+                // The reader serves in order and a view sends its tile before
+                // its read, so a tile still owed for this generation is the
+                // one that failed; text reads are never cancelled by a plan.
                 if let Some(generation) = generation
-                    && document.text.reading()
+                    && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
                 {
                     document.text.receive(generation, self.generation, None);
                 } else if let Some(generation) = generation
@@ -1941,6 +1948,12 @@ impl Viewer {
 }
 
 /// Swaps red and blue in place: straight RGBA in, BGRA out.
+/// Whether a failure with `generation` answers the owed page-text read
+/// rather than a tile (see `Viewer::reply`).
+fn text_owns_failure<I>(tiles: &Tiles<I>, text: &Layer, generation: u64, code: &str) -> bool {
+    code != "cancelled" && tiles.pending(generation).is_none() && text.awaits(generation)
+}
+
 pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -2330,5 +2343,55 @@ mod tests {
             control, pixels,
             "a second swap is the deliberately swapped control"
         );
+    }
+
+    /// P0: a read-ahead tile the reader cancels after a jump, beside an owed
+    /// page-text read, frees its tile slot and leaves the read owed.
+    #[test]
+    fn a_cancelled_tile_beside_an_owed_text_read_frees_its_slot() {
+        use crate::{
+            ledger::{Ledger, Policy},
+            tiles::TileKey,
+        };
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 8 << 20,
+            gpu_bytes: 8 << 20,
+            in_flight: 1,
+            read_ahead: true,
+        });
+        let key = TileKey {
+            document: 1,
+            revision: "r".into(),
+            appearance: 0,
+            page: 2,
+            rotation: 0,
+            scale: 1.0f64.to_bits(),
+            raster: (512, 512),
+            rect: [0, 0, 512, 512],
+        };
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![key.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(5, &ledger), Some(key));
+        let mut text = Layer::default();
+        text.place(std::iter::once(Placement {
+            number: 1,
+            matrix: [1., 0., 0., -1., 0., 792.],
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+            view: [0., 0., 612., 792.],
+        }));
+        assert!(text.request(5, 1).is_some(), "the page-text read is owed");
+        // The jump cancels the tile: its failure is the tile's, not the read's.
+        assert!(!text_owns_failure(&tiles, &text, 5, "cancelled"));
+        // Any failure of an owed tile is the tile's too.
+        assert!(!text_owns_failure(&tiles, &text, 5, "render"));
+        tiles.delivered(5, false, &mut ledger);
+        assert_eq!(
+            tiles.in_flight_len(),
+            0,
+            "the slot is free for the next tile"
+        );
+        assert!(text.reading() && text.awaits(5), "the read is still owed");
+        // With no tile owed, a failure of the read's generation is the read's.
+        assert!(text_owns_failure(&tiles, &text, 5, "unsupported"));
     }
 }

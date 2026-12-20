@@ -234,6 +234,11 @@ impl Layer {
         self.pending.is_some()
     }
 
+    /// Whether the read in flight was sent with `generation`.
+    pub fn awaits(&self, generation: u64) -> bool {
+        self.pending.is_some_and(|(sent, _, _)| sent == generation)
+    }
+
     fn next_read(page: &Page, read_notes: bool) -> Option<(Read, u8)> {
         if matches!(page.state, State::Waiting) {
             return Some((Read::Text, 0));
