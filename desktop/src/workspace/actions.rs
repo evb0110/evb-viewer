@@ -25,7 +25,7 @@ actions!(
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct OpenRecent {
-    pub index: usize,
+    pub path: std::path::PathBuf,
 }
 
 #[derive(Clone, PartialEq, Action)]
@@ -42,12 +42,7 @@ pub struct MergeWindowInto {
 
 pub fn install(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| session::quit(cx));
-    cx.on_action(|_: &ClearRecent, cx| session::clear_recent(cx));
-    cx.on_action(|action: &OpenRecent, cx| {
-        if let Some((_, path)) = session::recent_files(cx).get(action.index).cloned() {
-            crate::application::submit(vec![path], cx);
-        }
-    });
+    cx.on_action(|action: &OpenRecent, cx| session::open_recent(action.path.clone(), cx));
 }
 
 /// The workspace's items for the File, View and Window menus.
@@ -58,11 +53,17 @@ pub struct Items {
 }
 
 pub fn items(cx: &App, label: impl Fn(&'static str) -> String) -> Items {
-    let recent = session::recent_files(cx);
+    let recent = session::recent_entries(cx);
     let mut open_recent: Vec<MenuItem> = recent
         .iter()
-        .enumerate()
-        .map(|(index, (name, _))| MenuItem::action(name.clone(), OpenRecent { index }))
+        .map(|entry| {
+            MenuItem::action(
+                format!("{}  ·  {}", entry.file_name, entry.location(recent)),
+                OpenRecent {
+                    path: entry.original_path.clone().into(),
+                },
+            )
+        })
         .collect();
     if open_recent.is_empty() {
         open_recent.push(MenuItem::action(label("menu.noRecentFiles"), ClearRecent).disabled(true));

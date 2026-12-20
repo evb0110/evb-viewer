@@ -3,6 +3,7 @@
 use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::shell::{commands::Focus, icons, theme::Theme};
+use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
     SharedString, Window, div, prelude::*, px, rgba, svg,
@@ -36,6 +37,18 @@ fn diagnostic_id(action: Action) -> &'static str {
 
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
+}
+
+fn recent_name(entry: &Entry, cx: &App) -> String {
+    if entry.unavailable {
+        format!(
+            "{}  ·  {}",
+            entry.file_name,
+            text(cx, "emptyState.fileUnavailable")
+        )
+    } else {
+        entry.file_name.clone()
+    }
 }
 
 impl Viewer {
@@ -247,13 +260,22 @@ impl Viewer {
             || problem.is_some();
         let mut retry = None;
         let label = if let Some((key, path)) = &self.controls.error {
-            retry = path.clone().filter(|p| p.is_absolute());
+            if !key.starts_with("errors.recent.") {
+                retry = path.clone().filter(|p| p.is_absolute());
+            }
             let file = path
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .unwrap_or_default()
                 .to_string_lossy();
-            format!("{}  \u{2068}{file}\u{2069}", text(cx, key))
+            let message = text(cx, key);
+            if message.contains("{name}") {
+                message.replace("{name}", &format!("\u{2068}{file}\u{2069}"))
+            } else if file.is_empty() {
+                message
+            } else {
+                format!("{message}  \u{2068}{file}\u{2069}")
+            }
         } else if let Status::Failed(error) = &self.status {
             retry = self.options.file.clone();
             format!("{}  {error}", text(cx, "errors.file.open"))
@@ -317,6 +339,7 @@ impl Viewer {
                 div()
                     .id("retry-render")
                     .role(Role::Button)
+                    .aria_label(text(cx, "common.retry"))
                     .cursor_pointer()
                     .text_color(theme.primary)
                     .child(text(cx, "common.retry"))
@@ -328,6 +351,7 @@ impl Viewer {
                 div()
                     .id("retry-open")
                     .role(Role::Button)
+                    .aria_label(text(cx, "common.retry"))
                     .cursor_pointer()
                     .text_color(theme.primary)
                     .child(text(cx, "common.retry"))
@@ -341,19 +365,21 @@ impl Viewer {
             );
         }
         if failure || pending > 0 {
+            let dismiss = text(
+                cx,
+                if failure {
+                    "common.dismiss"
+                } else {
+                    "common.cancel"
+                },
+            );
             row = row.child(
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
+                    .aria_label(dismiss.clone())
                     .cursor_pointer()
-                    .child(text(
-                        cx,
-                        if failure {
-                            "common.dismiss"
-                        } else {
-                            "common.cancel"
-                        },
-                    ))
+                    .child(dismiss)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                         if failure {
                             viewer.clear_error(cx);
@@ -418,6 +444,112 @@ impl Viewer {
         )
     }
 
+    fn start_recent(&self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entries = session::recent_entries(cx);
+        if entries.is_empty() {
+            return None;
+        }
+        let title = text(cx, "emptyState.recentFiles");
+        let clear = text(cx, "emptyState.clearHistory");
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id("recent-title")
+                    .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("clear-history")
+                    .role(Role::Button)
+                    .aria_label(clear.clone())
+                    .text_sm()
+                    .text_color(theme.primary)
+                    .cursor_pointer()
+                    .child(clear)
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
+                    })),
+            );
+        let mut list = div()
+            .id("recent-files")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll();
+        for (index, entry) in entries.iter().enumerate() {
+            let location = entry.location(entries);
+            let name = recent_name(entry, cx);
+            let tip = entry.original_path.clone();
+            let path = std::path::PathBuf::from(&tip);
+            let row = div()
+                .id(("recent-file", index))
+                .role(Role::Button)
+                .aria_label(format!("{name}  ·  {location}"))
+                .aria_description(tip.clone())
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .py_2()
+                .px_3()
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.selected))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_color(theme.text)
+                        .child(format!("\u{2068}{}\u{2069}", entry.file_name)),
+                )
+                .when(entry.unavailable, |row| {
+                    row.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.warning)
+                            .child(text(cx, "emptyState.fileUnavailable")),
+                    )
+                })
+                .child(
+                    div()
+                        .text_sm()
+                        .max_w(px(180. * scale))
+                        .truncate()
+                        .text_color(theme.muted)
+                        .child(format!("\u{2068}{location}\u{2069}")),
+                )
+                .on_click(move |_, _, cx| session::open_recent(path.clone(), cx));
+            list = list.child(row);
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_h_0()
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(theme.overlay)
+                .border_1()
+                .border_color(theme.border)
+                .child(header)
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
     pub(in crate::viewport) fn overlay(
         &self,
         window: &Window,
@@ -449,6 +581,10 @@ impl Viewer {
                             .flex()
                             .flex_col()
                             .gap_3()
+                            .w_full()
+                            .max_w(px(540. * scale))
+                            .max_h_full()
+                            .p_4()
                             .items_center()
                             .text_color(theme.muted)
                             .child(div().text_lg().child(text(cx, "status.noFileOpen")))
@@ -480,7 +616,8 @@ impl Viewer {
                                             )
                                         },
                                     )),
-                            ),
+                            )
+                            .children(self.start_recent(theme, scale, cx)),
                     )
                     .into_any_element(),
             );
@@ -517,6 +654,24 @@ impl Viewer {
                     .iter()
                     .map(|action| (text(cx, action.descriptor().1), action.hint()))
                     .collect(),
+            ),
+            Panel::Recent(entries) => {
+                let mut rows = entries
+                    .iter()
+                    .map(|entry| (recent_name(entry, cx), entry.location(entries)))
+                    .collect::<Vec<_>>();
+                rows.push((text(cx, "emptyState.clearHistory"), String::new()));
+                ("menu.openRecent", rows)
+            }
+            Panel::ClearRecent => (
+                "emptyState.clearHistoryConfirmTitle",
+                vec![
+                    (text(cx, "common.cancel"), "Esc".to_owned()),
+                    (
+                        text(cx, "emptyState.clearHistoryConfirmAction"),
+                        String::new(),
+                    ),
+                ],
             ),
             Panel::ConfirmClose { .. } => (
                 "tabs.confirmCloseWindowDirtyTitle",
@@ -590,12 +745,20 @@ impl Viewer {
                 );
             }
         }
-        if matches!(dialog.panel, Panel::ConfirmClose { .. }) {
+        if matches!(
+            dialog.panel,
+            Panel::ConfirmClose { .. } | Panel::ClearRecent
+        ) {
+            let description = if matches!(dialog.panel, Panel::ClearRecent) {
+                "emptyState.clearHistoryConfirmDescription"
+            } else {
+                "tabs.confirmCloseWindowDirtyDescription"
+            };
             panel = panel.child(
                 div()
                     .text_color(theme.muted)
                     .whitespace_normal()
-                    .child(text(cx, "tabs.confirmCloseWindowDirtyDescription")),
+                    .child(text(cx, description)),
             );
         }
         if matches!(dialog.panel, Panel::Settings)
@@ -650,8 +813,18 @@ impl Viewer {
                         && update::Command::ALL
                             .get(index)
                             .is_some_and(|command| !command.enabled(cx));
+                    let source = match &dialog.panel {
+                        Panel::Recent(entries) => {
+                            entries.get(index).map(|e| e.original_path.clone())
+                        }
+                        _ => None,
+                    };
                     let row = div()
                         .id(("choice", index))
+                        .when_some(source, |row, path| {
+                            row.aria_description(path.clone())
+                                .tooltip(move |_, cx| cx.new(|_| Tip(path.clone(), theme)).into())
+                        })
                         .role(Role::Button)
                         .aria_label(SharedString::from(format!("{label} {value}")))
                         .aria_selected(selected)

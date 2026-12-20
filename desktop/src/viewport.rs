@@ -2303,6 +2303,11 @@ impl Render for Viewer {
             .on_action(cx.listener(|viewer, _: &shell::Open, window, cx| {
                 viewer.platform(Action::Reader(Command::OpenFile), window, cx)
             }))
+            .on_action(cx.listener(
+                |viewer, _: &crate::workspace::actions::ClearRecent, window, cx| {
+                    viewer.platform(Action::ClearRecent, window, cx)
+                },
+            ))
             .on_action(cx.listener(|viewer, _: &shell::Preferences, window, cx| {
                 viewer.platform(Action::Reader(Command::Settings), window, cx)
             }))

@@ -5,6 +5,12 @@
 //! claim has decided what the session holds, with the number of documents it brought back. The clean
 //! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
 //! and the last window's close quits the application, which runs GPUI's `on_app_quit` handlers.
+mod history;
+pub use history::{
+    clear_recent, open_recent, opened_file, reading_view, recent_entries, recent_files,
+    remember_view,
+};
+
 use super::{
     checkpoint::{self, Checkpoints, Claim, Stored},
     close::{Changes, Confirmations, Decision, Scope},
@@ -156,7 +162,7 @@ pub struct Session {
     documents: Vec<WeakEntity<SharedDocument>>,
     pub readers: crate::viewport::Readers,
     next_key: u64,
-    recent: Arc<Mutex<Recent>>,
+    recent: history::History,
     inspected: Option<SessionInspected>,
     inspection: Option<Inspection>,
     waiting: Vec<Inspected>,
@@ -194,10 +200,11 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
+    let recent = history::History::start(recent, cx);
     cx.set_global(Session {
         writer,
         store,
-        recent: Arc::new(Mutex::new(recent)),
+        recent,
         profile,
         documents: Vec::new(),
         readers: Default::default(),
@@ -415,69 +422,6 @@ pub fn front(cx: &App) -> Option<WindowHandle<WorkspaceWindow>> {
                 .find(|w| w.window_id() == front.window_id())
         })
         .or_else(|| windows.last().copied())
-}
-
-/// The recent-file list, newest first.
-pub fn recent_files(cx: &App) -> Vec<(String, PathBuf)> {
-    let recent = cx.global::<Session>().recent.lock().unwrap();
-    recent
-        .entries()
-        .iter()
-        .map(|entry| (entry.file_name.clone(), PathBuf::from(&entry.original_path)))
-        .collect()
-}
-
-/// A document opened: it moves to the front of Recent. Diagnostic runs record nothing.
-pub fn opened_file(path: &Path, cx: &mut App) {
-    let session = cx.global::<Session>();
-    if session.profile.is_none() {
-        return;
-    }
-    let recent = session.recent.clone();
-    let path = path.to_owned();
-    cx.background_executor()
-        .spawn(async move {
-            let _ = recent.lock().unwrap().opened(&path);
-        })
-        .detach();
-    cx.defer(crate::shell::menus);
-}
-
-pub fn clear_recent(cx: &mut App) {
-    let recent = cx.global::<Session>().recent.clone();
-    let _ = recent.lock().unwrap().clear();
-    crate::shell::menus(cx);
-}
-
-/// Where the reader left `path`, with `rememberDocumentView` on.
-pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
-    if !cx
-        .global::<crate::shell::settings::Settings>()
-        .active
-        .remember_view
-    {
-        return None;
-    }
-    cx.global::<Session>().recent.lock().unwrap().view(path)
-}
-
-pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {
-    let session = cx.global::<Session>();
-    if session.profile.is_none()
-        || !cx
-            .global::<crate::shell::settings::Settings>()
-            .active
-            .remember_view
-    {
-        return;
-    }
-    let recent = session.recent.clone();
-    let path = path.to_owned();
-    cx.background_executor()
-        .spawn(async move {
-            let _ = recent.lock().unwrap().remember(&path, view);
-        })
-        .detach();
 }
 
 /// Routes an opened document: a view that shows it already comes to the front (a duplicate focuses its

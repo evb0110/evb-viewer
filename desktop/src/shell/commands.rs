@@ -14,6 +14,8 @@ pub enum Action {
     DeleteAnnotation,
     Close,
     Menu,
+    OpenRecent,
+    ClearRecent,
     Copy,
     /// Selects the text of the pages in view (M16).
     SelectAll,
@@ -108,6 +110,8 @@ impl Action {
             Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
             Self::Close => ("close", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
+            Self::OpenRecent => ("open-recent", "menu.openRecent", ""),
+            Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", ""),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", ""),
             Self::Find => (
@@ -199,7 +203,7 @@ impl Action {
         };
         let (visible, available) = match self {
             Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
-            Close => (true, true),
+            Close | OpenRecent | ClearRecent => (true, true),
             Reader(
                 Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation
                 | DragMode | ViewMode | TextSelect,
