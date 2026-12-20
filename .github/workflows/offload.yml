@@ -296,6 +296,8 @@ jobs:
         working-directory: desktop
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       TARGET: >-
         ${{
           inputs.target == 'linux-arm64' && 'aarch64-unknown-linux-gnu' ||
@@ -329,6 +331,15 @@ jobs:
           sparse-checkout: |
             desktop
             public/fonts/annotation
+            packages/i18n-app
+            packages/i18n-core
+            packages/contracts
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
       - name: Install Linux build libraries
         if: ${{ runner.os == 'Linux' }}
@@ -542,8 +553,11 @@ jobs:
               tests/integration/native/*)
                 pnpm exec vitest run --project native-integration "$INPUT_FILTER"
                 ;;
-              tests/unit/electron/*)
+              tests/unit/electron/*|tests/unit/e2e/*)
                 pnpm exec vitest run --project unit-electron "$INPUT_FILTER"
+                ;;
+              tests/unit/scripts/*Policy.test.ts)
+                pnpm exec vitest run --project unit-policy "$INPUT_FILTER"
                 ;;
               tests/unit/scripts/*)
                 pnpm exec vitest run --project unit-scripts "$INPUT_FILTER"
@@ -670,6 +684,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # The channel switch regenerates Android resources. Run after uploading the Stable APKs.
+      - name: Test Android Nightly identity and update isolation
+        run: ./android/gradlew --offline -p android -PevbChannel=nightly :app:testReleaseUnitTest || ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+
       # setup-android with emulator:true skips NDK/cargo-ndk, so install the
       # emulator image only after the NDK build above succeeds.
       - name: Setup Android AOSP emulator
@@ -758,109 +776,7 @@ jobs:
           INPUT_FILTER: ${{ inputs.filter }}
         run: |
           set -euo pipefail
-          if [ "$INPUT_SUITE" = "scan-cleanup-native" ]; then
-            {
-              echo "needs_node=false"
-              echo "needs_strict_build=false"
-              echo "needs_chromium=false"
-              echo "needs_electron=false"
-              echo "needs_tessdata=false"
-              echo "apt_group="
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$INPUT_SUITE" = "scan-cleanup-export" ]; then
-            {
-              echo "needs_node=true"
-              echo "needs_strict_build=true"
-              echo "needs_chromium=false"
-              echo "needs_electron=false"
-              echo "needs_tessdata=false"
-              echo "apt_group=pdf"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          node --input-type=module -e '
-            import { existsSync } from "node:fs";
-            import { listEsbuildOnlyBrowserSpecs, listNuxtAppBrowserSpecs } from "./scripts/lib/browser-integration-shards.mjs";
-            import { listElectronE2ELanes } from "./scripts/electron-e2e-lanes.mjs";
-
-            const suite = process.env.INPUT_SUITE ?? "";
-            const filter = process.env.INPUT_FILTER ?? "";
-            const emit = (entries) => {
-              for (const [k, v] of Object.entries(entries)) {
-                console.log(k + "=" + v);
-              }
-            };
-
-            if (suite === "browser-integration") {
-              const esbuildSpecs = new Set(listEsbuildOnlyBrowserSpecs());
-              const nuxtSpecs = new Set(listNuxtAppBrowserSpecs());
-              if (esbuildSpecs.has(filter)) {
-                emit({
-                  needs_node: "true",
-                  needs_strict_build: "false",
-                  needs_chromium: "true",
-                  needs_electron: "false",
-                  needs_tessdata: "false",
-                  apt_group: "chromium-pdf",
-                  browser_mode: "esbuild",
-                });
-                process.exit(0);
-              }
-              if (nuxtSpecs.has(filter)) {
-                emit({
-                  needs_node: "true",
-                  needs_strict_build: "true",
-                  needs_chromium: "true",
-                  needs_electron: "false",
-                  needs_tessdata: "true",
-                  apt_group: "chromium-djvu-print",
-                  browser_mode: "nuxt",
-                });
-                process.exit(0);
-              }
-              console.error("Unknown browser-integration spec: " + filter);
-              process.exit(2);
-            }
-
-            if (suite === "electron-e2e") {
-              const lanes = new Set(listElectronE2ELanes());
-              if (lanes.has(filter)) {
-                emit({
-                  needs_node: "true",
-                  needs_strict_build: "true",
-                  needs_chromium: "false",
-                  needs_electron: "true",
-                  needs_tessdata: "true",
-                  apt_group: "pdf-ffmpeg",
-                  electron_project: filter,
-                  electron_spec: "",
-                });
-                process.exit(0);
-              }
-              const match = /^tests\/e2e\/electron\/([a-z0-9-]+)\/[^/]+\.e2e\.test\.ts$/u.exec(filter);
-              if (match && existsSync(filter)) {
-                const lane = "e2e-" + match[1];
-                if (lanes.has(lane)) {
-                  emit({
-                    needs_node: "true",
-                    needs_strict_build: "true",
-                    needs_chromium: "false",
-                    needs_electron: "true",
-                    needs_tessdata: "true",
-                    apt_group: "pdf-ffmpeg",
-                    electron_project: lane,
-                    electron_spec: filter,
-                  });
-                  process.exit(0);
-                }
-              }
-              console.error("Unknown headless Electron E2E lane or spec: " + filter + " (lanes: " + [...lanes].join(", ") + ")");
-              process.exit(2);
-            }
-            process.exit(2);
-          ' >> "$GITHUB_OUTPUT"
+          node scripts/ci/resolve-offload-e2e-plan.mjs >> "$GITHUB_OUTPUT"
 
       - name: Restore scan-cleanup catastrophe Rust cache (read-only)
         if: ${{ inputs.suite == 'scan-cleanup-native' }}
@@ -887,6 +803,15 @@ jobs:
           stage-tessdata: ${{ steps.plan.outputs.needs_tessdata }}
           wasm: 'true'
           runtime-data-cache: 'false'
+
+      - name: Install additional lane system packages
+        if: ${{ steps.plan.outputs.extra_apt_packages != '' }}
+        env:
+          EXTRA_APT_PACKAGES: ${{ steps.plan.outputs.extra_apt_packages }}
+        run: |
+          set -euo pipefail
+          read -r -a extra_pkgs <<< "$EXTRA_APT_PACKAGES"
+          scripts/ci/apt-install.sh "${extra_pkgs[@]}"
 
       - name: Restore staged Electron native binaries (read-only)
         if: ${{ steps.plan.outputs.needs_strict_build == 'true' }}
@@ -1019,12 +944,12 @@ jobs:
               pnpm exec vitest run --project unit-scripts tests/unit/scripts/macosPdfPrintDialogCli.test.ts
               ;;
             macos-hidden-bundle)
-              pnpm exec vitest run --project unit-scripts \
+              pnpm exec vitest run --project unit-scripts --project unit-policy \
                 tests/unit/scripts/macOSHiddenAppBundle.test.ts \
                 tests/unit/scripts/macNightlySigningPolicy.test.ts
               ;;
             default)
-              pnpm exec vitest run --project unit-scripts \
+              pnpm exec vitest run --project unit-scripts --project unit-policy \
                 tests/unit/scripts/macosPdfPrintDialogCli.test.ts \
                 tests/unit/scripts/macOSHiddenAppBundle.test.ts \
                 tests/unit/scripts/macNightlySigningPolicy.test.ts

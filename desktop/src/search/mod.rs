@@ -786,17 +786,52 @@ fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
 
 /// A DjVu `page-text` value as search text.
 pub fn djvu_page(value: &Value) -> String {
-    let zones: Vec<(Option<i64>, &str)> = value["zones"]
+    djvu_zones(value).text
+}
+
+/// A DjVu page's search text with each zone's UTF-16 span in it and its box
+/// (`xmin, ymin, xmax, ymax`, raw image pixels from the bottom left).
+pub struct DjvuZones {
+    pub text: String,
+    pub zones: Vec<((usize, usize), [f64; 4])>,
+    /// The text root's size, in raw image pixels.
+    pub size: (f64, f64),
+}
+
+pub fn djvu_zones(value: &Value) -> DjvuZones {
+    let zones: Vec<(Option<i64>, &str, [f64; 4])> = value["zones"]
         .as_array()
         .map(|zones| {
             zones
                 .iter()
                 .filter_map(|zone| {
                     let text = zone["text"].as_str()?;
-                    Some((zone["lineId"].as_i64().filter(|id| *id >= 0), text))
+                    let line = zone["lineId"].as_i64().filter(|id| *id >= 0);
+                    let rect = ["xmin", "ymin", "xmax", "ymax"]
+                        .map(|k| zone[k].as_f64().unwrap_or(f64::NAN));
+                    Some((line, text, rect))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    text::djvu_text(&zones, value["text"].as_str().unwrap_or("")).0
+    let pairs: Vec<(Option<i64>, &str)> = zones.iter().map(|(l, t, _)| (*l, *t)).collect();
+    let (text, spans) = text::djvu_text(&pairs, value["text"].as_str().unwrap_or(""));
+    // Spans follow the non-empty zones; a page without zones has none.
+    let boxes = zones
+        .iter()
+        .filter(|(_, t, _)| !t.is_empty())
+        .map(|(_, _, r)| *r);
+    let size = (
+        value["pageWidth"].as_f64().unwrap_or(0.0),
+        value["pageHeight"].as_f64().unwrap_or(0.0),
+    );
+    DjvuZones {
+        text,
+        zones: if pairs.iter().any(|(_, t)| !t.is_empty()) {
+            spans.into_iter().zip(boxes).collect()
+        } else {
+            Vec::new()
+        },
+        size,
+    }
 }

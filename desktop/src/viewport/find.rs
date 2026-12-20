@@ -401,6 +401,55 @@ impl Viewer {
             .collect()
     }
 
+    /// Placed DjVu pages with a match in the result window: their zones
+    /// are read for painting.
+    pub(super) fn djvu_mark_pages(&self) -> std::collections::BTreeSet<u32> {
+        let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
+            return Default::default();
+        };
+        let Source::Djvu(view) = &document.source else {
+            return Default::default();
+        };
+        if found.document != document.id {
+            return Default::default();
+        }
+        found
+            .results
+            .iter()
+            .map(|hit| hit.page_number)
+            .filter(|page| view.places.contains_key(page))
+            .collect()
+    }
+
+    /// The DjVu matches to paint: page, page-space quads, current.
+    pub(super) fn djvu_marks(
+        &self,
+        view: &crate::viewport_djvu::Djvu,
+    ) -> Vec<(u32, Vec<[f64; 8]>, bool)> {
+        let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
+            return Vec::new();
+        };
+        if found.document != document.id {
+            return Vec::new();
+        }
+        found
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(_, hit)| view.places.contains_key(&hit.page_number))
+            .filter_map(|(index, hit)| {
+                let [.., width, height] = document.pages[hit.page_number as usize - 1].view_box;
+                let quads = view.mark_quads(
+                    hit.page_number,
+                    (hit.start_offset, hit.end_offset),
+                    &hit.excerpt.matched,
+                    (width, height),
+                )?;
+                Some((hit.page_number, quads, found.current == Some(index)))
+            })
+            .collect()
+    }
+
     /// The current match and its window rectangle, for the lanes' log.
     pub(super) fn current_mark_json(&self) -> serde_json::Value {
         let Some(found) = self.found() else {
@@ -416,7 +465,16 @@ impl Viewer {
             matched: &hit.excerpt.matched,
             current: true,
         };
-        let rect = self.document.as_ref().and_then(|d| d.text.mark_rect(&mark));
+        let rect = self.document.as_ref().and_then(|d| match &d.source {
+            Source::Pdf(_) => d.text.mark_rect(&mark),
+            Source::Djvu(view) => self
+                .djvu_marks(view)
+                .into_iter()
+                .find(|(page, _, current)| *current && *page == hit.page_number)
+                .and_then(|(page, quads, _)| {
+                    crate::selection::layer::window_rect(view.places[&page], &quads)
+                }),
+        });
         json!({"ordinal": hit.match_index, "page": hit.page_number, "matched": hit.excerpt.matched,
             "rect": rect, "index": found.current, "windowFirst": found.results[0].match_index,
             "windowLen": found.results.len()})

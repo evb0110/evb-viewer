@@ -1,20 +1,41 @@
 name: Cache Cleanup
 
-# A cache saved by a pull request or a branch is only visible to that ref, yet
-# it counts against the repository's 10 GB cache limit and pushes main's
-# caches out. Delete a branch's caches when the branch is deleted.
+# 1. A cache saved by a pull request or a branch is only visible to that ref,
+#    yet it counts against the repository's 10 GB cache limit and pushes main's
+#    caches out. Delete a branch's caches when the branch is deleted.
+# 2. When desktop/Cargo.lock or native/Cargo.lock updates on main, Swatinem/rust-cache
+#    writes a new ~0.8-1.2 GB entry while leaving superseded main entries behind
+#    that recently had their last_accessed_at refreshed as restore-keys, causing
+#    LRU eviction to wipe active native/ Rust caches. Prune strictly superseded
+#    anchored main Rust caches after canonical main CI / CI Nightly runs succeed.
 
 on:
   delete:
+  workflow_run:
+    workflows:
+      - CI
+      - CI Nightly
+    branches:
+      - main
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print superseded main Rust caches without deleting them
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: write
+  contents: read
   pull-requests: read
 
 jobs:
   delete_ref_caches:
     name: Delete the closed ref's caches
-    if: ${{ github.event.ref_type == 'branch' }}
+    if: ${{ github.event_name == 'delete' && github.event.ref_type == 'branch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -41,3 +62,43 @@ jobs:
                 fi
               done
           done
+
+  prune_superseded_main_caches:
+    name: Prune superseded main Rust caches
+    if: >-
+      ${{
+        (github.event_name == 'workflow_run' &&
+          github.repository == 'evb0110/evb-viewer' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'evb0110/evb-viewer') ||
+        (github.event_name == 'workflow_dispatch' &&
+          github.repository == 'evb0110/evb-viewer' &&
+          github.ref == 'refs/heads/main')
+      }}
+    concurrency:
+      group: cache-cleanup-main
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout trusted main cache pruner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts/ci/prune-main-caches.mjs
+
+      - name: Prune superseded main Rust caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = 'true' ]; then
+            node scripts/ci/prune-main-caches.mjs --dry-run
+          else
+            node scripts/ci/prune-main-caches.mjs
+          fi
