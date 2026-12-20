@@ -883,6 +883,9 @@ impl AnnotationStore {
             self.working.insert(id.clone(), entry.clone());
         }
         if !preserve_saved_baseline {
+            // The published file holds exactly this frontier. An entry for anything else, such as an
+            // annotation a page operation's read replaced or dropped, describes bytes that are gone.
+            self.saved.retain(|id, _| saved.contains_key(id));
             for (id, entry) in saved {
                 self.set_saved(&id, Some(entry));
             }

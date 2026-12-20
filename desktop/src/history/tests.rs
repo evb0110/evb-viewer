@@ -752,3 +752,51 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
     }
     assert_eq!(undone, 19, "19 page operations, and nothing older");
 }
+
+/// M27 (E133, E073): a Save that publishes a page operation's result leaves the document clean. The
+/// result's read replaces the live annotations, so what the file held before (a deleted annotation,
+/// one the read names anew) is no longer live and must not linger in the saved baseline. Undo of the
+/// operation after the Save still differs from the file.
+#[test]
+fn saving_a_page_operation_leaves_the_document_clean() {
+    use super::pages::PageMap;
+    let mut history = DocumentHistory::default();
+    history
+        .read(
+            vec![on_page("a", 0), on_page("b", 2), on_page("gone", 2)],
+            false,
+            None,
+        )
+        .unwrap();
+    history.delete("gone", 1).unwrap();
+    // Delete page 2 of 3; "b" is read again on page 1, and a note without /NM ("a") under a new name.
+    let renamed = Entity {
+        identity: Identity {
+            id: "a-read-again".into(),
+            pdf_ref: Some("10 0 R".into()),
+        },
+        ..on_page("a", 0)
+    };
+    history
+        .record_pages(
+            1,
+            2,
+            PageMap::delete(3, &[1]).unwrap(),
+            vec![renamed, on_page("b", 1)],
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    assert!(history.dirty(), "the operation is unsaved");
+    let save = history.begin_save(Some("r2".into()));
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty(), "the Save published every change");
+    let save = history.begin_save(Some("r2".into()));
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty());
+    assert!(history.step_with(Direction::Undo, &mut |_, _| Outcome::Done));
+    assert!(
+        history.dirty(),
+        "Undo after the Save differs from the file again"
+    );
+}
