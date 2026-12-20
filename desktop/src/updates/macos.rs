@@ -47,7 +47,6 @@ impl Installer for Mac {
 
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
-            || macos::shipit_install_running("com.evb.viewer").unwrap_or(true)
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {

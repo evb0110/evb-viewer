@@ -5,24 +5,34 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'
     throw 'Expected a disposable Windows rehearsal runner'
 }
 
-# electron-builder UUID v5 for com.evb.viewer. A new ID loses the old directory.
-$id = 'b68c769c-a90b-5bb3-99a0-27aba9c7c4f1'
+# electron-builder UUID v5, keyed by the distinct com.evb.viewer.next app ID.
+$id = '3cc8c0d2-7487-5a55-b3c4-c8048b406968'
+$legacy = 'b68c769c-a90b-5bb3-99a0-27aba9c7c4f1'
+$uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $install = "HKCU:\Software\$id"
-$remove = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+$remove = "$uninstallRoot\$id"
 $combine = 'HKCU:\Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf'
-$extensions = 'pdf','djvu','djv','jp2'
 $root = Split-Path -Parent $Executable
-$uninstaller = Join-Path $root 'Uninstall EVB Viewer.exe'
+$uninstaller = Join-Path $root 'Uninstall EVB Viewer Next.exe'
+
+# Clean hosted account. No Electron registration before, during or after Next.
+foreach ($path in @("HKCU:\Software\$legacy", "$uninstallRoot\$legacy", $combine)) {
+    if (Test-Path -LiteralPath $path) { throw "Unexpected Electron registration at $path" }
+}
+foreach ($ext in 'pdf','djvu','djv','jp2') {
+    $key = "HKCU:\Software\Classes\.$ext"
+    $default = if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('') }
+    foreach ($class in @($ext, ".$ext", $default) | Where-Object { $_ }) {
+        $open = "HKCU:\Software\Classes\$class\shell\open\command"
+        if ((Test-Path -LiteralPath $open) -and ([string](Get-Item -LiteralPath $open).GetValue('')) -like '*evb-viewer-next.exe*') {
+            throw "Next claimed the open command for $ext"
+        }
+    }
+}
 
 if ($Version -eq 'absent') {
-    foreach ($path in @($install, $remove, $combine, $Executable, $uninstaller)) {
-        if (Test-Path -LiteralPath $path) { throw "Found previous installation at $path" }
-    }
-    foreach ($ext in $extensions) {
-        $open = "HKCU:\Software\Classes\$ext\shell\open\command"
-        if ((Test-Path -LiteralPath $open) -and ([string](Get-Item -LiteralPath $open).GetValue('')).Contains($Executable)) {
-            throw "Left EVB command for $ext"
-        }
+    foreach ($path in @($install, $remove, $Executable, $uninstaller)) {
+        if (Test-Path -LiteralPath $path) { throw "Unexpected installation at $path" }
     }
     exit 0
 }
@@ -34,16 +44,4 @@ if ((Get-Item -LiteralPath $install).GetValue('InstallLocation') -ne $root -or
     $info.GetValue('QuietUninstallString') -ne ('"' + $uninstaller + '" /currentuser /S') -or
     !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
     throw 'Incorrect per-user install directory, version or uninstall registration'
-}
-if ((Get-Item -LiteralPath $combine).GetValue('Icon') -ne "$Executable,0" -or
-    (Get-Item -LiteralPath $combine).GetValue('MultiSelectModel') -ne 'Player' -or
-    (Get-Item -LiteralPath "$combine\command").GetValue('') -ne ('"' + $Executable + '" %*')) {
-    throw 'Incorrect Combine to PDF registration'
-}
-foreach ($ext in $extensions) {
-    $class = (Get-Item -LiteralPath "HKCU:\Software\Classes\.$ext").GetValue('')
-    $command = (Get-Item -LiteralPath "HKCU:\Software\Classes\$class\shell\open\command").GetValue('')
-    if ($class -ne $ext -or $command -notin @(($Executable + ' "%1"'), ('"' + $Executable + '" "%1"'))) {
-        throw "Incorrect open command for $ext"
-    }
 }

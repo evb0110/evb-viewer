@@ -190,7 +190,7 @@ pub fn install(
         .as_ref()
         .filter(|_| profile.is_some())
         .map(|store| Writer::start(Checkpoints::new(store.clone())));
-    let workspace_path = (crate::version::product_name() == crate::version::NEXT_NAME)
+    let workspace_path = (!crate::version::is_packaged())
         .then(|| std::env::var_os("EVB_NEXT_WORKSPACE_LOG"))
         .flatten()
         .map(PathBuf::from)

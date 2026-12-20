@@ -7,7 +7,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
-import { getAppStateDir, getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
 
 // Only the disposable predecessor reads or writes these localStorage keys.
 export const excludedRendererPreferences = ['assistant.selection.v2', 'assistant.selection', 'assistant.modelFavorites'] as const;
@@ -46,21 +45,27 @@ export async function fingerprint(path: string) {
     return hash.digest('hex');
 }
 
-/** In the disposable account only. A newer Next settings version must
- * block recovery if the release uses the wrong profile. Never replace an
- * existing preview or allow a release to leave anything in its directory. */
-export async function seedNextProfile(profile: string) {
+// A deliberately incompatible Electron profile on the disposable runner.
+// The reader, updater, higher repair and uninstall must all leave it intact.
+export async function seedElectronProfile(profile: string) {
     const parent = dirname(profile);
-    assert.equal(profile, join(parent, 'EVB Viewer'));
-    const next = join(parent, 'EVB Viewer Next');
-    const settings = join(next, 'settings.json');
+    assert.equal(profile, join(parent, 'EVB Viewer Next'));
+    const electron = join(parent, 'EVB Viewer');
+    const settings = join(electron, 'settings.json');
     const original = JSON.stringify({ version: 99, updateChannel: 'stable' });
     await mkdir(parent, { recursive: true });
-    await mkdir(next);
+    await mkdir(electron);
     await writeFile(settings, original, { flag: 'wx' });
+    const level = join(electron, 'Local Storage', 'leveldb');
+    await mkdir(level, { recursive: true });
+    await writeFile(join(level, '000001.log'), Buffer.from([0, 255, 123]), { flag: 'wx' });
+    const hashes = await rendererFiles(electron);
     return async () => {
-        assert.deepEqual(await readdir(next), ['settings.json']);
+        assert.deepEqual((await readdir(electron)).sort(), ['Local Storage', 'settings.json']);
+        assert.deepEqual(await readdir(join(electron, 'Local Storage')), ['leveldb']);
         assert.equal(await readFile(settings, 'utf8'), original);
+        assert.deepEqual(await rendererFiles(electron), hashes);
+        assert.ok(!(await readdir(profile)).includes('native-migration'), 'Unexpected Electron migration in Next');
     };
 }
 
@@ -102,8 +107,7 @@ type TCheckpoint = { readonly draft: string } | IInstalledNote;
 
 export async function readCheckpoint(profile: string, source: string, expected: TCheckpoint) {
     const matches = [];
-    const namespace = getAppTempNamespacePath(profile, getAppStateDir(), getAppTempUserId(), process.platform === 'win32');
-    const documents = join(namespace, 'document-store', DOCUMENTS_DIR);
+    const documents = join(profile, 'document-store', DOCUMENTS_DIR);
     for (const entry of await readdir(documents, { withFileTypes: true })) {
         if (!entry.isDirectory()) {
             continue;

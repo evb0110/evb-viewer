@@ -586,7 +586,6 @@ describe('release policy', () => {
                 gate: IJob;
                 package: IJob;
                 package_native: IJob;
-                prepare_predecessor: IJob;
                 prepare_shared: IJob;
                 desktop_packages: IJob;
                 finalize: IJob;
@@ -596,44 +595,20 @@ describe('release policy', () => {
         const { gate, package_native: native, package: shipping, finalize } = workflow.jobs;
         expect(native.permissions).toEqual({ contents: 'read' });
         expect(native.environment).toEqual('nightly');
-        const predecessor = workflow.jobs.prepare_predecessor;
-        expect(native.needs).toEqual(['gate', 'prepare_predecessor']);
+        expect(workflow.jobs).not.toHaveProperty('prepare_predecessor');
+        expect(native.needs).toEqual(['gate']);
         expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
-        expect(native.if).toContain("needs.gate.outputs.drill == 'true' && needs.prepare_predecessor.result == 'success'");
-        expect(native.if).toContain("needs.gate.outputs.drill == 'false' && needs.prepare_predecessor.result == 'skipped'");
-        expect(predecessor.if).toContain("needs.gate.outputs.desktop == 'rehearsal'");
-        expect(predecessor.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
-        expect(predecessor.if).toContain('inputs.native_drill && inputs.dry_run');
-        expect(predecessor.permissions).toEqual({ contents: 'read' });
-        expect(predecessor.environment).toBeUndefined();
-        expect(JSON.stringify(predecessor)).not.toMatch(/secrets\.|rewriteDistElectron|nativeDrill\.ts/u);
-        expect(predecessor.steps.filter((step) => step.uses?.includes('upload-artifact')).map((step) => step.with)).toEqual([
-            { path: 'predecessor-${{ github.run_attempt }}.tar', archive: false, 'retention-days': 1, 'if-no-files-found': 'error' },
-        ]);
-        const download = native.steps.find((step) => step.uses?.includes('download-artifact'));
-        expect(download?.if).toBe("needs.gate.outputs.desktop == 'rehearsal'");
-        expect(download?.with).toEqual({ 'artifact-ids': '${{ needs.prepare_predecessor.outputs.artifact_id }}' });
-        const restore = native.steps.find((step) => step.run?.includes('restore release release-shared-build.tar'));
-        expect(restore?.if).toBe(download?.if);
-        expect(restore?.env).toMatchObject({
-            TAG: '${{ needs.prepare_predecessor.outputs.tag }}',
-            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_predecessor.outputs.attempt }}',
-            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_predecessor.outputs.sha256 }}',
-        });
+        expect(native.if).toContain("!inputs.android && needs.gate.outputs.drill == 'true'");
+        expect(JSON.stringify(native)).not.toMatch(/predecessor|release-shared-build|download-artifact|upload-artifact|stable-return/u);
+        expect(native.steps.some((step) => step.run?.includes('xvfb-run'))).toBe(true);
         expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
         expect(native.steps.some((step) => step.run?.includes('scripts/release/rehearsal/nativeDrill.ts'))).toBe(true);
-        const uploads = native.steps.filter((step) => step.uses?.includes('upload-artifact'));
-        expect(uploads).toHaveLength(1);
-        expect(uploads[0]?.if).toBe(
-            "${{ needs.gate.outputs.desktop == 'native' && needs.gate.outputs.drill == 'false' && !inputs.native_drill && !inputs.dry_run }}",
-        );
-        expect(uploads[0]?.with?.path).toBe('native-nightly-assets/');
         expect(native.if).toContain("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
         expect(native.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
         expect(native.if).toContain("needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run");
-        expect(native.if).toContain("needs.gate.outputs.desktop == 'native' && !inputs.native_drill && !inputs.dry_run");
+        expect(selected.needs).toEqual(['gate', 'package']);
         expect(shipping.if).toContain("needs.gate.outputs.desktop == 'electron'");
         for (const job of [shared, selected, finalize]) {
             expect(job.if).toContain("needs.gate.outputs.desktop != 'rehearsal'");
@@ -648,9 +623,7 @@ describe('release policy', () => {
         expect(finalize.steps.find((step) => step.name === 'Download package matrix')?.with?.['artifact-ids']).toBe(
             '${{ needs.desktop_packages.outputs.ids }},${{ needs.package_android.outputs.artifact_id }}',
         );
-        expect(finalize.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.run).toContain(
-            'await verifyNativeMatrix',
-        );
+        expect(JSON.stringify(finalize)).not.toMatch(/verifyNativeMatrix|native-build-binding|native-nightly-assets/u);
         const resolve = gate.steps.find((step) => step.name === 'Resolve and validate tag');
         expect(resolve?.env?.NATIVE_DRILL).toBe('${{ inputs.native_drill }}');
         expect(resolve?.env?.NIGHTLY_DESKTOP).toBe('electron');
@@ -700,7 +673,9 @@ describe('release policy', () => {
             INPUT_VERSION: '0.1.632-nightly.20261220.1',
         };
         expect(run(live).stdout).toContain('desktop=electron');
-        expect(run({ ...live, NIGHTLY_DESKTOP: 'native' }).stdout).toContain('desktop=native');
+        expect(run({ ...live, NIGHTLY_DESKTOP: 'native' }).status).toBe(1);
+        expect(run({ ANDROID_DRILL: 'true' }).status).toBe(1);
+        expect(run({ INPUT_VERSION: live.INPUT_VERSION }).status).toBe(1);
         expect(run({ ...live, NIGHTLY_DESKTOP: 'unknown' }).status).toBe(1);
         expect(run({ NATIVE_DRILL: 'false', NIGHTLY_DESKTOP: 'native', EVB_RELEASE_CHANNEL: 'stable' }).stdout).toContain(
             'desktop=electron',
@@ -719,7 +694,7 @@ describe('release policy', () => {
         expect(run({ EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false' }).stdout).toContain('tag=v0.0.0-drill.42');
 
         const ids = { mac_arm64: '10', win_x64: '11', win_arm64: '12', linux_x64: '13', linux_arm64: '14' };
-        const select = (desktop: string, electron: string, nativeResult: string, nativeIds = ids) => {
+        const select = (desktop: string, electron: string, matrix = ids) => {
             writeFileSync(output, '');
             const result = spawnSync('bash', ['-c', selected.steps[0]?.run ?? ''], {
                 encoding: 'utf8',
@@ -728,20 +703,17 @@ describe('release policy', () => {
                     GITHUB_OUTPUT: output,
                     DESKTOP: desktop,
                     ELECTRON_RESULT: electron,
-                    NATIVE_RESULT: nativeResult,
-                    ELECTRON_IDS: JSON.stringify({ ...ids, mac_arm64: '3' }),
-                    NATIVE_IDS: JSON.stringify(nativeIds),
+                    MATRIX: JSON.stringify(matrix),
                 },
             });
             return result.status === 0 ? readFileSync(output, 'utf8').trim() : 'failed';
         };
-        expect(select('electron', 'success', 'skipped')).toBe('ids=3,11,12,13,14');
-        expect(select('native', 'skipped', 'success')).toBe('ids=10,11,12,13,14');
-        expect(select('native', 'skipped', 'success', { ...ids, win_x64: '12' })).toBe('failed');
-        expect(select('native', 'skipped', 'success', { ...ids, linux_x64: '' })).toBe('failed');
-        expect(select('native', 'success', 'skipped')).toBe('failed');
-        expect(select('electron', 'success', 'success')).toBe('failed');
-        expect(select('rehearsal', 'skipped', 'success')).toBe('failed');
+        expect(select('electron', 'success')).toBe('ids=10,11,12,13,14');
+        expect(select('electron', 'success', { ...ids, win_x64: '12' })).toBe('failed');
+        expect(select('electron', 'success', { ...ids, linux_x64: '' })).toBe('failed');
+        expect(select('electron', 'failure')).toBe('failed');
+        expect(select('native', 'success')).toBe('failed');
+        expect(select('rehearsal', 'success')).toBe('failed');
     });
 
     it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {

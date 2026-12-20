@@ -8,6 +8,7 @@ import * as v from 'valibot';
 import { stringify } from 'yaml';
 import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
+import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const buildInfo = v.strictObject({
@@ -73,9 +74,9 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
         }
     }
     const direct = !preview && !store;
-    const productName = preview ? 'EVB Viewer Next' : 'EVB Viewer';
-    const packageName = preview ? 'evb-viewer-next' : 'evb-viewer';
-    const executable = !preview && (windows || mac) ? productName : packageName;
+    const productName = store ? 'EVB Viewer' : 'EVB Viewer Next';
+    const packageName = store ? 'evb-viewer' : 'evb-viewer-next';
+    const executable = store ? productName : packageName;
     const extension = windows ? '.exe' : '';
     const helper = direct && (windows || mac) ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
     const files = [
@@ -108,10 +109,9 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
         extension,
         direct,
         helper,
-        legacyLauncher: direct && mac ? 'evb-shipit' : undefined,
         files,
-        appId: preview ? 'com.evb.viewer.next' : 'com.evb.viewer',
-        prefix: preview ? 'EVB-Viewer-Next' : 'EVB-Viewer',
+        appId: store ? 'com.evb.viewer' : 'com.evb.viewer.next',
+        prefix: store ? 'EVB-Viewer' : 'EVB-Viewer-Next',
         expected: {
             version,
             distribution,
@@ -146,21 +146,21 @@ export function linuxFloor(versionInfo, preview) {
     return newest;
 }
 
-// The selector and Electron both need the legacy path and SHA-512 as well
-// as files[]. Generate them from the final installer, after signing.
+// Generate the Next feed from the final installer, after signing.
 export function updateMetadata(plan, installers) {
     const mac = plan.platform === 'darwin';
     if (!plan.direct || (!mac && plan.platform !== 'win32')) {
         return undefined;
     }
-    const url = `EVB-Viewer-${plan.version}-${plan.arch}${mac ? '.zip' : '-setup.exe'}`;
+    const { primary, other } = nativeInstallerNames(plan, plan.version);
+    const [url, name] = mac ? other : [primary, ...other];
     const data = readFileSync(path.join(installers, url));
     if (!data.length) {
         throw new Error('Empty native update artifact');
     }
     const sha512 = createHash('sha512').update(data).digest('base64');
     return {
-        name: mac ? 'latest-mac.yml' : `latest-win-${plan.arch}.yml`,
+        name,
         text: stringify(
             {
                 version: plan.version,

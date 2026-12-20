@@ -59,14 +59,16 @@ test('Next stays isolated by default for all five targets', () => {
     }
 });
 
-test('production identities preserve executable names and legacy associations', () => {
+test('Next releases keep a separate install, updater and profile on every target', () => {
     for (const [platform, arch] of targets) {
         const plan = rehearsal(platform, arch);
-        assert.equal(plan.appId, shipping.appId);
-        assert.equal(plan.legacyLauncher, platform === 'darwin' ? 'evb-shipit' : undefined);
-        assert.equal(plan.productName, shipping.productName);
-        assert.equal(plan.executable, platform === 'linux' ? 'evb-viewer' : 'EVB Viewer');
-        assert.equal(plan.packageName, 'evb-viewer');
+        assert.notEqual(plan.appId, shipping.appId);
+        assert.equal(plan.appId, 'com.evb.viewer.next');
+        assert.equal(plan.legacyLauncher, undefined);
+        assert.equal(plan.productName, 'EVB Viewer Next');
+        assert.equal(plan.executable, 'evb-viewer-next');
+        assert.equal(plan.packageName, 'evb-viewer-next');
+        assert.equal(plan.prefix, 'EVB-Viewer-Next');
         assert.equal(plan.expected.distribution, 'direct');
         assert.equal(plan.expected.rehearsal, platform !== 'linux');
         assert.equal(plan.files[0][1], plan.executable + plan.extension);
@@ -74,13 +76,10 @@ test('production identities preserve executable names and legacy associations', 
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
     assert.equal(info.CFBundleShortVersionString, version);
     assert.equal(info.CFBundleVersion, version);
-    assert.equal(info.CFBundleExecutable, 'EVB Viewer');
+    assert.equal(info.CFBundleExecutable, 'evb-viewer-next');
     assert.equal(info.LSMinimumSystemVersion, '14.0');
-    assert.deepEqual(
-        info.CFBundleDocumentTypes.flatMap((entry) => entry.CFBundleTypeExtensions),
-        ['pdf', 'djvu', 'djv', 'jp2'],
-    );
-    assert.equal(info.UTImportedTypeDeclarations[0].UTTypeIdentifier, 'com.lizardtech.djvu');
+    assert.equal(info.CFBundleDocumentTypes, undefined);
+    assert.equal(info.UTImportedTypeDeclarations, undefined);
     assert.equal(info.LSUIElement, undefined);
 });
 
@@ -189,7 +188,7 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
     assert.throws(() => linuxFloor('GLIBC_PRIVATE', true));
 });
 
-test('each legacy feed describes the actual bytes and one architecture', (t) => {
+test('each Next feed describes the actual bytes and one architecture', (t) => {
     const dir = scratch(t);
     const names = new Set();
     for (const [platform, arch] of targets) {
@@ -198,7 +197,7 @@ test('each legacy feed describes the actual bytes and one architecture', (t) => 
             assert.equal(updateMetadata(plan, dir), undefined);
             continue;
         }
-        const name = 'EVB-Viewer-' + version + '-' + arch + (platform === 'darwin' ? '.zip' : '-setup.exe');
+        const name = 'EVB-Viewer-Next-' + version + '-' + arch + (platform === 'darwin' ? '.zip' : '-setup.exe');
         const file = path.join(dir, name);
         const bytes = Buffer.from(name);
         assert.throws(() => updateMetadata(plan, dir));
@@ -217,7 +216,7 @@ test('each legacy feed describes the actual bytes and one architecture', (t) => 
             assert.deepEqual(parseMacUpdaterFileEntries(metadata.name, metadata.text), parsed.files);
         }
     }
-    assert.deepEqual(names, new Set(['latest-mac.yml', 'latest-win-x64.yml', 'latest-win-arm64.yml']));
+    assert.deepEqual(names, new Set(['next-mac.yml', 'next-win-x64.yml', 'next-win-arm64.yml']));
 });
 
 test('the Windows 10 system imports cover GPUI and exclude redistributable libraries', () => {

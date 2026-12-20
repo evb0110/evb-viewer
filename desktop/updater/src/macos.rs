@@ -49,7 +49,7 @@ pub use install::fixture;
 /// Name of the helper inside `Contents/MacOS` and inside the staging directory.
 pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
 /// Code signing identifier of the helper, embedded in its `__info_plist`.
-pub const HELPER_IDENTIFIER: &str = "com.evb.viewer.update-helper";
+pub const HELPER_IDENTIFIER: &str = "com.evb.viewer.next.update-helper";
 /// What the app writes beside the copied helper.
 pub const HANDOFF_FILE: &str = "handoff.json";
 pub const HANDOFF_SCHEMA: u32 = 1;

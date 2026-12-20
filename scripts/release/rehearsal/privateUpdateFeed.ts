@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as h3 from 'h3';
 import * as v from 'valibot';
 import { compareSemverTags, isNightlyVersion, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
+import { parseNextReleaseVersion } from '../../../landing/shared/nextRelease';
 import { androidReleaseNames } from '@contracts/androidVersionCode.mjs';
 import { parseUpdateInfo } from 'electron-updater/out/providers/Provider.js';
 
@@ -43,6 +44,7 @@ const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/u;
  */
 export const PRIVATE_FEED_ROUTES = {
     landingLatest: '/landing/api/releases/latest',
+    landingNext: '/landing/api/releases/next',
     landingDownload: '/landing/api/releases/download',
     githubApi: '/api',
     githubReleaseByTag: `/api/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tags/`,
@@ -82,6 +84,8 @@ export interface IPrivateFeedPolicy {
     readonly canaryPercent: number;
     /** The activated Nightly (mirror pointer). `null` deactivates the Nightly channel. */
     readonly activeNightlyTag: string | null;
+    /** Only this Next tag is unwithdrawn during an installed upgrade. */
+    readonly activeNextTag: string | null;
     /** The stable mirror pointer. `null` keeps it absent. */
     readonly activeStableTag: string | null;
 }
@@ -112,7 +116,8 @@ interface IStoredRelease {
     readonly tag: string;
     readonly publishedAt: string;
     readonly nightly: boolean;
-    /** Every GitHub asset, SHA256SUMS included, in name order. */
+    readonly next: boolean;
+    /** Next publishes nine files. Only Electron includes SHA256SUMS. */
     readonly assets: ReadonlyMap<string, IStoredAsset>;
 }
 
@@ -234,36 +239,40 @@ function checksumManifest(assets: readonly IStoredAsset[]) {
 }
 
 async function storeRelease(input: IPrivateFeedReleaseInput): Promise<IStoredRelease> {
-    if (!isReleaseTagForChannel(input.tag, 'stable') && !isReleaseTagForChannel(input.tag, 'nightly')) {
+    const next = parseNextReleaseVersion(input.tag) !== null;
+    if (!next && !isReleaseTagForChannel(input.tag, 'stable') && !isReleaseTagForChannel(input.tag, 'nightly')) {
         throw new Error(`Unsupported release tag: ${input.tag}`);
     }
     if (Number.isNaN(Date.parse(input.publishedAt))) {
         throw new Error(`Invalid publishedAt for ${input.tag}`);
     }
-    const nightly = isNightlyVersion(input.tag.slice(1));
+    const nightly = next || isNightlyVersion(input.tag.slice(1));
     const stored = await Promise.all(input.assets.map(storeAsset));
     const names = new Set(stored.map(({ name }) => name));
     if (names.size !== stored.length) {
         throw new Error(`Duplicate asset names in ${input.tag}`);
     }
-    if (nightly && !names.has(GITHUB_ONLY_PRODUCER_ARCHIVE)) {
+    if (nightly && !next && !names.has(GITHUB_ONLY_PRODUCER_ARCHIVE)) {
         throw new Error(`Nightly ${input.tag} needs ${GITHUB_ONLY_PRODUCER_ARCHIVE}, as the protected release publishes it`);
     }
-    const checksum = stored.find((asset) => asset.name === CHECKSUM_ASSET);
-    const generated = checksumManifest(stored);
-    if (checksum) {
-        const manifest = (await assetBytes(checksum)).toString('utf8');
-        if (manifest.split('\n').sort().join('\n') !== generated.toString().split('\n').sort().join('\n')) {
-            throw new Error('SHA256SUMS does not match the supplied assets');
+    if (!next) {
+        const checksum = stored.find((asset) => asset.name === CHECKSUM_ASSET);
+        const generated = checksumManifest(stored);
+        if (checksum) {
+            const manifest = (await assetBytes(checksum)).toString('utf8');
+            if (manifest.split('\n').sort().join('\n') !== generated.toString().split('\n').sort().join('\n')) {
+                throw new Error('SHA256SUMS does not match the supplied assets');
+            }
+        } else {
+            stored.push(await storeAsset({ name: CHECKSUM_ASSET, source: generated }));
         }
-    } else {
-        stored.push(await storeAsset({ name: CHECKSUM_ASSET, source: generated }));
     }
     const all = stored.sort((left, right) => left.name.localeCompare(right.name));
     return {
         tag: input.tag,
         publishedAt: new Date(input.publishedAt).toISOString().replace(/\.\d{3}Z$/u, 'Z'),
         nightly,
+        next,
         assets: new Map(all.map((asset) => [asset.name, asset])),
     };
 }
@@ -375,6 +384,7 @@ export const policySchema = v.strictObject({
     canaryTag: v.exactOptional(v.nullable(v.string())),
     canaryPercent: v.exactOptional(v.pipe(v.number(), v.minValue(0), v.maxValue(100))),
     activeNightlyTag: v.exactOptional(v.nullable(v.string())),
+    activeNextTag: v.exactOptional(v.nullable(v.string())),
     activeStableTag: v.exactOptional(v.nullable(v.string())),
 });
 const faultSchema = v.object({
@@ -483,7 +493,7 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
     }
     const newest = (nightly: boolean) =>
         [...releases.values()]
-            .filter((release) => release.nightly === nightly)
+            .filter((release) => !release.next && release.nightly === nightly)
             .map(({ tag }) => tag)
             .sort(compareSemverTags)
             .at(-1) ?? null;
@@ -493,6 +503,7 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
         canaryTag: null,
         canaryPercent: 0,
         activeNightlyTag: newest(true),
+        activeNextTag: null,
         activeStableTag: newest(false),
         ...options.policy,
     };
@@ -550,11 +561,15 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
     // GitHub lists releases newest first.
     const catalog = () =>
         [...releases.values()]
-            .sort((left, right) => right.publishedAt.localeCompare(left.publishedAt) || compareSemverTags(right.tag, left.tag))
+            .sort(
+                (left, right) =>
+                    right.publishedAt.localeCompare(left.publishedAt) ||
+                    compareSemverTags(right.tag.replace(/^next-/u, ''), left.tag.replace(/^next-/u, '')),
+            )
             .map(record);
     function pointer(tag: string | null) {
         const release = tag ? releases.get(tag) : undefined;
-        if (!release) {
+        if (!release || release.next) {
             return null;
         }
         return {
@@ -566,6 +581,9 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
         };
     }
 
+    // Include future, deferred slots from the outset. Switching slots then
+    // changes Landing's withdrawal cache key even on an immediate second load.
+    const nextTags = [...new Set([...releases.keys(), ...(options.deferred?.keys() ?? [])])].filter(parseNextReleaseVersion);
     const restoreGlobals = installLandingRuntime(() => ({
         githubApiBase: `${httpsOrigin}${PRIVATE_FEED_ROUTES.githubApi}`,
         githubDownloadBase: `${httpsOrigin}${PRIVATE_FEED_ROUTES.githubDownloadBase}`,
@@ -577,7 +595,9 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
         releaseStableTags: policy.stableTags.join(','),
         releaseCanaryTag: policy.canaryTag ?? '',
         releaseCanaryPercent: String(policy.canaryPercent),
-        releaseWithdrawnTags: policy.withdrawnTags.join(','),
+        // Keep the real GitHub catalog mixed, including previously built and
+        // future Next slots. Only the offered slot should be discoverable.
+        releaseWithdrawnTags: [...policy.withdrawnTags, ...nextTags.filter((tag) => tag !== policy.activeNextTag)].join(','),
     }));
     function restoreRuntime() {
         globalThis.fetch = originalFetch;
@@ -585,6 +605,7 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
         restoreGlobals();
     }
     try {
+        const landingNext = await loadLandingHandler('landing/server/api/releases/next.get.ts');
         const landingLatest = await loadLandingHandler('landing/server/api/releases/latest.get.ts');
         const landingDownload = await loadLandingHandler('landing/server/api/releases/download/[tag]/[asset].get.ts');
 
@@ -629,7 +650,7 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
             if (!release || !asset || release.nightly !== nightly) {
                 return null;
             }
-            if (source === 'mirror' && name === GITHUB_ONLY_PRODUCER_ARCHIVE) {
+            if (source === 'mirror' && (release.next || name === GITHUB_ONLY_PRODUCER_ARCHIVE)) {
                 return null;
             }
             return { release, asset };
@@ -643,6 +664,7 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
 
         const router = h3.createRouter();
         router.get(PRIVATE_FEED_ROUTES.landingLatest, landingLatest);
+        router.get(PRIVATE_FEED_ROUTES.landingNext, landingNext);
         router.use(`${PRIVATE_FEED_ROUTES.landingDownload}/:tag/:asset`, landingDownload, ['get', 'head']);
         router.get(
             `/api/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
@@ -781,6 +803,9 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
                         throw h3.createError({ statusCode: 409, statusMessage: 'Unexpected or already loaded tag' });
                     }
                     const release = await storeRelease(await load());
+                    if (release.tag !== loadTag) {
+                        throw h3.createError({ statusCode: 409, statusMessage: 'Wrong release for deferred tag' });
+                    }
                     await checkMetadata(release);
                     releases.set(loadTag, release);
                 }
@@ -984,13 +1009,13 @@ export async function releaseFromDirectory(tag: string, dir: string, publishedAt
 
 async function checkMetadata(release: IStoredRelease) {
     for (const metadata of release.assets.values()) {
-        if (!/^latest.*\.yml$/u.test(metadata.name)) {
+        if (!/^(?:latest|next-).*\.yml$/u.test(metadata.name)) {
             continue;
         }
         const feed = parseUpdateInfo((await assetBytes(metadata)).toString('utf8'), metadata.name, new URL('file:///' + metadata.name));
         const primary = release.assets.get(feed.path);
         if (
-            feed.version !== release.tag.slice(1) ||
+            feed.version !== (parseNextReleaseVersion(release.tag) ?? release.tag.slice(1)) ||
             !primary ||
             primary.sha512 !== feed.sha512 ||
             !feed.files.some((file) => file.url === feed.path)

@@ -18,27 +18,28 @@ mod server;
 use server::{Response, Server};
 
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
-const LATEST: &str = "/landing/api/releases/latest";
-const ARTIFACT: &str = "EVB-Viewer-0.1.631-x64-setup.exe";
+const LATEST: &str = "/landing/api/releases/next";
+const ARTIFACT: &str = "EVB-Viewer-Next-0.1.631-nightly.20261220.2-x64-setup.exe";
 const BYTES: &[u8] = b"non-executable fixture";
 
 fn feed() -> Server {
     let server = Server::new();
     server.set(
         LATEST,
-        Response::ok(r#"{"release":{"tag":"v0.1.631"}}"#).header(
+        Response::ok(r#"{"release":{"tag":"next-v0.1.631-nightly.20261220.2"}}"#).header(
             "Set-Cookie",
             &format!("evb_release_cohort={COHORT}; Secure"),
         ),
     );
-    server.set(&format!("{LATEST}?channel=nightly"), Response::status(503));
     let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(BYTES));
     let metadata = format!(
-        "version: 0.1.631\nfiles:\n  - url: {ARTIFACT}\n    sha512: {digest}\n    size: {}\npath: {ARTIFACT}\nsha512: {digest}\n",
+        "version: 0.1.631-nightly.20261220.2\nfiles:\n  - url: {ARTIFACT}\n    sha512: {digest}\n    size: {}\npath: {ARTIFACT}\nsha512: {digest}\n",
         BYTES.len()
     );
     let asset = |name: &str, bytes: &[u8]| {
-        let path = format!("/gh/evb0110/evb-viewer/releases/download/v0.1.631/{name}");
+        let path = format!(
+            "/gh/evb0110/evb-viewer/releases/download/next-v0.1.631-nightly.20261220.2/{name}"
+        );
         let target = format!("/assets/{name}");
         server.redirect(&path, 302, &target);
         server.set(&target, Response::ok(bytes));
@@ -49,11 +50,11 @@ fn feed() -> Server {
         })
     };
     let record = serde_json::json!({
-        "tag_name": "v0.1.631", "draft": false, "prerelease": false,
-        "assets": [asset("latest-win-x64.yml", metadata.as_bytes()), asset(ARTIFACT, BYTES)],
+        "tag_name": "next-v0.1.631-nightly.20261220.2", "draft": false, "prerelease": true,
+        "assets": [asset("next-win-x64.yml", metadata.as_bytes()), asset(ARTIFACT, BYTES)],
     });
     server.set(
-        "/api/repos/evb0110/evb-viewer/releases/tags/v0.1.631",
+        "/api/repos/evb0110/evb-viewer/releases/tags/next-v0.1.631-nightly.20261220.2",
         Response::ok(record.to_string()),
     );
     server
@@ -174,7 +175,7 @@ fn ready(app: &mut Updates) {
     assert_eq!(app.finish(download.run()), Event::Ready);
     assert_eq!(
         app.state(),
-        &State::Ready(ReleaseTag::parse_version("0.1.631").unwrap())
+        &State::Ready(ReleaseTag::parse_version("0.1.631-nightly.20261220.2").unwrap())
     );
 }
 
@@ -187,16 +188,19 @@ fn preserved(app: &mut Updates, ticket: PreservationTicket) -> Job {
 }
 
 #[test]
-fn checking_and_an_unavailable_channel_never_download_or_invalidate_an_offer() {
+fn checking_next_never_downloads_or_visits_an_electron_feed() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
-    assert!(app.set_channel(Channel::Stable));
     assert!(app.download().is_none());
     let job = app.check().unwrap();
     assert_eq!(app.finish(job.run()), Event::Available);
     assert!(app.begin_install().is_none());
-    assert!(app.probe_nightly().unwrap()().unwrap().is_none());
-    assert_eq!(app.channel(), Some(Channel::Stable));
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|(url, _)| url.contains("/latest"))
+    );
     assert!(matches!(app.state(), State::Available(_)));
     assert!(
         !server
@@ -250,7 +254,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
     assert!(!app.cancel_install() && !app.accepts_mutations());
     drop(app);
-    let candidate = probe.start(&server, "0.1.631");
+    let candidate = probe.start(&server, "0.1.631-nightly.20261220.2");
     assert!(
         candidate
             .startup_report()
@@ -264,7 +268,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     candidate.record_session_inspected(2).unwrap().unwrap();
     candidate.record_clean_shutdown().unwrap().unwrap();
     drop(candidate);
-    let later = probe.start(&server, "0.1.631");
+    let later = probe.start(&server, "0.1.631-nightly.20261220.2");
     assert_eq!(
         later.record_launch().unwrap().unwrap().candidate,
         CandidateStatus::Tracked(CandidateHealth::Healthy)
@@ -281,11 +285,11 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     let checked = app.check().unwrap().run();
     assert_eq!(app.finish(checked), Event::Available);
     let staged = app.download().unwrap().run();
-    assert!(app.set_channel(Channel::Stable));
+    assert!(app.cancel_check());
     assert_eq!(app.finish(staged), Event::Stale);
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
-    assert!(!app.set_channel(Channel::Nightly));
+    assert!(!app.accepts_mutations());
     let queued = preserved(&mut app, ticket);
     assert!(app.cancel_install());
     let before = server.requests().len();
@@ -472,7 +476,10 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
             || Ok(launcher.clone()),
         )
     };
-    let _commit = probe.store().commit_install("0.1.631").unwrap();
+    let _commit = probe
+        .store()
+        .commit_install("0.1.631-nightly.20261220.2")
+        .unwrap();
     let lock = File::create(probe.dir.join(LOCK_FILE)).unwrap();
     // A concurrent Unix spawn can hold another descriptor until exec.
     #[cfg(unix)]
@@ -556,9 +563,15 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
 #[test]
 fn unsupported_selector_keeps_candidate_health_without_offer() {
     let probe = Probe::new();
-    let _commit = probe.store().commit_install("0.1.631").unwrap();
+    let _commit = probe
+        .store()
+        .commit_install("0.1.631-nightly.20261220.2")
+        .unwrap();
     let launch = Updates::assemble(
-        admit(Some("direct"), ReleaseTag::parse_version("0.1.631")),
+        admit(
+            Some("direct"),
+            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
+        ),
         probe.settings(),
         || Err(Refusal::UnsupportedTarget("unsupported")),
         || Ok(probe.clone()),
@@ -590,12 +603,15 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
         dir: dir.clone(),
         verifier: MacVerifier::new(target.clone()),
     });
-    let _commit = probe.store().commit_install("0.1.631").unwrap();
+    let _commit = probe
+        .store()
+        .commit_install("0.1.631-nightly.20261220.2")
+        .unwrap();
     let lock = File::create(dir.join(LOCK_FILE)).unwrap();
     let lock = StageLock::try_lock(lock).unwrap();
     let mut journal = serde_json::json!({
         "schema":1, "target":target, "staged":dir.join("swap.app"),
-        "old_version":"0.1.630","new_version":"0.1.631","phase":"launched"
+        "old_version":"0.1.630","new_version":"0.1.631-nightly.20261220.2","phase":"launched"
     });
     fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
     fs::write(dir.join(ARTIFACT), BYTES).unwrap();
@@ -611,7 +627,10 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
         drop(lock);
     });
     let launch = Updates::assemble(
-        admit(Some("direct"), ReleaseTag::parse_version("0.1.631")),
+        admit(
+            Some("direct"),
+            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
+        ),
         probe.settings(),
         || updater(&server),
         || Ok(mac),
@@ -639,12 +658,18 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
         dir: probe.dir.clone(),
         verifier: MacVerifier::new(probe.root.path().join("unused")),
     });
-    let _commit = probe.store().commit_install("0.1.631").unwrap();
+    let _commit = probe
+        .store()
+        .commit_install("0.1.631-nightly.20261220.2")
+        .unwrap();
     let lock = File::create(probe.dir.join(LOCK_FILE)).unwrap();
     let lock = StageLock::try_lock(lock).unwrap();
     fs::write(probe.dir.join(ARTIFACT), BYTES).unwrap();
     let launch = Updates::assemble(
-        admit(Some("direct"), ReleaseTag::parse_version("0.1.631")),
+        admit(
+            Some("direct"),
+            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
+        ),
         probe.settings(),
         || updater(&server),
         || Ok(mac),

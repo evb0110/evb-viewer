@@ -14,7 +14,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::transport::{Endpoints, Mirror, Route, Transport, TransportError};
+use crate::transport::{Endpoints, Route, Transport, TransportError};
 use crate::version::{Channel, ReleaseTag};
 use crate::{
     Distribution, Feed, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target,
@@ -29,7 +29,7 @@ const RECEIPT: &str = "stage.json";
 const RECEIPT_SCHEMA: u32 = 1;
 const LOCK: &str = ".lock";
 const SCRATCH: &str = "scratch";
-const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
+const ARTIFACT_PREFIX: &str = "EVB-Viewer-Next-";
 
 /// One check. `running` is the installed version; `cohort` is the persisted
 /// rollout cookie the previous selection returned, if any.
@@ -81,17 +81,6 @@ struct Asset {
     sha256: [u8; 32],
     sha512: [u8; 64],
     github_url: String,
-    mirror_url: String,
-}
-
-/// A one-use result from the Nightly opt-in probe. This feed is already
-/// authenticated for a target, but it may be older than the installed app.
-#[derive(Debug)]
-pub struct NightlyProbe {
-    tag: ReleaseTag,
-    cohort: Option<String>,
-    artifact: Asset,
-    target: Target,
 }
 
 pub struct Updater {
@@ -196,55 +185,6 @@ impl Updater {
         &self.policy
     }
 
-    /// A channel switch requires a real feed even if the running version is
-    /// ahead, or a newer Stable would win an ordinary update check.
-    pub fn probe_nightly(&self, cohort: Option<&str>) -> Result<Option<NightlyProbe>, Refusal> {
-        let mut cohort = cohort.filter(|value| is_cohort(value)).map(str::to_owned);
-        let Some(tag) = self.query_landing(Channel::Nightly, &mut cohort)? else {
-            return Ok(None);
-        };
-        Ok(self.authenticate(&tag)?.map(|artifact| NightlyProbe {
-            tag,
-            cohort,
-            artifact,
-            target: self.target,
-        }))
-    }
-
-    /// Use the same Nightly decision and cohort the user opted into. Stable
-    /// can still win. Stage and handoff always perform fresh eligibility checks.
-    pub fn check_after_opt_in(
-        &self,
-        running: &ReleaseTag,
-        probe: NightlyProbe,
-    ) -> Result<Selection, Refusal> {
-        let NightlyProbe {
-            tag,
-            mut cohort,
-            artifact,
-            target,
-        } = probe;
-        if target != self.target {
-            return Err(Refusal::Metadata("Nightly probe target changed".into()));
-        }
-        if let Some(stable) = self.query_landing(Channel::Stable, &mut cohort)?
-            && stable > tag
-        {
-            return self.selection(running, Some(stable), cohort);
-        }
-        if tag <= *running {
-            return Ok(Selection::UpToDate {
-                latest: Some(tag),
-                cohort,
-            });
-        }
-        Ok(Selection::Available(Candidate {
-            tag,
-            cohort,
-            artifact,
-        }))
-    }
-
     /// Selects and authenticates the newest eligible release for this target.
     pub fn check(&self, request: &CheckRequest<'_>) -> Result<Selection, Refusal> {
         let (selected, cohort) = self.select_tag(request)?;
@@ -291,21 +231,19 @@ impl Updater {
                     feed.metadata, feed.artifact
                 ))
             })?;
-        let entry = parse_feed(&self.fetch_feed(tag, &metadata)?, tag, &feed)?;
+        let entry = parse_feed(&self.fetch_feed(&metadata)?, tag, &feed)?;
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
                 "{} lists {} bytes for {}, GitHub {}",
                 feed.metadata, entry.size, feed.artifact, artifact.size
             )));
         }
-        let mirror_url = format!("{}{tag}/{}", self.mirror(tag).public_root, feed.artifact);
         Ok(Some(Asset {
             name: feed.artifact,
             size: artifact.size,
             sha256: artifact.sha256,
             sha512: entry.sha512,
             github_url: artifact.url,
-            mirror_url,
         }))
     }
 
@@ -395,15 +333,7 @@ impl Updater {
         clear_stage(dir)
     }
 
-    fn mirror(&self, tag: &ReleaseTag) -> &Mirror {
-        match tag.channel() {
-            Channel::Stable => &self.endpoints.stable_mirror,
-            Channel::Nightly => &self.endpoints.nightly_mirror,
-        }
-    }
-
-    /// Landing's choice for the channel. A Nightly subscriber gets whichever
-    /// eligible release is newer, as the Electron updater does.
+    /// Next has one opt-in channel. Never fall back to an Electron offer.
     fn select_tag(
         &self,
         request: &CheckRequest<'_>,
@@ -412,23 +342,15 @@ impl Updater {
             .cohort
             .filter(|value| is_cohort(value))
             .map(str::to_owned);
-        let stable = self.query_landing(Channel::Stable, &mut cohort)?;
-        let selected = match request.channel {
-            Channel::Stable => stable,
-            Channel::Nightly => stable.max(self.query_landing(Channel::Nightly, &mut cohort)?),
-        };
+        if request.channel != Channel::Nightly {
+            return Err(Refusal::UnsupportedTarget("Next has no Stable feed"));
+        }
+        let selected = self.query_landing(&mut cohort)?;
         Ok((selected, cohort))
     }
 
-    fn query_landing(
-        &self,
-        channel: Channel,
-        cohort: &mut Option<String>,
-    ) -> Result<Option<ReleaseTag>, Refusal> {
-        let url = match channel {
-            Channel::Stable => self.endpoints.landing_latest.clone(),
-            Channel::Nightly => format!("{}?channel=nightly", self.endpoints.landing_latest),
-        };
+    fn query_landing(&self, cohort: &mut Option<String>) -> Result<Option<ReleaseTag>, Refusal> {
+        let url = &self.endpoints.landing_next;
         let cookie = cohort
             .as_ref()
             .map(|value| format!("{COHORT_COOKIE}={value}"));
@@ -438,7 +360,7 @@ impl Updater {
         }
         let fetched = self
             .transport
-            .get_bounded(&url, Route::Direct, &headers, MAX_LANDING_BYTES)
+            .get_bounded(url, Route::Direct, &headers, MAX_LANDING_BYTES)
             .map_err(unavailable)?;
         if let Some(next) = fetched
             .set_cookies
@@ -467,18 +389,18 @@ impl Updater {
         }
         let body: Body = serde_json::from_slice(&fetched.body)
             .map_err(|error| Refusal::Unavailable(format!("{url}: {error}")))?;
-        ReleaseTag::parse_tag(&body.release.tag)
-            .filter(|tag| tag.channel() == channel)
+        body.release
+            .tag
+            .strip_prefix("next-")
+            .and_then(ReleaseTag::parse_tag)
+            .filter(|tag| tag.channel() == Channel::Nightly)
             .map(Some)
-            .ok_or_else(|| {
-                Refusal::Unavailable(format!(
-                    "{url} selected a tag outside the {channel:?} channel"
-                ))
-            })
+            .ok_or_else(|| Refusal::Unavailable(format!("{url} selected a non-Next release")))
     }
 
     fn release_record(&self, tag: &ReleaseTag) -> Result<ReleaseRecord, Refusal> {
-        let url = format!("{}{tag}", self.endpoints.github_release_by_tag);
+        let expected = format!("next-{tag}");
+        let url = format!("{}{expected}", self.endpoints.github_release_by_tag);
         let headers = [
             ("accept", "application/vnd.github+json"),
             ("x-github-api-version", "2022-11-28"),
@@ -503,13 +425,13 @@ impl Updater {
         }
         let record: ReleaseRecord = serde_json::from_slice(&fetched.body)
             .map_err(|error| Refusal::Metadata(format!("GitHub release record: {error}")))?;
-        if record.tag_name != tag.as_tag() {
+        if record.tag_name != expected {
             return Err(Refusal::Metadata(format!(
                 "GitHub returned {} for {tag}",
                 record.tag_name
             )));
         }
-        if record.draft || record.prerelease != (tag.channel() == Channel::Nightly) {
+        if record.draft || !record.prerelease {
             return Err(Refusal::Metadata(format!(
                 "GitHub's {tag} is a draft or on the wrong channel"
             )));
@@ -527,44 +449,36 @@ impl Updater {
         Ok(record)
     }
 
-    /// The feed bytes from GitHub, else the mirror, matched to GitHub's digest.
-    fn fetch_feed(&self, tag: &ReleaseTag, asset: &AuthenticAsset) -> Result<Vec<u8>, Refusal> {
-        let mirror = self.mirror(tag);
-        let mirror_url = format!("{}{tag}/{}", mirror.public_root, asset.name);
-        let sources = [
-            (
-                asset.url.as_str(),
+    /// Only the Next GitHub release is a download source. The two Electron
+    /// mirrors hold unrelated files, even when a version number coincides.
+    fn fetch_feed(&self, asset: &AuthenticAsset) -> Result<Vec<u8>, Refusal> {
+        let url = &asset.url;
+        let fetched = self
+            .transport
+            .get_bounded(
+                url,
                 Route::Origins(&self.endpoints.github_asset_origins),
-            ),
-            (mirror_url.as_str(), Route::MirrorObject { mirror }),
-        ];
-        let mut failures = Vec::new();
-        let mut mismatched = false;
-        for (url, route) in sources {
-            match self.transport.get_bounded(url, route, &[], asset.size) {
-                Ok(fetched) if fetched.status == 200 => {
-                    if fetched.body.len() as u64 == asset.size
-                        && Sha256::digest(&fetched.body).as_slice() == asset.sha256
-                    {
-                        return Ok(fetched.body);
-                    }
-                    mismatched = true;
-                    failures.push(format!("{url} does not match GitHub's digest"));
-                }
-                Ok(fetched) => failures.push(format!("{url} answered HTTP {}", fetched.status)),
-                Err(TransportError::Length(message)) => {
-                    mismatched = true;
-                    failures.push(message);
-                }
-                Err(error) => failures.push(error.to_string()),
-            }
+                &[],
+                asset.size,
+            )
+            .map_err(|error| match error {
+                TransportError::Length(message) => Refusal::Metadata(message),
+                other => unavailable(other),
+            })?;
+        if fetched.status != 200 {
+            return Err(Refusal::Unavailable(format!(
+                "{url} answered HTTP {}",
+                fetched.status
+            )));
         }
-        let failures = failures.join("; ");
-        Err(if mismatched {
-            Refusal::Metadata(failures)
-        } else {
-            Refusal::Unavailable(failures)
-        })
+        if fetched.body.len() as u64 != asset.size
+            || Sha256::digest(&fetched.body).as_slice() != asset.sha256
+        {
+            return Err(Refusal::Metadata(format!(
+                "{url} does not match GitHub's digest"
+            )));
+        }
+        Ok(fetched.body)
     }
 
     /// The selection again, which must still be exactly the staged release.
@@ -619,48 +533,31 @@ impl Updater {
     fn download(&self, candidate: &Candidate, dir: &Path) -> Result<(), Refusal> {
         let asset = &candidate.artifact;
         let partial = dir.join(format!("{}.partial", asset.name));
-        let mirror = self.mirror(&candidate.tag);
-        let sources = [
-            (
-                asset.github_url.as_str(),
-                Route::Origins(&self.endpoints.github_asset_origins),
-            ),
-            (asset.mirror_url.as_str(), Route::MirrorObject { mirror }),
-        ];
-        let mut failures = Vec::new();
-        let mut mismatched = false;
-        for (url, route) in sources {
-            let file = File::create_new(&partial).map_err(storage)?;
-            let mut sink = HashingWriter::new(file);
-            match self.transport.download(url, route, asset.size, &mut sink) {
-                Ok(()) => {
-                    let (file, sha256, sha512) = sink.finish();
-                    if sha256 == asset.sha256 && sha512 == asset.sha512 {
-                        file.sync_all().map_err(storage)?;
-                        drop(file);
-                        fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
-                        sync_dir(dir)?;
-                        return Ok(());
-                    }
-                    mismatched = true;
-                    failures.push(format!(
-                        "{url} sent bytes that do not match the authenticated digests"
-                    ));
-                }
-                Err(TransportError::Length(message)) => {
-                    mismatched = true;
-                    failures.push(message);
-                }
-                Err(error) => failures.push(error.to_string()),
+        let file = File::create_new(&partial).map_err(storage)?;
+        let mut sink = HashingWriter::new(file);
+        let result = self.transport.download(
+            &asset.github_url,
+            Route::Origins(&self.endpoints.github_asset_origins),
+            asset.size,
+            &mut sink,
+        );
+        let (file, sha256, sha512) = sink.finish();
+        let failure = match result {
+            Ok(()) if sha256 == asset.sha256 && sha512 == asset.sha512 => {
+                file.sync_all().map_err(storage)?;
+                drop(file);
+                fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
+                return sync_dir(dir);
             }
-            fs::remove_file(&partial).map_err(storage)?;
-        }
-        let failures = failures.join("; ");
-        Err(if mismatched {
-            Refusal::Integrity(failures)
-        } else {
-            Refusal::Unavailable(failures)
-        })
+            Ok(()) => {
+                Refusal::Integrity("Next installer differs from the authenticated digests".into())
+            }
+            Err(TransportError::Length(message)) => Refusal::Integrity(message),
+            Err(error) => unavailable(error),
+        };
+        drop(file);
+        fs::remove_file(&partial).map_err(storage)?;
+        Err(failure)
     }
 
     /// Re-hashes the bytes on disk against the fresh candidate and verifies the publisher.
@@ -780,7 +677,6 @@ struct RecordAsset {
 }
 
 struct AuthenticAsset {
-    name: String,
     size: u64,
     sha256: [u8; 32],
     url: String,
@@ -818,7 +714,6 @@ impl ReleaseRecord {
             return refuse("no SHA-256 digest");
         };
         Ok(Some(AuthenticAsset {
-            name: name.to_owned(),
             size: asset.size,
             sha256,
             url: expected_url,
@@ -1280,19 +1175,19 @@ mod tests {
     fn feed() -> Feed {
         Feed {
             metadata: "latest-mac.yml".to_owned(),
-            artifact: "EVB-Viewer-0.1.630-arm64.zip".to_owned(),
+            artifact: "EVB-Viewer-Next-0.1.630-arm64.zip".to_owned(),
         }
     }
 
     const MAC_FEED: &str = "version: 0.1.630
 files:
-  - url: EVB-Viewer-0.1.630-arm64.zip
+  - url: EVB-Viewer-Next-0.1.630-arm64.zip
     sha512: odVPggUAU/p/woFk/5pT1VZe53eCYlllzGcPwIjaPuRpG9QVp88Rms69w8U8YBnj/EVmNOe6zXGtSBctt2KhEA==
     size: 145615846
-  - url: EVB-Viewer-0.1.630-arm64.dmg
+  - url: EVB-Viewer-Next-0.1.630-arm64.dmg
     sha512: 6a95TfgAoMG9wWmkSaupvvXhz4JewVmuvr6aVdtFU63Z1TxQb42u1l6/bzvf/GCdbdiaYZWasi+RLHlGl/4Gig==
     size: 144181189
-path: EVB-Viewer-0.1.630-arm64.zip
+path: EVB-Viewer-Next-0.1.630-arm64.zip
 sha512: odVPggUAU/p/woFk/5pT1VZe53eCYlllzGcPwIjaPuRpG9QVp88Rms69w8U8YBnj/EVmNOe6zXGtSBctt2KhEA==
 releaseDate: '2026-12-19T13:32:32.386Z'
 ";
@@ -1312,8 +1207,8 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         assert!(parse_feed(MAC_FEED.as_bytes(), &other, &feed()).is_err());
         for (from, to) in [
             (
-                "path: EVB-Viewer-0.1.630-arm64.zip",
-                "path: EVB-Viewer-0.1.630-x64.zip",
+                "path: EVB-Viewer-Next-0.1.630-arm64.zip",
+                "path: EVB-Viewer-Next-0.1.630-x64.zip",
             ),
             ("releaseDate:", "stagingPercentage: 10\nreleaseDate:"),
             ("    size: 145615846", "    size: 145615846\n    size: 1"),
@@ -1322,8 +1217,8 @@ releaseDate: '2026-12-19T13:32:32.386Z'
                 "sha512: AAAA\nreleaseDate",
             ),
             (
-                "  - url: EVB-Viewer-0.1.630-arm64.dmg",
-                "  - url: EVB-Viewer-0.1.630-arm64.zip",
+                "  - url: EVB-Viewer-Next-0.1.630-arm64.dmg",
+                "  - url: EVB-Viewer-Next-0.1.630-arm64.zip",
             ),
             ("version: 0.1.630", "version: 0.1.630\nversion: 0.1.630"),
             ("files:", "files:\n\t"),

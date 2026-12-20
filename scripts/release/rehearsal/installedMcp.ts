@@ -1,4 +1,4 @@
-/** Drive the stdio command already registered by an Electron installation.
+/** Exercise the stdio invocation shared by Next and legacy registrations.
  * The child must relay a real JSON-RPC ping over authenticated loopback.
  * Only the disposable listener and the process under test receive the token. */
 import assert from 'node:assert/strict';
@@ -95,7 +95,7 @@ export async function checkLegacyProxy(executable: string, asar: string, whileCo
                 await command.catch(() => undefined);
             }
         }
-        console.log('Legacy MCP registration relayed', calls, 'authenticated pings and exited on EOF');
+        console.log('Installed MCP proxy relayed', calls, 'authenticated pings and exited on EOF');
     } finally {
         server.closeAllConnections();
         server.close();

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -32,24 +31,13 @@ const linuxKeys = {
     settings: 'ctrl+comma',
 } as const satisfies Readonly<Record<string, string>>;
 type TKey = keyof typeof linuxKeys;
-const appName = 'EVB Viewer';
+const appName = 'EVB Viewer Next';
+const binary = 'evb-viewer-next';
 const os = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as const;
 
 async function output(file: string, args: string[], windowsVerbatimArguments = false) {
     const result = await exec(file, args, { timeout: 180_000, windowsHide: true, windowsVerbatimArguments });
     return result.stdout.trim();
-}
-
-/** Electron's quitAndInstall(false, true) starts an assisted installer. The
- * native launcher handles its own silent update, without this driver. */
-export async function finishElectronWizard(executable: string, version: string, sha256: string) {
-    assert.equal(process.platform, 'win32');
-    const child = spawn(
-        'pwsh.exe',
-        ['-NoProfile', '-NonInteractive', '-File', resolve('scripts/release/rehearsal/installedWizard.ps1'), executable, version, sha256],
-        { stdio: 'inherit', windowsHide: true, timeout: 210_000 },
-    );
-    assert.deepEqual(await once(child, 'close'), [0, null], 'Assisted update did not finish');
 }
 
 // The installed app and RUNNER_TEMP can be on different drives. Keep a failed
@@ -78,10 +66,10 @@ function paths(platform: INativeTarget['platform']) {
         const root = join(home, 'Applications', appName + '.app');
         return {
             root,
-            executable: join(root, 'Contents/MacOS', appName),
+            executable: join(root, 'Contents/MacOS', binary),
             asar: join(root, 'Contents/Resources/app.asar'),
             profile: join(home, 'Library/Application Support', appName),
-            stage: join(home, 'Library/Caches/com.evb.viewer.update'),
+            stage: join(home, 'Library/Caches/com.evb.viewer.next.update'),
         };
     }
     if (platform === 'win32') {
@@ -90,16 +78,16 @@ function paths(platform: INativeTarget['platform']) {
         const root = join(local, 'Custom Location', appName);
         return {
             root,
-            executable: join(root, appName + '.exe'),
+            executable: join(root, binary + '.exe'),
             asar: join(root, 'resources/app.asar'),
             profile: join(v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.APPDATA), appName),
-            stage: join(local, 'evb-viewer-updater'),
+            stage: join(local, 'evb-viewer-next-updater'),
         };
     }
     const root = join('/opt', appName);
     return {
         root,
-        executable: join(root, 'evb-viewer'),
+        executable: join(root, binary),
         asar: join(root, 'resources/app.asar'),
         profile: join(process.env.XDG_CONFIG_HOME || join(home, '.config'), appName),
         stage: null,
@@ -112,10 +100,11 @@ export async function installedReader(directory: string, { platform }: INativeTa
     requireSigningRunner(process.env, os[platform], 'rehearsal');
     assert.equal(process.platform, platform);
     const { root, executable, asar, profile, stage } = paths(platform);
-    const shipItLog = platform === 'darwin' ? join(homedir(), 'Library/Caches/com.evb.viewer.ShipIt/ShipIt_stderr.log') : null;
-    for (const path of [root, profile, stage, shipItLog].filter((entry) => entry !== null)) {
+    for (const path of [root, profile, stage].filter((entry) => entry !== null)) {
         assert.ok(!existsSync(path), 'Rehearsal needs a fresh account and an empty installation');
     }
+    assert.equal(process.env.EVB_NEXT_STORE_DIR, undefined);
+    assert.equal(process.env.EVB_NEXT_FAULT, undefined);
     assert.equal(process.env.EVB_APP_STATE_DIR, undefined);
     assert.equal(process.env.EVB_AUTOMATION_USER_DATA_DIR, undefined);
     async function windowsRegistration(version: string) {
@@ -143,13 +132,23 @@ export async function installedReader(directory: string, { platform }: INativeTa
     async function keys(...names: TKey[]) {
         if (platform === 'linux') {
             assert.ok(linuxPid);
-            if (!names.length) {
-                return linuxPid;
+            // The process can predate its first window by several seconds,
+            // especially on a new Vulkan pipeline or a recovery launch.
+            const windows = await output('xdotool', ['search', '--onlyvisible', '--name', '.']).catch((error: unknown) => {
+                if (!names.length && error instanceof Error && 'code' in error && error.code === 1) {
+                    return '';
+                }
+                throw error;
+            });
+            if (!names.length && !windows) {
+                return 0;
             }
-            const windows = await output('xdotool', ['search', '--onlyvisible', '--name', '.']);
             const ids = windows.split(/\s+/u).filter(Boolean);
             assert.equal(ids.length, 1, 'Expected one reader window on the isolated X server');
             const id = v.parse(v.pipe(v.string(), v.regex(/^\d+$/u)), ids[0]);
+            if (!names.length) {
+                return linuxPid;
+            }
             const args = ['windowfocus', '--sync', id];
             for (const name of names) {
                 if (name === 'place') {
@@ -199,10 +198,10 @@ export async function installedReader(directory: string, { platform }: INativeTa
         assert.equal(await fingerprint(installer), sha256, 'Installer changed after admission');
         if (platform === 'linux') {
             const expected = version.replace('-nightly.', '~nightly.');
-            assert.equal(await output('dpkg-deb', ['-f', installer, 'Package']), 'evb-viewer');
+            assert.equal(await output('dpkg-deb', ['-f', installer, 'Package']), binary);
             assert.equal(await output('dpkg-deb', ['-f', installer, 'Version']), expected);
             await output('sudo', ['-n', 'dpkg', '--install', installer]);
-            assert.equal(await output('dpkg-query', ['-W', '-f=$' + '{Version}', 'evb-viewer']), expected);
+            assert.equal(await output('dpkg-query', ['-W', '-f=$' + '{Version}', binary]), expected);
         } else if (platform === 'win32') {
             // The /D= argument must be last and unquoted, even with spaces.
             await output(installer, ['/S', '/currentuser', '/D=' + root], true);
@@ -232,7 +231,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
             '--strict',
             '--deep',
             // Without the leading "=" codesign interprets the rule as a filename.
-            '-R=anchor apple generic and identifier "com.evb.viewer" and certificate leaf[subject.OU] = "' + team + '"',
+            '-R=anchor apple generic and identifier "com.evb.viewer.next" and certificate leaf[subject.OU] = "' + team + '"',
             bundle,
         ]);
         await output('spctl', ['--assess', '--type', 'execute', bundle]);
@@ -257,24 +256,6 @@ export async function installedReader(directory: string, { platform }: INativeTa
         await output('/usr/bin/open', ['-a', root, source]);
     }
 
-    // No manual start here. The outgoing ShipIt must run the incoming
-    // launch-only helper at its old path after replacing the Electron app.
-    async function expectShipItLaunch(version: string) {
-        assert.ok(shipItLog);
-        await waitUntil(
-            'ShipIt to replace the installed Electron bundle',
-            async () => !existsSync(asar) && existsSync(executable),
-            150_000,
-        );
-        const plist = join(root, 'Contents/Info.plist');
-        assert.equal(await output('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist]), version);
-        console.log('ShipIt replaced Electron with', version);
-        await waitUntil('ShipIt to invoke the installed launcher', async () =>
-            (await readFile(shipItLog, 'utf8')).includes('EVB Viewer ShipIt ___launch___'),
-        );
-        console.log('ShipIt invoked ___launch___ in', version);
-    }
-
     async function stopped() {
         await waitUntil('installed reader exit', async () => (platform === 'linux' ? linuxPid === undefined : (await keys()) === 0));
     }
@@ -287,33 +268,43 @@ export async function installedReader(directory: string, { platform }: INativeTa
     }
 
     async function verifyNative(version: string) {
-        assert.equal(existsSync(asar), false, 'Electron payload survived replacement');
+        assert.equal(existsSync(asar), false, 'Unexpected Electron payload in Next');
         assert.equal(await output(executable, ['--version']), version);
         if (platform === 'darwin') {
             await verifyMac(root);
+            const plist = join(root, 'Contents/Info.plist');
+            assert.equal(await output('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist]), version);
+            assert.ok(!existsSync(join(root, 'Contents/Frameworks/Squirrel.framework')), 'Unexpected ShipIt bridge');
+            const info = v.parse(
+                v.record(v.string(), v.unknown()),
+                JSON.parse(await output('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist])),
+            );
+            assert.equal(info.CFBundleExecutable, binary);
+            assert.equal(info.CFBundleDocumentTypes, undefined);
+            assert.equal(info.CFBundleURLTypes, undefined);
         } else if (platform === 'win32') {
             await windowsRegistration(version);
         } else {
-            assert.equal(await realpath('/usr/bin/evb-viewer'), executable);
-            const desktop = await readFile('/usr/share/applications/evb-viewer.desktop', 'utf8');
+            assert.equal(await realpath('/usr/bin/evb-viewer-next'), executable);
+            const desktop = await readFile('/usr/share/applications/evb-viewer-next.desktop', 'utf8');
             assert.ok(desktop.split('\n').includes('Exec="' + executable + '" %U'));
-            const types = desktop.match(/^MimeType=(.*)$/mu)?.[1]?.split(';');
-            for (const mime of ['application/pdf', 'image/vnd.djvu', 'image/jp2']) {
-                assert.ok(types?.includes(mime), 'Missing desktop association ' + mime);
-            }
+            assert.doesNotMatch(desktop, /^MimeType=.+/mu);
         }
     }
 
     async function uninstall() {
         await stopped();
         if (platform === 'win32') {
-            await output(join(root, 'Uninstall EVB Viewer.exe'), ['/currentuser', '/S']);
-            await waitUntil('NSIS uninstall', async () => !existsSync(executable) && !existsSync(join(root, 'Uninstall EVB Viewer.exe')));
+            await output(join(root, 'Uninstall EVB Viewer Next.exe'), ['/currentuser', '/S']);
+            await waitUntil(
+                'NSIS uninstall',
+                async () => !existsSync(executable) && !existsSync(join(root, 'Uninstall EVB Viewer Next.exe')),
+            );
             await windowsRegistration('absent');
         } else if (platform === 'linux') {
-            await output('sudo', ['-n', 'dpkg', '--remove', 'evb-viewer']);
-            assert.ok(!existsSync('/usr/share/applications/evb-viewer.desktop'));
-            assert.ok(!existsSync('/usr/bin/evb-viewer'));
+            await output('sudo', ['-n', 'dpkg', '--remove', binary]);
+            assert.ok(!existsSync('/usr/share/applications/evb-viewer-next.desktop'));
+            assert.ok(!existsSync('/usr/bin/evb-viewer-next'));
         } else {
             // A drag installation has no uninstaller. Keep the displaced bundle
             // in the disposable job directory until the whole drill is over.
@@ -339,7 +330,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
                 '-NoProfile',
                 '-NonInteractive',
                 '-Command',
-                String.raw`$lock = Join-Path $env:LOCALAPPDATA 'evb-viewer-updater\.lock'
+                String.raw`$lock = Join-Path $env:LOCALAPPDATA 'evb-viewer-next-updater\.lock'
                 try { [IO.File]::Open($lock, 'Open', 'Read', 'None').Dispose(); 'idle' } catch [IO.IOException] { 'busy' }`,
             ])) === 'idle'
         );
@@ -351,7 +342,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
         if (platform === 'darwin') {
             const damaged = join(directory, 'failed.app');
             await rename(root, damaged);
-            await rename(join(damaged, 'Contents/MacOS', appName), join(directory, 'failed-binary'));
+            await rename(join(damaged, 'Contents/MacOS', binary), join(directory, 'failed-binary'));
         } else if (platform === 'win32') {
             await displaceExecutable(executable);
         } else {
@@ -367,7 +358,6 @@ export async function installedReader(directory: string, { platform }: INativeTa
         stage,
         start,
         openFile,
-        expectShipItLaunch,
         stopped,
         interrupt,
         install,

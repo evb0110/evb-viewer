@@ -24,17 +24,19 @@ impl Global for Owner {}
 
 pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<Launch> {
     let profile_dir = profile?;
-    // No controls, timers, network or health I/O in Next, diagnostic,
+    // No controls, timers, network or health I/O in development, diagnostic,
     // Store and package-manager builds.
     if !cfg!(any(windows, target_os = "macos"))
         || option_env!("EVB_APP_DISTRIBUTION") != Some("direct")
     {
         return None;
     }
-    let build = ReleaseTag::this_build()?;
+    if ReleaseTag::this_build()?.channel() != Channel::Nightly {
+        return None;
+    }
     Some(Updates::start(updates::Settings {
         profile_dir,
-        channel: preferences.channel(build.channel()),
+        channel: Channel::Nightly,
         cohort: preferences.cohort().map(str::to_owned),
     }))
 }
@@ -205,7 +207,7 @@ pub(crate) fn page_ready(cx: &mut App) {
 
 pub(crate) fn supported(cx: &App) -> bool {
     cx.try_global::<Owner>()
-        .is_some_and(|owner| owner.updates.channel().is_some())
+        .is_some_and(|owner| !matches!(owner.updates.state(), State::Disabled(_)))
 }
 
 pub(crate) fn accepting(cx: &App) -> bool {
@@ -243,7 +245,6 @@ pub(crate) fn held(cx: &App) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Check,
-    Channel,
     Download,
     Skip,
     Install,
@@ -253,9 +254,8 @@ pub(crate) enum Command {
 impl Command {
     // Stable positions prevent a delayed click or Enter from consenting to
     // installation just as a download completes.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Check,
-        Self::Channel,
         Self::Download,
         Self::Skip,
         Self::Install,
@@ -265,7 +265,6 @@ impl Command {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Check => "settings.checkForUpdates",
-            Self::Channel => "updates.channel",
             Self::Download => "updates.downloadAction",
             Self::Skip => "updates.skipAction",
             Self::Install => "updates.installAction",
@@ -276,14 +275,6 @@ impl Command {
     pub(crate) fn value(self, cx: &App) -> String {
         let owner = cx.global::<Owner>();
         match (self, owner.updates.state()) {
-            (Self::Channel, _) => {
-                let key = match owner.updates.channel() {
-                    Some(Channel::Stable) => "updates.stable",
-                    Some(Channel::Nightly) => "updates.nightly",
-                    None => return String::new(),
-                };
-                cx.global::<Settings>().active.strings.text(key).to_owned()
-            }
             (Self::Download | Self::Skip, State::Available(offer)) => {
                 offer.tag.version().to_owned()
             }
@@ -302,7 +293,6 @@ impl Command {
         use State::*;
         match self {
             Self::Check => matches!(state, Idle | Available(_) | Suppressed(_)),
-            Self::Channel => matches!(state, Idle | Available(_) | Suppressed(_) | Ready(_)),
             Self::Download | Self::Skip => matches!(state, Available(_)),
             Self::Install => matches!(state, Ready(_)),
             Self::Cancel => matches!(
@@ -320,20 +310,11 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
     match command {
         Command::Check => check(true, cx),
-        Command::Channel => {
-            let edit = match owner.updates.channel() {
-                Some(Channel::Stable) => UpdateEdit::Channel(Channel::Nightly),
-                Some(Channel::Nightly) => UpdateEdit::Channel(Channel::Stable),
-                None => return,
-            };
-            change(edit, cx);
-        }
         Command::Skip => {
             let State::Available(offer) = owner.updates.state() else {
                 return;
             };
-            let edit = UpdateEdit::Skip(offer.tag.clone());
-            change(edit, cx);
+            skip(offer.tag.clone(), cx);
         }
         Command::Download => {
             if let Some(job) = owner.updates.download() {
@@ -361,60 +342,23 @@ fn check(manual: bool, cx: &mut App) {
     }
 }
 
-fn change(edit: UpdateEdit, cx: &mut App) {
-    let owner = cx.global_mut::<Owner>();
-    let probe = if matches!(edit, UpdateEdit::Channel(Channel::Nightly)) {
-        let Some(probe) = owner.updates.probe_nightly() else {
-            return;
-        };
-        owner.notice = Some(Notice::label("updates.checkingStatus"));
-        Some(cx.background_executor().spawn(async move { probe() }))
-    } else {
-        None
-    };
+fn skip(tag: ReleaseTag, cx: &mut App) {
     cx.global_mut::<Owner>().changing = true;
+    let saved = Settings::save_update(UpdateEdit(tag), cx);
     cx.spawn(async move |cx| {
-        let verified = match probe {
-            Some(probe) => match probe.await {
-                Ok(Some(result)) => Some(result),
-                _ => {
-                    cx.update(|cx| {
-                        let owner = cx.global_mut::<Owner>();
-                        owner.changing = false;
-                        owner.notice = Some(Notice::error("updates.nightlyUnavailable"));
-                        cx.refresh_windows();
-                    });
-                    return;
-                }
-            },
-            None => None,
-        };
-        let result = if let Some(done) = cx.update(|cx| Settings::save_update(edit.clone(), cx))
-            && done.await == Ok(true)
-        {
-            Ok(())
+        let committed = if let Some(done) = saved {
+            done.await == Ok(true)
         } else {
-            Err(match edit {
-                UpdateEdit::Channel(_) => "updates.channelSaveFailed",
-                UpdateEdit::Skip(_) => "errors.settings.save",
-            })
+            false
         };
         cx.update(|cx| {
             let owner = cx.global_mut::<Owner>();
             owner.changing = false;
-            owner.notice = None;
-            match result {
-                Err(key) => owner.notice = Some(Notice::error(key)),
-                Ok(()) => match edit {
-                    UpdateEdit::Channel(channel) => {
-                        owner.updates.set_channel(channel);
-                        if let Some(job) = owner.updates.check_with(verified) {
-                            owner.notice = Some(Notice::label("updates.checkingStatus"));
-                            run(job, true, cx);
-                        }
-                    }
-                    UpdateEdit::Skip(_) => owner.updates.dismiss_offer(),
-                },
+            if committed {
+                owner.notice = None;
+                owner.updates.dismiss_offer();
+            } else {
+                owner.notice = Some(Notice::error("errors.settings.save"));
             }
             cx.refresh_windows();
         });
@@ -499,13 +443,6 @@ fn run(job: Job, manual: bool, cx: &mut App) {
                     Notice::version("updates.readyDescription", tag.version())
                 }
                 _ if !manual => return,
-                Event::UpToDate(_)
-                    if current.updates.channel() == Some(Channel::Stable)
-                        && ReleaseTag::this_build()
-                            .is_some_and(|tag| tag.channel() == Channel::Nightly) =>
-                {
-                    Notice::version("updates.waitForStable", APP_VERSION)
-                }
                 Event::UpToDate(_) => Notice::version("updates.upToDateDescription", APP_VERSION),
                 Event::NoFeed(tag) => Notice::version("updates.feedUnavailable", tag.version()),
                 Event::Suppressed | Event::InstallFailed(_) => {
@@ -542,16 +479,13 @@ mod tests {
                 .filter(|command| command.admitted(&state))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(allowed(State::Idle), [Command::Check, Command::Channel]);
+        assert_eq!(allowed(State::Idle), [Command::Check]);
         assert_eq!(allowed(State::Checking), [Command::Cancel]);
         assert_eq!(
             allowed(State::Downloading(version.clone())),
             [Command::Cancel]
         );
-        assert_eq!(
-            allowed(State::Ready(version.clone())),
-            [Command::Channel, Command::Install]
-        );
+        assert_eq!(allowed(State::Ready(version.clone())), [Command::Install]);
         assert_eq!(
             allowed(State::Preserving(version.clone())),
             [Command::Cancel]

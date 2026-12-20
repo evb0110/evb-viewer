@@ -7,7 +7,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'
     $env:EVB_RELEASE_DESKTOP -ne 'rehearsal' -or $env:EVB_RELEASE_DRY_RUN -ne 'true') {
     throw 'Expected a disposable Windows rehearsal runner'
 }
-$reader = @(Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue |
+$reader = @(Get-Process -Name 'evb-viewer-next' -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $Executable -and $_.MainWindowHandle -ne 0 })
 if ($reader.Count -gt 1) { throw 'Multiple installed reader windows' }
 if (!$reader.Count) { Write-Output 0; exit 0 }

@@ -30,7 +30,7 @@ pub fn fault() -> Option<&'static str> {
     static FAULT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     FAULT
         .get_or_init(|| {
-            (crate::version::product_name() == crate::version::NEXT_NAME)
+            (!crate::version::is_packaged())
                 .then(|| std::env::var("EVB_NEXT_FAULT").ok())
                 .flatten()
         })

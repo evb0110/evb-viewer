@@ -148,7 +148,13 @@ impl Store {
                 let (root, activation) = installed::prepare(profile)?;
                 (Self { root, owner: None }, activation)
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
-                let root = std::env::var_os("EVB_NEXT_STORE_DIR")
+                let packaged = crate::version::is_packaged();
+                if packaged && owner.is_none() {
+                    return Ok(None);
+                }
+                let root = (!packaged)
+                    .then(|| std::env::var_os("EVB_NEXT_STORE_DIR"))
+                    .flatten()
                     .map(PathBuf::from)
                     .filter(|dir| dir.is_absolute())
                     .unwrap_or(crate::application::profile_root()?.join("document-store"));

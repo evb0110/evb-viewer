@@ -4,9 +4,18 @@ pub use evb_updater::{APP_VERSION, build_info};
 
 pub const NEXT_NAME: &str = "EVB Viewer Next";
 
+// Product identity and packaging are independent. Only local development
+// builds accept diagnostic overrides for the store, traces and crash drills.
+pub fn is_packaged() -> bool {
+    matches!(
+        option_env!("EVB_APP_DISTRIBUTION"),
+        Some("direct" | "store")
+    ) && evb_updater::ReleaseTag::this_build().is_some()
+}
+
 pub fn product_name() -> &'static str {
     match option_env!("EVB_APP_DISTRIBUTION") {
-        Some("direct" | "store") if evb_updater::ReleaseTag::this_build().is_some() => "EVB Viewer",
+        Some("store") if evb_updater::ReleaseTag::this_build().is_some() => "EVB Viewer",
         _ => NEXT_NAME,
     }
 }

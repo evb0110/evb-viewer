@@ -999,25 +999,18 @@ impl Viewer {
                     .child(warning),
             );
         }
-        if matches!(dialog.panel, Panel::Updates) {
+        if matches!(dialog.panel, Panel::Updates)
+            && let Some((message, error)) = update::notice(cx)
+        {
             panel = panel.child(
                 div()
-                    .text_sm()
+                    .id("update-dialog-status")
+                    .role(if error { Role::Alert } else { Role::Status })
+                    .aria_label(message.clone())
+                    .text_color(if error { theme.warning } else { theme.primary })
                     .whitespace_normal()
-                    .text_color(theme.muted)
-                    .child(text(cx, "updates.channelHelp")),
+                    .child(message),
             );
-            if let Some((message, error)) = update::notice(cx) {
-                panel = panel.child(
-                    div()
-                        .id("update-dialog-status")
-                        .role(if error { Role::Alert } else { Role::Status })
-                        .aria_label(message.clone())
-                        .text_color(if error { theme.warning } else { theme.primary })
-                        .whitespace_normal()
-                        .child(message),
-                );
-            }
         }
         if matches!(
             dialog.panel,

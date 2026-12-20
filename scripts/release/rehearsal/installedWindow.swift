@@ -21,7 +21,7 @@ if CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "stage-idle" 
   close(fd)
   exit(0)
 }
-let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.evb.viewer")
+let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.evb.viewer.next")
   .filter { $0.executableURL?.resolvingSymlinksInPath() == executable && !$0.isTerminated }
 guard running.count <= 1 else { fail("multiple installed readers") }
 guard let reader = running.first else {

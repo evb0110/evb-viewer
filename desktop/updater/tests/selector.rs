@@ -1,5 +1,5 @@
 //! End-to-end selection against private HTTPS with separate Landing, REST,
-//! download and mirror routes. The staged bytes are inert synthetic fixtures.
+//! Next download and decoy Electron routes. The staged bytes are inert synthetic fixtures.
 #![cfg(feature = "fixture")]
 
 #[path = "selector/server.rs"]
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256, Sha512};
 use std::{fs, path::Path};
 
 const LATEST: &str = "/landing/api/releases/latest";
-const NIGHTLY: &str = "/landing/api/releases/latest?channel=nightly";
+const NEXT: &str = "/landing/api/releases/next";
 const REST: &str = "/api/repos/evb0110/evb-viewer/releases/tags";
 const DOWNLOAD: &str = "/gh/evb0110/evb-viewer/releases/download";
 const COHORT: &str = "0faa4a44-cb35-44f6-a59e-8df164165d0a";
@@ -42,7 +42,7 @@ const SIGNED: PublisherPolicy = PublisherPolicy::WindowsAuthenticode {
 };
 const APPLE: PublisherPolicy = PublisherPolicy::MacDeveloperId {
     team_id: "TEST000001",
-    bundle_id: "com.evb.viewer",
+    bundle_id: "com.evb.viewer.next",
 };
 
 struct Signer(&'static str);
@@ -121,22 +121,22 @@ impl Release {
         let server = Server::new();
         let version = &version_tag[1..];
         let (metadata, suffix) = match target {
-            WIN => ("latest-win-x64.yml", "x64-setup.exe"),
-            ARM => ("latest-win-arm64.yml", "arm64-setup.exe"),
-            MAC => ("latest-mac.yml", "arm64.zip"),
+            WIN => ("next-win-x64.yml", "x64-setup.exe"),
+            ARM => ("next-win-arm64.yml", "arm64-setup.exe"),
+            MAC => ("next-mac.yml", "arm64.zip"),
             _ => unreachable!(),
         };
-        let artifact = format!("EVB-Viewer-{version}-{suffix}");
+        let artifact = format!("EVB-Viewer-Next-{version}-{suffix}");
         let digest = STANDARD.encode(Sha512::digest(BYTES));
         let feed = format!(
             "version: {version}\nfiles:\n  - url: {artifact}\n    sha512: {digest}\n    size: {}\npath: {artifact}\nsha512: {digest}\nreleaseDate: '2026-12-20T00:00:00.000Z'\n",
             BYTES.len()
         );
         let nightly = tag(version_tag).channel() == Channel::Nightly;
-        landing(&server, LATEST, if nightly { STABLE } else { version_tag });
-        landing(&server, NIGHTLY, if nightly { version_tag } else { TAG });
+        landing(&server, LATEST, "v9.0.0");
+        landing(&server, NEXT, &format!("next-{version_tag}"));
         let assets = [(metadata, feed.as_bytes()), (&artifact, BYTES)].map(|(name, bytes)| {
-            let download = format!("{DOWNLOAD}/{version_tag}/{name}");
+            let download = format!("{DOWNLOAD}/next-{version_tag}/{name}");
             let asset = format!("/assets/{version_tag}/{name}?signed=1");
             server.redirect(&download, 302, &asset);
             server.set(&asset, Response::ok(bytes));
@@ -147,11 +147,10 @@ impl Release {
             server.set(&object, Response::ok(bytes));
             json!({"name":name, "size":bytes.len(), "state":"uploaded", "digest":format!("sha256:{}",digest_hex(bytes)), "browser_download_url":format!("{}{download}",server.origin)})
         });
-        let record =
-            json!({"tag_name":version_tag,"draft":false,"prerelease":nightly,"assets":assets});
+        let record = json!({"tag_name":format!("next-{version_tag}"),"draft":false,"prerelease":nightly,"assets":assets});
         let release = Self {
             server,
-            tag: version_tag.into(),
+            tag: format!("next-{version_tag}"),
             record,
             feed,
             metadata: metadata.into(),
@@ -196,54 +195,45 @@ fn available(updater: &Updater, request: &CheckRequest<'_>) -> Candidate {
 }
 
 #[test]
-fn nightly_opt_in_checks_the_target_feed_even_when_stable_is_newer() {
+fn next_refuses_electron_offers_even_when_the_version_matches() {
     let mut release = Release::new(WIN, TAG);
-    landing(&release.server, LATEST, "v9.0.0");
     let updater = release.updater(WIN, UNSIGNED);
-    let probe = updater.probe_nightly(None).unwrap().unwrap();
+    let running = tag(STABLE);
+    let request = check(&running);
+    for bad in [
+        TAG,
+        "v9.0.0",
+        "next-v9.0.0",
+        "next-next-v1.0.2-nightly.20261220.1",
+    ] {
+        landing(&release.server, NEXT, bad);
+        assert!(updater.check(&request).is_err(), "{bad}");
+    }
     assert!(
         release
-            .updater(ARM, UNSIGNED)
-            .probe_nightly(None)
-            .unwrap()
-            .is_none()
+            .server
+            .requests()
+            .iter()
+            .all(|(path, _)| path == NEXT)
     );
+    landing(&release.server, NEXT, &format!("next-{TAG}"));
+    release.record["tag_name"] = json!(TAG);
+    release.publish();
+    assert!(matches!(updater.check(&request), Err(Refusal::Metadata(_))));
+    release.record["tag_name"] = json!(format!("next-{TAG}"));
+    release.record["assets"][0]["name"] = json!("latest-win-x64.yml");
+    release.publish();
+    assert!(matches!(
+        updater.check(&request),
+        Ok(Selection::NoFeed { .. })
+    ));
     assert!(
         !release
             .server
             .requests()
             .iter()
-            .any(|(url, _)| url == LATEST || url.ends_with(&release.artifact))
+            .any(|(path, _)| path.starts_with(LATEST) || path.starts_with(DOWNLOAD))
     );
-    let running = tag("v9.0.0");
-    assert!(matches!(updater.check_after_opt_in(&running, probe),
-        Ok(Selection::UpToDate { latest: Some(newest), .. }) if newest == running));
-    let probe = updater.probe_nightly(None).unwrap().unwrap();
-    let before = release.server.requests().len();
-    release.server.set(NIGHTLY, Response::status(503));
-    release.server.set(LATEST, Response::status(503));
-    let Selection::Available(offer) = updater.check_after_opt_in(&tag(STABLE), probe).unwrap()
-    else {
-        panic!("expected the already authenticated offer");
-    };
-    assert_eq!(offer.tag, tag(TAG));
-    assert_eq!(offer.cohort.as_deref(), Some(COHORT));
-    let requests = release.server.requests();
-    assert_eq!(requests.len(), before + 1);
-    assert_eq!(requests.last().unwrap().0, LATEST);
-    let dir = tempfile::tempdir().unwrap();
-    assert!(matches!(
-        updater.stage(&check(&tag(STABLE)), &offer, dir.path(), &Signer("")),
-        Err(Refusal::Withdrawn { .. })
-    ));
-    landing(&release.server, NIGHTLY, TAG);
-    release.replace_feed(release.feed.replace("x64-setup", "arm64-setup"));
-    assert!(matches!(
-        updater.probe_nightly(None),
-        Err(Refusal::Metadata(_))
-    ));
-    release.server.set(NIGHTLY, Response::status(503));
-    assert!(updater.probe_nightly(None).unwrap().is_none());
 }
 
 #[test]
@@ -303,7 +293,7 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
         assert_eq!(
             requests
                 .iter()
-                .filter(|(path, _)| path == &format!("{REST}/{TAG}"))
+                .filter(|(path, _)| path == &format!("{REST}/next-{TAG}"))
                 .count(),
             3
         );
@@ -311,7 +301,7 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
             let cookie = headers
                 .to_lowercase()
                 .contains(&format!("cookie: evb_release_cohort={COHORT}"));
-            assert_eq!(cookie, index > 0 && path.starts_with(LATEST), "{path}");
+            assert_eq!(cookie, index > 0 && path == NEXT, "{path}");
         }
         fs::write(dir.join("handoff.json"), "keep").unwrap();
         Updater::discard(dir).unwrap();
@@ -322,37 +312,44 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
 }
 
 #[test]
-fn landing_channels_pauses_and_forward_only_selection() {
-    let release = Release::new(WIN, "v0.1.631");
+fn next_honors_withdrawal_and_is_forward_only() {
+    let release = Release::new(WIN, TAG);
     let updater = release.updater(WIN, UNSIGNED);
     let running = tag(TAG);
     let request = check(&running);
-    assert_eq!(available(&updater, &request).tag, tag("v0.1.631"));
     let stable = CheckRequest {
         channel: Channel::Stable,
         ..request
     };
-    landing(&release.server, LATEST, STABLE);
-    assert!(
-        matches!(updater.check(&stable), Ok(Selection::UpToDate { latest: Some(t), .. }) if t == tag(STABLE))
-    );
+    assert!(matches!(
+        updater.check(&stable),
+        Err(Refusal::UnsupportedTarget(_))
+    ));
+    assert!(release.server.requests().is_empty());
     assert!(
         matches!(updater.check(&request), Ok(Selection::UpToDate { latest: Some(t), .. }) if t == running)
     );
-    release.server.set(LATEST, Response::status(503));
-    release.server.set(NIGHTLY, Response::status(503));
+    landing(&release.server, NEXT, "next-v0.1.631-nightly.20261220.1");
+    assert!(
+        matches!(updater.check(&request), Ok(Selection::UpToDate { latest: Some(t), .. }) if t < running)
+    );
+    release.server.set(NEXT, Response::status(503));
     assert!(matches!(
         updater.check(&request),
         Ok(Selection::UpToDate { latest: None, .. })
     ));
-    landing(&release.server, LATEST, TAG);
-    assert!(updater.check(&stable).is_err());
-    landing(&release.server, LATEST, "v0.1.631");
-    release.server.set(NIGHTLY, Response::status(500));
+    release.server.set(NEXT, Response::status(500));
     assert!(matches!(
         updater.check(&request),
         Err(Refusal::Unavailable(_))
     ));
+    assert!(
+        release
+            .server
+            .requests()
+            .iter()
+            .all(|(path, _)| path == NEXT)
+    );
 }
 
 #[test]
@@ -507,57 +504,45 @@ fn refuses_untrusted_tls_and_unsupported_distribution_or_policy() {
 }
 
 #[test]
-fn redirects_are_scoped_and_mirror_must_match_authenticated_assets() {
-    for selected in [TAG, "v0.1.631"] {
-        let release = Release::new(WIN, selected);
-        let updater = release.updater(WIN, UNSIGNED);
-        let running = tag(STABLE);
-        let request = check(&running);
-        let server = &release.server;
-        let channel = if selected == TAG { "nightly/" } else { "" };
-        let key = format!("{channel}releases/{selected}/{}", release.metadata);
-        let mirror = format!("/mirror/{key}");
-        server.redirect(&release.download(&release.metadata), 302, "/forbidden");
-        server.set(
-            &release.download(&release.artifact),
-            Response::ok(vec![0; BYTES.len()]),
-        );
-        let candidate = available(&updater, &request);
-        let root = tempfile::tempdir().unwrap();
-        drop(
-            updater
-                .stage(&request, &candidate, root.path(), &Signer(""))
-                .unwrap(),
-        );
-        assert!(server.requests().iter().any(|(path, _)| path
-            == &format!(
-                "/objects/{channel}releases/{selected}/{}?signature=1",
-                release.artifact
-            )));
-
-        for (code, path) in [
-            (307, "/objects/forbidden?signature=1".into()),
-            (302, format!("/objects/{key}?signature=1")),
-        ] {
-            server.redirect(&mirror, code, &path);
-            assert!(updater.check(&request).is_err());
-        }
-        server.set(&mirror, Response::ok(release.feed.as_bytes()));
+fn next_never_falls_back_to_electron_mirrors_or_follows_foreign_redirects() {
+    let release = Release::new(WIN, TAG);
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(STABLE);
+    let request = check(&running);
+    let server = &release.server;
+    let candidate = available(&updater, &request);
+    let root = tempfile::tempdir().unwrap();
+    server.redirect(&release.download(&release.artifact), 302, "/forbidden");
+    assert!(
+        updater
+            .stage(&request, &candidate, root.path(), &Signer(""))
+            .is_err()
+    );
+    server.set(
+        &release.download(&release.artifact),
+        Response::ok(vec![0; BYTES.len()]),
+    );
+    assert!(matches!(
+        updater.stage(&request, &candidate, root.path(), &Signer("")),
+        Err(Refusal::Integrity(_))
+    ));
+    for (path, target) in [
+        (release.download(&release.metadata), "/forbidden"),
+        (format!("{REST}/next-{TAG}"), "/assets/forbidden"),
+        (NEXT.to_owned(), "/assets/forbidden"),
+    ] {
+        server.redirect(&path, 302, target);
         assert!(updater.check(&request).is_err());
-        server.redirect(&release.download(&release.metadata), 302, "/assets/extra");
-        server.redirect("/assets/extra", 302, "/forbidden");
-        assert!(updater.check(&request).is_err());
-        server.redirect(&format!("{REST}/{selected}"), 302, "/assets/forbidden");
-        assert!(updater.check(&request).is_err());
-        server.redirect(LATEST, 302, "/assets/forbidden");
-        assert!(updater.check(&request).is_err());
-        assert!(
-            !server
-                .requests()
-                .iter()
-                .any(|(path, _)| path.contains("forbidden"))
-        );
     }
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|(path, _)| path.starts_with("/mirror/")
+                || path.starts_with("/objects/")
+                || path.starts_with(LATEST)
+                || path.ends_with("forbidden"))
+    );
 }
 
 #[test]
@@ -576,10 +561,10 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
     let gone = || assert!(!receipt.exists() && !artifact.exists());
     let server = &release.server;
 
-    server.set(NIGHTLY, Response::status(503));
+    server.set(NEXT, Response::status(503));
     assert!(matches!(stage(), Err(Refusal::Withdrawn { .. })));
     gone();
-    landing(server, NIGHTLY, TAG);
+    landing(server, NEXT, &format!("next-{TAG}"));
     assert!(matches!(
         updater.stage(&request, &candidate, dir, &Signer("Other")),
         Err(Refusal::Publisher(_))
@@ -594,26 +579,26 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
 
     drop(stage().unwrap());
     for status in [403, 429, 500] {
-        server.set(&format!("{REST}/{TAG}"), Response::status(status));
+        server.set(&format!("{REST}/next-{TAG}"), Response::status(status));
         let refusal = handoff().err().unwrap();
         assert_eq!(refusal.disposition(), Disposition::Retry);
         assert!(receipt.exists() && artifact.exists());
     }
     release.publish();
     drop(handoff().unwrap());
-    server.set(NIGHTLY, Response::status(503));
+    server.set(NEXT, Response::status(503));
     assert!(matches!(handoff(), Err(Refusal::Withdrawn { .. })));
     gone();
     assert!(matches!(
         updater.check(&request),
         Ok(Selection::UpToDate { .. })
     ));
-    landing(server, NIGHTLY, TAG);
+    landing(server, NEXT, &format!("next-{TAG}"));
     drop(stage().unwrap());
-    landing(server, NIGHTLY, "v0.1.631-nightly.20261220.3");
+    landing(server, NEXT, "next-v0.1.631-nightly.20261220.3");
     assert!(matches!(handoff(), Err(Refusal::Superseded { .. })));
     gone();
-    landing(server, NIGHTLY, TAG);
+    landing(server, NEXT, &format!("next-{TAG}"));
     drop(stage().unwrap());
     fs::write(&artifact, vec![0; BYTES.len()]).unwrap();
     assert!(matches!(handoff(), Err(Refusal::Integrity(_))));
