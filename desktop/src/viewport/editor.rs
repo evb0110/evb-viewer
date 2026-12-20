@@ -628,6 +628,18 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Ends a close that waited on a Save: on with it once the edits are published, else abandoned with
+    /// the edits kept.
+    fn settle_close(&mut self, published: bool, cx: &mut Context<Self>) {
+        if let Some((scope, changes)) = self.controls.closing.take() {
+            cx.emit(if published {
+                super::TabEvent::Discarded { scope, changes }
+            } else {
+                super::TabEvent::Cancelled(scope)
+            });
+        }
+    }
+
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
@@ -637,13 +649,16 @@ impl Viewer {
     /// The `save-as` command: a destination from the picker, which proposes the current name.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         if self.editor.blocked() {
+            self.settle_close(false, cx);
             return;
         }
         let Some((_, edits)) = self.edit_snapshot() else {
+            self.settle_close(false, cx);
             return;
         };
         if !edits.dirty() {
             self.editor.feedback_key("status.allSaved");
+            self.settle_close(true, cx);
             cx.notify();
             return;
         }
@@ -673,10 +688,12 @@ impl Viewer {
                 match choice {
                     Ok(Some(path)) => viewer.publish(Some(path), cx),
                     Ok(None) => {
+                        viewer.settle_close(false, cx);
                         viewer.editor.feedback_key("status.unsavedChanges");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
                     Err(error) => {
+                        viewer.settle_close(false, cx);
                         viewer.editor.feedback(error.message);
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                     }
@@ -693,17 +710,21 @@ impl Viewer {
     /// hold the edits, at the place it shows.
     fn publish(&mut self, target: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if self.editor.blocked() {
+            self.settle_close(false, cx);
             return;
         }
         let Some((doc, edits)) = self.edit_snapshot() else {
+            self.settle_close(false, cx);
             return;
         };
         if !edits.dirty() {
             self.editor.feedback_key("status.allSaved");
+            self.settle_close(true, cx);
             cx.notify();
             return;
         }
         let Some(shared) = self.shared().cloned() else {
+            self.settle_close(false, cx);
             return;
         };
         let (id, revision) = (doc.id, doc.revision.clone());
@@ -714,11 +735,14 @@ impl Viewer {
         });
         let ticket = match ticket {
             None => {
+                // Another view's Save runs: this close does not wait on it.
+                self.settle_close(false, cx);
                 self.editor.feedback_key("status.savingChanges");
                 cx.notify();
                 return;
             }
             Some(Err(error)) => {
+                self.settle_close(false, cx);
                 self.editor.feedback(error.message);
                 cx.notify();
                 return;
@@ -734,6 +758,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = false;
                 if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
+                    viewer.settle_close(false, cx);
                     return;
                 }
                 let page = viewer.page;
@@ -746,12 +771,15 @@ impl Viewer {
                         } else {
                             viewer.editor.feedback(message);
                         }
+                        viewer.settle_close(true, cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
                     }
                     Err(error) => {
+                        // The close is abandoned: the edits and the document stay open.
+                        viewer.settle_close(false, cx);
                         viewer.editor.feedback(error.message);
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                     }
