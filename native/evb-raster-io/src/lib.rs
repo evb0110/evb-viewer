@@ -8,7 +8,7 @@ use std::{
 };
 
 use crc32fast::Hasher;
-use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use flate2::{bufread::ZlibDecoder, write::ZlibEncoder, Compression};
 use scan_primitives::{BinaryImage, GrayImage, RgbImage};
 use thiserror::Error;
 use unfilter::{filter_up_row, unfilter};
@@ -334,11 +334,11 @@ fn decode_png_gray_ordinary(parsed: WalkedPng) -> Result<GrayImage, RasterError>
     Ok(gray)
 }
 
-/// Inflates an 8-bit, noninterlaced, nonindexed PNG one scanline at a time
-/// and hands each unfiltered row to `row`. The same pass enforces everything
-/// `validate_decoded_rows` checks for the other paths: zlib errors, filter
-/// types, and the exact inflated length, so one byte past the last scanline
-/// is an error. No image-sized filtered plane is kept.
+/// Inflates an 8-bit, noninterlaced, nonindexed PNG in small scanline batches
+/// (~64 KiB) and hands each unfiltered row to `row`. The same pass enforces
+/// everything `validate_decoded_rows` checks for the other paths: zlib errors,
+/// filter types, and the exact inflated length, so one byte past the last
+/// scanline is an error. No image-sized filtered plane is kept.
 fn for_each_ordinary_png_row(
     idat: &[u8],
     header: PngHeader,
@@ -351,17 +351,24 @@ fn for_each_ordinary_png_row(
     let scanline_bytes = row_bytes
         .checked_add(1)
         .ok_or_else(|| RasterError::invalid("PNG row length overflow"))?;
+    let height = header.height as usize;
     let expected = scanline_bytes
-        .checked_mul(header.height as usize)
+        .checked_mul(height)
         .ok_or_else(|| RasterError::invalid("Invalid PNG image data length"))?;
     let mut decoder = ZlibDecoder::new(idat);
-    let mut current = vec![0; scanline_bytes];
-    let mut previous = vec![0; scanline_bytes];
+    const MAX_BATCH_BYTES: usize = 262_144;
+    let target_batch_bytes = (expected / 8).min(MAX_BATCH_BYTES);
+    let batch_rows = (target_batch_bytes / scanline_bytes).clamp(1, height.max(1));
+    let mut batch = vec![0u8; batch_rows.saturating_mul(scanline_bytes)];
+    let mut previous = vec![0u8; row_bytes];
     let mut decoded = 0usize;
-    for y in 0..header.height as usize {
-        let mut filled = 0;
-        while filled < scanline_bytes {
-            let read = decoder.read(&mut current[filled..])?;
+    let mut y = 0usize;
+    while y < height {
+        let rows_in_batch = batch_rows.min(height - y);
+        let batch_len = rows_in_batch * scanline_bytes;
+        let mut filled = 0usize;
+        while filled < batch_len {
+            let read = decoder.read(&mut batch[filled..batch_len])?;
             if read == 0 {
                 return Err(RasterError::invalid(format!(
                     "PNG image data length mismatch: expected {expected} bytes, got {}",
@@ -370,13 +377,30 @@ fn for_each_ordinary_png_row(
             }
             filled += read;
         }
-        decoded += scanline_bytes;
-        let (filter, samples) = current
-            .split_first_mut()
-            .expect("a PNG scanline starts with its filter byte");
-        unfilter(samples, &previous[1..], channels, *filter)?;
-        row(y, samples);
-        std::mem::swap(&mut current, &mut previous);
+        decoded += batch_len;
+        {
+            let first_line = &mut batch[..scanline_bytes];
+            let (filter, samples) = first_line
+                .split_first_mut()
+                .expect("a PNG scanline starts with its filter byte");
+            unfilter(samples, &previous, channels, *filter)?;
+            row(y, samples);
+        }
+        for r in 1..rows_in_batch {
+            let split = r * scanline_bytes;
+            let (before, cur_tail) = batch.split_at_mut(split);
+            let prev_samples = &before[split - row_bytes..split];
+            let (filter, samples) = cur_tail[..scanline_bytes]
+                .split_first_mut()
+                .expect("a PNG scanline starts with its filter byte");
+            unfilter(samples, prev_samples, channels, *filter)?;
+            row(y + r, samples);
+        }
+        y += rows_in_batch;
+        if y < height {
+            let last_start = (rows_in_batch - 1) * scanline_bytes + 1;
+            previous.copy_from_slice(&batch[last_start..last_start + row_bytes]);
+        }
     }
     if decoder.read(&mut [0u8; 1])? != 0 {
         return Err(RasterError::invalid(format!(
@@ -578,14 +602,7 @@ fn write_png_row(
                 }
             }
             PngColorType::Rgba8 => {
-                for (target, pixel) in gray_row.iter_mut().zip(source.chunks_exact(4)) {
-                    *target = luma(pixel);
-                }
-                if let Some(rgb_row) = rgb_row {
-                    for (target, pixel) in rgb_row.chunks_exact_mut(3).zip(source.chunks_exact(4)) {
-                        target.copy_from_slice(&pixel[..3]);
-                    }
-                }
+                luma_and_strip_rgba_slice(gray_row, rgb_row, source);
             }
         }
         return;
@@ -634,10 +651,175 @@ fn write_png_row(
     }
 }
 
+#[inline(always)]
 fn composite_channel(value: u8, alpha: u8) -> u8 {
+    // Exact for all 65,536 `(value, alpha)` pairs in `0..=255 x 0..=255`:
+    // `(v * a + 255 * (255 - a) + 127) / 255 == (t + (t >> 8)) >> 8`
+    // where `t = v * a + 255 * (255 - a) + 128` (`<= 65153`, `t + (t >> 8) <= 65407`).
     let fg = u32::from(value).wrapping_mul(u32::from(alpha));
     let bg = 255u32.wrapping_mul(u32::from(255u8.wrapping_sub(alpha)));
-    (fg.wrapping_add(bg).wrapping_add(127) / 255) as u8
+    let t = fg.wrapping_add(bg).wrapping_add(128);
+    (t.wrapping_add(t >> 8) >> 8) as u8
+}
+
+#[inline]
+fn composite_rgba_to_rgb_row(target: &mut [u8], source: &[u8]) {
+    let pixels = (target.len() / 3).min(source.len() / 4);
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use core::arch::aarch64::*;
+        let simd_blocks = pixels / 16;
+        let mut src_ptr = source.as_ptr();
+        let mut dst_ptr = target.as_mut_ptr();
+        if simd_blocks > 0 {
+            // SAFETY: NEON is baseline on aarch64 and `simd_blocks * 64 <= source.len()`,
+            // `simd_blocks * 48 <= target.len()`.
+            unsafe {
+                let c255 = vdup_n_u8(255);
+                let c128 = vdupq_n_u16(128);
+                for _ in 0..simd_blocks {
+                    let ch = vld4q_u8(src_ptr);
+                    let a_lo = vget_low_u8(ch.3);
+                    let a_hi = vget_high_u8(ch.3);
+                    let inv_a = vmvnq_u8(ch.3);
+                    let bg_lo = vaddq_u16(vmull_u8(vget_low_u8(inv_a), c255), c128);
+                    let bg_hi = vaddq_u16(vmull_u8(vget_high_u8(inv_a), c255), c128);
+
+                    let tr_lo = vmlal_u8(bg_lo, vget_low_u8(ch.0), a_lo);
+                    let tr_hi = vmlal_u8(bg_hi, vget_high_u8(ch.0), a_hi);
+                    let out_r = vcombine_u8(
+                        vshrn_n_u16::<8>(vaddq_u16(tr_lo, vshrq_n_u16::<8>(tr_lo))),
+                        vshrn_n_u16::<8>(vaddq_u16(tr_hi, vshrq_n_u16::<8>(tr_hi))),
+                    );
+
+                    let tg_lo = vmlal_u8(bg_lo, vget_low_u8(ch.1), a_lo);
+                    let tg_hi = vmlal_u8(bg_hi, vget_high_u8(ch.1), a_hi);
+                    let out_g = vcombine_u8(
+                        vshrn_n_u16::<8>(vaddq_u16(tg_lo, vshrq_n_u16::<8>(tg_lo))),
+                        vshrn_n_u16::<8>(vaddq_u16(tg_hi, vshrq_n_u16::<8>(tg_hi))),
+                    );
+
+                    let tb_lo = vmlal_u8(bg_lo, vget_low_u8(ch.2), a_lo);
+                    let tb_hi = vmlal_u8(bg_hi, vget_high_u8(ch.2), a_hi);
+                    let out_b = vcombine_u8(
+                        vshrn_n_u16::<8>(vaddq_u16(tb_lo, vshrq_n_u16::<8>(tb_lo))),
+                        vshrn_n_u16::<8>(vaddq_u16(tb_hi, vshrq_n_u16::<8>(tb_hi))),
+                    );
+
+                    vst3q_u8(dst_ptr, uint8x16x3_t(out_r, out_g, out_b));
+                    src_ptr = src_ptr.add(64);
+                    dst_ptr = dst_ptr.add(48);
+                }
+            }
+        }
+        simd_blocks * 16
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (pixel, source_pixel) in target[done * 3..pixels * 3]
+        .chunks_exact_mut(3)
+        .zip(source[done * 4..pixels * 4].chunks_exact(4))
+    {
+        let alpha = source_pixel[3];
+        if alpha == 255 {
+            pixel.copy_from_slice(&source_pixel[..3]);
+        } else {
+            pixel[0] = composite_channel(source_pixel[0], alpha);
+            pixel[1] = composite_channel(source_pixel[1], alpha);
+            pixel[2] = composite_channel(source_pixel[2], alpha);
+        }
+    }
+}
+
+#[inline]
+fn luma_and_strip_rgba_slice(
+    dst_gray: &mut [u8],
+    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))] mut dst_rgb: Option<&mut [u8]>,
+    rgba: &[u8],
+) {
+    let pixels = dst_gray.len().min(rgba.len() / 4);
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use core::arch::aarch64::*;
+        let simd_blocks = pixels / 16;
+        if simd_blocks > 0 {
+            let w77 = unsafe { vdup_n_u8(77) };
+            let w150 = unsafe { vdup_n_u8(150) };
+            let w29 = unsafe { vdup_n_u8(29) };
+            let mut src_ptr = rgba.as_ptr();
+            let mut gray_ptr = dst_gray.as_mut_ptr();
+            if let Some(ref mut rgb_row) = dst_rgb {
+                let mut rgb_ptr = rgb_row.as_mut_ptr();
+                // SAFETY: `simd_blocks * 64 <= rgba.len()`, `simd_blocks * 48 <= rgb_row.len()`,
+                // `simd_blocks * 16 <= dst_gray.len()`.
+                unsafe {
+                    for _ in 0..simd_blocks {
+                        let ch = vld4q_u8(src_ptr);
+                        let lo = vmlal_u8(
+                            vmlal_u8(vmull_u8(vget_low_u8(ch.0), w77), vget_low_u8(ch.1), w150),
+                            vget_low_u8(ch.2),
+                            w29,
+                        );
+                        let hi = vmlal_u8(
+                            vmlal_u8(vmull_u8(vget_high_u8(ch.0), w77), vget_high_u8(ch.1), w150),
+                            vget_high_u8(ch.2),
+                            w29,
+                        );
+                        vst1q_u8(
+                            gray_ptr,
+                            vcombine_u8(vrshrn_n_u16::<8>(lo), vrshrn_n_u16::<8>(hi)),
+                        );
+                        vst3q_u8(rgb_ptr, uint8x16x3_t(ch.0, ch.1, ch.2));
+                        src_ptr = src_ptr.add(64);
+                        gray_ptr = gray_ptr.add(16);
+                        rgb_ptr = rgb_ptr.add(48);
+                    }
+                }
+            } else {
+                // SAFETY: `simd_blocks * 64 <= rgba.len()`, `simd_blocks * 16 <= dst_gray.len()`.
+                unsafe {
+                    for _ in 0..simd_blocks {
+                        let ch = vld4q_u8(src_ptr);
+                        let lo = vmlal_u8(
+                            vmlal_u8(vmull_u8(vget_low_u8(ch.0), w77), vget_low_u8(ch.1), w150),
+                            vget_low_u8(ch.2),
+                            w29,
+                        );
+                        let hi = vmlal_u8(
+                            vmlal_u8(vmull_u8(vget_high_u8(ch.0), w77), vget_high_u8(ch.1), w150),
+                            vget_high_u8(ch.2),
+                            w29,
+                        );
+                        vst1q_u8(
+                            gray_ptr,
+                            vcombine_u8(vrshrn_n_u16::<8>(lo), vrshrn_n_u16::<8>(hi)),
+                        );
+                        src_ptr = src_ptr.add(64);
+                        gray_ptr = gray_ptr.add(16);
+                    }
+                }
+            }
+        }
+        simd_blocks * 16
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (target, pixel) in dst_gray[done..pixels]
+        .iter_mut()
+        .zip(rgba[done * 4..pixels * 4].chunks_exact(4))
+    {
+        *target = luma(pixel);
+    }
+    if let Some(rgb_row) = dst_rgb {
+        for (target, pixel) in rgb_row[done * 3..pixels * 3]
+            .chunks_exact_mut(3)
+            .zip(rgba[done * 4..pixels * 4].chunks_exact(4))
+        {
+            target.copy_from_slice(&pixel[..3]);
+        }
+    }
 }
 
 fn write_composited_rgb_row(
@@ -648,6 +830,10 @@ fn write_composited_rgb_row(
 ) {
     match color_type {
         PngColorType::Gray8 => {
+            if transparency.is_none() {
+                expand_gray_to_rgb(target, source);
+                return;
+            }
             for (pixel, value) in target.chunks_exact_mut(3).zip(source.iter().copied()) {
                 pixel.fill(if transparency == Some(PngTransparencyKey::gray(value)) {
                     255
@@ -662,6 +848,11 @@ fn write_composited_rgb_row(
             }
         }
         PngColorType::Rgb8 => {
+            if transparency.is_none() {
+                let len = target.len();
+                target.copy_from_slice(&source[..len]);
+                return;
+            }
             for (pixel, source_pixel) in target.chunks_exact_mut(3).zip(source.chunks_exact(3)) {
                 if transparency == Some(PngTransparencyKey::rgb(source_pixel)) {
                     pixel.fill(255);
@@ -671,11 +862,7 @@ fn write_composited_rgb_row(
             }
         }
         PngColorType::Rgba8 => {
-            for (pixel, source_pixel) in target.chunks_exact_mut(3).zip(source.chunks_exact(4)) {
-                pixel[0] = composite_channel(source_pixel[0], source_pixel[3]);
-                pixel[1] = composite_channel(source_pixel[1], source_pixel[3]);
-                pixel[2] = composite_channel(source_pixel[2], source_pixel[3]);
-            }
+            composite_rgba_to_rgb_row(target, source);
         }
         PngColorType::Indexed => {
             unreachable!("indexed PNG pixels are normalized before row conversion")
@@ -1125,10 +1312,99 @@ pub fn encode_p4(image: &GrayImage) -> Result<Vec<u8>, RasterError> {
         let row_start = bytes.len();
         bytes.resize(row_start + row_stride, 0);
         let dst_row = &mut bytes[row_start..row_start + row_stride];
-        let mut chunks = image.row(y).chunks_exact(8);
-        for (chunk_idx, (chunk, dst_byte)) in
-            chunks.by_ref().zip(&mut dst_row[..full_bytes]).enumerate()
+        let src_row = image.row(y);
+        #[cfg_attr(
+            not(any(target_arch = "aarch64", target_arch = "x86_64")),
+            allow(unused_mut)
+        )]
+        let mut byte_idx = 0usize;
+
+        #[cfg(target_arch = "aarch64")]
         {
+            use core::arch::aarch64::*;
+            const BIT_WEIGHTS: [u8; 16] =
+                [128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1];
+            let simd_pairs = full_bytes / 2;
+            if simd_pairs > 0 {
+                // SAFETY: NEON is baseline on aarch64 and `simd_pairs * 16 <= src_row.len()`,
+                // `simd_pairs * 2 <= dst_row.len()`.
+                unsafe {
+                    let ones = vdupq_n_u8(1);
+                    let mask_fe = vdupq_n_u8(0xFE);
+                    let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+                    let src_ptr = src_row.as_ptr();
+                    let dst_ptr = dst_row.as_mut_ptr();
+                    for pair in 0..simd_pairs {
+                        let x = pair * 16;
+                        let v = vld1q_u8(src_ptr.add(x));
+                        let bad = vandq_u8(vaddq_u8(v, ones), mask_fe);
+                        if vmaxvq_u8(bad) != 0 {
+                            for bit in 0..16 {
+                                let value = src_row[x + bit];
+                                if value != 0 && value != 255 {
+                                    return Err(RasterError::invalid(format!(
+                                        "PBM P4 source contains non-binary sample {value} at ({}, {y})",
+                                        x + bit
+                                    )));
+                                }
+                            }
+                        }
+                        let w = vandq_u8(vmvnq_u8(v), weights);
+                        let s1 = vpaddq_u8(w, w);
+                        let s2 = vpaddq_u8(s1, s1);
+                        let s3 = vpaddq_u8(s2, s2);
+                        *dst_ptr.add(pair * 2) = vgetq_lane_u8::<0>(s3);
+                        *dst_ptr.add(pair * 2 + 1) = vgetq_lane_u8::<1>(s3);
+                    }
+                }
+                byte_idx = simd_pairs * 2;
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::*;
+            let simd_pairs = full_bytes / 2;
+            if simd_pairs > 0 {
+                // SAFETY: SSE2 is baseline on x86_64 and `simd_pairs * 16 <= src_row.len()`,
+                // `simd_pairs * 2 <= dst_row.len()`.
+                unsafe {
+                    let ones = _mm_set1_epi8(1);
+                    let mask_fe = _mm_set1_epi8(0xFEu8 as i8);
+                    let zero = _mm_setzero_si128();
+                    let src_ptr = src_row.as_ptr();
+                    let dst_ptr = dst_row.as_mut_ptr();
+                    for pair in 0..simd_pairs {
+                        let x = pair * 16;
+                        let v = _mm_loadu_si128(src_ptr.add(x).cast());
+                        let bad = _mm_and_si128(_mm_add_epi8(v, ones), mask_fe);
+                        if _mm_movemask_epi8(_mm_cmpeq_epi8(bad, zero)) != 0xFFFF {
+                            for bit in 0..16 {
+                                let value = src_row[x + bit];
+                                if value != 0 && value != 255 {
+                                    return Err(RasterError::invalid(format!(
+                                        "PBM P4 source contains non-binary sample {value} at ({}, {y})",
+                                        x + bit
+                                    )));
+                                }
+                            }
+                        }
+                        let inv = !(_mm_movemask_epi8(v) as u16);
+                        *dst_ptr.add(pair * 2) = (inv as u8).reverse_bits();
+                        *dst_ptr.add(pair * 2 + 1) = ((inv >> 8) as u8).reverse_bits();
+                    }
+                }
+                byte_idx = simd_pairs * 2;
+            }
+        }
+
+        let mut chunks = src_row[byte_idx * 8..].chunks_exact(8);
+        for (offset, (chunk, dst_byte)) in chunks
+            .by_ref()
+            .zip(&mut dst_row[byte_idx..full_bytes])
+            .enumerate()
+        {
+            let chunk_idx = byte_idx + offset;
             // A u8 sample is 0 or 255 iff (sample.wrapping_add(1) & 0xFE) == 0.
             let invalid = (chunk[0].wrapping_add(1)
                 | chunk[1].wrapping_add(1)
@@ -1686,8 +1962,16 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 if skip_idat {
                     skip_chunk_bytes(&mut reader, length, &mut hasher)?;
                 } else {
-                    idat.try_reserve_exact(length)
-                        .map_err(|_| RasterError::invalid("Unable to reserve PNG image data"))?;
+                    if idat.capacity() < end {
+                        let next_cap = idat
+                            .capacity()
+                            .saturating_mul(2)
+                            .max(end)
+                            .min(compressed_limit);
+                        idat.try_reserve_exact(next_cap - idat.len()).map_err(|_| {
+                            RasterError::invalid("Unable to reserve PNG image data")
+                        })?;
+                    }
                     let start = idat.len();
                     idat.resize(end, 0);
                     read_chunk_bytes(&mut reader, &mut idat[start..], &mut hasher)?;
@@ -1915,7 +2199,7 @@ fn validate_inflated_rows(
     height: usize,
 ) -> Result<(), RasterError> {
     let mut decoder = ZlibDecoder::new(idat);
-    let mut buffer = [0u8; 8192];
+    let mut buffer = vec![0u8; expected.saturating_add(1).clamp(1, 262_144)];
     let mut decoded = 0usize;
     let row_length = row_bytes
         .checked_add(1)
@@ -2268,5 +2552,128 @@ mod tests {
             }
         }
         assert_eq!(inflated, rgba);
+    }
+
+    #[test]
+    fn composite_channel_and_rgba_simd_helpers_are_bit_exact() {
+        for v in 0u8..=255 {
+            for a in 0u8..=255 {
+                let ref_val = ((u32::from(v) * u32::from(a) + 255u32 * u32::from(255u8 - a) + 127)
+                    / 255) as u8;
+                assert_eq!(composite_channel(v, a), ref_val, "v={v} a={a}");
+            }
+        }
+        for pixels in [0usize, 1, 7, 15, 16, 17, 31, 32, 33, 65] {
+            let rgba: Vec<u8> = (0..pixels * 4)
+                .map(|i| ((i * 53 + 17) & 0xFF) as u8)
+                .collect();
+            let mut actual_comp = vec![0u8; pixels * 3];
+            composite_rgba_to_rgb_row(&mut actual_comp, &rgba);
+            let expected_comp: Vec<u8> = rgba
+                .chunks_exact(4)
+                .flat_map(|p| {
+                    [
+                        composite_channel(p[0], p[3]),
+                        composite_channel(p[1], p[3]),
+                        composite_channel(p[2], p[3]),
+                    ]
+                })
+                .collect();
+            assert_eq!(actual_comp, expected_comp, "composite pixels={pixels}");
+
+            let mut actual_gray = vec![0u8; pixels];
+            let mut actual_rgb = vec![0u8; pixels * 3];
+            luma_and_strip_rgba_slice(&mut actual_gray, Some(&mut actual_rgb), &rgba);
+            let expected_gray: Vec<u8> = rgba.chunks_exact(4).map(luma).collect();
+            let expected_rgb: Vec<u8> = rgba
+                .chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            assert_eq!(actual_gray, expected_gray, "rgba gray pixels={pixels}");
+            assert_eq!(actual_rgb, expected_rgb, "rgba rgb pixels={pixels}");
+
+            let mut gray_only = vec![0u8; pixels];
+            luma_and_strip_rgba_slice(&mut gray_only, None, &rgba);
+            assert_eq!(gray_only, expected_gray, "rgba gray-only pixels={pixels}");
+        }
+    }
+
+    #[test]
+    fn encode_p4_simd_matches_reference_across_widths_and_errors() {
+        for width in [1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49, 65] {
+            let mut image = GrayImage::new(width, 3, 255);
+            for y in 0..3 {
+                for x in 0..width {
+                    if (x * 5 + y * 7 + (x ^ y)) % 3 == 0 {
+                        image.set(x, y, 0);
+                    }
+                }
+            }
+            let encoded = encode_p4(&image).unwrap();
+            let decoded = decode_p4(&encoded, 10_000, 1024).unwrap();
+            assert_eq!(decoded, image, "width={width}");
+        }
+        // Non-binary pixel inside a 16-pixel SIMD block reports exact (x, y).
+        let mut bad = GrayImage::new(40, 2, 255);
+        bad.set(23, 1, 77);
+        let err = encode_p4(&bad).unwrap_err().to_string();
+        assert!(err.contains("77 at (23, 1)"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn multi_idat_chunk_png_decodes_and_passes_through_identically() {
+        let (width, height) = (173usize, 139usize);
+        let rgb: Vec<u8> = (0..width * height * 3)
+            .map(|i| ((i * 41 + (i >> 3) * 17) & 0xFF) as u8)
+            .collect();
+        let single_idat = encode_png_fast(PixelBuffer::Rgb {
+            width,
+            height,
+            stride: width * 3,
+            data: &rgb,
+        })
+        .unwrap();
+        let pt = read_png_passthrough(
+            single_idat.as_slice(),
+            PassthroughLimits {
+                max_pixels: 100_000,
+                max_dimension: 1024,
+                max_icc_profile_bytes: 1024,
+            },
+        )
+        .unwrap();
+        // Rebuild the PNG with 512-byte IDAT chunks to exercise geometric growth.
+        let mut multi_idat = PNG_SIGNATURE.to_vec();
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&(width as u32).to_be_bytes());
+        ihdr.extend_from_slice(&(height as u32).to_be_bytes());
+        ihdr.extend_from_slice(&[8, PngColorType::Rgb8 as u8, 0, 0, 0]);
+        append_png_chunk(&mut multi_idat, b"IHDR", &ihdr).unwrap();
+        for chunk in pt.idat.chunks(512) {
+            append_png_chunk(&mut multi_idat, b"IDAT", chunk).unwrap();
+        }
+        append_png_chunk(&mut multi_idat, b"IEND", &[]).unwrap();
+
+        let pt_multi = read_png_passthrough(
+            multi_idat.as_slice(),
+            PassthroughLimits {
+                max_pixels: 100_000,
+                max_dimension: 1024,
+                max_icc_profile_bytes: 1024,
+            },
+        )
+        .unwrap();
+        assert_eq!(pt_multi.idat, pt.idat);
+
+        let decoded = decode_png(
+            multi_idat.as_slice(),
+            DecodeLimits {
+                max_pixels: 100_000,
+                max_dimension: 1024,
+                max_compressed_bytes: multi_idat.len(),
+            },
+        )
+        .unwrap();
+        assert_eq!(decoded.rgb.data(), rgb.as_slice());
     }
 }
