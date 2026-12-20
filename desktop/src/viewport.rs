@@ -1741,6 +1741,7 @@ impl Viewer {
             "hand": self.hand,
             "label": document.labels.label(self.page),
             "thumbnails": self.rail.logged(),
+            "searchMark": self.current_mark_json(),
             "scaleFactor": self.scale_factor,
             "viewport": [self.viewport.0, self.viewport.1],
             "viewportOrigin": [self.origin.0, self.origin.1],

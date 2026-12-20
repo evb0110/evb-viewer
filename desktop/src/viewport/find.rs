@@ -60,6 +60,8 @@ impl Found {
 /// Focus targets of the panel, kept across renders.
 pub(super) struct Focuses {
     pub list: FocusHandle,
+    /// The thumbnail rail (AT03).
+    pub rail: FocusHandle,
     pub previous: FocusHandle,
     pub next: FocusHandle,
     pub options: [FocusHandle; 3],
@@ -70,6 +72,7 @@ impl Focuses {
     pub fn new(cx: &mut gpui::App) -> Self {
         Self {
             list: cx.focus_handle().tab_stop(true),
+            rail: cx.focus_handle().tab_stop(true),
             previous: cx.focus_handle().tab_stop(true),
             next: cx.focus_handle().tab_stop(true),
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
@@ -78,7 +81,7 @@ impl Focuses {
     }
 
     pub fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        [&self.list, &self.previous, &self.next]
+        [&self.list, &self.rail, &self.previous, &self.next]
             .into_iter()
             .chain(&self.options)
             .any(|handle| handle.contains_focused(window, cx))
@@ -374,6 +377,27 @@ impl Viewer {
             .collect()
     }
 
+    /// The current match and its window rectangle, for the lanes' log.
+    pub(super) fn current_mark_json(&self) -> serde_json::Value {
+        let Some(found) = self.found() else {
+            return serde_json::Value::Null;
+        };
+        let Some(hit) = found.current.and_then(|i| found.results.get(i)) else {
+            return serde_json::Value::Null;
+        };
+        let mark = Mark {
+            page: hit.page_number as usize,
+            start: hit.start_offset,
+            end: hit.end_offset,
+            matched: &hit.excerpt.matched,
+            current: true,
+        };
+        let rect = self.document.as_ref().and_then(|d| d.text.mark_rect(&mark));
+        json!({"ordinal": hit.match_index, "page": hit.page_number, "matched": hit.excerpt.matched,
+            "rect": rect, "index": found.current, "windowFirst": found.results[0].match_index,
+            "windowLen": found.results.len()})
+    }
+
     /// Scrolls the current match into view once its page's text is here.
     /// Returns whether the view moved.
     pub(super) fn reveal_match(&mut self) -> bool {
@@ -642,6 +666,7 @@ impl Viewer {
                 found.results.last().map_or(0, |hit| hit.match_index + 1)
             };
             let row_height = px(52. * scale);
+            let list_focus = focuses.list.clone();
             let page_word = strings.text("annotations.page").to_owned();
             let match_word = strings.text("searchResults.match").to_owned();
             let list = uniform_list("search-results-rows", count, {
@@ -674,6 +699,7 @@ impl Viewer {
                             )
                             .replace('\n', " ");
                             let entity = entity.clone();
+                            let list_focus = list_focus.clone();
                             Some(
                                 div()
                                     .id(("search-result", hit.match_index))
@@ -693,8 +719,9 @@ impl Viewer {
                                     .hover(move |row| row.bg(theme.selected))
                                     .child(div().text_xs().text_color(theme.muted).child(title))
                                     .child(div().text_sm().child(excerpt))
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
+                                    // The list takes the keys after a click.
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        window.focus(&list_focus, cx)
                                     })
                                     .on_click(move |_: &ClickEvent, _, cx| {
                                         entity.update(cx, |viewer, cx| {

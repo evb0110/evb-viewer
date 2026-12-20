@@ -593,6 +593,20 @@ impl Layer {
         Some(text.select(start, end).ok()?.quads)
     }
 
+    /// A match's bounding box in window logical pixels.
+    pub fn mark_rect(&self, mark: &Mark) -> Option<[f64; 4]> {
+        let page = self.pages.get(&mark.page)?;
+        let quads = self.mark_quads(mark)?;
+        let points: Vec<f64> = super::project(&quads, page.placement.matrix)
+            .flatten()
+            .collect();
+        let xs = points.iter().step_by(2);
+        let ys = points.iter().skip(1).step_by(2);
+        let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+        (x0 <= x1).then_some([x0, y0, x1, y1])
+    }
+
     /// A match's vertical centre on its page, from 0 at the top to 1, and
     /// its top and bottom in window coordinates.
     pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, f64, f64)> {
