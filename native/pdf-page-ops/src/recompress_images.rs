@@ -1033,6 +1033,11 @@ pub(crate) struct PassReport {
     pub(crate) changed_pages: Vec<u32>,
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     pub(crate) summary: RecompressSummary,
+    /// True when a lossy pass left at least one candidate image un-recompressed
+    /// (so a follow-up lossless pass may still strip JPEG metadata or re-encode
+    /// 1-bit images). Freshly re-encoded JPEGs never carry EXIF/XMP/COM metadata.
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    pub(crate) has_remaining_lossless_candidates: bool,
 }
 
 fn recompress_images_in(
@@ -1097,16 +1102,26 @@ pub(crate) fn recompress_images_with_pin_budget(
     let mut pages = BTreeSet::new();
     let mut summary = RecompressSummary::default();
     let mut installed_jbig2 = false;
-    for (id, usage) in uses {
-        check_cancel()?;
-        let result = if instructions.lossless_only {
-            rewrite_image_losslessly(incremental, structural, id, instructions)?
-        } else {
-            recompress_image(incremental, structural, id, &usage, instructions)?
-        };
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    let mut has_remaining_lossless_candidates = false;
+
+    let mut commit_outcome = |incremental: &mut IncrementalDocument,
+                              id: ObjectId,
+                              usage: &ImageUse,
+                              result: ImageResult,
+                              replacement: Option<(Dictionary, Vec<u8>)>|
+     -> Result<()> {
+        if let Some((dict, data)) = replacement {
+            replace_image_stream(incremental, id, dict, data);
+        }
         if result.outcome == ImageOutcome::Recompressed {
             pages.extend(usage.pages.iter().copied());
             installed_jbig2 |= result.method == Some(RewriteMethod::BilevelJbig2);
+        } else {
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+            {
+                has_remaining_lossless_candidates = true;
+            }
         }
         summary.count(&result);
         let mut report = serde_json::json!({
@@ -1117,6 +1132,82 @@ pub(crate) fn recompress_images_with_pin_budget(
             report["method"] = serde_json::to_value(method)?;
         }
         reports.push(report);
+        Ok(())
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    if uses.len() > 1 {
+        use rayon::prelude::*;
+
+        const RECOMPRESS_BATCH_BYTES: usize = 32 * 1024 * 1024;
+        let max_batch_items = (rayon::current_num_threads() * 2).max(8);
+        let mut iter = uses.into_iter().peekable();
+        while iter.peek().is_some() {
+            check_cancel()?;
+            let mut batch = Vec::with_capacity(max_batch_items);
+            let mut batch_bytes = 0usize;
+            for (id, usage) in iter.by_ref() {
+                check_cancel()?;
+                let job = if instructions.lossless_only {
+                    prepare_lossless_image_job(incremental, structural, id)?
+                } else {
+                    prepare_lossy_image_job(incremental, structural, id, instructions)?
+                };
+                batch_bytes = batch_bytes.saturating_add(job.raw_bytes_len());
+                batch.push((id, usage, job));
+                if batch.len() >= max_batch_items || batch_bytes >= RECOMPRESS_BATCH_BYTES {
+                    break;
+                }
+            }
+            let doc = &incremental.previous_document;
+            let outcomes: Vec<_> = if batch.len() == 1 {
+                batch
+                    .into_iter()
+                    .map(|(id, usage, job)| {
+                        let (result, replacement) =
+                            execute_image_job(doc, job, &usage, instructions);
+                        (id, usage, result, replacement)
+                    })
+                    .collect()
+            } else {
+                batch
+                    .into_par_iter()
+                    .map(|(id, usage, job)| {
+                        let (result, replacement) =
+                            execute_image_job(doc, job, &usage, instructions);
+                        (id, usage, result, replacement)
+                    })
+                    .collect()
+            };
+            for (id, usage, result, replacement) in outcomes {
+                commit_outcome(incremental, id, &usage, result, replacement)?;
+            }
+        }
+    } else {
+        for (id, usage) in uses {
+            check_cancel()?;
+            let job = if instructions.lossless_only {
+                prepare_lossless_image_job(incremental, structural, id)?
+            } else {
+                prepare_lossy_image_job(incremental, structural, id, instructions)?
+            };
+            let (result, replacement) =
+                execute_image_job(&incremental.previous_document, job, &usage, instructions);
+            commit_outcome(incremental, id, &usage, result, replacement)?;
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    for (id, usage) in uses {
+        check_cancel()?;
+        let job = if instructions.lossless_only {
+            prepare_lossless_image_job(incremental, structural, id)?
+        } else {
+            prepare_lossy_image_job(incremental, structural, id, instructions)?
+        };
+        let (result, replacement) =
+            execute_image_job(&incremental.previous_document, job, &usage, instructions);
+        commit_outcome(incremental, id, &usage, result, replacement)?;
     }
     if instructions.strip_thumbnails {
         for page_number in 1..=resolver.page_count() {
@@ -1191,6 +1282,8 @@ pub(crate) fn recompress_images_with_pin_budget(
         changed_pages: pages.into_iter().collect(),
         #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
         summary,
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        has_remaining_lossless_candidates,
     })
 }
 
@@ -1225,64 +1318,168 @@ fn replace_image_stream(
         .set_object(id, Object::Stream(replacement));
 }
 
-/// The lossless pass: strips JPEG metadata, or re-encodes an ordinary one-bit
-/// gray image as JBIG2 or CCITT Group 4, keeping every pixel.
-fn rewrite_image_losslessly(
-    incremental: &mut IncrementalDocument,
+enum PreparedImageJob {
+    UnsupportedZero,
+    Lossless {
+        dict: Dictionary,
+        is_dct: bool,
+        bytes: Vec<u8>,
+    },
+    LossyJpeg {
+        dict: Dictionary,
+        admission: JpegAdmission,
+        bytes: Vec<u8>,
+    },
+    LossyFlate {
+        dict: Dictionary,
+        components: u8,
+        bytes: Vec<u8>,
+    },
+}
+
+impl PreparedImageJob {
+    #[cfg(not(target_family = "wasm"))]
+    fn raw_bytes_len(&self) -> usize {
+        match self {
+            Self::UnsupportedZero => 0,
+            Self::Lossless { bytes, .. }
+            | Self::LossyJpeg { bytes, .. }
+            | Self::LossyFlate { bytes, .. } => bytes.len(),
+        }
+    }
+}
+
+fn prepare_lossless_image_job(
+    incremental: &IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     id: ObjectId,
-    instructions: &RecompressImagesFile,
-) -> Result<ImageResult> {
+) -> Result<PreparedImageJob> {
     let document = &incremental.previous_document;
     let dict = document.get_object(id)?.as_stream()?.dict.clone();
     let is_dct = single_filter_name(document, &dict)
         .flatten()
         .is_some_and(|filter| filter == b"DCTDecode");
     let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
-        return Ok(ImageResult::unsupported(0));
+        return Ok(PreparedImageJob::UnsupportedZero);
     };
+    Ok(PreparedImageJob::Lossless {
+        dict,
+        is_dct,
+        bytes,
+    })
+}
+
+fn prepare_lossy_image_job(
+    incremental: &IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    id: ObjectId,
+    instructions: &RecompressImagesFile,
+) -> Result<PreparedImageJob> {
+    let document = &incremental.previous_document;
+    let dict = document.get_object(id)?.as_stream()?.dict.clone();
+    if let Some(admission) = jpeg_admission(document, &dict) {
+        let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
+            return Ok(PreparedImageJob::UnsupportedZero);
+        };
+        return Ok(PreparedImageJob::LossyJpeg {
+            dict,
+            admission,
+            bytes,
+        });
+    }
+    let Some(components) = instructions
+        .recompress_flate_images
+        .then(|| flate_admission(document, &dict))
+        .flatten()
+    else {
+        return Ok(PreparedImageJob::UnsupportedZero);
+    };
+    let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
+        return Ok(PreparedImageJob::UnsupportedZero);
+    };
+    Ok(PreparedImageJob::LossyFlate {
+        dict,
+        components,
+        bytes,
+    })
+}
+
+fn execute_image_job(
+    document: &Document,
+    job: PreparedImageJob,
+    usage: &ImageUse,
+    instructions: &RecompressImagesFile,
+) -> (ImageResult, Option<(Dictionary, Vec<u8>)>) {
+    match job {
+        PreparedImageJob::UnsupportedZero => (ImageResult::unsupported(0), None),
+        PreparedImageJob::Lossless {
+            dict,
+            is_dct,
+            bytes,
+        } => execute_lossless_image_job(document, dict, is_dct, bytes, instructions),
+        PreparedImageJob::LossyJpeg {
+            dict,
+            admission,
+            bytes,
+        } => execute_lossy_jpeg_job(dict, admission, bytes, usage, instructions),
+        PreparedImageJob::LossyFlate {
+            dict,
+            components,
+            bytes,
+        } => execute_lossy_flate_job(document, dict, components, bytes, usage, instructions),
+    }
+}
+
+/// The lossless pass: strips JPEG metadata, or re-encodes an ordinary one-bit
+/// gray image as JBIG2 or CCITT Group 4, keeping every pixel.
+fn execute_lossless_image_job(
+    document: &Document,
+    mut dict: Dictionary,
+    is_dct: bool,
+    bytes: Vec<u8>,
+    instructions: &RecompressImagesFile,
+) -> (ImageResult, Option<(Dictionary, Vec<u8>)>) {
     let source_bytes = bytes.len() as u64;
     if is_dct {
         let Some(stripped) = strip_jpeg_metadata(&bytes) else {
-            return Ok(ImageResult::not_smaller(source_bytes, source_bytes));
+            return (ImageResult::not_smaller(source_bytes, source_bytes), None);
         };
         let new_bytes = stripped.len() as u64;
         if !accepted(stripped.len(), bytes.len(), instructions) {
-            return Ok(ImageResult::not_smaller(source_bytes, new_bytes));
+            return (ImageResult::not_smaller(source_bytes, new_bytes), None);
         }
-        replace_image_stream(incremental, id, dict, stripped);
-        return Ok(ImageResult::recompressed(
-            RewriteMethod::JpegMetadataStrip,
-            source_bytes,
-            new_bytes,
-        ));
+        return (
+            ImageResult::recompressed(RewriteMethod::JpegMetadataStrip, source_bytes, new_bytes),
+            Some((dict, stripped)),
+        );
     }
     let Some(canonical) = canonical_bilevel(document, &dict, &bytes) else {
-        return Ok(ImageResult::unsupported(source_bytes));
+        return (ImageResult::unsupported(source_bytes), None);
     };
     let Some((codec, data, entries)) = encode_smallest_bilevel(&canonical) else {
-        return Ok(ImageResult::unsupported(source_bytes));
+        return (ImageResult::unsupported(source_bytes), None);
     };
     let new_bytes = data.len() as u64;
     if !accepted(data.len(), bytes.len(), instructions) {
-        return Ok(ImageResult::not_smaller(source_bytes, new_bytes));
+        return (ImageResult::not_smaller(source_bytes, new_bytes), None);
     }
-    let mut dict = dict;
     for key in [b"Filter".as_slice(), b"DecodeParms", b"Decode", b"DL"] {
         dict.remove(key);
     }
     for (key, value) in entries {
         dict.set(key, value);
     }
-    replace_image_stream(incremental, id, dict, data);
-    Ok(ImageResult::recompressed(
-        match codec {
-            BilevelCodec::Jbig2 => RewriteMethod::BilevelJbig2,
-            BilevelCodec::CcittG4 => RewriteMethod::BilevelCcittG4,
-        },
-        source_bytes,
-        new_bytes,
-    ))
+    (
+        ImageResult::recompressed(
+            match codec {
+                BilevelCodec::Jbig2 => RewriteMethod::BilevelJbig2,
+                BilevelCodec::CcittG4 => RewriteMethod::BilevelCcittG4,
+            },
+            source_bytes,
+            new_bytes,
+        ),
+        Some((dict, data)),
+    )
 }
 
 /// The fraction of its stored pixels an image keeps on each axis.
@@ -1298,93 +1495,79 @@ fn resample_scale(usage: &ImageUse, instructions: &RecompressImagesFile) -> f64 
     dpi_scale.min(user_scale)
 }
 
-fn recompress_image(
-    incremental: &mut IncrementalDocument,
-    structural: Option<StructuralSource<'_>>,
-    id: ObjectId,
-    usage: &ImageUse,
-    instructions: &RecompressImagesFile,
-) -> Result<ImageResult> {
-    let document = &incremental.previous_document;
-    let dict = document.get_object(id)?.as_stream()?.dict.clone();
-    // A dimension that is absent or no positive u32 cannot be resampled.
+fn stored_dimensions(dict: &Dictionary) -> Option<(u32, u32)> {
     let stored = |key: &[u8]| {
         let value = dict.get(key).and_then(Object::as_i64).ok()?;
         u32::try_from(value).ok().filter(|value| *value > 0)
     };
-    let dimensions = (stored(b"Width"), stored(b"Height"));
+    Some((stored(b"Width")?, stored(b"Height")?))
+}
+
+fn execute_lossy_jpeg_job(
+    mut dict: Dictionary,
+    admission: JpegAdmission,
+    bytes: Vec<u8>,
+    usage: &ImageUse,
+    instructions: &RecompressImagesFile,
+) -> (ImageResult, Option<(Dictionary, Vec<u8>)>) {
+    let source_bytes = bytes.len() as u64;
+    let Some((width, height)) = stored_dimensions(&dict) else {
+        return (ImageResult::unsupported(source_bytes), None);
+    };
     let scale = resample_scale(usage, instructions);
     let target = |size: u32| ((size as f64 * scale).ceil() as u32).clamp(1, size);
-    // A gray color space over a color JPEG is read differently by viewers;
-    // such an image keeps its bytes. Likewise, a neutral RGB image under an
-    // ICC profile, /DefaultRGB, or /DefaultGray cannot be converted to
-    // /DeviceGray without changing its rendered color, and a one-component JPEG
-    // must never be paired with /DeviceRGB. An explicit grayscale request
-    // converts color images unless /DefaultGray would remap the result.
     let to_gray = instructions.color_mode == RecompressColorMode::Grayscale
         && !usage.default_spaces.has_gray();
     let defaults_pin_color = usage.default_spaces.has_rgb() || usage.default_spaces.has_gray();
-
-    if let Some(admission) = jpeg_admission(document, &dict) {
-        let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
-            return Ok(ImageResult::unsupported(0));
-        };
-        let source_bytes = bytes.len() as u64;
-        let (Some(width), Some(height)) = dimensions else {
-            return Ok(ImageResult::unsupported(source_bytes));
-        };
-        let convert = to_gray && !admission.gray_space;
-        let recompressed = evb_image_codecs::jpeg::recompress_jpeg_with_options(
-            &bytes,
-            target(width),
-            target(height),
-            instructions.quality,
-            evb_image_codecs::DEFAULT_MAX_IMAGE_PIXELS,
-            convert,
-        );
-        let keep_three_components =
-            !admission.gray_space && !convert && (admission.icc_space || defaults_pin_color);
-        let Some(recompressed) = recompressed.ok().filter(|jpeg| {
-            (!admission.gray_space || jpeg.grayscale) && (!keep_three_components || !jpeg.grayscale)
-        }) else {
-            return Ok(ImageResult::unsupported(source_bytes));
-        };
-        let new_bytes = recompressed.data.len() as u64;
-        if !accepted(recompressed.data.len(), bytes.len(), instructions) {
-            return Ok(ImageResult::not_smaller(source_bytes, new_bytes));
-        }
-        let mut dict = dict;
-        dict.set("Width", i64::from(recompressed.width));
-        dict.set("Height", i64::from(recompressed.height));
-        if recompressed.grayscale && !admission.gray_space {
-            dict.set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-        }
-        replace_image_stream(incremental, id, dict, recompressed.data);
-        return Ok(ImageResult::recompressed(
-            RewriteMethod::JpegRecompress,
-            source_bytes,
-            new_bytes,
-        ));
+    let convert = to_gray && !admission.gray_space;
+    let recompressed = evb_image_codecs::jpeg::recompress_jpeg_with_options(
+        &bytes,
+        target(width),
+        target(height),
+        instructions.quality,
+        evb_image_codecs::DEFAULT_MAX_IMAGE_PIXELS,
+        convert,
+    );
+    let keep_three_components =
+        !admission.gray_space && !convert && (admission.icc_space || defaults_pin_color);
+    let Some(recompressed) = recompressed.ok().filter(|jpeg| {
+        (!admission.gray_space || jpeg.grayscale) && (!keep_three_components || !jpeg.grayscale)
+    }) else {
+        return (ImageResult::unsupported(source_bytes), None);
+    };
+    let new_bytes = recompressed.data.len() as u64;
+    if !accepted(recompressed.data.len(), bytes.len(), instructions) {
+        return (ImageResult::not_smaller(source_bytes, new_bytes), None);
     }
+    dict.set("Width", i64::from(recompressed.width));
+    dict.set("Height", i64::from(recompressed.height));
+    if recompressed.grayscale && !admission.gray_space {
+        dict.set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+    }
+    (
+        ImageResult::recompressed(RewriteMethod::JpegRecompress, source_bytes, new_bytes),
+        Some((dict, recompressed.data)),
+    )
+}
 
-    let Some(components) = instructions
-        .recompress_flate_images
-        .then(|| flate_admission(document, &dict))
-        .flatten()
-    else {
-        return Ok(ImageResult::unsupported(0));
-    };
-    let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
-        return Ok(ImageResult::unsupported(0));
-    };
+fn execute_lossy_flate_job(
+    document: &Document,
+    mut dict: Dictionary,
+    components: u8,
+    bytes: Vec<u8>,
+    usage: &ImageUse,
+    instructions: &RecompressImagesFile,
+) -> (ImageResult, Option<(Dictionary, Vec<u8>)>) {
     let source_bytes = bytes.len() as u64;
-    let (Some(width), Some(height)) = dimensions else {
-        return Ok(ImageResult::unsupported(source_bytes));
+    let Some((width, height)) = stored_dimensions(&dict) else {
+        return (ImageResult::unsupported(source_bytes), None);
     };
     let Some(samples) = decode_flate_samples(document, &dict, &bytes, width, height, components)
     else {
-        return Ok(ImageResult::unsupported(source_bytes));
+        return (ImageResult::unsupported(source_bytes), None);
     };
+    let scale = resample_scale(usage, instructions);
+    let target = |size: u32| ((size as f64 * scale).ceil() as u32).clamp(1, size);
     let (next_width, next_height) = (target(width), target(height));
     let resized = if (next_width, next_height) == (width, height) {
         samples
@@ -1399,9 +1582,12 @@ fn recompress_image(
             evb_image_codecs::DEFAULT_MAX_IMAGE_PIXELS,
         ) {
             Ok(resized) => resized,
-            Err(_) => return Ok(ImageResult::unsupported(source_bytes)),
+            Err(_) => return (ImageResult::unsupported(source_bytes), None),
         }
     };
+    let to_gray = instructions.color_mode == RecompressColorMode::Grayscale
+        && !usage.default_spaces.has_gray();
+    let defaults_pin_color = usage.default_spaces.has_rgb() || usage.default_spaces.has_gray();
     let convert = to_gray && components == 3;
     let (pixels, channels) = if convert {
         (evb_image_codecs::jpeg::rgb_to_luma(&resized), 1)
@@ -1415,19 +1601,18 @@ fn recompress_image(
         channels,
         instructions.quality,
     ) else {
-        return Ok(ImageResult::unsupported(source_bytes));
+        return (ImageResult::unsupported(source_bytes), None);
     };
     // A neutral RGB image the encoder stored as gray keeps its color space
     // only where no default color space remaps either one.
     let became_gray = components == 3 && color_space == "DeviceGray";
     if became_gray && !convert && defaults_pin_color {
-        return Ok(ImageResult::unsupported(source_bytes));
+        return (ImageResult::unsupported(source_bytes), None);
     }
     let new_bytes = data.len() as u64;
     if !accepted(data.len(), bytes.len(), instructions) {
-        return Ok(ImageResult::not_smaller(source_bytes, new_bytes));
+        return (ImageResult::not_smaller(source_bytes, new_bytes), None);
     }
-    let mut dict = dict;
     for key in [b"DecodeParms".as_slice(), b"DL"] {
         dict.remove(key);
     }
@@ -1435,12 +1620,10 @@ fn recompress_image(
     dict.set("Width", i64::from(next_width));
     dict.set("Height", i64::from(next_height));
     dict.set("ColorSpace", Object::Name(color_space.as_bytes().to_vec()));
-    replace_image_stream(incremental, id, dict, data);
-    Ok(ImageResult::recompressed(
-        RewriteMethod::FlateToJpeg,
-        source_bytes,
-        new_bytes,
-    ))
+    (
+        ImageResult::recompressed(RewriteMethod::FlateToJpeg, source_bytes, new_bytes),
+        Some((dict, data)),
+    )
 }
 
 /// The interleaved 8-bit samples of an admitted Flate or uncompressed image,
