@@ -1407,7 +1407,6 @@ function handleSaveCopy() {
 
 .optimize-presets :deep(.app-choice[data-state='checked']) .optimize-preset-label {
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .optimize-preset-label {

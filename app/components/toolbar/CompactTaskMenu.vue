@@ -604,7 +604,6 @@ function handleKeydown(event: KeyboardEvent) {
 
 .compact-task-action.compact-save-primary {
     color: var(--app-primary);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 @media (hover: hover) {

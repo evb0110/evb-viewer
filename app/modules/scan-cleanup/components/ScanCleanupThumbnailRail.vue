@@ -795,7 +795,6 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-needs-review[aria-pressed='true'] {
     background: var(--app-accent-soft-bg);
     color: var(--app-primary);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-thumbnail-needs-review:focus-visible,

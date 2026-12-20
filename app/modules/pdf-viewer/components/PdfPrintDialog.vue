@@ -426,7 +426,6 @@ whenever(open, () => {
         color: var(--app-primary);
         background: var(--app-control-active-bg);
         box-shadow: inset var(--app-drop-indicator-height) 0 var(--app-primary);
-        font-weight: var(--app-font-weight-semibold);
         outline-color: var(--app-primary);
     }
 }

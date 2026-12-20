@@ -506,7 +506,6 @@ function selectCustomZoomInput(event: FocusEvent) {
     background-color: var(--app-control-active-bg);
     border-color: var(--app-control-active-border);
     color: var(--app-text);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .zoom-chip.is-active:hover,

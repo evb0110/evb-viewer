@@ -619,7 +619,6 @@ html[data-shell-layout='compact'] .empty-state {
     background: var(--app-nav-bg-active);
     border-color: var(--app-nav-border-active);
     color: var(--app-primary);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .rail-item:focus-visible {

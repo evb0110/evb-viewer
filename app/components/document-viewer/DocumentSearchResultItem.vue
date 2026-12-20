@@ -125,7 +125,6 @@ function activate() {
 
 .document-search-result.is-active .document-search-result-match {
     color: var(--app-primary);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .document-search-result-snippet {

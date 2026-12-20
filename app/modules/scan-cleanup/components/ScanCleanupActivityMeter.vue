@@ -567,7 +567,6 @@ const steps = computed(() =>
 
 .scan-cleanup-activity-step[aria-current='step'] .scan-cleanup-activity-step-label {
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-cleanup-activity-step-count,
