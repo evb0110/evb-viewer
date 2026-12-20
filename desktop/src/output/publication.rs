@@ -22,6 +22,11 @@ pub(super) struct Destination {
     before: Option<String>,
 }
 
+enum CancelUntil {
+    Replacement,
+    CommitRecord,
+}
+
 #[derive(Deserialize)]
 pub(super) struct Part {
     pub suffix: String,
@@ -142,9 +147,13 @@ impl Destination {
             .map(|part| self.resolve(&part.suffix, &mut reserved))
             .collect::<io::Result<Vec<_>>>()?;
         let mut buffer = vec![0; 256 * 1024];
-        Self::install(store, targets, check, |entry, i| {
-            entry.stage(&mut input, parts[i].length, &mut buffer, check)
-        })
+        Self::install(
+            store,
+            targets,
+            CancelUntil::CommitRecord,
+            check,
+            |entry, i| entry.stage(&mut input, parts[i].length, &mut buffer, check),
+        )
     }
 
     /// Stream a single document directly into its guarded staging file.
@@ -155,13 +164,20 @@ impl Destination {
         mut write: impl FnMut(&mut File) -> io::Result<()>,
     ) -> Result<(), Failure> {
         publication::assert_writable(&self.path)?;
-        Self::install(store, vec![self], check, |entry, _| entry.write(&mut write))?;
+        Self::install(
+            store,
+            vec![self],
+            CancelUntil::Replacement,
+            check,
+            |entry, _| entry.write(&mut write),
+        )?;
         Ok(())
     }
 
     fn install(
         store: &Path,
         targets: Vec<Self>,
+        cancel_until: CancelUntil,
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
@@ -179,7 +195,7 @@ impl Destination {
                 stage(entry, i)?;
             }
             record(journal.path(), &files)?;
-            promote(&files, journal.path(), check)
+            promote(&files, journal.path(), cancel_until, check)
         })();
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
@@ -375,14 +391,23 @@ fn restore(path: &Path, target: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
     Ok(())
 }
 
-fn promote(files: &[Entry], folder: &Path, check: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+fn promote(
+    files: &[Entry],
+    folder: &Path,
+    cancel_until: CancelUntil,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     for entry in files {
-        check()?;
         drill::point("export-promote")?;
+        check()?;
         entry.install()?;
         drill::point("export-installed")?;
     }
-    check()?;
+    // A streamed document is committed to its single replacement once it starts.
+    // A batch can still be cancelled while the individual files are being installed.
+    if matches!(cancel_until, CancelUntil::CommitRecord) {
+        check()?;
+    }
     fsio::write_atomic(&folder.join(COMMIT), b"1")?;
     drill::point("export-committed")
 }

@@ -102,8 +102,13 @@ fn a_stream_cannot_overwrite_a_later_writer_or_leave_an_incomplete_package() {
 }
 
 #[test]
-fn a_stream_can_be_cancelled_after_install_only_until_its_commit_record() {
-    for (point, saved) in [("export-installed", false), ("export-committed", true)] {
+fn a_stream_accepts_cancel_only_before_replacement_starts() {
+    for (point, saved) in [
+        ("export-promote", false),
+        ("s4-checked", true),
+        ("export-installed", true),
+        ("export-committed", true),
+    ] {
         let b = Batch::new();
         let path = b.path("report.docx");
         fs::write(&path, b"before").unwrap();
@@ -118,8 +123,13 @@ fn a_stream_can_be_cancelled_after_install_only_until_its_commit_record() {
             &|| crate::output::snapshot::check(&stop),
             |out| out.write_all(b"complete"),
         );
-        assert!(stop.stopped());
-        assert_eq!(result.is_ok(), saved);
+        assert!(stop.stopped(), "missed {point}");
+        assert_eq!(result.is_ok(), saved, "{point}");
+        if !saved {
+            assert!(
+                matches!(result, Err(Failure::Failed(e)) if e.kind() == io::ErrorKind::Interrupted)
+            );
+        }
         assert_eq!(
             fs::read_to_string(path).unwrap(),
             if saved { "complete" } else { "before" }
@@ -304,7 +314,12 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         fs::write(&replacement, b"third party")?;
         fs::rename(replacement, &target)
     });
-    let result = promote(&files, journal.path(), &|| Ok(()));
+    let result = promote(
+        &files,
+        journal.path(),
+        CancelUntil::CommitRecord,
+        &|| Ok(()),
+    );
     let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
         panic!("expected kept original")
     };
@@ -329,7 +344,12 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     testing::on("export-restore", || {
         Err(io::Error::other("restore refused"))
     });
-    let result = promote(&files, journal.path(), &|| Ok(()));
+    let result = promote(
+        &files,
+        journal.path(),
+        CancelUntil::CommitRecord,
+        &|| Ok(()),
+    );
     let Err(Failure::Recovery(error, pending)) = finish(&files, journal.path(), result) else {
         panic!("expected next start")
     };
@@ -359,7 +379,13 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
         let b = Batch::new();
         let (journal, files) = b.prepare();
         if committed {
-            promote(&files, journal.path(), &|| Ok(())).unwrap();
+            promote(
+                &files,
+                journal.path(),
+                CancelUntil::CommitRecord,
+                &|| Ok(()),
+            )
+            .unwrap();
         } else {
             files[0].install().unwrap();
         }
@@ -423,7 +449,13 @@ fn interrupted_batch() {
         }
         record(journal.path(), &files).unwrap();
         testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
-        promote(&files, journal.path(), &|| Ok(())).unwrap();
+        promote(
+            &files,
+            journal.path(),
+            CancelUntil::CommitRecord,
+            &|| Ok(()),
+        )
+        .unwrap();
         panic!("missed export interruption");
     }
     for at in [

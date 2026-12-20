@@ -13,7 +13,7 @@ use crate::{
         review::{self, Draft, Page},
     },
     shell::catalog::Strings,
-    store::{drill, fsio},
+    store::drill,
 };
 use std::{
     collections::HashMap,
@@ -61,28 +61,49 @@ impl Request {
         strings: &Strings,
         progress: &dyn Fn(u32, u32),
     ) -> Result<Outcome, String> {
-        match self.export(path, stop, progress) {
+        if !supported(path) {
+            return Err(strings
+                .text("errors.browser.imageExtensionMismatch")
+                .replace("{extensions}", ".docx"));
+        }
+        if self.source.components.is_some() {
+            return Err(strings.text("errors.ocr.exportDocx").to_owned());
+        }
+        let destination =
+            Destination::select(path, &self.source.protected(), self.source.store.root())
+                .map_err(|error| Failure::from(error).notice(strings))?;
+        let snapshot = match self.source.snapshot(stop) {
+            Ok(snapshot) => snapshot,
+            Err(_) if stop.stopped() => return Ok(Outcome::Cancelled),
+            Err(error) if error.code == "revision" => {
+                return Err(strings.text("errors.save.documentChanged").to_owned());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{} · {}",
+                    strings.text("errors.ocr.exportDocx"),
+                    error.message
+                ));
+            }
+        };
+        match self.export(&snapshot.inputs[0], destination, stop, progress) {
             Ok(outcome) => Ok(outcome),
-            Err(Failure::Failed(_)) if stop.stopped() => Ok(Outcome::Cancelled),
+            Err(Failure::Failed(error))
+                if stop.stopped() && error.kind() == io::ErrorKind::Interrupted =>
+            {
+                Ok(Outcome::Cancelled)
+            }
             Err(failure) => Err(failure.notice(strings)),
         }
     }
 
     fn export(
         &self,
-        path: &Path,
+        input: &Path,
+        destination: Destination,
         stop: &Stop,
         progress: &dyn Fn(u32, u32),
     ) -> Result<Outcome, Failure> {
-        if !supported(path) || self.source.components.is_some() {
-            return Err(fsio::invalid("Expected a PDF source and a DOCX destination").into());
-        }
-        let store = self.source.store.root();
-        let destination = Destination::select(path, &self.source.protected(), store)?;
-        let snapshot = self
-            .source
-            .snapshot(stop)
-            .map_err(|error| io::Error::other(error.message))?;
         let mut unavailable = Vec::new();
         let mut window_start = 1;
         let mut queued: std::collections::VecDeque<DocxPage> = Default::default();
@@ -97,9 +118,8 @@ impl Request {
                 }
                 let last = (window_start + WINDOW - 1).min(self.source.total);
                 let numbers: Vec<u32> = (window_start..=last).collect();
-                let read = catalog::read_pages(&snapshot.inputs[0], &numbers).map_err(|error| {
-                    io::Error::other(format!("{}: {}", error.code, error.message))
-                })?;
+                let read = catalog::read_pages(input, &numbers)
+                    .map_err(|error| io::Error::other(error.to_string()))?;
                 for (number, page) in read {
                     snapshot::check(stop)?;
                     drill::delay_at("docx-page");
@@ -130,15 +150,19 @@ impl Request {
             });
         };
         let mut pending = Some(first);
-        destination.write(store, &|| snapshot::check(stop), |file| {
-            let pages = std::iter::from_fn(|| match pending.take() {
-                Some(page) => Some(Ok(page)),
-                None => next_page(&mut unavailable).transpose(),
-            });
-            docx::write(BufWriter::new(file), pages, self.fallback_rtl, &|| {
-                stop.stopped()
-            })
-        })?;
+        destination.write(
+            self.source.store.root(),
+            &|| snapshot::check(stop),
+            |file| {
+                let pages = std::iter::from_fn(|| match pending.take() {
+                    Some(page) => Some(Ok(page)),
+                    None => next_page(&mut unavailable).transpose(),
+                });
+                docx::write(BufWriter::new(file), pages, self.fallback_rtl, &|| {
+                    stop.stopped()
+                })
+            },
+        )?;
         Ok(Outcome::Saved { unavailable })
     }
 }
