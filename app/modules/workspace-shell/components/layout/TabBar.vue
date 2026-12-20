@@ -2,10 +2,6 @@
     <div
         ref="tabBarRef"
         class="tab-bar"
-        :class="{
-            'is-split-pane': panePresentation !== 'single',
-            'is-split-active-pane': panePresentation === 'split-active',
-        }"
         :data-pane-presentation="panePresentation"
     >
         <div
@@ -38,6 +34,7 @@
                     :tabindex="tab.tabindex"
                     @focusin="handleTabFocus(tab.id)"
                     @click="handleTabClick(tab.id)"
+                    @dblclick.stop="maximizeTab(tab.id)"
                     @auxclick.prevent="handleAuxClick($event, tab.id)"
                     @keydown="handleTabKeydown($event, tab.id)"
                     @pointerdown="onPointerDown($event, tab.index)"
@@ -58,6 +55,7 @@
                         :disabled="!canCloseTabs"
                         :tabindex="tab.closeTabindex"
                         @pointerdown.stop
+                        @dblclick.stop
                         @click.stop="requestClose(tab.id)"
                         @keydown.enter.stop
                         @keydown.space.stop
@@ -81,6 +79,14 @@
                 />
             </button>
         </div>
+        <PaneSplitMenu
+            v-if="paneAction && paneId"
+            :tabs="tabRows"
+            :can-link="canLink"
+            :can-join="panePresentation !== 'single'"
+            :disabled="!isDirectionEnabled('splitEmpty', 'right')"
+            @choose="runPaneAction"
+        />
     </div>
 
     <AppDropdownMenu
@@ -99,6 +105,8 @@
 </template>
 
 <script setup lang="ts">
+import PaneSplitMenu from './PaneSplitMenu.vue';
+import { paneActionKey, type TPaneAction } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
 import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
@@ -116,7 +124,7 @@ import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 const { t } = useTypedI18n();
 const { presentFailureToast } = useFailureToast();
 const SPLIT_DIRECTION_ORDER = ['right', 'down'] as const satisfies readonly TPaneDirection[];
-type TDirectionalAvailabilityKind = 'split' | 'splitEmpty' | 'move';
+type TDirectionalAvailabilityKind = 'split' | 'splitEmpty';
 type TStaticCommandKind = Exclude<TTabContextCommand['kind'], 'split' | 'split-empty'>;
 
 interface IContextMenuAction {
@@ -141,11 +149,13 @@ type TTabContextMenuItem =
 
 const {
     activeTabId,
+    paneId = undefined,
     contextAvailability = undefined,
     panePresentation = 'single',
     tabs,
 } = defineProps<{
     tabs: TTabView[];
+    paneId?: string | undefined;
     activeTabId: string | null;
     contextAvailability?: ITabContextAvailability | null;
     panePresentation?: 'single' | 'split-active' | 'split-inactive' | undefined;
@@ -156,7 +166,6 @@ const emit = defineEmits<{
     close: [id: string];
     'new-tab': [];
     reorder: [fromIndex: number, toIndex: number];
-    'move-direction': [tabId: string, direction: 'left' | 'right', targetIndex?: number | null];
     'tab-context-command': [tabId: string, command: TTabContextCommand];
 }>();
 
@@ -425,22 +434,40 @@ const contextMenuItems = computed(() => {
     return items;
 });
 
+const paneAction = inject(paneActionKey, null);
+const canLink = computed(() => tabs.some((tab) => tab.id === activeTabId && tab.fileName && !tab.isDjvu));
+
+function runPaneAction(action: TPaneAction) {
+    if (paneId) {
+        void paneAction?.(paneId, action);
+    }
+}
+
+function maximizeTab(tabId: string) {
+    if (panePresentation !== 'single' && !isDragging.value) {
+        emit('activate', tabId);
+        runPaneAction({ kind: 'maximize' });
+    }
+}
+
+// Lifting a tab activates it. Only a PDF that was already selected should
+// make a second view when dropped on its own pane.
+let linkOnOwnEdge = false;
 const { isDragging, dragIndex, onPointerDown, shouldSuppressClick } = useTabDragReorder(
     tabBarRef,
     (from, to) => emit('reorder', from, to),
     (index) => {
         const tab = tabs[index];
+        linkOnOwnEdge = tab?.id === activeTabId && (canLink.value || tabs.length === 1);
         if (tab) {
             emit('activate', tab.id);
         }
     },
-    (index, direction, targetIndex) => {
-        if (!isDirectionEnabled('move', direction)) {
-            return;
-        }
-        const tab = tabs[index];
-        if (tab) {
-            emit('move-direction', tab.id, direction, targetIndex);
+    (tabId, target) => {
+        if (target.direction && target.paneId === paneId && linkOnOwnEdge) {
+            runPaneAction({ kind: 'view', direction: target.direction });
+        } else {
+            void paneAction?.(target.paneId, { kind: 'move', tabId, ...target });
         }
     },
 );
@@ -615,14 +642,10 @@ function runContextCommand(command: TTabContextCommand) {
     --app-tab-divider: color-mix(in oklab, var(--app-border) 55%, transparent);
     --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--app-bg) 45%);
     --app-tab-active-radius: var(--app-control-radius);
-    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--app-text-muted) 14%);
-    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted) 40%);
 }
 
 html.dark .tab-bar {
     --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 93%, var(--app-text) 7%);
-    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 80%, var(--app-text-muted) 20%);
-    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 50%, var(--app-text-muted) 50%);
 }
 
 .tab-action-icon {
@@ -644,17 +667,6 @@ html.dark .tab-bar {
     background: var(--app-tabbar-bg);
     user-select: none;
     -webkit-app-region: drag;
-}
-
-.tab-bar.is-split-pane {
-    transition: background-color var(--app-transition-quick);
-}
-
-.tab-bar.is-split-active-pane {
-    background: var(--app-editor-pane-active-tabbar-bg);
-
-    --app-tab-divider: var(--app-editor-pane-active-tabbar-divider);
-    --app-tab-hover-bg: color-mix(in oklab, var(--app-editor-pane-active-tabbar-bg) 55%, var(--app-bg) 45%);
 }
 
 .tab-strip {
@@ -722,6 +734,13 @@ html.dark .tab-bar {
     border-top-left-radius: var(--app-tab-active-radius);
     border-top-right-radius: var(--app-tab-active-radius);
     z-index: var(--app-z-local-raised);
+}
+
+/* Keep one quiet tab row. Only the focused pane's selected tab joins
+   the toolbar at full contrast. The keyboard focus ring stays independent. */
+.tab-bar[data-pane-presentation='split-inactive'] .tab.is-active:not(:hover) {
+    color: var(--app-text-muted);
+    background: color-mix(in oklab, var(--app-toolbar-bg) 55%, var(--app-tabbar-bg));
 }
 
 @media (forced-colors: active) {

@@ -42,12 +42,24 @@ on macOS or Ctrl-click on Windows and Linux to add or remove individual pages.
 To change the PDF, select the pages and choose a command under **Pages**.
 To turn a sideways page just for reading, choose **View → Rotate View Clockwise**.
 
-For side-by-side reading, open a file tab's context menu and choose **Split Right**.
+## Split the workspace
+
+Choose **Split view** at the end of the tab row and pick a direction. You can
+move another open tab into the new pane, open a file, or start a whiteboard.
+**Another view of this PDF** lets you read two pages at once. The views share
+edits and keep their own reading positions.
+
+You can also drag a tab to an edge of the page. The shaded area shows where
+the pane will appear. Drag the current PDF to its own edge for a second view,
+or drag a different tab there to move it. Drop on another pane's tab row to
+move the tab there. Press Escape to cancel a drag.
+
 Each pane has its own tabs. The shared toolbar acts on the active pane.
-To work in one pane for a while, choose **View → Maximize Pane**
-(Command-Shift-Return on macOS, Ctrl+Shift+Enter on Windows and Linux). The
-other panes keep their place and come back when you choose it again or move to
-another pane.
+Double-click a tab to maximize its pane and double-click again to restore the
+layout. You can also use **View → Maximize Pane** (Command-Shift-Return on
+macOS, Ctrl+Shift+Enter on Windows and Linux). To return to one tab row, choose
+**Split view → Join all panes**. Each document stays open once. If two views
+show the same PDF, join from the view you want to keep.
 
 Drawing with a pen tablet such as a Wacom is covered in
 [pen tablets](pen-tablets.md).

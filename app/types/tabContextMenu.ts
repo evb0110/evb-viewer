@@ -5,7 +5,6 @@ export type TDirectionalCommandAvailability = Record<TPaneDirection, boolean>;
 export interface ITabContextAvailability {
     split: TDirectionalCommandAvailability;
     splitEmpty: TDirectionalCommandAvailability;
-    move: TDirectionalCommandAvailability;
     canClose: boolean;
     canCreate: boolean;
     canMoveToNewWindow: boolean;

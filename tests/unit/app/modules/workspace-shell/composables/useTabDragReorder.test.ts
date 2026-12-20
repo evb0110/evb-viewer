@@ -57,14 +57,14 @@ describe('useTabDragReorder', () => {
         document.body.append(container);
 
         const onReorder = vi.fn();
-        const onMoveToDirection = vi.fn();
+        const onDrop = vi.fn();
         const { useTabDragReorder } = await import('@app/modules/workspace-shell/composables/useTabDragReorder');
         let drag!: ReturnType<typeof useTabDragReorder>;
         const appHost = document.createElement('div');
         document.body.append(appHost);
         const app = createApp({
             setup() {
-                drag = useTabDragReorder(ref(container), onReorder, undefined, onMoveToDirection);
+                drag = useTabDragReorder(ref(container), onReorder, undefined, onDrop);
                 return () => null;
             },
         });
@@ -74,20 +74,21 @@ describe('useTabDragReorder', () => {
             pointerEvent({
                 button: 0,
                 clientX: 120,
+                clientY: 20,
                 currentTarget: firstTab,
                 pointerId: 1,
             }),
             0,
         );
 
-        handlers.get('pointermove')?.(pointerEvent({ clientX: 230 }));
+        handlers.get('pointermove')?.(pointerEvent({ clientX: 230, clientY: 20 }));
 
         expect(secondTab.style.transform).toBe('translateX(-80px)');
 
-        handlers.get('pointerup')?.(pointerEvent({ clientX: 230 }));
+        handlers.get('pointerup')?.(pointerEvent({ clientX: 230, clientY: 20 }));
 
         expect(onReorder).toHaveBeenCalledWith(0, 1);
-        expect(onMoveToDirection).not.toHaveBeenCalled();
+        expect(onDrop).not.toHaveBeenCalled();
         expect(secondTab.style.transform).toBe('');
         expect(document.body.querySelector('[data-tab-drag-preview="true"]')).toBeNull();
         expect(drag.shouldSuppressClick()).toBe(true);
@@ -120,6 +121,7 @@ describe('useTabDragReorder', () => {
                 button: 0,
                 pointerType: 'touch',
                 clientX: 120,
+                clientY: 20,
                 currentTarget: firstTab,
                 pointerId: 1,
             }),

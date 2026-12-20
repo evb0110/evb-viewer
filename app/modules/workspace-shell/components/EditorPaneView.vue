@@ -12,6 +12,7 @@
         <TabBar
             v-if="!zenMode"
             :tabs="tabBarTabs"
+            :pane-id="pane.paneId"
             :active-tab-id="pane.activeTabId"
             :context-availability="tabContextAvailability"
             :pane-presentation="tabBarPanePresentation"
@@ -19,7 +20,6 @@
             @close="emit('close-tab', pane.paneId, $event)"
             @new-tab="emit('new-tab', pane.paneId)"
             @reorder="handleReorderTab"
-            @move-direction="(tabId, direction, targetIndex) => emit('move-tab-direction', pane.paneId, tabId, direction, targetIndex)"
             @tab-context-command="(tabId, command) => emit('tab-context-command', pane.paneId, tabId, command)"
         />
         <div class="editor-pane-content">
@@ -112,7 +112,6 @@ const emit = defineEmits<{
     'close-tab': [paneId: string, tabId: string];
     'new-tab': [paneId: string];
     'reorder-tab': [paneId: string, fromIndex: number, toIndex: number];
-    'move-tab-direction': [paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null];
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
     'save-tab-settings-presentation': [tabId: string, settings: ISettingsPresentation];
@@ -234,6 +233,34 @@ function shouldMountHost(tabId: string) {
     /* Start and a mounted workspace paint over this. A tab whose workspace is
        still loading for an open shows the empty viewer it is about to become. */
     background: var(--app-document-viewer-bg);
+}
+
+/* Drag previews belong to the content box; they never intercept a drop. */
+.editor-pane-content[data-split-preview]::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: var(--app-z-local-overlay);
+    background: color-mix(in oklab, var(--app-primary) 14%, transparent);
+    border: calc(2 * var(--app-hairline-height)) solid var(--app-primary);
+    border-radius: var(--app-radius-md);
+    pointer-events: none;
+}
+
+.editor-pane-content[data-split-preview='left']::after {
+    right: 50%;
+}
+
+.editor-pane-content[data-split-preview='right']::after {
+    left: 50%;
+}
+
+.editor-pane-content[data-split-preview='up']::after {
+    bottom: 50%;
+}
+
+.editor-pane-content[data-split-preview='down']::after {
+    top: 50%;
 }
 
 .editor-pane-content > * {
