@@ -285,16 +285,21 @@ impl Engine {
         })
     }
 
-    /// Ends the engine and returns once it is gone. On Windows, closing the
-    /// control pipe makes the launcher end its job, and the launcher exits
-    /// only after the job has no process left.
+    /// Ends the engine and returns once it is gone. On Windows the launcher
+    /// exits after the job has no process left.
     fn kill(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_some() {
             return Ok(());
         }
         #[cfg(windows)]
         {
-            self.job = None;
+            // Keep the pipe open for the launcher's final "empty" report.
+            // EOF is the fallback if it hasn't connected yet or we crash.
+            if let Some(control) = self.job.as_mut()
+                && control.write_all(b"q").is_err()
+            {
+                self.job = None;
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
                 if self.child.try_wait()?.is_some() {
@@ -718,12 +723,9 @@ impl Drop for Scratch {
 mod job {
     use std::{
         ffi::OsStr,
+        fs::File,
         io,
-        os::windows::{
-            ffi::OsStrExt,
-            io::{FromRawHandle, OwnedHandle},
-            process::CommandExt,
-        },
+        os::windows::{ffi::OsStrExt, io::FromRawHandle, process::CommandExt},
         path::Path,
         process::Command,
         sync::atomic::{AtomicU32, Ordering},
@@ -738,9 +740,7 @@ mod job {
     };
 
     /// The server end of the launcher's control pipe. It is not inheritable.
-    pub struct Control {
-        _pipe: OwnedHandle,
-    }
+    pub type Control = File;
 
     pub fn command(engine: &Path, mode: &str) -> io::Result<(Command, Control)> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -766,9 +766,7 @@ mod job {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: a fresh handle that nothing else owns.
-        let control = Control {
-            _pipe: unsafe { OwnedHandle::from_raw_handle(pipe) },
-        };
+        let control = unsafe { File::from_raw_handle(pipe) };
         let mut command = Command::new(engine.with_file_name("evb-windows-job-launcher.exe"));
         command
             .arg(&name)
@@ -784,6 +782,42 @@ mod job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"]
+    fn stop_running_view_without_a_supervisor_fault() {
+        let (command, control) = job::command(&engine_path().unwrap(), "view").unwrap();
+        let mut engine = Engine {
+            child: piped(command).stderr(Stdio::piped()).spawn().unwrap(),
+            job: Some(control),
+        };
+        // A real reply proves that the launcher attached the engine to its
+        // job. Keep stdin open so only the stop request can end the view.
+        let stdin = engine.child.stdin.as_mut().unwrap();
+        serde_json::to_writer(&mut *stdin, &Request::Release).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        let stdout = engine.child.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(read_reply(&mut BufReader::new(stdout)));
+        });
+        assert!(matches!(
+            receive.recv_timeout(Duration::from_secs(10)),
+            Ok(Ok(Reply::Released))
+        ));
+        engine.kill().unwrap();
+        assert!(engine.child.try_wait().unwrap().is_some());
+        let mut diagnostic = String::new();
+        engine
+            .child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut diagnostic)
+            .unwrap();
+        assert!(diagnostic.is_empty(), "{diagnostic}");
+    }
 
     // Recorded from `evb-engine run` on the Nöldeke fixture (Appendix C).
     const NOLDEKE: &str = concat!(
