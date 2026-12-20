@@ -242,6 +242,36 @@ impl<C> Ledger<C> {
         }
     }
 
+    /// Drops the entries on the far side of the cursor: the applied ones for `Undo`, the undone ones for
+    /// `Redo`. A page operation that leaves the timeline takes them (M18): they were recorded against
+    /// the other page numbering and can no longer replay where they belong.
+    #[must_use]
+    pub fn cut(&mut self, side: Direction) -> Vec<C> {
+        let dropped: Vec<C> = match side {
+            Direction::Undo => self.entries.drain(..self.applied),
+            Direction::Redo => self.entries.drain(self.applied..),
+        }
+        .map(|entry| entry.command)
+        .collect();
+        if side == Direction::Undo {
+            self.applied = 0;
+        }
+        dropped
+    }
+
+    /// Drops the oldest entry `is` picks and every entry older than it.
+    #[must_use]
+    pub fn drop_through(&mut self, is: impl Fn(&C) -> bool) -> Vec<C> {
+        let Some(position) = self.entries.iter().position(|entry| is(&entry.command)) else {
+            return Vec::new();
+        };
+        self.applied = self.applied.saturating_sub(position + 1);
+        self.entries
+            .drain(..=position)
+            .map(|entry| entry.command)
+            .collect()
+    }
+
     /// A producer hard-removed these entities: only the commands of `source` that replay one of them
     /// lose their meaning. Commands that name no entity stay.
     #[must_use]

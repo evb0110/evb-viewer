@@ -233,7 +233,9 @@ impl Viewer {
                 bar = bar.child(self.control(action, focus, cx));
             }
         }
-        let title = self.document.as_ref().map_or("", |doc| &doc.name);
+        // The document's name, as its tab shows it: a working revision's file is the store's, not
+        // the reader's (`r3.pdf` after a page operation or OCR).
+        let title = self.title(cx);
         let title = format!("\u{2068}{title}\u{2069}");
         ids.push("");
         bar = bar.child(
@@ -791,6 +793,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
         }
+        if matches!(dialog.panel, Panel::Crop(_)) {
+            return Some(self.crop_overlay(dialog, window, cx));
+        }
         let (title, rows) = match &dialog.panel {
             Panel::Settings => {
                 let mut rows = LABELS
@@ -848,7 +853,7 @@ impl Viewer {
                 ],
             ),
             Panel::Page(_) => ("annotations.page", vec![]),
-            Panel::Ocr(_) => unreachable!("rendered above"),
+            Panel::Ocr(_) | Panel::Crop(_) => unreachable!("rendered above"),
         };
         let title = text(cx, title);
         let mut panel = div()

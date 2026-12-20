@@ -148,7 +148,7 @@ pub fn run(request: &Request, cancel: &Cancel, progress: &dyn Fn(u32, u32)) -> i
 }
 
 /// Puts the finished file in place in one step; a file already there was chosen to be replaced.
-fn publish(temp: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn publish(temp: &Path, destination: &Path) -> io::Result<()> {
     if destination.exists() {
         replace::atomic_replace(temp, destination, None, &mut || Ok(()))
     } else {

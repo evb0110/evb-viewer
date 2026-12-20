@@ -188,6 +188,7 @@ impl PilotEdit {
         let slot = self.document.clone();
         let kept = self.history.file_revisions();
         let mut restored = None;
+        let mut moved = None;
         let mut file = |checkpoint: &FileCheckpoint, direction: Direction| {
             let Ok(mut slot) = slot.directory.try_lock() else {
                 return Outcome::Failed;
@@ -207,6 +208,11 @@ impl PilotEdit {
                 Ok(RestoreResult::Committed(_)) => {
                     let _ = document.retain(&kept.iter().copied().collect::<Vec<_>>());
                     restored = Some(document.snapshot().needs_publication());
+                    // M18: the views follow the pages back, or forward again.
+                    moved = checkpoint.pages.as_ref().map(|map| match direction {
+                        Direction::Undo => std::sync::Arc::new(map.invert()),
+                        Direction::Redo => map.clone(),
+                    });
                     Outcome::Done
                 }
                 Ok(RestoreResult::Stale { .. } | RestoreResult::Conflict) => Outcome::NoWork,
@@ -217,6 +223,7 @@ impl PilotEdit {
         if let Some(unpublished) = restored {
             self.unpublished = unpublished;
             self.bytes += 1;
+            self.moved = moved.map(|map| (self.bytes, map));
         }
         changed
     }

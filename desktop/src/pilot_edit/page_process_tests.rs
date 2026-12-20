@@ -1,0 +1,469 @@
+//! Page operations against the real engine, without a window (M18, section 9.2). Run with evb-engine
+//! beside the test executable, `EVB_PAGES_CHECK_DIR` naming a fresh folder and `EVB_NEXT_STORE_DIR` a
+//! fresh absolute store folder; `pdftotext` reads the results back independently.
+use super::{Margins, PageOp, Paged, PilotEdit};
+use crate::{engine, layout::PageBox, store::Store};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
+
+/// A `count`-page PDF, 300 by 200 points, each page reading "Page number N".
+fn numbered(path: &Path, count: usize) {
+    numbered_opening(path, count, None);
+}
+
+/// As `numbered`, opening at zero-based page `opening` when given.
+fn numbered_opening(path: &Path, count: usize, opening: Option<usize>) {
+    let catalog = match opening {
+        Some(page) => format!(
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction [{} 0 R /Fit] >>",
+            4 + 2 * page
+        ),
+        None => "<< /Type /Catalog /Pages 2 0 R >>".into(),
+    };
+    let mut objects: Vec<String> = vec![
+        catalog,
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {count} >>",
+            (0..count)
+                .map(|i| format!("{} 0 R", 4 + 2 * i))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    for i in 0..count {
+        let content = format!("BT /F1 24 Tf 30 100 Td (Page number {}) Tj ET", i + 1);
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * i
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    fs::write(path, pdf).unwrap();
+}
+
+struct Check {
+    source: PathBuf,
+    original: Vec<u8>,
+    revision: String,
+    edits: PilotEdit,
+}
+
+fn check(name: &str, count: usize) -> Check {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join(format!("{name}.pdf"));
+    numbered(&source, count);
+    let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+    let store = Store::open(&stores.join(name)).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    Check {
+        original: fs::read(&source).unwrap(),
+        source,
+        revision,
+        edits,
+    }
+}
+
+/// The page boxes of the bytes the views would show now.
+fn boxes(check: &Check) -> Arc<[PageBox]> {
+    let path = current(check);
+    engine::read_page_sizes(&path)
+        .unwrap()
+        .pages
+        .iter()
+        .map(|page| PageBox {
+            view_box: [
+                page.x_points,
+                page.y_points,
+                page.x_points + page.width_points,
+                page.y_points + page.height_points,
+            ],
+            rotation: page.rotation as u16,
+            user_unit: page.user_unit,
+        })
+        .collect()
+}
+
+fn current(check: &Check) -> PathBuf {
+    check
+        .edits
+        .working()
+        .map_or_else(|| check.edits.source(), |lease| lease.path.clone())
+}
+
+fn run(check: &mut Check, op: PageOp) -> Result<Paged, engine::Error> {
+    let ticket = check.edits.begin_pages(op, &check.revision, boxes(check))?;
+    let done = ticket.run();
+    check.edits.finish_pages(done)
+}
+
+/// Each page's text, as an independent reader sees it.
+fn texts(pdf: &Path) -> Vec<String> {
+    let count = engine::read_page_sizes(pdf).unwrap().page_count;
+    (1..=count)
+        .map(|page| {
+            let out = Command::new("pdftotext")
+                .args(["-f", &page.to_string(), "-l", &page.to_string()])
+                .arg(pdf)
+                .arg("-")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        })
+        .collect()
+}
+
+fn numbers(pdf: &Path) -> Vec<String> {
+    texts(pdf)
+        .into_iter()
+        .map(|text| text.trim_start_matches("Page number ").to_owned())
+        .collect()
+}
+
+fn rotations(pdf: &Path) -> Vec<i64> {
+    engine::read_page_sizes(pdf)
+        .unwrap()
+        .pages
+        .iter()
+        .map(|page| page.rotation)
+        .collect()
+}
+
+fn revision_id(check: &Check) -> Option<u64> {
+    check
+        .edits
+        .document
+        .directory
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|directory| directory.state().current.map(|current| current.id))
+}
+
+/// Section 9.2's page-index control: rotation indices are zero-based, extraction pages one-based. On
+/// three visibly numbered pages, page 1 is index 0 and page 3 index 2; the unaffected pages stay.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn page_one_is_index_zero_and_page_three_index_two() {
+    let mut check = check("index", 3);
+    run(
+        &mut check,
+        PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        },
+    )
+    .unwrap();
+    assert_eq!(rotations(&current(&check)), [90, 0, 0]);
+    run(
+        &mut check,
+        PageOp::Rotate {
+            pages: vec![2],
+            angle: 270,
+        },
+    )
+    .unwrap();
+    let rotated = current(&check);
+    assert_eq!(rotations(&rotated), [90, 0, 270]);
+    assert_eq!(numbers(&rotated), ["1", "2", "3"]);
+    // Extraction writes a new file of the chosen pages and leaves the document as it is.
+    let root = check.source.parent().unwrap().to_owned();
+    for (pages, name, expected) in [
+        (vec![0], "first.pdf", vec!["1"]),
+        (vec![2], "last", vec!["3"]),
+        (vec![2, 0], "both.pdf", vec!["1", "3"]),
+    ] {
+        let ticket = check
+            .edits
+            .begin_extract(pages, root.join(name), boxes(&check))
+            .unwrap();
+        let written = ticket.run().unwrap();
+        assert_eq!(written.extension().unwrap(), "pdf");
+        assert_eq!(numbers(&written), expected);
+    }
+    assert_eq!(rotations(&current(&check)), [90, 0, 270]);
+    // The document itself cannot be the extraction's destination.
+    assert!(
+        check
+            .edits
+            .begin_extract(vec![0], check.source.clone(), boxes(&check))
+            .is_err()
+    );
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+    // Undo steps back one rotation at a time, without a copy.
+    assert!(check.edits.undo());
+    assert_eq!(rotations(&current(&check)), [90, 0, 0]);
+    assert!(check.edits.undo());
+    assert_eq!(rotations(&current(&check)), [0, 0, 0]);
+    assert!(!check.edits.dirty());
+    assert!(check.edits.redo() && check.edits.redo());
+    assert_eq!(rotations(&current(&check)), [90, 0, 270]);
+}
+
+/// ED07: an unsaved highlight on page 3 goes into the bytes before page 2 is deleted, so it is on
+/// page 2 after; Undo brings the three pages back with the highlight unsaved on page 3 again, Redo
+/// returns, and Save publishes the two pages with the highlight once. A refused operation changes
+/// nothing.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_unsaved_annotation_moves_with_its_page_and_undo_restores_it() {
+    let mut check = check("owner", 3);
+    let pages = boxes(&check);
+    check
+        .edits
+        .highlight(2, pages[2], &[[30., 125., 250., 125., 30., 95., 250., 95.]])
+        .unwrap();
+    assert!(check.edits.dirty());
+    let refused = run(
+        &mut check,
+        PageOp::Delete {
+            pages: vec![0, 1, 2],
+        },
+    )
+    .unwrap_err();
+    assert!(
+        refused.message.contains("Cannot delete all pages"),
+        "{refused}"
+    );
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+    assert!(check.edits.working().is_none(), "no revision was made");
+    assert_eq!(
+        check.edits.overlays().count(),
+        1,
+        "the highlight is still pending"
+    );
+
+    run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+    let after = current(&check);
+    assert_eq!(numbers(&after), ["1", "3"]);
+    let read = PilotEdit::read_annotations(&after).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].page_index, 1, "the highlight is on the old page 3");
+    assert_eq!(check.edits.overlays().count(), 0, "it is in the bytes now");
+    assert_eq!(check.edits.get(&read[0].identity.id).unwrap().page_index, 1);
+    assert!(check.edits.dirty());
+    let moved = check.edits.moved().unwrap();
+    assert_eq!(
+        moved.locate(1),
+        1,
+        "a reader on page 2 goes to the next page"
+    );
+    assert_eq!(moved.map(2), Some(1));
+
+    assert!(check.edits.undo());
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+    assert_eq!(
+        check.edits.overlays().count(),
+        1,
+        "unsaved again, on page 3"
+    );
+    assert_eq!(check.edits.overlays().next().unwrap().page_index, 2);
+    assert_eq!(check.edits.moved().unwrap().map(1), Some(2), "Undo's map");
+    assert!(check.edits.redo());
+    assert_eq!(numbers(&current(&check)), ["1", "3"]);
+
+    let saved = check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    assert_eq!(saved, super::Saved::Done);
+    assert_eq!(numbers(&check.source), ["1", "3"]);
+    let published = PilotEdit::read_annotations(&check.source).unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].page_index, 1);
+    assert!(!check.edits.dirty());
+    // The Save published the operation's own bytes, so its entry still applies: Undo after the Save
+    // writes nothing, brings the three pages back unsaved, and the next Save writes them with the
+    // highlight on page 3 once.
+    let bytes = fs::read(&check.source).unwrap();
+    assert!(check.edits.undo());
+    assert_eq!(fs::read(&check.source).unwrap(), bytes);
+    assert!(check.edits.dirty());
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    assert_eq!(numbers(&check.source), ["1", "2", "3"]);
+    let published = PilotEdit::read_annotations(&check.source).unwrap();
+    assert_eq!(
+        published
+            .iter()
+            .map(|entity| entity.page_index)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+}
+
+/// Move, insert, crop and its removal, each one revision with the page count it predicts.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn move_insert_and_crop_reopen_as_predicted() {
+    let mut check = check("structure", 4);
+    // Pages 2 and 4 to the front.
+    run(
+        &mut check,
+        PageOp::Move {
+            pages: vec![1, 3],
+            insert_at: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(numbers(&current(&check)), ["2", "4", "1", "3"]);
+    let root = check.source.parent().unwrap().to_owned();
+    let other = root.join("structure-insert.pdf");
+    numbered(&other, 2);
+    run(
+        &mut check,
+        PageOp::Insert {
+            after: 1,
+            source: other,
+        },
+    )
+    .unwrap();
+    assert_eq!(numbers(&current(&check)), ["2", "1", "2", "4", "1", "3"]);
+    let margins = Margins {
+        top: 20.,
+        bottom: 30.,
+        left: 40.,
+        right: 10.,
+    };
+    run(
+        &mut check,
+        PageOp::Crop {
+            pages: vec![0, 5],
+            margins,
+        },
+    )
+    .unwrap();
+    let sizes = engine::read_page_sizes(&current(&check)).unwrap();
+    let size = |index: usize| {
+        let page = &sizes.pages[index];
+        (page.width_points, page.height_points)
+    };
+    assert_eq!(size(0), (250., 150.));
+    assert_eq!(size(1), (300., 200.), "an unselected page keeps its box");
+    assert_eq!(size(5), (250., 150.));
+    run(&mut check, PageOp::RemoveCrop { pages: vec![0] }).unwrap();
+    let sizes = engine::read_page_sizes(&current(&check)).unwrap();
+    assert_eq!(
+        (sizes.pages[0].width_points, sizes.pages[0].height_points),
+        (300., 200.)
+    );
+    assert_eq!(sizes.pages[5].width_points, 250.);
+    // Four entries, undone one at a time back to the file as opened.
+    for expected in [6, 6, 4, 4] {
+        assert!(check.edits.undo());
+        assert_eq!(texts(&current(&check)).len(), expected);
+    }
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3", "4"]);
+    assert!(!check.edits.dirty());
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+}
+
+/// M20's handoff (section 17): OCR reads the bytes, a page operation commits while it runs, and the
+/// OCR result is then refused as changed; the page operation's revision stays current and one Undo
+/// steps back over it alone.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_ocr_result_read_before_a_page_operation_is_refused() {
+    let mut check = check("ocr-conflict", 3);
+    let basis = check.edits.ocr_basis().unwrap();
+    run(
+        &mut check,
+        PageOp::Rotate {
+            pages: vec![1],
+            angle: 90,
+        },
+    )
+    .unwrap();
+    let paged = revision_id(&check);
+    // Any validated candidate: here a copy of the bytes the run read.
+    let candidate = check.source.with_file_name("ocr-conflict-candidate.pdf");
+    fs::copy(&basis.input, &candidate).unwrap();
+    let refused = check
+        .edits
+        .adopt_ocr(
+            &basis,
+            &check.revision,
+            &candidate,
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, "revision");
+    assert_eq!(
+        revision_id(&check),
+        paged,
+        "the page operation's revision stays"
+    );
+    assert_eq!(rotations(&current(&check)), [0, 90, 0]);
+    assert!(check.edits.undo());
+    assert!(
+        !check.edits.can_undo(),
+        "Undo stepped over the page operation alone"
+    );
+    assert_eq!(rotations(&current(&check)), [0, 0, 0]);
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+}
+
+/// The opening destination follows its page through a deletion and a move, and Undo brings it back.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn the_opening_destination_follows_its_page() {
+    let mut check = check("opening", 1);
+    numbered_opening(&check.source, 4, Some(2));
+    check.original = fs::read(&check.source).unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    let opening = |check: &Check| {
+        let path = current(check);
+        let count = engine::read_page_sizes(&path).unwrap().page_count as usize;
+        engine::read_pdf_catalog(&path).unwrap().opening_page(count)
+    };
+    assert_eq!(opening(&check), Some(3));
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    assert_eq!(opening(&check), Some(2));
+    run(
+        &mut check,
+        PageOp::Move {
+            pages: vec![1],
+            insert_at: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(numbers(&current(&check)), ["3", "2", "4"]);
+    assert_eq!(opening(&check), Some(1));
+    assert!(check.edits.undo() && check.edits.undo());
+    assert_eq!(opening(&check), Some(3));
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+}

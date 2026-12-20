@@ -636,3 +636,111 @@ fn file_entries_replay_through_the_store_and_keep_twenty_states() {
     // The plain step, which has no store, never replays a file entry.
     assert!(!history.undo());
 }
+
+fn on_page(id: &str, page_index: u32) -> Entity {
+    Entity {
+        page_index,
+        ..note(
+            &json!({ "id": id, "pdfRef": format!("{} 0 R", 10 + page_index), "contents": id }),
+            true,
+        )
+    }
+}
+
+fn pages_of(history: &DocumentHistory) -> Vec<(String, u32)> {
+    history
+        .annotations()
+        .list()
+        .filter(|entity| !entity.deleted)
+        .map(|entity| (entity.identity.id.clone(), entity.page_index))
+        .collect()
+}
+
+/// M18: a page operation's entry swaps the live annotations of its two sides, so Undo brings back the
+/// unsaved edit on a removed page and Redo the read of the result.
+#[test]
+fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numbering() {
+    use super::document::DocumentHistory;
+    use super::ledger::{Direction, Outcome};
+    use super::pages::PageMap;
+    let mut history = DocumentHistory::default();
+    history
+        .read(vec![on_page("a", 0), on_page("b", 2)], false, None)
+        .unwrap();
+    let mut patch = Map::new();
+    patch.insert("contents".into(), "edited".into());
+    history.update("b", patch, 1).unwrap();
+    assert!(history.dirty());
+    // Delete page 1 of 3: the result holds "a" on page 0 and the edited "b", now on page 1.
+    let map = PageMap::delete(3, &[1]).unwrap();
+    let read = Entity {
+        fields: on_page("b", 1)
+            .fields
+            .into_iter()
+            .chain([("contents".to_owned(), json!("edited"))])
+            .collect(),
+        ..on_page("b", 1)
+    };
+    history
+        .record_pages(1, 2, map, vec![on_page("a", 0), read], None)
+        .unwrap();
+    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
+    assert!(
+        history.annotations().pending_changes().is_empty(),
+        "the result's bytes hold every edit"
+    );
+    assert_eq!(history.file_revisions(), BTreeSet::from([1, 2]));
+    let mut restore = |_: &super::document::FileCheckpoint, _| Outcome::Done;
+    assert!(history.step_with(Direction::Undo, &mut restore));
+    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 2)]);
+    assert_eq!(contents_of(&history, "b"), "edited");
+    assert!(
+        history.annotations().get("b").unwrap().is_dirty(),
+        "unsaved again"
+    );
+    // The edit before the operation undoes in the numbering it was made in.
+    assert!(history.step_with(Direction::Undo, &mut restore));
+    assert_eq!(contents_of(&history, "b"), "b");
+    assert!(history.step_with(Direction::Redo, &mut restore));
+    assert!(history.step_with(Direction::Redo, &mut restore));
+    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
+    // A Save since: the entry finds no work, leaves, and takes the older edit with it.
+    assert!(!history.step_with(Direction::Undo, &mut |_, _| Outcome::NoWork));
+    assert!(!history.can_undo() && !history.can_redo());
+    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
+}
+
+fn contents_of(history: &DocumentHistory, id: &str) -> Value {
+    history.annotations().get(id).unwrap().fields["contents"].clone()
+}
+
+/// M18: when the bound of 20 file states drops the oldest page operation, the edits older than it,
+/// which belong to the numbering before it, go too.
+#[test]
+fn the_oldest_page_operation_leaves_with_everything_older() {
+    use super::document::DocumentHistory;
+    use super::pages::PageMap;
+    let mut history = DocumentHistory::default();
+    history.read(vec![on_page("a", 0)], false, None).unwrap();
+    let mut patch = Map::new();
+    patch.insert("contents".into(), "edited".into());
+    history.update("a", patch, 1).unwrap();
+    for after in 2..=21 {
+        history
+            .record_pages(
+                after - 1,
+                after,
+                PageMap::touch(1, &[0]).unwrap(),
+                vec![on_page("a", 0)],
+                None,
+            )
+            .unwrap();
+    }
+    let mut undone = 0;
+    while history.step_with(super::ledger::Direction::Undo, &mut |_, _| {
+        super::ledger::Outcome::Done
+    }) {
+        undone += 1;
+    }
+    assert_eq!(undone, 19, "19 page operations, and nothing older");
+}

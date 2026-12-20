@@ -521,6 +521,14 @@ impl Viewer {
     }
 
     /// The enabled rows, in order: what the keyboard walks.
+    /// The ids of the rows the keyboard walks, in order, for the diagnostic log.
+    pub(super) fn ocr_row_ids(&self, cx: &App) -> Vec<String> {
+        self.ocr_targets(cx)
+            .into_iter()
+            .map(|act| act.id().to_string())
+            .collect()
+    }
+
     fn ocr_targets(&self, cx: &App) -> Vec<Act> {
         let Some(dialog) = self.ocr_dialog() else {
             return Vec::new();
