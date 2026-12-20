@@ -495,10 +495,9 @@ mod tests {
         let mut held = TcpStream::connect(("127.0.0.1", port)).unwrap();
         held.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
             .unwrap();
-        for _ in 0..100 {
-            if server.in_flight() == 1 {
-                break;
-            }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while server.in_flight() != 1 {
+            assert!(std::time::Instant::now() < deadline, "in flight: {}", server.in_flight());
             thread::sleep(Duration::from_millis(10));
         }
         server.stop();
