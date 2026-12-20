@@ -534,9 +534,9 @@ fn sauvola_binarize_tiled_slice(
     }
     let (mut nx, mut ny) = (nx, ny);
     let mut d = Bitmap::new(w, h);
-    let mut scratch = SauvolaScratch::default();
     if nx <= 1 && ny <= 1 {
         // pixSauvolaBinarize(addborder = 1): whole image, mirrored border
+        let mut scratch = SauvolaScratch::default();
         sauvola_region(
             gw,
             gh,
@@ -547,7 +547,8 @@ fn sauvola_binarize_tiled_slice(
             0,
             w,
             h,
-            &mut d,
+            &mut d.data,
+            0,
             &mut scratch,
         );
         return Some(d);
@@ -560,6 +561,7 @@ fn sauvola_binarize_tiled_slice(
         ny = h / (whsize + 2);
     }
     if nx <= 1 && ny <= 1 {
+        let mut scratch = SauvolaScratch::default();
         sauvola_region(
             gw,
             gh,
@@ -570,7 +572,8 @@ fn sauvola_binarize_tiled_slice(
             0,
             w,
             h,
-            &mut d,
+            &mut d.data,
+            0,
             &mut scratch,
         );
         return Some(d);
@@ -578,6 +581,88 @@ fn sauvola_binarize_tiled_slice(
     // pixTilingCreate(nx, ny, overlap whsize + 1): tile inner regions; overlap is the mirrored border
     let nx = nx.max(1);
     let ny = ny.max(1);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let workers = super::par::threads().min(ny as usize);
+        if workers > 1 {
+            // Partition tile rows into disjoint horizontal output bands so workers never alias.
+            let mut bands: Vec<(i32, i32, i32, &mut [u8])> = Vec::with_capacity(workers);
+            let mut rest = d.data.as_mut_slice();
+            for k in 0..workers {
+                let r0 = (k as i32 * ny) / workers as i32;
+                let r1 = ((k + 1) as i32 * ny) / workers as i32;
+                if r0 >= r1 {
+                    continue;
+                }
+                let y_start = tile_span(ny, h, r0).0;
+                let y_end = tile_span(ny, h, r1 - 1).1;
+                let len = (y_end - y_start) as usize * gw;
+                let (band, tail) = rest.split_at_mut(len);
+                rest = tail;
+                bands.push((r0, r1, y_start, band));
+            }
+            std::thread::scope(|s| {
+                let Some((first, tail)) = bands.split_first_mut() else {
+                    return;
+                };
+                let mut handles = Vec::with_capacity(tail.len());
+                for (r0, r1, y_start, band) in tail.iter_mut() {
+                    let (r0, r1, y_start) = (*r0, *r1, *y_start);
+                    let band: &mut [u8] = band;
+                    handles.push(s.spawn(move || {
+                        let mut scratch = SauvolaScratch::default();
+                        for i in r0..r1 {
+                            let (y0, y1) = tile_span(ny, h, i);
+                            for j in 0..nx {
+                                let (x0, x1) = tile_span(nx, w, j);
+                                sauvola_region(
+                                    gw,
+                                    gh,
+                                    gdata,
+                                    whsize,
+                                    factor,
+                                    x0,
+                                    y0,
+                                    x1,
+                                    y1,
+                                    band,
+                                    y_start,
+                                    &mut scratch,
+                                );
+                            }
+                        }
+                    }));
+                }
+                let (r0, r1, y_start, band) = first;
+                let mut scratch = SauvolaScratch::default();
+                for i in *r0..*r1 {
+                    let (y0, y1) = tile_span(ny, h, i);
+                    for j in 0..nx {
+                        let (x0, x1) = tile_span(nx, w, j);
+                        sauvola_region(
+                            gw,
+                            gh,
+                            gdata,
+                            whsize,
+                            factor,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            band,
+                            *y_start,
+                            &mut scratch,
+                        );
+                    }
+                }
+                for h in handles {
+                    h.join().expect("sauvola worker panicked");
+                }
+            });
+            return Some(d);
+        }
+    }
+    let mut scratch = SauvolaScratch::default();
     for i in 0..ny {
         let (y0, y1) = tile_span(ny, h, i);
         for j in 0..nx {
@@ -592,7 +677,8 @@ fn sauvola_binarize_tiled_slice(
                 y0,
                 x1,
                 y1,
-                &mut d,
+                &mut d.data,
+                0,
                 &mut scratch,
             );
         }
@@ -604,7 +690,8 @@ fn sauvola_binarize_tiled_slice(
 struct SauvolaScratch {
     pad: Vec<u8>,
     acc: Vec<u32>,
-    accsq: Vec<f64>,
+    accsq_u64: Vec<u64>,
+    accsq_f64: Vec<f64>,
 }
 
 /// Sauvola for the inner region [x0,x1) x [y0,y1): the window is mirrored at image borders (pixAddMirroredBorder;
@@ -620,7 +707,8 @@ fn sauvola_region(
     y0: i32,
     x1: i32,
     y1: i32,
-    out: &mut Bitmap,
+    out_band: &mut [u8],
+    out_y0: i32,
     scratch: &mut SauvolaScratch,
 ) {
     let (w, h) = (gw as i32, gh as i32);
@@ -640,17 +728,117 @@ fn sauvola_region(
     let n = pwu * phu;
     scratch.pad.resize(n, 0);
     let pad = &mut scratch.pad;
+    let sx0 = x0 - b;
+    let left_pad = (-sx0).clamp(0, pw) as usize;
+    let right_start = (w - sx0).clamp(0, pw) as usize;
     for py in 0..ph {
-        let sy = mirror(y0 - b + py, h);
-        for px in 0..pw {
-            let sx = mirror(x0 - b + px, w);
-            pad[(py * pw + px) as usize] = gdata[(sy * w + sx) as usize];
+        let sy = mirror(y0 - b + py, h) as usize;
+        let src_row = &gdata[sy * gw..(sy + 1) * gw];
+        let dst_row = &mut pad[py as usize * pwu..(py as usize + 1) * pwu];
+        for (px, dst) in dst_row[..left_pad].iter_mut().enumerate() {
+            *dst = src_row[mirror(sx0 + px as i32, w) as usize];
+        }
+        if left_pad < right_start {
+            let src_start = (sx0 + left_pad as i32) as usize;
+            let len = right_start - left_pad;
+            dst_row[left_pad..right_start].copy_from_slice(&src_row[src_start..src_start + len]);
+        }
+        for (off, dst) in dst_row[right_start..pwu].iter_mut().enumerate() {
+            let px = right_start + off;
+            *dst = src_row[mirror(sx0 + px as i32, w) as usize];
         }
     }
     scratch.acc.resize(n, 0);
     let acc = &mut scratch.acc;
-    scratch.accsq.resize(n, 0.0);
-    let accsq = &mut scratch.accsq;
+    let wincr = (2 * whsize + 1) as usize;
+    let hincr = wincr;
+    // pixWindowedMean normu (float), pixWindowedMeanSquare normu (double)
+    let normf = (1.0f64 / (wincr as f32 * hincr as f32) as f64) as f32;
+    let normd = 1.0f64 / (wincr as f32 * hincr as f32) as f64;
+    let factor_d = factor as f64;
+    let (wd, hd) = ((pw - 2 * b) as usize, (ph - 2 * b) as usize);
+    let x0u = x0 as usize;
+    let y0_rel = (y0 - out_y0) as usize;
+
+    // Max sum of squares for n <= 50_000_000 is 5e7 * 255^2 = 3.25e12 << 2^53 (9e15),
+    // so u64 prefix sums cast to f64 are bit-identical to f64 prefix sums while avoiding
+    // per-pixel f64 conversions and load-hit-store chains.
+    if n <= 50_000_000 {
+        scratch.accsq_u64.resize(n, 0);
+        let accsq = &mut scratch.accsq_u64;
+        {
+            let prow = &pad[..pwu];
+            let acc_cur = &mut acc[..pwu];
+            let sq_cur = &mut accsq[..pwu];
+            let mut rs = 0u32;
+            let mut rsq = 0u64;
+            for j in 0..pwu {
+                let vu = prow[j] as u32;
+                rs = rs.wrapping_add(vu);
+                rsq += (vu * vu) as u64;
+                acc_cur[j] = rs;
+                sq_cur[j] = rsq;
+            }
+        }
+        for i in 1..phu {
+            let base = i * pwu;
+            let prev = base - pwu;
+            let prow = &pad[base..base + pwu];
+            let (acc_head, acc_tail) = acc.split_at_mut(base);
+            let acc_prev = &acc_head[prev..base];
+            let acc_cur = &mut acc_tail[..pwu];
+            let (sq_head, sq_tail) = accsq.split_at_mut(base);
+            let sq_prev = &sq_head[prev..base];
+            let sq_cur = &mut sq_tail[..pwu];
+            let mut rs = 0u32;
+            let mut rsq = 0u64;
+            for j in 0..pwu {
+                let vu = prow[j] as u32;
+                rs = rs.wrapping_add(vu);
+                rsq += (vu * vu) as u64;
+                acc_cur[j] = acc_prev[j].wrapping_add(rs);
+                sq_cur[j] = sq_prev[j] + rsq;
+            }
+        }
+        for i in 0..hd {
+            let r1 = i * pwu;
+            let r2 = (i + hincr) * pwu;
+            let a1_l = &acc[r1..r1 + wd];
+            let a1_r = &acc[r1 + wincr..r1 + wincr + wd];
+            let a2_l = &acc[r2..r2 + wd];
+            let a2_r = &acc[r2 + wincr..r2 + wincr + wd];
+            let q1_l = &accsq[r1..r1 + wd];
+            let q1_r = &accsq[r1 + wincr..r1 + wincr + wd];
+            let q2_l = &accsq[r2..r2 + wd];
+            let q2_r = &accsq[r2 + wincr..r2 + wincr + wd];
+            let src_row = &gdata[(y0 as usize + i) * gw + x0u..(y0 as usize + i) * gw + x0u + wd];
+            let dst_row = &mut out_band[(y0_rel + i) * gw + x0u..(y0_rel + i) * gw + x0u + wd];
+            for j in 0..wd {
+                let s = a2_r[j]
+                    .wrapping_sub(a2_l[j])
+                    .wrapping_sub(a1_r[j])
+                    .wrapping_add(a1_l[j]);
+                let mv = ((normf * s as f32) as i32) as u8 as i32;
+                let sq = q2_r[j]
+                    .wrapping_sub(q2_l[j])
+                    .wrapping_sub(q1_r[j])
+                    .wrapping_add(q1_l[j]) as f64;
+                let ms = normd.fma_c(sq, 0.5) as u32 as i64;
+                let var = ms - (mv * mv) as i64;
+                let sd = (var as f32).sqrt();
+                let t = 1.0 - sd as f64 / 128.0;
+                let thresh = (mv as f64 * (-factor_d).fma_c(t, 1.0)) as i32;
+                let thresh = thresh as u8 as i32;
+                if (src_row[j] as i32) < thresh {
+                    dst_row[j] = 1;
+                }
+            }
+        }
+        return;
+    }
+
+    scratch.accsq_f64.resize(n, 0.0);
+    let accsq = &mut scratch.accsq_f64;
     for i in 0..phu {
         for j in 0..pwu {
             let idx = i * pwu + j;
@@ -682,14 +870,9 @@ fn sauvola_region(
             }
         }
     }
-    let wincr = (2 * whsize + 1) as usize;
-    let hincr = wincr;
-    // pixWindowedMean normu (float), pixWindowedMeanSquare normu (double)
-    let normf = (1.0f64 / (wincr as f32 * hincr as f32) as f64) as f32;
-    let normd = 1.0f64 / (wincr as f32 * hincr as f32) as f64;
-    let factor_d = factor as f64;
-    let (wd, hd) = ((pw - 2 * b) as usize, (ph - 2 * b) as usize);
     for i in 0..hd {
+        let src_row = &gdata[(y0 as usize + i) * gw + x0u..(y0 as usize + i) * gw + x0u + wd];
+        let dst_row = &mut out_band[(y0_rel + i) * gw + x0u..(y0_rel + i) * gw + x0u + wd];
         for j in 0..wd {
             let (r1, r2) = (i, i + hincr);
             let (c1, c2) = (j, j + wincr);
@@ -706,11 +889,134 @@ fn sauvola_region(
             let t = 1.0 - sd as f64 / 128.0;
             let thresh = (mv as f64 * (-factor_d).fma_c(t, 1.0)) as i32;
             let thresh = thresh as u8 as i32;
-            let (x, y) = (x0 + j as i32, y0 + i as i32);
-            let vals = gdata[(y * w + x) as usize] as i32;
-            if vals < thresh {
-                out.data[(y * w + x) as usize] = 1;
+            if (src_row[j] as i32) < thresh {
+                dst_row[j] = 1;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synth_gray(w: usize, h: usize) -> Gray {
+        let mut data = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let bg = 210u32.saturating_sub(((x * 7 + y * 5) % 40) as u32);
+                let ink = if (x % 23 < 4) && (y % 17 < 6) { 150 } else { 0 };
+                data[y * w + x] = bg.saturating_sub(ink) as u8;
+            }
+        }
+        Gray { w, h, data }
+    }
+
+    fn sauvola_region_f64_ref(g: &Gray, whsize: i32, factor: f32, nx: i32, ny: i32) -> Bitmap {
+        let (w, h) = (g.w as i32, g.h as i32);
+        let mut out = Bitmap::new(w, h);
+        let nx = nx.max(1);
+        let ny = ny.max(1);
+        let b = whsize + 1;
+        let mirror = |v: i32, n: i32| {
+            if v < 0 {
+                -1 - v
+            } else if v >= n {
+                2 * n - 1 - v
+            } else {
+                v
+            }
+        };
+        let wincr = (2 * whsize + 1) as usize;
+        let normf = (1.0f64 / (wincr as f32 * wincr as f32) as f64) as f32;
+        let normd = 1.0f64 / (wincr as f32 * wincr as f32) as f64;
+        let factor_d = factor as f64;
+        for ti in 0..ny {
+            let (y0, y1) = tile_span(ny, h, ti);
+            for tj in 0..nx {
+                let (x0, x1) = tile_span(nx, w, tj);
+                let (pw, ph) = ((x1 - x0 + 2 * b) as usize, (y1 - y0 + 2 * b) as usize);
+                let mut pad = vec![0u8; pw * ph];
+                for py in 0..ph {
+                    let sy = mirror(y0 - b + py as i32, h) as usize;
+                    for px in 0..pw {
+                        let sx = mirror(x0 - b + px as i32, w) as usize;
+                        pad[py * pw + px] = g.data[sy * g.w + sx];
+                    }
+                }
+                let mut acc = vec![0u32; pw * ph];
+                let mut accsq = vec![0.0f64; pw * ph];
+                for i in 0..ph {
+                    for j in 0..pw {
+                        let idx = i * pw + j;
+                        let vu = pad[idx] as u32;
+                        let vv = (vu as f64) * (vu as f64);
+                        match (i, j) {
+                            (0, 0) => {
+                                acc[idx] = vu;
+                                accsq[idx] = vv;
+                            }
+                            (0, _) => {
+                                acc[idx] = acc[j - 1].wrapping_add(vu);
+                                accsq[idx] = accsq[j - 1] + vv;
+                            }
+                            (_, 0) => {
+                                acc[idx] = vu.wrapping_add(acc[(i - 1) * pw]);
+                                accsq[idx] = accsq[(i - 1) * pw] + vv;
+                            }
+                            _ => {
+                                let pr = (i - 1) * pw;
+                                acc[idx] = vu
+                                    .wrapping_add(acc[idx - 1])
+                                    .wrapping_add(acc[pr + j])
+                                    .wrapping_sub(acc[pr + j - 1]);
+                                accsq[idx] =
+                                    accsq[idx - 1] + accsq[pr + j] - accsq[pr + j - 1] + vv;
+                            }
+                        }
+                    }
+                }
+                let (wd, hd) = ((x1 - x0) as usize, (y1 - y0) as usize);
+                for i in 0..hd {
+                    for j in 0..wd {
+                        let (r1, r2) = (i, i + wincr);
+                        let (c1, c2) = (j, j + wincr);
+                        let s = acc[r2 * pw + c2]
+                            .wrapping_sub(acc[r2 * pw + c1])
+                            .wrapping_sub(acc[r1 * pw + c2])
+                            .wrapping_add(acc[r1 * pw + c1]);
+                        let mv = ((normf * s as f32) as i32) as u8 as i32;
+                        let sq = accsq[r2 * pw + c2] - accsq[r2 * pw + c1] - accsq[r1 * pw + c2]
+                            + accsq[r1 * pw + c1];
+                        let ms = normd.fma_c(sq, 0.5) as u32 as i64;
+                        let var = ms - (mv * mv) as i64;
+                        let sd = (var as f32).sqrt();
+                        let t = 1.0 - sd as f64 / 128.0;
+                        let thresh = ((mv as f64 * (-factor_d).fma_c(t, 1.0)) as i32) as u8 as i32;
+                        let idx = (y0 as usize + i) * g.w + x0 as usize + j;
+                        if (g.data[idx] as i32) < thresh {
+                            out.data[idx] = 1;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sauvola_u64_and_threaded_match_f64_reference() {
+        for &(w, h, nx, ny) in &[(137usize, 91usize, 1i32, 1i32), (613, 829, 3, 5)] {
+            let g = synth_gray(w, h);
+            let want = sauvola_region_f64_ref(&g, 12, 0.34, nx, ny);
+            let got1 = super::super::par::with_threads(1, || {
+                sauvola_binarize_tiled(&g, 12, 0.34, nx, ny).unwrap()
+            });
+            let got4 = super::super::par::with_threads(4, || {
+                sauvola_binarize_tiled(&g, 12, 0.34, nx, ny).unwrap()
+            });
+            assert_eq!(got1.data, want.data, "sauvola t=1 mismatch {w}x{h}");
+            assert_eq!(got4.data, want.data, "sauvola t=4 mismatch {w}x{h}");
         }
     }
 }

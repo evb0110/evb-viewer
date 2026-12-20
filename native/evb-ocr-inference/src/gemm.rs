@@ -1123,19 +1123,35 @@ pub(crate) unsafe fn gemm_f32_rows(
             let x0 = unsafe { std::slice::from_raw_parts(rows[0], a.k) };
             unsafe {
                 gemm_neon::gemm_f32_panel_neon(
-                    &a.w, a.mp, a.k, bias_after, x0, 1, out, out_stride, accumulate,
+                    &a.w,
+                    a.mp,
+                    a.k,
+                    bias_after,
+                    x0,
+                    std::ptr::null(),
+                    1,
+                    out,
+                    out_stride,
+                    accumulate,
                 );
             }
             return;
         }
         FBUF.with(|cell| {
             let mut buf = cell.borrow_mut();
-            let np = n.next_multiple_of(4);
+            let has_tail1 = n % 4 == 1;
+            let n_pack = if has_tail1 { n - 1 } else { n };
+            let tail1 = if has_tail1 {
+                rows[n - 1]
+            } else {
+                std::ptr::null()
+            };
+            let np = n_pack.next_multiple_of(4);
             buf.resize(np * a.k, 0.0);
             unsafe {
-                gemm_neon::pack_b4_neon(rows, a.k, &mut buf);
+                gemm_neon::pack_b4_neon(&rows[..n_pack], a.k, &mut buf);
                 gemm_neon::gemm_f32_panel_neon(
-                    &a.w, a.mp, a.k, bias_after, &buf, n, out, out_stride, accumulate,
+                    &a.w, a.mp, a.k, bias_after, &buf, tail1, n, out, out_stride, accumulate,
                 );
             }
         });
@@ -1199,10 +1215,10 @@ pub fn gemm_f32(a: &PackedF32, x: &[f32], n: usize, out: &mut [f32]) {
 }
 
 /// Fast interior row kernel for fused `Conv3x3 -> Tanh -> Maxpool` (`a.m == 16`, `a.k == 9`),
-/// eliminating per-pixel CPUID checks, function calls, and scalar max loops.
-#[cfg(target_arch = "x86_64")]
+/// eliminating per-pixel dispatch, stack patch copies, and scalar max loops.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn conv3x3_16_interior_row_x86(
+pub(crate) fn conv3x3_16_interior_row_native(
     a: &PackedF32,
     bias: &[f32],
     rm1: &[f32],
@@ -1214,26 +1230,48 @@ pub(crate) fn conv3x3_16_interior_row_x86(
     first_row: bool,
     row_max: &mut [f32],
 ) -> bool {
-    if !is_x86_feature_detected!("avx") {
-        return false;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if !is_x86_feature_detected!("avx") {
+            return false;
+        }
+        // SAFETY: AVX (and FMA when branch taken) checked above; caller guarantees bounds.
+        unsafe {
+            if is_x86_feature_detected!("fma") {
+                x86f32::conv3x3_16_interior_row_fma(
+                    a.w.as_ptr(),
+                    bias.as_ptr(),
+                    rm1.as_ptr(),
+                    r0.as_ptr(),
+                    rp1.as_ptr(),
+                    ox_start,
+                    ox_end,
+                    sx,
+                    first_row,
+                    row_max.as_mut_ptr(),
+                );
+            } else {
+                x86f32::conv3x3_16_interior_row_avx(
+                    a.w.as_ptr(),
+                    bias.as_ptr(),
+                    rm1.as_ptr(),
+                    r0.as_ptr(),
+                    rp1.as_ptr(),
+                    ox_start,
+                    ox_end,
+                    sx,
+                    first_row,
+                    row_max.as_mut_ptr(),
+                );
+            }
+        }
+        return true;
     }
-    // SAFETY: AVX (and FMA when branch taken) checked above; caller guarantees bounds.
-    unsafe {
-        if is_x86_feature_detected!("fma") {
-            x86f32::conv3x3_16_interior_row_fma(
-                a.w.as_ptr(),
-                bias.as_ptr(),
-                rm1.as_ptr(),
-                r0.as_ptr(),
-                rp1.as_ptr(),
-                ox_start,
-                ox_end,
-                sx,
-                first_row,
-                row_max.as_mut_ptr(),
-            );
-        } else {
-            x86f32::conv3x3_16_interior_row_avx(
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is always available on aarch64; caller guarantees interior bounds.
+        unsafe {
+            gemm_neon::conv3x3_16_interior_row_neon(
                 a.w.as_ptr(),
                 bias.as_ptr(),
                 rm1.as_ptr(),
@@ -1246,8 +1284,8 @@ pub(crate) fn conv3x3_16_interior_row_x86(
                 row_max.as_mut_ptr(),
             );
         }
+        true
     }
-    true
 }
 
 /// Fast 16-output evaluation for fused `Conv3x3 -> Tanh -> Maxpool` (`a.m == 16`, `a.k == 9`).
@@ -1883,13 +1921,12 @@ mod x86f32 {
 
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn gemm_b4_body<const FMA: bool>(
+    unsafe fn gemm_b4_cols<const FMA: bool, const COLS: usize>(
         wp8: &[f32],
         mp: usize,
         k: usize,
         bias_after: Option<&[f32]>,
         xp_panel: &[f32],
-        n: usize,
         y: &mut [f32],
         out_stride: usize,
         accumulate: bool,
@@ -1904,10 +1941,10 @@ mod x86f32 {
             let mut wp0 = wp_base.add(i * k);
             let mut wp1 = wp_base.add((i + 8) * k);
             let mut xp = xp_base;
-            let mut c0 = [z; 4];
-            let mut c1 = [z; 4];
+            let mut c0 = [z; COLS];
+            let mut c1 = [z; COLS];
             if accumulate {
-                for j in 0..n {
+                for j in 0..COLS {
                     c0[j] = _mm256_loadu_ps(yp.add(j * out_stride + i));
                     c1[j] = _mm256_loadu_ps(yp.add(j * out_stride + i + 8));
                 }
@@ -1916,14 +1953,14 @@ mod x86f32 {
             while c + 2 <= k {
                 let w0 = _mm256_loadu_ps(wp0);
                 let w1 = _mm256_loadu_ps(wp1);
-                for j in 0..4 {
+                for j in 0..COLS {
                     let xv = _mm256_broadcast_ss(&*xp.add(j));
                     c0[j] = fma8::<FMA>(w0, xv, c0[j]);
                     c1[j] = fma8::<FMA>(w1, xv, c1[j]);
                 }
                 let w0 = _mm256_loadu_ps(wp0.add(8));
                 let w1 = _mm256_loadu_ps(wp1.add(8));
-                for j in 0..4 {
+                for j in 0..COLS {
                     let xv = _mm256_broadcast_ss(&*xp.add(4 + j));
                     c0[j] = fma8::<FMA>(w0, xv, c0[j]);
                     c1[j] = fma8::<FMA>(w1, xv, c1[j]);
@@ -1936,7 +1973,7 @@ mod x86f32 {
             if c < k {
                 let w0 = _mm256_loadu_ps(wp0);
                 let w1 = _mm256_loadu_ps(wp1);
-                for j in 0..4 {
+                for j in 0..COLS {
                     let xv = _mm256_broadcast_ss(&*xp.add(j));
                     c0[j] = fma8::<FMA>(w0, xv, c0[j]);
                     c1[j] = fma8::<FMA>(w1, xv, c1[j]);
@@ -1945,12 +1982,12 @@ mod x86f32 {
             if !bp.is_null() {
                 let b0 = _mm256_loadu_ps(bp.add(i));
                 let b1 = _mm256_loadu_ps(bp.add(i + 8));
-                for j in 0..n {
+                for j in 0..COLS {
                     _mm256_storeu_ps(yp.add(j * out_stride + i), _mm256_add_ps(c0[j], b0));
                     _mm256_storeu_ps(yp.add(j * out_stride + i + 8), _mm256_add_ps(c1[j], b1));
                 }
             } else {
-                for j in 0..n {
+                for j in 0..COLS {
                     _mm256_storeu_ps(yp.add(j * out_stride + i), c0[j]);
                     _mm256_storeu_ps(yp.add(j * out_stride + i + 8), c1[j]);
                 }
@@ -1960,15 +1997,15 @@ mod x86f32 {
         if i < mp {
             let mut wp0 = wp_base.add(i * k);
             let mut xp = xp_base;
-            let mut c0 = [z; 4];
+            let mut c0 = [z; COLS];
             if accumulate {
-                for j in 0..n {
+                for j in 0..COLS {
                     c0[j] = _mm256_loadu_ps(yp.add(j * out_stride + i));
                 }
             }
             for _ in 0..k {
                 let w0 = _mm256_loadu_ps(wp0);
-                for j in 0..4 {
+                for j in 0..COLS {
                     let xv = _mm256_broadcast_ss(&*xp.add(j));
                     c0[j] = fma8::<FMA>(w0, xv, c0[j]);
                 }
@@ -1977,13 +2014,39 @@ mod x86f32 {
             }
             if !bp.is_null() {
                 let b0 = _mm256_loadu_ps(bp.add(i));
-                for j in 0..n {
+                for j in 0..COLS {
                     _mm256_storeu_ps(yp.add(j * out_stride + i), _mm256_add_ps(c0[j], b0));
                 }
             } else {
-                for j in 0..n {
+                for j in 0..COLS {
                     _mm256_storeu_ps(yp.add(j * out_stride + i), c0[j]);
                 }
+            }
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn gemm_b4_body<const FMA: bool>(
+        wp8: &[f32],
+        mp: usize,
+        k: usize,
+        bias_after: Option<&[f32]>,
+        xp_panel: &[f32],
+        n: usize,
+        y: &mut [f32],
+        out_stride: usize,
+        accumulate: bool,
+    ) {
+        match n {
+            2 => {
+                gemm_b4_cols::<FMA, 2>(wp8, mp, k, bias_after, xp_panel, y, out_stride, accumulate)
+            }
+            3 => {
+                gemm_b4_cols::<FMA, 3>(wp8, mp, k, bias_after, xp_panel, y, out_stride, accumulate)
+            }
+            _ => {
+                gemm_b4_cols::<FMA, 4>(wp8, mp, k, bias_after, xp_panel, y, out_stride, accumulate)
             }
         }
     }
@@ -2142,6 +2205,48 @@ mod x86f32 {
         let b0 = _mm256_loadu_ps(bias);
         let b1 = _mm256_loadu_ps(bias.add(8));
         let z = _mm256_setzero_ps();
+        if sx == 3 {
+            for ox in ox_start..ox_end {
+                let x0 = ox * 3;
+                let rm = row_max.add(ox * 16);
+                let (mut a0, mut a1) = (z, z);
+                let (mut c0, mut c1) = (z, z);
+                let (mut d0, mut d1) = (z, z);
+                macro_rules! tap3 {
+                    ($k:expr, $base:expr, $off:expr) => {{
+                        let w0 = _mm256_loadu_ps(wp0.add($k * 8));
+                        let w1 = _mm256_loadu_ps(wp1.add($k * 8));
+                        let v0 = _mm256_broadcast_ss(&*$base.add($off));
+                        a0 = fma8::<FMA>(w0, v0, a0);
+                        a1 = fma8::<FMA>(w1, v0, a1);
+                        let v1 = _mm256_broadcast_ss(&*$base.add($off + 1));
+                        c0 = fma8::<FMA>(w0, v1, c0);
+                        c1 = fma8::<FMA>(w1, v1, c1);
+                        let v2 = _mm256_broadcast_ss(&*$base.add($off + 2));
+                        d0 = fma8::<FMA>(w0, v2, d0);
+                        d1 = fma8::<FMA>(w1, v2, d1);
+                    }};
+                }
+                tap3!(0, rm1, x0 - 1);
+                tap3!(1, r0, x0 - 1);
+                tap3!(2, rp1, x0 - 1);
+                tap3!(3, rm1, x0);
+                tap3!(4, r0, x0);
+                tap3!(5, rp1, x0);
+                tap3!(6, rm1, x0 + 1);
+                tap3!(7, r0, x0 + 1);
+                tap3!(8, rp1, x0 + 1);
+                let mut m0 = _mm256_add_ps(_mm256_max_ps(_mm256_max_ps(a0, c0), d0), b0);
+                let mut m1 = _mm256_add_ps(_mm256_max_ps(_mm256_max_ps(a1, c1), d1), b1);
+                if !first_row {
+                    m0 = _mm256_max_ps(_mm256_loadu_ps(rm), m0);
+                    m1 = _mm256_max_ps(_mm256_loadu_ps(rm.add(8)), m1);
+                }
+                _mm256_storeu_ps(rm, m0);
+                _mm256_storeu_ps(rm.add(8), m1);
+            }
+            return;
+        }
         for ox in ox_start..ox_end {
             let x0 = ox * sx;
             let rm = row_max.add(ox * 16);
@@ -2345,5 +2450,172 @@ mod x86f32 {
         accumulate: bool,
     ) {
         gemm_b6_body::<false>(wp8, mp, k, bias_after, xp, n, y, out_stride, accumulate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn det_f32(seed: u64, n: usize) -> Vec<f32> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((s >> 40) as i32 - (1 << 23)) as f32 * (1.0 / (1 << 23) as f32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gemm_f32_rows_matches_scalar_all_tails() {
+        let use_fma = {
+            #[cfg(target_arch = "aarch64")]
+            {
+                true
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")
+            }
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+            {
+                false
+            }
+        };
+        for &(m, k) in &[(16, 1), (24, 2), (16, 3), (24, 7), (32, 16), (40, 33)] {
+            let weights = det_f32(0x1234_5678 ^ (m as u64 * 31 + k as u64), m * k);
+            let a = PackedF32::new(&weights, m, k, 0, k);
+            let bias = det_f32(0x9abc_def0 ^ (m as u64), a.mp);
+            for n in 1..=17 {
+                let x = det_f32(0x5555_aaaa ^ (n as u64 * 17 + k as u64), n * k);
+                let ptrs: Vec<*const f32> = (0..n).map(|j| x[j * k..].as_ptr()).collect();
+                let out_stride = a.mp + 3;
+                for accumulate in [false, true] {
+                    for use_bias in [false, true] {
+                        let init = det_f32(0x7777_1111 ^ (n as u64), n * out_stride);
+                        let mut got = init.clone();
+                        let mut want = init;
+                        let b = use_bias.then_some(bias.as_slice());
+                        // SAFETY: each pointer in `ptrs` points to `k == a.k` contiguous floats.
+                        unsafe {
+                            gemm_f32_rows(&a, b, &ptrs, &mut got, out_stride, accumulate);
+                        }
+                        for j in 0..n {
+                            let xj = &x[j * k..(j + 1) * k];
+                            for r in 0..m {
+                                let idx = j * out_stride + r;
+                                let mut acc = if accumulate { want[idx] } else { 0.0 };
+                                let wrow = &weights[r * k..(r + 1) * k];
+                                for c in 0..k {
+                                    acc = if use_fma {
+                                        wrow[c].mul_add(xj[c], acc)
+                                    } else {
+                                        acc + wrow[c] * xj[c]
+                                    };
+                                }
+                                if use_bias {
+                                    acc += bias[r];
+                                }
+                                want[idx] = acc;
+                            }
+                        }
+                        for j in 0..n {
+                            for r in 0..m {
+                                let idx = j * out_stride + r;
+                                assert_eq!(
+                                    got[idx].to_bits(),
+                                    want[idx].to_bits(),
+                                    "mismatch m={m} k={k} n={n} acc={accumulate} bias={use_bias} j={j} r={r}: got={} want={}",
+                                    got[idx],
+                                    want[idx],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn conv3x3_16_interior_row_native_matches_scalar() {
+        let weights = det_f32(0xfeed_face, 16 * 9);
+        let a = PackedF32::new(&weights, 16, 9, 0, 9);
+        let bias = det_f32(0xdead_beef, 16);
+        for sx in [1usize, 2, 3, 4] {
+            for w in [5usize, 11, 20, 65] {
+                let ow = w / sx;
+                let interior_end = ((w - 2) / sx).min(ow);
+                let interior_start = 1usize;
+                if interior_start >= interior_end {
+                    continue;
+                }
+                let rm1 = det_f32(0x1111 ^ w as u64, w);
+                let r0 = det_f32(0x2222 ^ w as u64, w);
+                let rp1 = det_f32(0x3333 ^ w as u64, w);
+                for first_row in [true, false] {
+                    let init = det_f32(0x4444 ^ sx as u64, ow * 16);
+                    let mut got = init.clone();
+                    let mut want = init;
+                    let ran = conv3x3_16_interior_row_native(
+                        &a,
+                        &bias,
+                        &rm1,
+                        &r0,
+                        &rp1,
+                        interior_start,
+                        interior_end,
+                        sx,
+                        first_row,
+                        &mut got,
+                    );
+                    if !ran {
+                        continue;
+                    }
+                    let mut tmp = [0.0f32; 16];
+                    for ox in interior_start..interior_end {
+                        let x0 = ox * sx;
+                        let rm = &mut want[ox * 16..(ox + 1) * 16];
+                        for px in x0..x0 + sx {
+                            let v = [
+                                rm1[px - 1],
+                                r0[px - 1],
+                                rp1[px - 1],
+                                rm1[px],
+                                r0[px],
+                                rp1[px],
+                                rm1[px + 1],
+                                r0[px + 1],
+                                rp1[px + 1],
+                            ];
+                            eval_conv3x3_16_f32(&a, &bias, &v, &mut tmp);
+                            if first_row && px == x0 {
+                                rm.copy_from_slice(&tmp);
+                            } else {
+                                for (m, &val) in rm.iter_mut().zip(&tmp) {
+                                    if *m < val {
+                                        *m = val;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for ox in interior_start..interior_end {
+                        for c in 0..16 {
+                            let idx = ox * 16 + c;
+                            assert_eq!(
+                                got[idx].to_bits(),
+                                want[idx].to_bits(),
+                                "conv3x3 mismatch sx={sx} w={w} first_row={first_row} ox={ox} c={c}: got={} want={}",
+                                got[idx],
+                                want[idx],
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

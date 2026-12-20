@@ -278,15 +278,60 @@ fn top_n_scan(heap: &mut Heap<f32>, out: &[f32], top_n: usize, excluded: Option<
         consider(heap, i, out[i]);
         i += 1;
     }
-    while i < n {
-        let end = (i + 8).min(n);
+    while i + 8 <= n {
         let thr = heap.v[0].key;
-        if out[i..end].iter().any(|&o| o > thr) {
-            for (j, &o) in out[i..end].iter().enumerate() {
+        if any_gt8(&out[i..i + 8], thr) {
+            for j in 0..8 {
+                consider(heap, i + j, out[i + j]);
+            }
+        }
+        i += 8;
+    }
+    if i < n {
+        let thr = heap.v[0].key;
+        if out[i..n].iter().any(|&o| o > thr) {
+            for (j, &o) in out[i..n].iter().enumerate() {
                 consider(heap, i + j, o);
             }
         }
-        i = end;
+    }
+}
+
+/// Branchless check whether any of 8 floats is strictly greater than `thr` (false for NaN).
+#[inline(always)]
+fn any_gt8(s: &[f32], thr: f32) -> bool {
+    debug_assert_eq!(s.len(), 8);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        // SAFETY: NEON is always available on aarch64 and `s.len() == 8`.
+        unsafe {
+            let p = s.as_ptr();
+            let vthr = vdupq_n_f32(thr);
+            let m0 = vcgtq_f32(vld1q_f32(p), vthr);
+            let m1 = vcgtq_f32(vld1q_f32(p.add(4)), vthr);
+            vmaxvq_u32(vorrq_u32(m0, m1)) != 0
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx") {
+            // SAFETY: AVX checked above and `s.len() == 8`.
+            return unsafe { any_gt8_avx(s.as_ptr(), thr) };
+        }
+        s.iter().any(|&o| o > thr)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn any_gt8_avx(p: *const f32, thr: f32) -> bool {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v = _mm256_loadu_ps(p);
+        let m = _mm256_cmp_ps::<_CMP_GT_OQ>(v, _mm256_set1_ps(thr));
+        _mm256_movemask_ps(m) != 0
     }
 }
 
@@ -866,19 +911,28 @@ impl<'m> BeamSearch<'m> {
         } else {
             let mut total = 0;
             let mut tn = 0;
-            let mut prevs: Vec<u32> = Vec::with_capacity(16);
+            let mut prevs_stack = [0u32; 16];
+            let mut prevs_overflow: Vec<u32> = Vec::new();
             while tn < TN_COUNT && total == 0 {
                 for index in 0..NUM_BEAMS {
-                    prevs.clear();
-                    prevs.extend(
-                        self.steps[t - 1].beams[index]
-                            .v
-                            .iter()
-                            .rev()
-                            .map(|e| e.data),
-                    );
-                    for i in 0..prevs.len() {
-                        self.continue_context(prevs[i], index, out, tn, t);
+                    let beam = &self.steps[t - 1].beams[index].v;
+                    let nprev = beam.len();
+                    if nprev == 0 {
+                        continue;
+                    }
+                    if nprev <= prevs_stack.len() {
+                        for (dst, e) in prevs_stack[..nprev].iter_mut().zip(beam.iter().rev()) {
+                            *dst = e.data;
+                        }
+                        for &p in &prevs_stack[..nprev] {
+                            self.continue_context(p, index, out, tn, t);
+                        }
+                    } else {
+                        prevs_overflow.clear();
+                        prevs_overflow.extend(beam.iter().rev().map(|e| e.data));
+                        for &p in &prevs_overflow {
+                            self.continue_context(p, index, out, tn, t);
+                        }
                     }
                 }
                 for index in 0..NUM_BEAMS {
@@ -1886,6 +1940,30 @@ impl<'m> BeamSearch<'m> {
                 char_it += 1;
             }
             w.timesteps = w.segmented_timesteps.iter().flatten().cloned().collect();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_gt8_matches_scalar_including_nan_and_ties() {
+        let cases: &[([f32; 8], f32)] = &[
+            ([0.0; 8], 0.0),
+            ([-0.0; 8], 0.0),
+            ([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], 0.8),
+            ([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.81], 0.8),
+            ([0.81, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], 0.8),
+            ([f32::NAN; 8], -1.0),
+            ([f32::NEG_INFINITY; 8], f32::NEG_INFINITY),
+            ([f32::NAN, -10.0, 0.0, 0.5, f32::NAN, -0.0, 0.4, 0.6], 0.55),
+            ([f32::NAN, -10.0, 0.0, 0.5, f32::NAN, -0.0, 0.4, 0.5], 0.5),
+        ];
+        for &(vals, thr) in cases {
+            let want = vals.iter().any(|&o| o > thr);
+            assert_eq!(any_gt8(&vals, thr), want, "vals={vals:?} thr={thr}");
         }
     }
 }
