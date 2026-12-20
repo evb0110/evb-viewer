@@ -147,6 +147,8 @@ enum Mode {
     Search,
     Draft,
     Pending,
+    /// A paragraph of the text review (A25): multiline, with no note actions.
+    Paragraph,
 }
 
 /// A multiline editor. The parent handles CommitNote and CancelNote actions
@@ -176,6 +178,8 @@ pub struct Field {
     selecting: bool,
     logged: Option<String>,
     logged_layout: Option<String>,
+    /// The accessible name a review paragraph carries.
+    label: Option<String>,
 }
 
 impl Field {
@@ -216,6 +220,16 @@ impl Field {
         field
     }
 
+    /// A paragraph of the text review, named `label` for assistive technology.
+    pub fn paragraph(text: &str, label: String, width: f32, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Paragraph, width);
+        field.text = text.to_owned();
+        field.head = field.text.len();
+        field.anchor = field.head;
+        field.label = Some(label);
+        field
+    }
+
     pub(crate) fn probe(cx: &mut Context<Self>) -> Self {
         Self::new(cx.focus_handle().tab_stop(true), Mode::Probe, 200.0)
     }
@@ -243,6 +257,7 @@ impl Field {
             selecting: false,
             logged: None,
             logged_layout: None,
+            label: None,
         }
     }
 
@@ -985,8 +1000,11 @@ impl Render for Field {
             Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
             Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
             Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
+            Mode::Paragraph => ("paragraph-field", "", CONTEXT),
         };
-        let label = if matches!(self.mode, Mode::Page | Mode::Search) {
+        let label = if let Some(own) = &self.label {
+            own.as_str()
+        } else if matches!(self.mode, Mode::Page | Mode::Search) {
             cx.global::<crate::shell::settings::Settings>()
                 .active
                 .strings

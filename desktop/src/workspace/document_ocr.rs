@@ -117,6 +117,60 @@ impl SharedDocument {
         Ok(())
     }
 
+    /// A25 Apply: the review's word corrections become one undoable working revision. The task
+    /// answers once the document holds them, or why not.
+    pub fn apply_correction(
+        &mut self,
+        correction: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<Result<(), String>>> {
+        if self.saving || self.correcting || self.ocr.active() {
+            return None;
+        }
+        let edits = self.edits.clone()?;
+        let basis = edits.ocr_basis().ok()?;
+        self.correcting = true;
+        cx.notify();
+        let revision = self.revision.clone();
+        let notes = self.notes.clone();
+        let committed = cx
+            .background_executor()
+            .spawn(async move { edits.correct_ocr(&basis, &revision, &correction, &notes) });
+        Some(cx.spawn(async move |this, cx| {
+            let committed = committed.await;
+            this.update(cx, |document, cx| {
+                document.correcting = false;
+                session::log(
+                    json!({"event": "review-applied", "ok": committed.is_ok()}),
+                    cx,
+                );
+                match committed {
+                    Ok(adopted) => {
+                        document.bytes_committed(adopted, cx);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        cx.notify();
+                        Err(error.code)
+                    }
+                }
+            })
+            .unwrap_or_else(|_| Err("closed".into()))
+        }))
+    }
+
+    /// The working bytes are a new revision a file entry undoes: every view reads them again.
+    fn bytes_committed(&mut self, adopted: crate::pilot_edit::Adopted, cx: &mut Context<Self>) {
+        if let Some(edits) = &mut self.edits {
+            edits.ocr_adopted(adopted);
+            self.working = edits.working().map(Arc::new);
+        }
+        self.generation += 1;
+        self.drafts.stored = None;
+        self.persist_drafts(cx);
+        cx.notify();
+    }
+
     /// Stops the run before its result is committed.
     pub fn cancel_ocr(&mut self, cx: &mut Context<Self>) {
         if self.ocr.active() {
@@ -132,13 +186,7 @@ impl SharedDocument {
         outline: run::Outline,
         cx: &mut Context<Self>,
     ) {
-        if let Some(edits) = &mut self.edits {
-            edits.ocr_adopted(adopted);
-            self.working = edits.working().map(Arc::new);
-        }
-        self.generation += 1;
-        self.drafts.stored = None;
-        self.persist_drafts(cx);
+        self.bytes_committed(adopted, cx);
         self.finish_ocr(Status::Finished(Outcome::Applied { outline }), cx);
     }
 

@@ -46,6 +46,10 @@ pub struct SharedDocument {
     importing: bool,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
+    /// The text review's drafts, by page (A25).
+    pub review: crate::ocr::review::Drafts,
+    /// A review's corrections are being written.
+    pub correcting: bool,
 }
 
 #[derive(Default)]
@@ -83,6 +87,8 @@ impl SharedDocument {
             persist: session::persists(cx),
             importing: false,
             ocr: Default::default(),
+            review: Default::default(),
+            correcting: false,
         }
     }
 
@@ -205,7 +211,7 @@ impl SharedDocument {
             self.ocr.cancel();
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
-        if self.views > 0 || self.saving || self.ocr.applying() {
+        if self.views > 0 || self.saving || self.ocr.applying() || self.correcting {
             return;
         }
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
@@ -323,7 +329,7 @@ impl SharedDocument {
         if self.saving {
             return None;
         }
-        if self.ocr.applying() {
+        if self.ocr.applying() || self.correcting {
             return Some(Err(Error::new(
                 "busy",
                 "OCR is applying its result. Save again in a moment.",
