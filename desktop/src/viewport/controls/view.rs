@@ -170,8 +170,6 @@ impl Viewer {
             width
         };
         let mut bar = div()
-            .id("reader-toolbar")
-            .role(Role::Toolbar)
             .flex()
             .flex_none()
             .items_center()
@@ -287,7 +285,7 @@ impl Viewer {
                     pane_width.write(cx, bar.size.width);
                 }
             })
-            .child(bar)
+            .child(bar.id("reader-toolbar").role(Role::Toolbar))
             .children(self.edit_header(focus, cx))
             .into_any_element()
     }
