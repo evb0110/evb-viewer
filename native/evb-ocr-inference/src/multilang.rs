@@ -34,7 +34,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub type UnitItem<'a> = (ImageRef<'a>, (usize, usize, usize, usize), UnitWerd);
-type BatchLangResult = Option<Result<(Vec<LangWord>, Option<LinePart>)>>;
+type LangBatchOutcome = Result<(Vec<LangWord>, Option<LinePart>)>;
+type BatchLangResult = Option<LangBatchOutcome>;
 
 /// A loaded language (Tesseract instance).
 pub struct Lang {
@@ -646,6 +647,18 @@ impl<'e> MultiSession<'e> {
     /// [`Session::recognize_batch_raw`], then apply the exact sequential `most_recently_used_` and
     /// `SelectBestWords` state machine over the precomputed results.
     pub fn recognize_units(&mut self, items: &[UnitItem<'_>]) -> Vec<Result<UnitOutput>> {
+        self.recognize_units_with_threads(items, 1)
+    }
+
+    /// Like [`Self::recognize_units`], but parallelizes each language's independent LSTM batch
+    /// across up to `threads` threads on native targets while preserving the exact sequential
+    /// `most_recently_used_` and `SelectBestWords` state machine. Bit-exact with `threads == 1`.
+    pub fn recognize_units_with_threads(
+        &mut self,
+        items: &[UnitItem<'_>],
+        threads: usize,
+    ) -> Vec<Result<UnitOutput>> {
+        let threads = threads.max(1);
         if items.is_empty() {
             return Vec::new();
         }
@@ -654,7 +667,7 @@ impl<'e> MultiSession<'e> {
             return vec![self.recognize_unit(img, c, werd)];
         }
         if self.langs.len() == 1 {
-            let rs = self.recognize_lang_batch(0, items);
+            let rs = self.recognize_lang_batch_with_threads(0, items, threads);
             let mut out = Vec::with_capacity(items.len());
             for (r, &(_, item_crop, _)) in rs.into_iter().zip(items) {
                 out.push(r.map(|(nw, part)| {
@@ -675,38 +688,42 @@ impl<'e> MultiSession<'e> {
         }
         let n_langs = self.langs.len();
         let n_items = items.len();
-        // 1) Batch all units with the primary language (0).
-        let mut primary: Vec<BatchLangResult> = self
-            .recognize_lang_batch(0, items)
-            .into_iter()
-            .map(Some)
+        let mut precomputed: Vec<Vec<BatchLangResult>> = (0..n_langs)
+            .map(|_| (0..n_items).map(|_| None).collect())
             .collect();
+        // 1) Batch all units with the primary language (0).
+        for (slot, res) in precomputed[0]
+            .iter_mut()
+            .zip(self.recognize_lang_batch_with_threads(0, items, threads))
+        {
+            *slot = Some(res);
+        }
         // 2) Identify units that may need sub-languages (any unit when `most_recent != 0`, or any
         //    unit not accepted by primary).
         let mut sub_indices = Vec::new();
-        let mut sub_slot = vec![None; n_items];
-        for (i, res) in primary.iter().enumerate() {
+        for (i, res) in precomputed[0].iter().enumerate() {
             let accepted = match res {
                 Some(Ok((nw, _))) => words_acceptable(nw),
                 _ => false,
             };
             if self.most_recent != 0 || !accepted {
-                sub_slot[i] = Some(sub_indices.len());
                 sub_indices.push(i);
             }
         }
-        let mut subs: Vec<Vec<BatchLangResult>> = (0..n_langs).map(|_| Vec::new()).collect();
         if !sub_indices.is_empty() {
             let sub_items: Vec<_> = sub_indices.iter().map(|&i| items[i]).collect();
-            for (lang, sub) in subs.iter_mut().enumerate().skip(1) {
-                *sub = self
-                    .recognize_lang_batch(lang, &sub_items)
-                    .into_iter()
-                    .map(Some)
-                    .collect();
+            for (lang, slot_row) in precomputed.iter_mut().enumerate().skip(1) {
+                let rs = self.recognize_lang_batch_with_threads(lang, &sub_items, threads);
+                for (&orig_idx, res) in sub_indices.iter().zip(rs) {
+                    slot_row[orig_idx] = Some(res);
+                }
             }
         }
         // 3) Replay the exact sequential `most_recent` + `SelectBestWords` selection.
+        //    If `most_recent` switches mid-batch to a sub-language that missed precomputation for
+        //    primary-accepted units, adaptively batch-compute the remaining missing units after the
+        //    first single-unit miss so sustained language switches still use batched parallel GEMM.
+        let mut unbatched_misses = vec![0usize; n_langs];
         let mut out = Vec::with_capacity(n_items);
         for (idx, &(img, crop, werd)) in items.iter().enumerate() {
             let mut imgs = UnitImages {
@@ -721,20 +738,30 @@ impl<'e> MultiSession<'e> {
                              imgs: &mut UnitImages<'_>,
                              parts: &mut [Option<LinePart>]|
              -> Result<Vec<LangWord>> {
-                let pre = if lang == 0 {
-                    primary[idx].take()
-                } else if let Some(slot) = sub_slot[idx] {
-                    subs[lang][slot].take()
-                } else {
-                    None
-                };
-                if let Some(r) = pre {
+                if let Some(r) = precomputed[lang][idx].take() {
                     let (nw, part) = r?;
                     parts[lang] = part;
-                    Ok(nw)
-                } else {
-                    sess.lang_words(lang, imgs, parts)
+                    return Ok(nw);
                 }
+                unbatched_misses[lang] += 1;
+                if unbatched_misses[lang] >= 2 {
+                    let missing: Vec<usize> = (idx..n_items)
+                        .filter(|&j| precomputed[lang][j].is_none())
+                        .collect();
+                    if missing.len() >= 2 {
+                        let miss_items: Vec<_> = missing.iter().map(|&j| items[j]).collect();
+                        let rs = sess.recognize_lang_batch_with_threads(lang, &miss_items, threads);
+                        for (&orig_idx, res) in missing.iter().zip(rs) {
+                            precomputed[lang][orig_idx] = Some(res);
+                        }
+                        if let Some(r) = precomputed[lang][idx].take() {
+                            let (nw, part) = r?;
+                            parts[lang] = part;
+                            return Ok(nw);
+                        }
+                    }
+                }
+                sess.lang_words(lang, imgs, parts)
             };
             let mru = self.most_recent;
             let mut best: Vec<LangWord> = vec![];
@@ -783,37 +810,103 @@ impl<'e> MultiSession<'e> {
     ) -> Vec<Result<(Vec<LangWord>, Option<LinePart>)>> {
         let opt = self.lang_opt(lang);
         let psm = self.lang_psm(lang);
-        let whole = |img: &ImageRef<'_>, c: (usize, usize, usize, usize)| {
-            psm == 8 || psm == 13 || c == (0, 0, img.width(), img.height())
-        };
-        let owned: Vec<Option<crate::netinput::Pix>> = items
-            .iter()
-            .map(|&(img, c, _)| (!whole(&img, c)).then(|| img.crop_pix(c.0, c.1, c.2, c.3)))
-            .collect();
-        let mut crops = Vec::with_capacity(items.len());
-        let mut refs = Vec::with_capacity(items.len());
-        for (&(img, c, _), o) in items.iter().zip(&owned) {
-            match o {
-                Some(p) => {
-                    crops.push(c);
-                    refs.push(ImageRef::from(p));
+        let l = self.langs[lang];
+        recognize_lang_batch_with_session(l, lang, &mut self.sessions[lang], psm, &opt, items)
+    }
+
+    fn recognize_lang_batch_with_threads(
+        &mut self,
+        lang: usize,
+        items: &[UnitItem<'_>],
+        threads: usize,
+    ) -> Vec<Result<(Vec<LangWord>, Option<LinePart>)>> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = threads;
+            return self.recognize_lang_batch(lang, items);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let workers = threads.min(items.len());
+            if workers <= 1 {
+                return self.recognize_lang_batch(lang, items);
+            }
+            let opt = self.lang_opt(lang);
+            let psm = self.lang_psm(lang);
+            let l = self.langs[lang];
+            // Distribute units via LPT bin-packing by estimated scaled width so all workers
+            // finish together and similar-width lines are batched together.
+            let mut order: Vec<(usize, u64)> = items
+                .iter()
+                .enumerate()
+                .map(|(idx, &(img, c, _))| {
+                    let (w, h) = if psm == 8 || psm == 13 {
+                        (img.width(), img.height())
+                    } else {
+                        (c.2, c.3)
+                    };
+                    let est = ((w as u64).saturating_mul(48) / (h as u64).max(1)).max(1);
+                    (idx, est)
+                })
+                .collect();
+            order.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut loads = vec![0u64; workers];
+            let mut buckets: Vec<(Vec<usize>, Vec<UnitItem<'_>>)> =
+                (0..workers).map(|_| (Vec::new(), Vec::new())).collect();
+            for (idx, weight) in order {
+                let mut best_w = 0;
+                for w in 1..workers {
+                    if loads[w] < loads[best_w] {
+                        best_w = w;
+                    }
                 }
-                None => {
-                    crops.push((0, 0, img.width(), img.height()));
-                    refs.push(img);
+                buckets[best_w].0.push(idx);
+                buckets[best_w].1.push(items[idx]);
+                loads[best_w] = loads[best_w].saturating_add(weight);
+            }
+            let mut worker_results: Vec<Vec<LangBatchOutcome>> =
+                (0..workers).map(|_| Vec::new()).collect();
+            let sess0 = &mut self.sessions[lang];
+            std::thread::scope(|s| {
+                let (first_bucket, rest_buckets) = buckets.split_first().expect("workers > 1");
+                let (first_out, rest_out) = worker_results.split_first_mut().expect("workers > 1");
+                let mut handles = Vec::with_capacity(workers - 1);
+                for (bucket, out_slot) in rest_buckets.iter().zip(rest_out.iter_mut()) {
+                    let opt = &opt;
+                    let sub_items = &bucket.1;
+                    handles.push(s.spawn(move || {
+                        crate::page::par::with_threads(1, || {
+                            let mut sess = l.engine.session();
+                            *out_slot = recognize_lang_batch_with_session(
+                                l, lang, &mut sess, psm, opt, sub_items,
+                            );
+                        });
+                    }));
+                }
+                crate::page::par::with_threads(1, || {
+                    *first_out = recognize_lang_batch_with_session(
+                        l,
+                        lang,
+                        sess0,
+                        psm,
+                        &opt,
+                        &first_bucket.1,
+                    );
+                });
+                for h in handles {
+                    h.join().expect("multilang worker panicked");
+                }
+            });
+            let mut out: Vec<BatchLangResult> = (0..items.len()).map(|_| None).collect();
+            for ((indices, _), results) in buckets.into_iter().zip(worker_results) {
+                for (idx, res) in indices.into_iter().zip(results) {
+                    out[idx] = Some(res);
                 }
             }
+            out.into_iter()
+                .map(|r| r.expect("all unit indices covered"))
+                .collect()
         }
-        let rs = self.sessions[lang].recognize_batch_raw(&refs, &opt);
-        rs.into_iter()
-            .zip(crops)
-            .zip(items)
-            .map(|((r, crop), &(_, _, werd))| {
-                let mut parts: Vec<Option<LinePart>> = vec![None; self.langs.len()];
-                let nw = self.lang_words_from(lang, crop, werd, r, &mut parts)?;
-                Ok((nw, parts[lang].take()))
-            })
-            .collect()
     }
 
     /// RetryWithLanguage: SelectBestWords with language `lang`'s parameters
@@ -865,87 +958,136 @@ impl<'e> MultiSession<'e> {
         r: Result<crate::engine::LineOutput>,
         parts: &mut [Option<LinePart>],
     ) -> Result<Vec<LangWord>> {
-        let r = match r {
-            Ok(r) => r,
-            Err(Error::ImageTooSmall { .. }) => return Ok(vec![fake_word(lang, werd)]),
-            Err(e) => return Err(e),
-        };
-        let Some(mut part) = r.parts.into_iter().next() else {
-            return Ok(vec![fake_word(lang, werd)]);
-        };
-        part.crop = crop;
-        let words = self.to_lang_words(lang, &part);
-        parts[lang] = Some(part);
-        if words.is_empty() {
-            // ExtractBestPathAsWords produced no word: classify_word_pass1 -> SetupFake
-            return Ok(vec![fake_word(lang, werd)]);
+        let (words, part) = lang_words_from_ref(self.langs[lang], lang, crop, werd, r)?;
+        if let Some(p) = part {
+            parts[lang] = Some(p);
         }
         Ok(words)
     }
+}
 
-    fn to_lang_words(&self, lang: usize, part: &LinePart) -> Vec<LangWord> {
-        let l = self.langs[lang];
-        let m = &l.engine.model;
-        let (cx, ch) = (part.crop.0, part.crop.3);
-        // PrepareLSTMInputs: im_factor = target height / input height; scale_factor = min_width / im_factor
-        let th = if m.input_height() == 0 {
-            ch.min(48)
-        } else {
-            m.input_height()
-        };
-        let im_factor = th as f32 / ch as f32;
-        let sf = m.x_scale_factor() as f32 / im_factor;
-        let raw = &part.raw;
-        let (ids, cb) = (&raw.unichar_ids, &raw.character_boundaries);
-        let dict = m.dict.as_ref();
-        let stopper = if dict.is_some() {
-            StopperParams::default()
-        } else {
-            l.params.stopper()
-        };
-        let mut out = Vec::with_capacity(raw.words.len());
-        let mut ws = 0usize;
-        for w in &raw.words {
-            let we = ws + w.unichar_ids.len();
-            // RecodeBeamSearch::InitializeWord: fake blob per character; WERD box = union
-            let (mut left, mut right) = (i16::MAX as i32, -(i16::MAX as i32));
-            let mut blobs = Vec::with_capacity(we - ws);
-            for i in ws..we {
-                if i + 1 < cb.len() {
-                    let l = tbox_x((cb[i] as f32 * sf).floor(), cx);
-                    let r = tbox_x((cb[i + 1] as f32 * sf).ceil(), cx);
-                    blobs.push((l, r));
-                    left = left.min(l.min(r));
-                    right = right.max(l.max(r));
-                }
+fn recognize_lang_batch_with_session(
+    l: LangRef<'_>,
+    lang: usize,
+    sess: &mut Session<'_>,
+    psm: i32,
+    opt: &Options,
+    items: &[UnitItem<'_>],
+) -> Vec<Result<(Vec<LangWord>, Option<LinePart>)>> {
+    let whole = |img: &ImageRef<'_>, c: (usize, usize, usize, usize)| {
+        psm == 8 || psm == 13 || c == (0, 0, img.width(), img.height())
+    };
+    let owned: Vec<Option<crate::netinput::Pix>> = items
+        .iter()
+        .map(|&(img, c, _)| (!whole(&img, c)).then(|| img.crop_pix(c.0, c.1, c.2, c.3)))
+        .collect();
+    let mut crops = Vec::with_capacity(items.len());
+    let mut refs = Vec::with_capacity(items.len());
+    for (&(img, c, _), o) in items.iter().zip(&owned) {
+        match o {
+            Some(p) => {
+                crops.push(c);
+                refs.push(ImageRef::from(p));
             }
-            let certainty = w.scaled_certainty();
-            let accepted = acceptable_result(
-                dict,
-                &m.unicharset,
-                l.us,
-                &w.unichar_ids,
-                certainty,
-                &stopper,
-            );
-            out.push(LangWord {
-                lang,
-                word: w.clone(),
-                left,
-                right,
-                blobs,
-                rating: w.rating(),
-                certainty,
-                accepted,
-                failed: false,
-            });
-            ws = we;
-            if ws < ids.len() && ids[ws] == crate::beam::UNICHAR_SPACE {
-                ws += 1;
+            None => {
+                crops.push((0, 0, img.width(), img.height()));
+                refs.push(img);
             }
         }
-        out
     }
+    let rs = sess.recognize_batch_raw(&refs, opt);
+    rs.into_iter()
+        .zip(crops)
+        .zip(items)
+        .map(|((r, crop), &(_, _, werd))| lang_words_from_ref(l, lang, crop, werd, r))
+        .collect()
+}
+
+fn lang_words_from_ref(
+    l: LangRef<'_>,
+    lang: usize,
+    crop: (usize, usize, usize, usize),
+    werd: UnitWerd,
+    r: Result<crate::engine::LineOutput>,
+) -> Result<(Vec<LangWord>, Option<LinePart>)> {
+    let r = match r {
+        Ok(r) => r,
+        Err(Error::ImageTooSmall { .. }) => return Ok((vec![fake_word(lang, werd)], None)),
+        Err(e) => return Err(e),
+    };
+    let Some(mut part) = r.parts.into_iter().next() else {
+        return Ok((vec![fake_word(lang, werd)], None));
+    };
+    part.crop = crop;
+    let words = to_lang_words_ref(l, lang, &part);
+    if words.is_empty() {
+        // ExtractBestPathAsWords produced no word: classify_word_pass1 -> SetupFake
+        return Ok((vec![fake_word(lang, werd)], Some(part)));
+    }
+    Ok((words, Some(part)))
+}
+
+fn to_lang_words_ref(l: LangRef<'_>, lang: usize, part: &LinePart) -> Vec<LangWord> {
+    let m = &l.engine.model;
+    let (cx, ch) = (part.crop.0, part.crop.3);
+    // PrepareLSTMInputs: im_factor = target height / input height; scale_factor = min_width / im_factor
+    let th = if m.input_height() == 0 {
+        ch.min(48)
+    } else {
+        m.input_height()
+    };
+    let im_factor = th as f32 / ch as f32;
+    let sf = m.x_scale_factor() as f32 / im_factor;
+    let raw = &part.raw;
+    let (ids, cb) = (&raw.unichar_ids, &raw.character_boundaries);
+    let dict = m.dict.as_ref();
+    let stopper = if dict.is_some() {
+        StopperParams::default()
+    } else {
+        l.params.stopper()
+    };
+    let mut out = Vec::with_capacity(raw.words.len());
+    let mut ws = 0usize;
+    for w in &raw.words {
+        let we = ws + w.unichar_ids.len();
+        // RecodeBeamSearch::InitializeWord: fake blob per character; WERD box = union
+        let (mut left, mut right) = (i16::MAX as i32, -(i16::MAX as i32));
+        let mut blobs = Vec::with_capacity(we - ws);
+        for i in ws..we {
+            if i + 1 < cb.len() {
+                let l = tbox_x((cb[i] as f32 * sf).floor(), cx);
+                let r = tbox_x((cb[i + 1] as f32 * sf).ceil(), cx);
+                blobs.push((l, r));
+                left = left.min(l.min(r));
+                right = right.max(l.max(r));
+            }
+        }
+        let certainty = w.scaled_certainty();
+        let accepted = acceptable_result(
+            dict,
+            &m.unicharset,
+            l.us,
+            &w.unichar_ids,
+            certainty,
+            &stopper,
+        );
+        out.push(LangWord {
+            lang,
+            word: w.clone(),
+            left,
+            right,
+            blobs,
+            rating: w.rating(),
+            certainty,
+            accepted,
+            failed: false,
+        });
+        ws = we;
+        if ws < ids.len() && ids[ws] == crate::beam::UNICHAR_SPACE {
+            ws += 1;
+        }
+    }
+    out
 }
 
 /// The unit's images: source + word box (+ lazy cropped copy), and its WERD

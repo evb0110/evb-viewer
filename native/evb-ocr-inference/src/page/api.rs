@@ -239,6 +239,8 @@ pub(crate) fn lstm_words(
 pub struct MultiUnits<'a, 'e> {
     pub s: &'a mut MultiSession<'e>,
     pub m: &'e MultiEngine,
+    /// Intra-batch thread count for multi-language LSTM passes (1 for single-language outer parallelism).
+    pub threads: usize,
 }
 
 impl UnitRecognizer for MultiUnits<'_, '_> {
@@ -261,7 +263,9 @@ impl UnitRecognizer for MultiUnits<'_, '_> {
     ) -> Vec<Result<Vec<UnitWord>>> {
         let its: Vec<(ImageRef<'_>, Rect, UnitWerd)> =
             items.iter().map(|&(i, c, _, werd)| (i, c, werd)).collect();
-        let rs = self.s.recognize_units(&its);
+        let rs = self
+            .s
+            .recognize_units_with_threads(&its, self.threads.max(1));
         rs.into_iter()
             .zip(items)
             .map(|(r, &(img, crop, ..))| r.map(|u| self.unit_words(img, crop, u)))
@@ -271,7 +275,12 @@ impl UnitRecognizer for MultiUnits<'_, '_> {
         self.m.langs.len() <= 1
     }
     fn max_batch(&self) -> usize {
-        self.m.langs[0].engine.max_batch()
+        let base = self.m.langs[0].engine.max_batch();
+        if self.m.langs.len() > 1 && self.threads > 1 {
+            base.saturating_mul(self.threads).min(64.max(base))
+        } else {
+            base
+        }
     }
     fn unicharset(&self, lang_index: usize) -> &crate::unichar::UnicharsetExt {
         &self.m.langs[lang_index].us
@@ -567,20 +576,25 @@ impl Engine {
 }
 
 /// Multi-language page recognition (the base language's PSM is `opt.psm`; sub-languages choose their word
-/// crop with their own `tessedit_pageseg_mode`). In a single language `opt.threads` threads are used; with
-/// multiple languages units are recognized sequentially to preserve Tesseract's language-order state.
+/// crop with their own `tessedit_pageseg_mode`). Single-language pages distribute units across `opt.threads`
+/// sessions; multi-language pages parallelize each language's LSTM batch across `opt.threads` while keeping
+/// Tesseract's sequential language-order state bit-exact.
 pub fn recognize_page_multi(
     m: &MultiEngine,
     img: ImageRef<'_>,
     opt: &PageOptions,
 ) -> Result<result::Page> {
-    let n = if m.langs.len() <= 1 {
-        opt.threads.max(1)
-    } else {
-        1
-    };
+    let threads = opt.threads.max(1);
+    let n = if m.langs.len() <= 1 { threads } else { 1 };
+    let unit_threads = if m.langs.len() <= 1 { 1 } else { threads };
     let mut sessions: Vec<MultiSession<'_>> = (0..n).map(|_| m.session()).collect();
-    let mut recs: Vec<MultiUnits<'_, '_>> =
-        sessions.iter_mut().map(|s| MultiUnits { s, m }).collect();
+    let mut recs: Vec<MultiUnits<'_, '_>> = sessions
+        .iter_mut()
+        .map(|s| MultiUnits {
+            s,
+            m,
+            threads: unit_threads,
+        })
+        .collect();
     recognize_page_with(img, opt, &mut recs)
 }

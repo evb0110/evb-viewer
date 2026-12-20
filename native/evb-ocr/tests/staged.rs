@@ -1,7 +1,7 @@
 //! Run with --features staged-models after staging the production model set.
 #![cfg(feature = "staged-models")]
 
-use evb_ocr::{Image, Model, Options, Recognizer};
+use evb_ocr::{Image, ImageRef, Model, Options, Quality, Recognizer};
 use evb_raster_io::{decode_png_gray, DecodeLimits};
 use std::path::PathBuf;
 
@@ -96,5 +96,101 @@ fn recognition_matches_the_host_parity_crop() {
                 assert!(first.characters.is_empty());
             }
         }
+    }
+}
+
+#[test]
+fn multi_lang_and_poor_scan_threads_are_bit_identical() {
+    let strips: [&[u8]; 3] = [
+        include_bytes!("../../scan-cleanup/tests/fixtures/rescue/line-01-mixed-stroke.png"),
+        include_bytes!("../../scan-cleanup/tests/fixtures/rescue/line-02-body.png"),
+        include_bytes!("../../scan-cleanup/tests/fixtures/rescue/line-03-long-word.png"),
+    ];
+    let decoded: Vec<_> = strips
+        .iter()
+        .map(|png| {
+            decode_png_gray(
+                *png,
+                DecodeLimits {
+                    max_pixels: 4_000_000,
+                    max_dimension: 10_000,
+                    max_compressed_bytes: png.len(),
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    let pad = 24usize;
+    let width = decoded.iter().map(|g| g.width()).max().unwrap() + 2 * pad;
+    let row_h: usize = decoded.iter().map(|g| g.height() + pad).sum();
+    let height = pad + row_h * 2 + pad;
+    let mut data = vec![255u8; width * height];
+    let mut y_cur = pad;
+    for _ in 0..2 {
+        for g in &decoded {
+            for y in 0..g.height() {
+                let dst = (y_cur + y) * width + pad;
+                data[dst..dst + g.width()].copy_from_slice(g.row(y));
+            }
+            y_cur += g.height() + pad;
+        }
+    }
+    let img = ImageRef::Gray {
+        width,
+        height,
+        data: &data,
+    };
+
+    let deu = Model::from_path("deu", model_path("deu")).unwrap();
+    let eng = Model::from_path("eng", model_path("eng")).unwrap();
+
+    let assert_same = |label: &str, a: &[evb_ocr::Line], b: &[evb_ocr::Line]| {
+        assert_eq!(a.len(), b.len(), "{label}: line count mismatch");
+        assert!(!a.is_empty(), "{label}: expected recognized lines");
+        for (li, (la, lb)) in a.iter().zip(b).enumerate() {
+            assert_eq!(la.rtl, lb.rtl, "{label} line {li}: rtl");
+            assert_eq!(
+                (la.bbox.left, la.bbox.top, la.bbox.right, la.bbox.bottom),
+                (lb.bbox.left, lb.bbox.top, lb.bbox.right, lb.bbox.bottom),
+                "{label} line {li}: bbox"
+            );
+            assert_eq!(la.baseline, lb.baseline, "{label} line {li}: baseline");
+            assert_eq!(
+                la.words.len(),
+                lb.words.len(),
+                "{label} line {li}: word count"
+            );
+            for (wi, (wa, wb)) in la.words.iter().zip(&lb.words).enumerate() {
+                assert_eq!(wa.text, wb.text, "{label} line {li} word {wi}: text");
+                assert_eq!(
+                    (wa.bbox.left, wa.bbox.top, wa.bbox.right, wa.bbox.bottom),
+                    (wb.bbox.left, wb.bbox.top, wb.bbox.right, wb.bbox.bottom),
+                    "{label} line {li} word {wi}: bbox"
+                );
+                assert_eq!(
+                    (wa.confidence, &wa.language, wa.spaces_before, wa.direction),
+                    (wb.confidence, &wb.language, wb.spaces_before, wb.direction),
+                    "{label} line {li} word {wi}: metadata"
+                );
+            }
+        }
+    };
+
+    for (label, models, quality) in [
+        ("deu-balanced", vec![deu.clone()], Quality::Balanced),
+        ("deu-poorscan", vec![deu.clone()], Quality::PoorScan),
+        ("deu+eng-balanced", vec![deu, eng], Quality::Balanced),
+    ] {
+        let rec = Recognizer::new(
+            models,
+            Options {
+                quality,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let seq = rec.recognize_borrowed_with_threads(img, 1).unwrap();
+        let par = rec.recognize_borrowed_with_threads(img, 4).unwrap();
+        assert_same(label, &seq, &par);
     }
 }

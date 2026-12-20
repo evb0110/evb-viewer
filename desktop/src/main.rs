@@ -17,6 +17,9 @@
 //! document's semantic history and Save frontier. Save publishes through the store.
 //! M26: `--version` and `--build-info` inspect the compiled package before
 //! opening a profile, launching a helper or starting the window system.
+//! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
+//! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
+//! second window beside an idle first one.
 mod application;
 mod djvu;
 mod djvu_check;
@@ -80,6 +83,17 @@ fn main() {
         });
         return probe::run(log, origin);
     }
+    if first.as_deref() == Some("--teardown-check".as_ref()) {
+        let Some(log) = args.next() else {
+            eprintln!("Usage: evb-viewer-next --teardown-check LOG [CYCLES]");
+            std::process::exit(2);
+        };
+        let cycles = args
+            .next()
+            .and_then(|value| value.to_str()?.parse().ok())
+            .unwrap_or(10);
+        return probe::teardown::run(log.into(), cycles);
+    }
     if first.as_deref() == Some("--print".as_ref()) {
         std::process::exit(print::main(args));
     }
@@ -119,7 +133,23 @@ fn main() {
         }
         return;
     }
+    let pilot = first.as_deref() == Some("--pilot-stdio".as_ref());
+    let first = if pilot {
+        viewport::pilot::enable();
+        let file = args.next();
+        if args.next().is_some()
+            || file
+                .as_ref()
+                .is_some_and(|path| !std::path::Path::new(path).is_absolute())
+        {
+            std::process::exit(2);
+        }
+        file
+    } else {
+        first
+    };
     let mut options = viewport::Options {
+        pilot,
         file: None,
         tile: 512,
         log: None,

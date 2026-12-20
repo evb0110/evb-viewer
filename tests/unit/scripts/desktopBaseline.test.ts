@@ -1,0 +1,200 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
+import { runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
+import { evaluateCycles, evaluateTeardown, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
+import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
+import * as memory from '@scripts/diagnostics/processTreeMemory';
+import * as captures from '@scripts/diagnostics/pageCaptureMatch';
+
+vi.mock('@scripts/diagnostics/desktopBaselineElectronApp', () => ({
+    electronAppUnderTest: { name: 'electron', launch: vi.fn() },
+}));
+
+afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+});
+
+const linux = process.platform === 'linux' && process.arch === 'x64';
+
+describe('M07 measurement controls', () => {
+    it.skipIf(!linux)('runs the same four workloads in pairs and keeps missing and failed observations in their slots', async () => {
+        const out = await createTestTemporaryDirectory('evb-pilot-');
+        vi.useFakeTimers();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(memory, 'sampleProcessTreeMemory').mockImplementation(async () => ({
+            atEpochMs: Date.now(),
+            bytes: 1024 * 1024,
+            privateCommitBytes: null,
+            pids: [1],
+        }));
+        vi.spyOn(captures, 'matchCaptureToEnginePage').mockImplementation(async ({ page, capture }) => ({
+            page,
+            pass: capture.png[0] === page,
+            score: capture.png[0] === page ? 1 : 0,
+            neighbourScores: [],
+        }));
+        const launches: string[] = [];
+        const makeSession =
+            (native: boolean) =>
+            async (path: string | null): Promise<IAppSession> => {
+                const id = path ? basename(path).slice(0, 3) : 'P01';
+                const key = `${id}-${native ? 'E' : 'A'}`;
+                const index = launches.filter((launch) => launch === key).length;
+                launches.push(key);
+                if (native && id === 'P04' && index === 2) {
+                    throw new Error('launch control');
+                }
+                const start = Date.now();
+                const shellTimes = native ? [999, 120, 240, 300, 480, 500] : [1, 100, 200, 300, 400, 500];
+                const trace = (ms: number, stale: number[]) => ({
+                    atEpochMs: start + ms,
+                    scroll: { top: ms, left: ms },
+                    visible: [1],
+                    blank: [],
+                    stale,
+                });
+                return {
+                    rootPid: 1,
+                    processStartEpochMs: start,
+                    clockOffsetMs: 0,
+                    waitForShellSignal: async () => start + shellTimes[index]!,
+                    waitForFirstPageSignal: async () => (!native && id === 'P05' ? null : start + 100),
+                    waitForPageReady: async (page) => Date.now() + page,
+                    waitForViewSettled: async () => Date.now(),
+                    pageCount: async () => 80,
+                    capturePage: async (page) => ({
+                        png: Uint8Array.of(native && id === 'P04' && index === 3 ? 2 : page),
+                        pageFraction: { top: 0, left: 0, bottom: 1, right: 1 },
+                    }),
+                    startVisualTrace: async () => {},
+                    pauseVisualTrace: async () => Date.now(),
+                    resumeVisualTrace: async () => Date.now(),
+                    stopVisualTrace: async () => [trace(0, native ? [1] : []), trace(140, [])],
+                    wheel: async () => {},
+                    setZoom: async () => {},
+                    fitWidth: async () => {},
+                    goToPage: async () => {},
+                    describe: async () => ({
+                        displayServer: 'x11',
+                        backend: 'vulkan',
+                        adapter: 'llvmpipe',
+                        software: id !== 'P04' || index !== 4,
+                    }),
+                    stop: async () => {},
+                };
+            };
+        vi.mocked(electronAppUnderTest.launch).mockImplementation(makeSession(false));
+        const pilot = runDesktopPilot(
+            out,
+            { platform: 'linux', display: 'x11', renderer: 'lavapipe' },
+            {
+                name: 'evb-viewer-next',
+                launch: makeSession(true),
+            },
+        );
+        await vi.runAllTimersAsync();
+        const cases = await pilot;
+        expect(cases.map(({ caseId }) => caseId)).toEqual(['P01', 'P02', 'P04', 'P05']);
+        expect(launches).toHaveLength(48);
+        expect(launches.slice(0, 6)).toEqual(['P01-A', 'P01-E', 'P01-A', 'P01-E', 'P01-E', 'P01-A']);
+        const metric = (id: string, key: string) => cases.find((entry) => entry.caseId === id)?.metrics.find((item) => item.key === key);
+        expect(metric('P01', 'firstSignalMs')).toMatchObject({ aMedian: 300, eMedian: 300, pairedRatio: 1.2, status: 'investigate' });
+        expect(metric('P02', 'longestBlankOrStaleMs')).toMatchObject({
+            aMedian: 0,
+            eMedian: 140,
+            pairedRatio: null,
+            status: 'investigate',
+        });
+        expect(metric('P04', 'busyPeakMiB')).toMatchObject({ matched: 2, status: 'incomplete' });
+        expect(cases.find(({ caseId }) => caseId === 'P04')?.failures).toMatchObject([
+            { run: 2, reason: 'launch: launch control' },
+            { run: 3, reason: 'First page not confirmed' },
+            { run: 4, reason: 'Unconfirmed software renderer' },
+        ]);
+        expect(metric('P04', 'busyPeakMiB')?.raw[1]).toMatchObject({ run: 2, a: 1, e: null, valid: false });
+        expect(metric('P05', 'firstSignalMs')).toMatchObject({ aMedian: null, eMedian: 100, matched: 0, status: 'incomplete' });
+        const table = await readFile(join(out, 'linux-x64-x11-lavapipe', 'paired.md'), 'utf8');
+        expect(table).toContain(
+            '| P05 | Process start to app signal (ms) | - (-, -, -, -, -) | 100 (100, 100, 100, 100, 100) | 0/5 | - | incomplete |',
+        );
+        expect(metric('P05', 'slowestJumpMs')).toMatchObject({ aMedian: 80, eMedian: 80, matched: 5 });
+    });
+
+    it('compares the medians of quiescent cycles 2–4 and 8–10, with a strict 10% threshold and an independent ledger check', () => {
+        const samples = Array.from({ length: 10 }, (_, index) => ({
+            mark: { cycle: index + 1, t: index, ledger: { empty: true, cpu: 0, gpu: 0, leases: 0 } },
+            memory: { bytes: index < 5 ? 100 : 110, atEpochMs: index, privateCommitBytes: null, pids: [1] },
+        }));
+        expect(evaluateCycles(samples)).toEqual({ growthPercent: 10, retainedCycles: [], investigate: false });
+        // One low sample, like the Windows cycle-3 dip, moves neither median.
+        samples[2]!.memory.bytes = 80;
+        samples[9]!.memory.bytes = 130;
+        expect(evaluateCycles(samples)).toMatchObject({ growthPercent: 10, investigate: false });
+        samples[8]!.memory.bytes = 111;
+        expect(evaluateCycles(samples).investigate).toBe(true);
+        samples[2]!.memory.bytes = 100;
+        samples[8]!.memory.bytes = 110;
+        samples[9]!.memory.bytes = 110;
+        samples[4]!.mark.ledger.leases++;
+        expect(evaluateCycles(samples)).toMatchObject({ retainedCycles: [5], investigate: true });
+        expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');
+    });
+
+    it('judges second-window teardown by after-close growth and by what the last close kept', () => {
+        const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
+            mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
+            memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
+        });
+        const samples = [
+            sample('idle', 0, 100),
+            ...Array.from({ length: 10 }, (_, index) => [sample('open', index + 1, 140), sample('closed', index + 1, 110)]).flat(),
+        ];
+        expect(evaluateTeardown(samples)).toMatchObject({ growthPercent: 0, keptFraction: 0.25, investigate: false });
+        samples[20]!.memory.bytes = 125;
+        expect(evaluateTeardown(samples)).toMatchObject({ investigate: true });
+        samples[20]!.memory.bytes = 121;
+        expect(evaluateTeardown(samples).keptFraction).toBeCloseTo(0.525);
+        expect(evaluateTeardown(samples).investigate).toBe(true);
+        samples[20]!.memory.bytes = 110;
+        samples[4]!.mark.windows = 2;
+        expect(() => evaluateTeardown(samples)).toThrow('one window left');
+        samples[4]!.mark.windows = 1;
+        expect(() => evaluateTeardown([...samples.slice(0, 3), ...samples.slice(4)])).toThrow('ordered');
+    });
+
+    it.skipIf(!linux)('samples real Linux PSS only while the console control holds a quiet M05 mark', async () => {
+        const directory = await createTestTemporaryDirectory('evb-cycle-');
+        const binary = join(directory, 'cycle-control.cjs');
+        // This headless log producer waits for each sample before advancing. No app or renderer is involved.
+        await writeFile(
+            binary,
+            `#!/usr/bin/env node
+const fs = require('node:fs');
+const [flag, log, mode, count] = process.argv.slice(2);
+if (flag !== '--log' || mode !== '--cycles' || count !== '10') process.exit(2);
+const output = require('node:path').join(require('node:path').dirname(log), 'samples.json');
+const emit = (event) => fs.appendFileSync(log, JSON.stringify(event) + '\\n');
+const ledger = { empty: true, cpu: 0, gpu: 0, leases: 0 };
+const timeout = setTimeout(() => process.exit(3), 10000);
+let cycle = 0;
+const timer = setInterval(() => {
+    if (cycle && (!fs.existsSync(output) || !fs.statSync(output).size || JSON.parse(fs.readFileSync(output)).samples.length !== cycle)) return;
+    if (cycle === 10) {
+        clearInterval(timer);
+        clearTimeout(timeout);
+        emit({event:'script-done', ledger});
+    } else {
+        emit({event:'cycle', cycle:++cycle, t:performance.now(), ledger});
+    }
+}, 20);
+`,
+            { mode: 0o700 },
+        );
+        const result = await measureDesktopCycles(binary, join(directory, 'P02.pdf'), directory);
+        expect(result.retainedCycles).toEqual([]);
+        expect(Number.isFinite(result.growthPercent)).toBe(true);
+    });
+});
