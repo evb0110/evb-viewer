@@ -802,8 +802,8 @@ pub(crate) fn decode_mmr(
 
             let top7 = (reader.buf >> 57) as usize;
             if top7 == 0 {
-                if reader.bits >= 12 && (reader.buf >> 52) == 1 {
-                    reader.consume(12);
+                if reader.bits >= 7 {
+                    reader.consume(reader.bits.min(12));
                     eof = true;
                     break;
                 }

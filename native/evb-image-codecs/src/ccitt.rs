@@ -417,8 +417,8 @@ fn decode_g4_rows_with<S: G4ByteSource>(
 
             let top7 = (reader.buf >> 57) as usize;
             if top7 == 0 {
-                if reader.bits >= 12 && (reader.buf >> 52) == 1 {
-                    reader.consume(12);
+                if reader.bits >= 7 {
+                    reader.consume(reader.bits.min(12));
                     eof = true;
                     break;
                 }
@@ -873,6 +873,23 @@ pub fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_g4_accepts_unterminated_zero_padded_strips_like_fax() {
+        // Matches `fax::Group4Decoder`: 7+ zero padding bits after a strip
+        // without an explicit EOFB signal end-of-strip, leaving trailing rows
+        // white (zeroed).
+        let width = 32u32;
+        let stride = 4usize;
+        for strip in [&[][..], &[0xFF][..], &[0xFF, 0x00, 0x10, 0x01][..]] {
+            let mut slice_out = vec![0u8; stride * 8];
+            decode_g4_rows_slice(strip, width, stride, &mut slice_out).unwrap();
+            let mut iter_out = vec![0u8; stride * 8];
+            decode_g4_rows(strip.iter().map(|&b| Ok(b)), width, stride, &mut iter_out).unwrap();
+            assert_eq!(slice_out, vec![0u8; stride * 8]);
+            assert_eq!(iter_out, slice_out);
+        }
+    }
 
     #[test]
     fn fill_black_runs_matches_scalar_across_byte_boundaries() {
