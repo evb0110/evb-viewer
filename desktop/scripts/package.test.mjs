@@ -26,6 +26,7 @@ const env = {
     RUNNER_OS: 'macOS',
     EVB_RELEASE_CHANNEL: 'nightly',
     EVB_NATIVE_DRILL: 'true',
+    EVB_RELEASE_DESKTOP: 'rehearsal',
     EVB_MACOS_DEVELOPER_TEAM_ID: team,
 };
 const targets = [
@@ -91,7 +92,29 @@ test('rehearsal, Store validation and Nightly versions cannot cross lanes', () =
     assert.throws(() => win({ ...real, env: {} }));
     assert.throws(() => win({ ...real, env: { ...env, EVB_NATIVE_DRILL: 'false' } }));
     assert.throws(() => win(real));
-    assert.equal(win({ ...real, env: { ...env, RUNNER_OS: 'Windows' } }).expected.rehearsal, false);
+    const hosted = {
+        ...env,
+        RUNNER_OS: 'Windows',
+        EVB_RELEASE_VERSION: real.version,
+        EVB_RELEASE_DRY_RUN: 'false',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DESKTOP: 'native',
+    };
+    assert.throws(() => win({ ...real, env: { ...env, RUNNER_OS: 'Windows' } }));
+    assert.equal(win({ ...real, env: hosted }).expected.rehearsal, false);
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'rehearsal'));
+    for (const patch of [
+        { EVB_RELEASE_DESKTOP: 'electron' },
+        { EVB_RELEASE_VERSION: version },
+        { EVB_RELEASE_DRY_RUN: 'true' },
+        { EVB_NATIVE_DRILL: 'true' },
+        { EVB_REHEARSAL_ORIGIN: 'https://127.0.0.1' },
+        { EVB_REHEARSAL_CA_DER: '/tmp/private' },
+        { GITHUB_SHA: '4'.repeat(40) },
+        { EVB_RELEASE_CHANNEL: 'stable' },
+    ]) {
+        assert.throws(() => win({ ...real, env: { ...hosted, ...patch } }));
+    }
     assert.throws(() => win({ identity: 'store' }));
     const store = win({ identity: 'store', version: '0.1.631' });
     assert.equal(store.expected.distribution, 'store');
@@ -182,10 +205,10 @@ test('the Windows 10 system imports cover GPUI and exclude redistributable libra
     }
 });
 
-test('only protected hosted drills can sign, with the exact enrolled identity', () => {
-    requireSigningRunner(env, 'macOS');
-    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS'));
-    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS'));
+test('private signing requires a protected hosted drill, with the exact enrolled identity', () => {
+    requireSigningRunner(env, 'macOS', 'rehearsal');
+    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'rehearsal'));
+    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS', 'rehearsal'));
     for (const key of [
         'GITHUB_REF',
         'GITHUB_REF_PROTECTED',
@@ -198,8 +221,9 @@ test('only protected hosted drills can sign, with the exact enrolled identity', 
         'RUNNER_ENVIRONMENT',
         'EVB_RELEASE_CHANNEL',
         'EVB_NATIVE_DRILL',
+        'EVB_RELEASE_DESKTOP',
     ]) {
-        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS'));
+        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS', 'rehearsal'));
     }
     const thumbprint = 'A'.repeat(40);
     const line = '1) ' + thumbprint + ' "Developer ID Application: Test (' + team + ')"';
