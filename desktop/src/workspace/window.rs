@@ -438,6 +438,14 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    fn tab_menu(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activate_tab(tab, window, cx)
+            && let Some(viewer) = self.active_viewer()
+        {
+            viewer.update(cx, |viewer, cx| viewer.tab_menu(window, cx));
+        }
+    }
+
     /// What the tab views need to know of the window for their command states.
     fn sync_context(&self, cx: &mut Context<Self>) {
         let context = WorkspaceContext {
@@ -1343,6 +1351,8 @@ impl WorkspaceWindow {
                 ));
             }
             let id = tab.clone();
+            let menu_id = tab.clone();
+            let keyboard_id = tab.clone();
             let close_id = tab.clone();
             let drop_target = tab.clone();
             let dragged = DraggedTab {
@@ -1376,6 +1386,22 @@ impl WorkspaceWindow {
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            workspace.tab_menu(&menu_id, window, cx);
+                        }),
+                    )
+                    .on_key_down(
+                        cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "f10" && key.modifiers.shift && !event.is_held {
+                                cx.stop_propagation();
+                                workspace.tab_menu(&keyboard_id, window, cx);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                         workspace.activate(&id, window, cx)
                     }))

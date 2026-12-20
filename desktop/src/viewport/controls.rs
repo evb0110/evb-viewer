@@ -183,6 +183,13 @@ impl Viewer {
             && !self.converting()
     }
 
+    fn saved_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
+        match self.shared() {
+            Some(shared) => shared.read(cx).saved_path(),
+            None => Some(&self.document.as_ref()?.grant.path),
+        }
+    }
+
     fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
@@ -192,6 +199,7 @@ impl Viewer {
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
             has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
+            has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
             dirty: edits.is_some_and(PilotEdit::dirty),
@@ -291,6 +299,25 @@ impl Viewer {
             window,
             cx,
         );
+    }
+
+    pub(crate) fn tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use Action::*;
+        let focus = self.focus_state(window, cx);
+        let actions: Vec<_> = [CopyPath, SplitRight, SplitDown, MoveTabToNewWindow, Close]
+            .into_iter()
+            .filter(|action| action.state(focus).enabled)
+            .collect();
+        if !actions.is_empty() {
+            self.show_panel(
+                Panel::Commands {
+                    actions,
+                    target: focus.document,
+                },
+                window,
+                cx,
+            );
+        }
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -555,6 +582,26 @@ impl Viewer {
                     }
                 }
             }
+            CopyPath => {
+                // GPUI's write has no result. Confirm the clipboard contains the requested path.
+                let copied = self
+                    .saved_path(cx)
+                    .and_then(|path| path.to_str())
+                    .map(str::to_owned)
+                    .is_some_and(|path| {
+                        if crate::store::drill::fault() == Some("clipboard-write") {
+                            return false;
+                        }
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                        cx.read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .as_ref()
+                            == Some(&path)
+                    });
+                if !copied {
+                    self.controls.error = Some(("assistant.copyFailed", None));
+                }
+            }
             Reader(NavigateBack) => self.navigate(crate::workspace::navigation::Step::Back, cx),
             Reader(NavigateForward) => {
                 self.navigate(crate::workspace::navigation::Step::Forward, cx)
@@ -643,6 +690,7 @@ impl Viewer {
                         SetOpeningPage,
                         ResetOpeningPage,
                         Copy,
+                        CopyPath,
                         SelectAll,
                         Find,
                         Highlight,
