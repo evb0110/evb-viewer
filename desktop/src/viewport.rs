@@ -458,11 +458,11 @@ impl Viewer {
             .viewer_log
             .clone();
         let mut viewer = Self {
-            controls: controls::Controls::new(cx),
+            controls: controls::Controls::default(),
             editor: editor::Editor::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             // The workspace focuses the selected tab. A new view can also open behind it.
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             options: options.clone(),
             ledger: Self::join_pool(&options, cx),
             document: None,
@@ -511,7 +511,12 @@ impl Viewer {
         };
         viewer.tab.id = tab_id;
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
-            viewer.cancel_capture(cx)
+            viewer.cancel_capture(cx);
+            if let Some(doc) = &mut viewer.document
+                && doc.text.leave_link().is_some()
+            {
+                cx.notify();
+            }
         })
         .detach();
         cx.observe_window_activation(window, |viewer, window, cx| {
@@ -1391,7 +1396,7 @@ impl Viewer {
         if self.shell_key(event, window, cx) {
             // Enter and Escape are field actions. Leave character input
             // to the OS without forwarding it to the reader shortcuts.
-            if !self.controls.entering_page() {
+            if !self.controls.entering_page() || event.keystroke.key == "tab" {
                 cx.stop_propagation();
             }
             return;
@@ -1407,8 +1412,9 @@ impl Viewer {
         if self.review_focused(window, cx) {
             return;
         }
-        // Keys on the sidebar's buttons and result list are theirs (M16).
-        if self.sidebar_focused(window, cx) {
+        // Only the reading surface turns a page with Space. GPUI turns
+        // Enter/Space on a focused button into one click on key release.
+        if !self.focus.is_focused(window) {
             return;
         }
         // Local text and composition never enter the document shortcuts or log.
@@ -1427,6 +1433,31 @@ impl Viewer {
             "key",
             json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
+        if let Some(doc) = &mut self.document {
+            if key == "tab" && !modifiers.function {
+                if let Some(area) = &self.page_hitbox
+                    && doc.text.step_link(modifiers.shift, area.bounds)
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            if let Some(link) = doc.text.leave_link() {
+                cx.notify();
+                if key == "enter" || key == "escape" {
+                    if key == "enter"
+                        && !event.is_held
+                        && let Some(page) = doc.text.link_target(link)
+                    {
+                        self.input("link", json!({"page":page,"keyboard":true}));
+                        self.follow_link(page, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         if self.annotation_key(key, modifiers.shift, window, cx) {
             return;
         }
@@ -1553,6 +1584,7 @@ impl Viewer {
                 Source::Pdf(_) => {
                     document.text.read_notes = read_notes;
                     document.text.place(places);
+                    document.text.retain_visible_link(bounds);
                 }
                 // DjVu search matches paint on the same placements (M16).
                 Source::Djvu(view) => {
@@ -2240,10 +2272,12 @@ impl Render for Viewer {
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
+        let reading = self.document.is_some() && scan.is_none();
         let area = div()
             .id("pages")
             .role(Role::Document)
             .aria_label(pages)
+            .when(reading, |area| area.track_focus(&self.focus))
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -2256,6 +2290,11 @@ impl Render for Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    if let Some(doc) = &mut viewer.document
+                        && doc.text.leave_link().is_some()
+                    {
+                        cx.notify();
+                    }
                     if viewer.capture.active() {
                         window.focus(&viewer.focus, cx);
                         viewer.capture.down(event.position);
@@ -2474,20 +2513,30 @@ impl Render for Viewer {
                                 }
                             }
                         }
-                        // The link nodes of the accessible page open their
-                        // destination through the same jump as a click.
-                        for (node, target) in links.take() {
-                            let entity = entity.clone();
-                            window.on_a11y_action(
-                                node,
-                                accesskit::Action::Click,
-                                move |_, _, cx| {
+                        // Focus and activation address the same link in this pane.
+                        for (node, key) in links.take() {
+                            for action in [accesskit::Action::Focus, accesskit::Action::Click] {
+                                let entity = entity.clone();
+                                window.on_a11y_action(node, action, move |_, window, cx| {
                                     entity.update(cx, |viewer, cx| {
-                                        viewer.input("link", json!({"page": target, "a11y": true}));
-                                        viewer.follow_link(target, cx);
+                                        let Some(doc) = &mut viewer.document else {
+                                            return;
+                                        };
+                                        let Some(page) = doc.text.link_target(key) else {
+                                            return;
+                                        };
+                                        if action == accesskit::Action::Focus {
+                                            doc.text.focus_link(key);
+                                            window.focus(&viewer.focus, cx);
+                                            cx.notify();
+                                        } else {
+                                            doc.text.leave_link();
+                                            viewer.input("link", json!({"page":page,"a11y":true}));
+                                            viewer.follow_link(page, cx);
+                                        }
                                     });
-                                },
-                            );
+                                });
+                            }
                         }
                         if entity.read(cx).pilot.is_some() {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
@@ -2514,10 +2563,38 @@ impl Render for Viewer {
             )
             .children(text_status)
             .children(opening)
+            .when(
+                reading && self.focus.is_focused(window) && window.last_input_was_keyboard(),
+                |view| {
+                    view.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_2()
+                            .border_color(theme.primary),
+                    )
+                },
+            )
             .children(style_strip);
         div()
             .id("viewer")
-            .track_focus(&self.focus)
+            .when(!reading, |view| {
+                view.role(Role::Group)
+                    .aria_label(if scan.is_some() {
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("scanCleanup.workspaceTitle")
+                            .to_owned()
+                    } else {
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("status.noFileOpen")
+                            .to_owned()
+                    })
+                    .track_focus(&self.focus)
+            })
             .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
                 if viewer.accepts_input() {
@@ -2540,6 +2617,17 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|viewer, _: &shell::Close, window, cx| {
                 viewer.platform(Action::Close, window, cx)
+            }))
+            // Focused fields consume these actions first. Else the native
+            // Edit menu has the same target as the reader shortcuts.
+            .on_action(cx.listener(|viewer, _: &field::SelectAll, window, cx| {
+                viewer.platform(Action::SelectAll, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::Copy, window, cx| {
+                viewer.platform(Action::Copy, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::Paste, window, cx| {
+                viewer.platform(Action::PasteImage, window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
                 viewer.commit_page(window, cx)

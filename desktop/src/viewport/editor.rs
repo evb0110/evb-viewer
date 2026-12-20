@@ -9,7 +9,8 @@ use crate::{
         catalog::Command,
         commands::{Action, Focus},
         settings::Settings,
-        theme::Theme,
+        status,
+        theme::{KeyboardControl, Theme},
     },
 };
 use gpui::{
@@ -179,13 +180,19 @@ impl Editor {
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
         self.tools = true;
-        let field = cx.new(|cx| Field::note_with(&note.text, cx));
-        self.draft = Some(Draft::new(field, note, cx));
+        self.draft = Some(Draft::new(note, cx));
     }
 }
 
 impl Draft {
-    fn new(field: Entity<Field>, note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
+    fn new(note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
+        let key = if note.sticky_note() {
+            "annotations.stickyNoteLabel"
+        } else {
+            "annotations.text"
+        };
+        let label = cx.global::<Settings>().active.strings.text(key).to_owned();
+        let field = cx.new(|cx| Field::note(&note.text, label, cx));
         let changes = cx.observe(&field, |viewer, _, cx| viewer.sync_note(cx));
         Self {
             field,
@@ -406,11 +413,10 @@ impl Viewer {
         else {
             return false;
         };
-        let text = note.text.clone();
-        let field = cx.new(|cx| Field::note_with(&text, cx));
-        window.focus(&field.focus_handle(cx), cx);
         let page = note.page();
-        self.editor.draft = Some(Draft::new(field, note, cx));
+        let draft = Draft::new(note, cx);
+        window.focus(&draft.field.focus_handle(cx), cx);
+        self.editor.draft = Some(draft);
         self.editor.carry = None;
         self.sync_note(cx);
         self.editor.feedback("");
@@ -527,9 +533,9 @@ impl Viewer {
             }
         };
         doc.text.clear();
-        let field = cx.new(Field::note);
-        window.focus(&field.focus_handle(cx), cx);
-        self.editor.draft = Some(Draft::new(field, note, cx));
+        let draft = Draft::new(note, cx);
+        window.focus(&draft.field.focus_handle(cx), cx);
+        self.editor.draft = Some(draft);
         self.sync_note(cx);
         self.editor.feedback("");
         self.record(json!({"event":"note-draft","page":number}));
@@ -855,21 +861,26 @@ impl Viewer {
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border);
-        let feedback = div()
-            .id("edit-status")
-            .role(Role::Status)
-            .aria_label(message.clone())
-            // One line, so the bar keeps its height in a narrow pane; the label holds the whole notice.
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .child(message);
+        let feedback = if self.editor.composing() && !self.editor.message.is_empty() {
+            status::outcome("edit-status", message.clone(), true).text_color(theme.warning)
+        } else {
+            div()
+                .id("edit-status")
+                .role(Role::Status)
+                .aria_label(message.clone())
+        }
+        // One line, so the bar keeps its height in a narrow pane; the label holds the whole notice.
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(message);
         if let Some(draft) = &self.editor.draft {
             let button = |key: &'static str, commit: bool, cx: &mut Context<Self>| {
                 let label = SharedString::from(labels.text(key).to_owned());
                 div()
                     .id(key)
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(label.clone())
                     .px_2()
                     .py_1()
@@ -949,6 +960,7 @@ impl Viewer {
                 div()
                     .id(color)
                     .role(Role::Button)
+                    .keyboard_swatch(theme)
                     .aria_label(format!("{} {color}", labels.text("annotations.style")))
                     .aria_selected(picked)
                     .flex_none()
@@ -983,12 +995,14 @@ impl Viewer {
                     div()
                         .id("return-reader")
                         .role(Role::Button)
+                        .keyboard_control(theme)
                         .aria_label(labels.text("common.back").to_owned())
                         .cursor_pointer()
                         .px_2()
                         .child("←")
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.editor.reset_tools();
+                            window.focus(&viewer.focus, cx);
                             cx.notify();
                         })),
                 )

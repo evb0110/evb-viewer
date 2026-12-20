@@ -10,10 +10,15 @@ use crate::{
         self,
         docx::{Outcome, Request},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        status,
+        theme::{KeyboardControl, Theme},
+    },
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Role, SharedString, Task, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Task, Window, div,
+    prelude::*, px,
 };
 use std::path::{Path, PathBuf};
 
@@ -196,7 +201,17 @@ impl Viewer {
                         "no-text",
                         Some((strings.text("errors.ocr.noText").to_owned(), true)),
                     ),
-                    Ok(Outcome::Cancelled) => ("cancelled", None),
+                    Ok(Outcome::Cancelled) => (
+                        "cancelled",
+                        Some((
+                            format!(
+                                "{} · {}",
+                                strings.text("toolbar.exportDocx"),
+                                strings.text("annotations.replyStatus.cancelled")
+                            ),
+                            false,
+                        )),
+                    ),
                     Err(message) => ("failed", Some((message, true))),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
@@ -225,27 +240,32 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = &settings.active.strings;
-        let (line, warn, running) = match (&self.export.running, &self.export.outcome) {
-            (Some((Running::SystemPrint, ..)), _) => (
-                strings.text("print.waitingForSystem").to_owned(),
+        let running = self.exporting();
+        let (message, warn) = if let Some((active, done, total)) = &self.export.running {
+            let label = strings.text(match active {
+                Running::Docx(_) => "toolbar.exportDocx",
+                Running::Engine(_, format) => format.status(),
+                Running::PreparingPrint(_) => "print.preparing",
+                Running::SystemPrint => "print.waitingForSystem",
+            });
+            let (line, amount) = if matches!(active, Running::SystemPrint) {
+                (label.to_owned(), None)
+            } else {
+                (
+                    format!("{label} · {done}/{total}"),
+                    Some((f64::from(*done), f64::from(*total))),
+                )
+            };
+            (
+                status::progress("docx-status", line.clone(), amount).child(line),
                 false,
-                true,
-            ),
-            (Some((active, done, total)), _) => (
-                format!(
-                    "{} · {done}/{total}",
-                    strings.text(match active {
-                        Running::Docx(_) => "toolbar.exportDocx",
-                        Running::Engine(_, format) => format.status(),
-                        Running::PreparingPrint(_) => "print.preparing",
-                        Running::SystemPrint => unreachable!(),
-                    })
-                ),
-                false,
-                true,
-            ),
-            (None, Some((line, warn))) => (line.clone(), *warn, false),
-            (None, None) => return None,
+            )
+        } else {
+            let (line, warn) = self.export.outcome.as_ref()?;
+            (
+                status::outcome("docx-status", line.clone(), *warn).child(line.clone()),
+                *warn,
+            )
         };
         let action = if running {
             strings.text(
@@ -270,16 +290,7 @@ impl Viewer {
                 .bg(theme.overlay)
                 .text_sm()
                 .text_color(if warn { theme.warning } else { theme.muted })
-                .child(
-                    div()
-                        .id("docx-status")
-                        .role(if warn { Role::Alert } else { Role::Status })
-                        .aria_label(SharedString::from(line.clone()))
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(line),
-                )
+                .child(message.flex_1().min_w_0().whitespace_normal())
                 .when(
                     !matches!(self.export.running, Some((Running::SystemPrint, ..))),
                     |line| {
@@ -287,6 +298,10 @@ impl Viewer {
                             div()
                                 .id("docx-status-action")
                                 .role(Role::Button)
+                                .keyboard_control(theme)
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
                                 .aria_label(SharedString::from(action.clone()))
                                 .cursor_pointer()
                                 .text_color(theme.primary)

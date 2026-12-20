@@ -266,6 +266,7 @@ impl Viewer {
     fn choose_row(&mut self, row: Row, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Dialog {
             panel: Panel::Output(d),
+            focus,
             selected,
             ..
         }) = &mut self.controls.dialog
@@ -278,7 +279,7 @@ impl Viewer {
         };
         *selected = index;
         d.error = false;
-        window.focus(&self.controls.modal, cx);
+        window.focus(focus, cx);
         match row {
             Row::All | Row::Current | Row::Selected | Row::Range => {
                 d.scope = row;
@@ -369,6 +370,7 @@ impl Viewer {
     ) -> bool {
         let Some(Dialog {
             panel: Panel::Output(d),
+            focus,
             selected,
             scroll,
             ..
@@ -386,7 +388,7 @@ impl Viewer {
                 let back = key == "up" || (key == "tab" && event.keystroke.modifiers.shift);
                 *selected = (*selected + if back { rows.len() - 1 } else { 1 }) % rows.len();
                 scroll.scroll_to_item(*selected);
-                window.focus(&self.controls.modal, cx);
+                window.focus(focus, cx);
             }
             "left" | "right" if !in_field && row.cycles() => {
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
@@ -413,13 +415,14 @@ impl Viewer {
         let print = matches!(d.target, Target::Print(_));
         let mut list = div()
             .id("output-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         for (i, row) in d.rows().into_iter().enumerate() {
             let checked = d.scope == row || (row == Row::Bookmarks && d.bookmarks);
             let stepped = row.cycles();
@@ -515,7 +518,7 @@ impl Viewer {
         }
         let panel =
             div()
-                .id("reader-dialog")
+                .id(&dialog.focus)
                 .role(Role::Dialog)
                 .aria_label(SharedString::from(title.clone()))
                 .flex()

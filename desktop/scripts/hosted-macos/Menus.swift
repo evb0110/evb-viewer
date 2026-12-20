@@ -4,6 +4,7 @@ import Carbon.HIToolbox
 
 private struct Titles: Decodable {
   let code, language, file, view, window, recent, close, settings: String
+  let edit, selectAll, numberPages, applicationMenu: String
 }
 
 // A language or history change replaces the entire menu bar, including its
@@ -41,8 +42,9 @@ private struct MenuBar {
   }
 
   func matches(_ titles: Titles, _ entry: String) -> Bool {
-    guard let file = menu(titles.file) else { return false }
+    guard let file = menu(titles.file), let edit = menu(titles.edit) else { return false }
     return menu(titles.view) != nil && menu(titles.window) != nil
+      && item(titles.selectAll, under: edit) != nil
       && item(titles.settings) != nil && item(titles.close, under: file) != nil
       && recent(titles, entry) != nil
   }
@@ -59,14 +61,89 @@ extension Viewer {
     try require(result == .success, "press \(label): \(result.rawValue)")
   }
 
-  private func plainKey(_ key: Int) throws {
+  private func sendKey(_ key: Int, flags: CGEventFlags = []) throws {
     try require(child.isRunning && attribute(app, "AXFrontmost") as? Bool == true, "key target")
     for down in [true, false] {
       guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down)
       else { throw Failure("key creation") }
-      event.flags = []
+      event.flags = flags
       event.postToPid(pid)
     }
+  }
+
+  private func checkCaret(_ value: String, at location: Int) async throws {
+    _ = try await ready("collapsed caret at \(location) in \(value)") {
+      guard let input = focusedTextInput(self.app), attribute(input, "AXValue") as? String == value,
+        let raw = attribute(input, "AXSelectedTextRange"), CFGetTypeID(raw) == AXValueGetTypeID()
+      else { return nil as Bool? }
+      var range = CFRange()
+      guard AXValueGetValue(raw as! AXValue, .cfRange, &range),
+        range.location == location && range.length == 0
+      else { return nil }
+      return true
+    }
+    print("AX caret \(location), length 0 in \(value)")
+  }
+
+  private func pressButton(_ title: String) async throws {
+    let button = try await ready("reader button \(title)") {
+      descendant(self.app) { node in
+        attribute(node, "AXRole") as? String == "AXButton"
+          && ["AXTitle", "AXDescription"].contains {
+            (attribute(node, $0) as? String)?.trimmingCharacters(in: .whitespaces) == title
+          }
+      }
+    }
+    var owner: pid_t = 0
+    try require(
+      child.isRunning && AXUIElementGetPid(button, &owner) == .success && owner == pid
+        && attribute(app, "AXFrontmost") as? Bool == true, "wrong button owner")
+    try require(AXUIElementPerformAction(button, kAXPressAction as CFString) == .success,
+                "press \(title)")
+  }
+
+  // E168. Send the first new character immediately after AppKit's Select All.
+  // No focus probe or wait is allowed to serialize the two actions.
+  private func checkPrefix(_ titles: Titles) async throws {
+    try await pressButton(titles.applicationMenu)
+    try await pressButton(titles.numberPages)
+    _ = try await ready("numbering panel") {
+      descendant(self.app) { node in
+        attribute(node, "AXRole") as? String == "AXTextField"
+      }
+    }
+    for _ in 0..<3 { try sendKey(kVK_DownArrow) }
+    _ = try await ready("focused prefix") { field(self.app) == "" ? true : nil }
+    try sendKey(kVK_ANSI_A, flags: .maskShift)
+    for key in [kVK_ANSI_C, kVK_ANSI_C, kVK_ANSI_E, kVK_ANSI_P, kVK_ANSI_T, kVK_ANSI_E,
+                kVK_ANSI_D, kVK_ANSI_Minus] {
+      try sendKey(key)
+    }
+    try await checkCaret("Accepted-", at: 9)
+    try sendKey(kVK_ANSI_A, flags: .maskControl)
+    try await checkCaret("Accepted-", at: 0)
+    try sendKey(kVK_ANSI_E, flags: .maskControl)
+    try await checkCaret("Accepted-", at: 9)
+    try await pressMenu(titles.selectAll) { bar in
+      bar.menu(titles.edit).flatMap { bar.item(titles.selectAll, under: $0) }
+    }
+    try sendKey(kVK_ANSI_L, flags: .maskShift)
+    for key in [kVK_ANSI_A, kVK_ANSI_T, kVK_ANSI_E, kVK_ANSI_Minus] {
+      try await pause(5)
+      try sendKey(key)
+    }
+    try await checkCaret("Late-", at: 5)
+    _ = try await capture("menu-prefix")
+    let start = try records().count
+    try sendKey(kVK_Return)
+    try sendKey(kVK_Return)
+    _ = try await ready("applied prefix") {
+      try self.records().dropFirst(start).first {
+        $0["event"] as? String == "rest" && $0["label"] as? String == "Late-1"
+      }
+    }
+    _ = try await capture("menu-applied")
+    print("PASS E168 Control+A/E, AppKit Select All, Accepted- replaced by Late-, page Late-1")
   }
 
   private func hasLanguage(_ titles: Titles) -> Bool {
@@ -95,14 +172,14 @@ extension Viewer {
     }
     try await pressMenu(first.settings) { $0.item(first.settings) }
     for (index, labels) in (titles + [first]).enumerated() {
-      if index > 0 { try plainKey(kVK_RightArrow) }
+      if index > 0 { try sendKey(kVK_RightArrow) }
       _ = try await ready("Settings and menus \(labels.code)") {
         self.hasLanguage(labels) && MenuBar(self.app)?.matches(labels, entry) == true ? true : nil
       }
       print("Verified \(labels.language), \(labels.file), \(labels.view), \(labels.window), \(labels.recent)")
     }
     _ = try await capture("menu-settings")
-    try plainKey(kVK_Escape)
+    try sendKey(kVK_Escape)
     _ = try await ready("dismissed Settings") { self.hasLanguage(first) ? nil : true }
     let start = try records().count
     try await pressMenu(first.close) { bar in
@@ -117,6 +194,7 @@ extension Viewer {
       "reopened wrong document")
     try await event("rest", after: reopened.end)
     _ = try await capture("menu-reopened")
+    try await checkPrefix(first)
     print("PASS AppKit Settings, \(titles.count) languages, Close Tab and Open Recent")
   }
 }

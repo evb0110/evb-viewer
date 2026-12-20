@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
+    Cancelled,
     Applied {
         outline: Outline,
     },
@@ -172,6 +173,15 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         })
     };
     match outcome {
+        Outcome::Cancelled => (
+            format!(
+                "{} · {}",
+                strings.text("ocr.runTitle"),
+                strings.text("annotations.replyStatus.cancelled")
+            ),
+            false,
+            Vec::new(),
+        ),
         Outcome::Applied { outline } => {
             let mut lines = Vec::new();
             let kept = outline.kept_pages();
