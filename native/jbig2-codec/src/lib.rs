@@ -184,13 +184,9 @@ pub fn decode_pdf_generic_source(
 /// Encodes and immediately decodes one page, returning an error unless every
 /// declared pixel is identical.
 pub fn encode_pdf_generic_verified(image: Bilevel<'_>) -> Result<Vec<u8>, Jbig2Error> {
-    let encoded = encode_pdf_generic(image)?;
-    let pixels = u64::from(image.width) * u64::from(image.height);
-    let decoded = segments::decode(&encoded, DecodeLimits::new(pixels), false)?;
-    if decoded.width != image.width || decoded.height != image.height || decoded.rows != image.rows
-    {
-        return Err(Jbig2Error::VerificationFailed);
-    }
+    let stride = validate_image(image)?;
+    let encoded = segments::encode(image.width, image.height, image.rows, stride)?;
+    segments::verify_encoded(&encoded, image.width, image.height, stride, image.rows)?;
     Ok(encoded)
 }
 

@@ -582,13 +582,44 @@ describe('release policy', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{
             on: { workflow_dispatch: { inputs: { native_drill: unknown } } };
-            jobs: { gate: IJob; package: IJob; package_native: IJob; prepare_shared: IJob; desktop_packages: IJob; finalize: IJob };
+            jobs: {
+                gate: IJob;
+                package: IJob;
+                package_native: IJob;
+                prepare_predecessor: IJob;
+                prepare_shared: IJob;
+                desktop_packages: IJob;
+                finalize: IJob;
+            };
         }>(parseYaml(source));
         expect(workflow.on.workflow_dispatch.inputs.native_drill).toMatchObject({ type: 'boolean', default: false });
         const { gate, package_native: native, package: shipping, finalize } = workflow.jobs;
         expect(native.permissions).toEqual({ contents: 'read' });
         expect(native.environment).toEqual('nightly');
-        expect(native.needs).toEqual(['gate']);
+        const predecessor = workflow.jobs.prepare_predecessor;
+        expect(native.needs).toEqual(['gate', 'prepare_predecessor']);
+        expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
+        expect(native.if).toContain("needs.gate.outputs.drill == 'true' && needs.prepare_predecessor.result == 'success'");
+        expect(native.if).toContain("needs.gate.outputs.drill == 'false' && needs.prepare_predecessor.result == 'skipped'");
+        expect(predecessor.if).toContain("needs.gate.outputs.desktop == 'rehearsal'");
+        expect(predecessor.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
+        expect(predecessor.if).toContain('inputs.native_drill && inputs.dry_run');
+        expect(predecessor.permissions).toEqual({ contents: 'read' });
+        expect(predecessor.environment).toBeUndefined();
+        expect(JSON.stringify(predecessor)).not.toMatch(/secrets\.|rewriteDistElectron|nativeDrill\.ts/u);
+        expect(predecessor.steps.filter((step) => step.uses?.includes('upload-artifact')).map((step) => step.with)).toEqual([
+            { path: 'predecessor-${{ github.run_attempt }}.tar', archive: false, 'retention-days': 1, 'if-no-files-found': 'error' },
+        ]);
+        const download = native.steps.find((step) => step.uses?.includes('download-artifact'));
+        expect(download?.if).toBe("needs.gate.outputs.desktop == 'rehearsal'");
+        expect(download?.with).toEqual({ 'artifact-ids': '${{ needs.prepare_predecessor.outputs.artifact_id }}' });
+        const restore = native.steps.find((step) => step.run?.includes('restore release release-shared-build.tar'));
+        expect(restore?.if).toBe(download?.if);
+        expect(restore?.env).toMatchObject({
+            TAG: '${{ needs.prepare_predecessor.outputs.tag }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_predecessor.outputs.attempt }}',
+            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_predecessor.outputs.sha256 }}',
+        });
         expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });

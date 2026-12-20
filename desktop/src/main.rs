@@ -183,6 +183,10 @@ fn main() {
     while let Some(arg) = next {
         let mut value = || args.next().and_then(|value| value.into_string().ok());
         match arg.to_str() {
+            // NSIS passes this to the successor on relaunch. It confers no
+            // update authority. A literal path after "--" is still a file.
+            Some("--updated")
+                if cfg!(windows) && option_env!("EVB_APP_DISTRIBUTION") == Some("direct") => {}
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--edits") => options.edits = value().map(PathBuf::from),
             Some("--memory-mib") => {
