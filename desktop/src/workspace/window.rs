@@ -101,6 +101,9 @@ pub fn seeds(
                 tab: TabSeed {
                     tab_id: Some(tab.tab_id.clone()),
                     path: if document.is_some() { None } else { path },
+                    // A recovered working copy supplies its owner explicitly.
+                    // A plain source tab must not inherit its unsaved edits.
+                    from_disk: document.is_none(),
                     note: document
                         .as_ref()
                         .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
@@ -463,15 +466,37 @@ impl WorkspaceWindow {
         }
     }
 
+    pub fn dirty_split(&self, grant: &crate::application::grant::Grant, cx: &App) -> bool {
+        let Some(owner) = self.active_viewer().and_then(|v| v.read(cx).shared()) else {
+            return false;
+        };
+        let document = owner.read(cx);
+        document.dirty()
+            && document.shows(grant)
+            && self.model.panes.iter().any(|pane| {
+                pane.id != self.model.active_pane
+                    && pane
+                        .active
+                        .as_ref()
+                        .and_then(|id| self.viewer(id))
+                        .is_some_and(|v| v.read(cx).shared() == Some(owner))
+            })
+    }
+
     /// Brings an already open or restoring file to the front.
     pub fn reveal(
         &mut self,
         grant: &crate::application::grant::Grant,
+        from_disk: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let active = self.model.active_tab().cloned();
-        let shows = |tab: &String| self.tabs[tab].read(cx).shows(grant, cx);
+        let shows = |tab: &String| {
+            let view = self.tabs[tab].read(cx);
+            view.shows(grant, cx)
+                && (!from_disk || view.shared().is_some_and(|doc| !doc.read(cx).dirty()))
+        };
         let tab = active
             .filter(shows)
             .or_else(|| self.model.tabs().into_iter().find(shows));
@@ -484,7 +509,13 @@ impl WorkspaceWindow {
     }
 
     /// An activation: the tab in front takes it when it is empty, otherwise a new tab does.
-    pub fn open_document(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_document(
+        &mut self,
+        opened: Opened,
+        from_disk: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(viewer) = self.active_viewer().cloned()
             && viewer.read(cx).vacant()
         {
@@ -492,7 +523,9 @@ impl WorkspaceWindow {
             self.focus_active(window, cx);
             return;
         }
-        let id = self.add(Seed::opened(Ok(opened)), false, window, cx);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.from_disk = from_disk;
+        let id = self.add(seed, false, window, cx);
         self.activate(&id, window, cx);
     }
 

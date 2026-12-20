@@ -143,7 +143,7 @@ impl Viewer {
 
     pub(in crate::viewport) fn header(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use Action::{
@@ -151,10 +151,13 @@ impl Viewer {
         };
         use Command::*;
         let focus = self.focus_state(window, cx);
+        // A split pane owns its toolbar. Its full width includes the sidebar,
+        // so neither the window nor the page canvas gives the right measure.
+        let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let width = f32::from(window.viewport_size().width) / scale;
+        let width = f32::from(*pane_width.read(cx)) / scale;
         // Leave room for the full printed label before adding secondary controls.
         let available = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
             width - 100.
@@ -267,6 +270,13 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let Some(bar) = bounds.first()
+                    && bar.size.width != *pane_width.read(cx)
+                {
+                    pane_width.write(cx, bar.size.width);
+                }
+            })
             .child(bar)
             .children(self.edit_header(focus, cx))
             .into_any_element()

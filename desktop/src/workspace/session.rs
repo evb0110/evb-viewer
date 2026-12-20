@@ -424,23 +424,29 @@ pub fn front(cx: &App) -> Option<WindowHandle<WorkspaceWindow>> {
         .or_else(|| windows.last().copied())
 }
 
-/// Routes an opened document: a view that shows it already comes to the front (a duplicate focuses its
-/// document), otherwise it opens in a tab of the window in front.
+/// A duplicate normally focuses its document. Reopening from a dirty split
+/// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, cx: &mut App) {
+    let target = front(cx);
+    let from_disk = target.is_some_and(|handle| {
+        handle
+            .read(cx)
+            .is_ok_and(|workspace| workspace.dirty_split(opened.grant(), cx))
+    });
     for handle in workspaces(cx) {
         let shown = handle
             .update(cx, |workspace, window, cx| {
-                workspace.reveal(opened.grant(), window, cx)
+                workspace.reveal(opened.grant(), from_disk, window, cx)
             })
             .unwrap_or(false);
         if shown {
             return;
         }
     }
-    match front(cx) {
+    match target {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.open_document(opened, window, cx);
+                workspace.open_document(opened, from_disk, window, cx);
                 window.activate_window();
             });
         }
