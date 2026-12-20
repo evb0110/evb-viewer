@@ -117,6 +117,7 @@ pub(crate) enum Zoom {
 enum Status {
     Empty,
     Opening,
+    Presenting,
     Open,
     Failed(String),
 }
@@ -661,8 +662,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|doc| doc.labels.present());
         self.record(json!({"event": "page-labels", "present": present}));
-        self.status = Status::Open;
-        self.painted_frames = 0;
+        self.status = Status::Presenting;
         // attach() gives a transferred view, recovery or a matching recent
         // position precedence over the document's own destination.
         self.page = reader
@@ -1763,11 +1763,6 @@ impl Viewer {
         let mut dropped = Vec::new();
         if !keys.is_empty() {
             self.painted_frames += 1;
-            // Dismiss the opening indicator on the frame after the first
-            // successful page draw. Thumbnail paint alone cannot finish it.
-            if self.painted_frames == 1 {
-                cx.notify();
-            }
         }
         keys.extend(self.rail.take_painted());
         if let Some(document) = self.document.as_mut() {
@@ -1834,6 +1829,12 @@ impl Viewer {
         }
         if self.planned.is_empty() {
             return;
+        }
+        // A first tile can be white margin. Dismiss the marker after the
+        // visible plan has painted, at the same boundary as update readiness.
+        if matches!(self.status, Status::Presenting) {
+            self.status = Status::Open;
+            cx.notify();
         }
         self.rested = true;
         crate::application::update::page_ready(cx);

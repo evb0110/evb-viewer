@@ -344,10 +344,7 @@ impl Viewer {
                     .as_deref()
                     .and_then(|p| p.file_name())
                     .map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Open)
-                && self.painted_frames == 0
-                && self.health.problem.is_none()
-            {
+            } else if matches!(self.status, Status::Presenting) && self.health.problem.is_none() {
                 let document = self.document.as_ref()?;
                 if document.source.unavailable(self.page) {
                     return None;
