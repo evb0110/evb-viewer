@@ -267,7 +267,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &supervisor,
         1,
         &source,
-        "smallScanned",
+        &optimize::Choice::Preset(3),
         false,
         &stop,
         &mut |_, _| {},
@@ -305,7 +305,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &supervisor,
         1,
         &text,
-        "lossless",
+        &optimize::Choice::Preset(0),
         false,
         &stop,
         &mut |_, _| {},
@@ -335,7 +335,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             &supervisor,
             1,
             &signed,
-            "lossless",
+            &optimize::Choice::Preset(0),
             false,
             &stop,
             &mut |_, _| {}
@@ -354,7 +354,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &supervisor,
         1,
         &encrypted,
-        "lossless",
+        &optimize::Choice::Preset(0),
         false,
         &stop,
         &mut |_, _| {},
@@ -373,11 +373,239 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             &supervisor,
             1,
             &source,
-            "lossless",
+            &optimize::Choice::Preset(0),
             false,
             &stopped,
             &mut |_, _| {}
         ),
         Err(None)
     ));
+}
+
+fn fixture(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures")
+        .join(relative)
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and pdftotext"]
+fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named() {
+    let (docs, _store) = root("formats");
+    let supervisor = jobs::app().unwrap();
+    let stop = jobs::Stop::default();
+    let w01 = |name: &str| fixture(&format!("browser/image-combine-w01/{name}"));
+    let png = docs.join("plate.png");
+    image(&png, 320, 200);
+    let book = docs.join("book.pdf");
+    pdf(&book, "Book", 2, "", &[]);
+    let djvu = fixture("djvu/sources/indirect/index.djvu");
+    let pages = |inputs: &[PathBuf]| {
+        let output =
+            combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_, _| {}).unwrap();
+        assert!(qpdf_check(&output.path), "{inputs:?}");
+        engine::read_page_sizes(&output.path).unwrap().pages.len()
+    };
+    // Each format on its own: one page each, two for the two-frame TIFF.
+    let singles = [
+        (png.clone(), 1),
+        (w01("jpeg-exif-orient6.jpg"), 1),
+        (fixture("scan-cleanup-mrc/bg.jp2"), 1),
+        (w01("tiff-two-frame.tif"), 2),
+        (w01("bmp-24-300dpi.bmp"), 1),
+        (w01("webp-lossless.webp"), 1),
+        (w01("gif-static.gif"), 1),
+    ];
+    for (input, expected) in &singles {
+        assert_eq!(
+            pages(std::slice::from_ref(input)),
+            *expected,
+            "{}",
+            input.display()
+        );
+    }
+    // An indirect DjVu converts with its components first, as BASE does.
+    let djvu_pages = pages(std::slice::from_ref(&djvu));
+    assert!(djvu_pages >= 1);
+    // Mixed PDF, images and DjVu in one list, in its order.
+    let mixed: Vec<PathBuf> = std::iter::once(book.clone())
+        .chain(singles.iter().map(|(input, _)| input.clone()))
+        .chain(std::iter::once(djvu.clone()))
+        .collect();
+    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_, _| {}).unwrap();
+    let total = 2 + singles.iter().map(|(_, n)| n).sum::<usize>() + djvu_pages;
+    assert_eq!(
+        engine::read_page_sizes(&output.path).unwrap().pages.len(),
+        total
+    );
+    assert_eq!(&texts(&output.path)[..2], ["Book 1", "Book 2"]);
+    assert!(qpdf_check(&output.path));
+
+    // A corrupt file in the middle: nothing is made, the file is named, every input is untouched.
+    let list = [
+        w01("gif-static.gif"),
+        w01("bad-truncated.webp"),
+        w01("bmp-24-300dpi.bmp"),
+    ];
+    let before: Vec<Vec<u8>> = list.iter().map(|path| fs::read(path).unwrap()).collect();
+    let refused = combine::combine(&supervisor, 1, &list, false, &stop, &mut |_, _| {});
+    let Err(Some(error)) = refused else {
+        panic!("a corrupt file refuses the combine");
+    };
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        ("input", "bad-truncated.webp")
+    );
+    for (path, bytes) in list.iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    // The same list without it combines.
+    assert_eq!(pages(&[list[0].clone(), list[2].clone()]), 2);
+    // Images inserted as pages take the same conversion, DjVu included.
+    let (_scratch, one) = combine::one_pdf(&[w01("webp-lossy.webp"), djvu]).unwrap();
+    assert_eq!(
+        engine::read_page_sizes(&one).unwrap().pages.len(),
+        1 + djvu_pages
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and pdftotext"]
+fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
+    let (docs, _store) = root("optimize-control");
+    let supervisor = jobs::app().unwrap();
+    let stop = jobs::Stop::default();
+    // P04's control with compressible areas and image content (section 18 fixtures).
+    let source = docs.join("optimize-typeset-photo.pdf");
+    fs::copy(fixture("optimize-typeset-photo.pdf"), &source).unwrap();
+    let original = fs::read(&source).unwrap();
+
+    // The inspection before a run: one 600 DPI JPEG page, High quality recommended, nothing refused.
+    let found = optimize::inspect(&source).unwrap();
+    assert_eq!(
+        (found.page_count, found.image_count, found.ineligible),
+        (1, 1, None)
+    );
+    assert_eq!(found.recommended, Some(1), "highQuality");
+    assert_eq!(found.file_bytes, original.len() as u64);
+    assert!(found.image_share() > 0.9);
+
+    // Lossless cannot shrink an already-compressed photo: a same-size copy is never offered.
+    let lossless = optimize::Choice::Preset(0);
+    match optimize::optimize(
+        &supervisor,
+        1,
+        &source,
+        &lossless,
+        false,
+        &stop,
+        &mut |_, _| {},
+    )
+    .unwrap()
+    {
+        Optimized::Ready(candidate) => {
+            eprintln!("control: lossless ready {}", candidate.optimized);
+            assert!(candidate.optimized < candidate.original)
+        }
+        declined @ Optimized::NotSmaller { .. } => {
+            eprintln!("control: lossless declined as not smaller");
+            let (key, suggestion) = optimize::declined(&declined, &lossless, Some(&found));
+            assert_eq!(
+                (key, suggestion),
+                (
+                    "optimizePdf.notice.losslessNothing",
+                    Some("switchToHighQuality")
+                )
+            );
+        }
+        _ => panic!("a valid outcome"),
+    }
+
+    // The recommended preset: smaller, valid, measured; structure and text kept; pixels close.
+    let high = optimize::Choice::Preset(1);
+    let Optimized::Ready(candidate) =
+        optimize::optimize(&supervisor, 1, &source, &high, false, &stop, &mut |_, _| {}).unwrap()
+    else {
+        panic!("High quality shrinks a 600 DPI photo");
+    };
+    let copy = &candidate.output.path;
+    assert!(candidate.optimized < candidate.original);
+    assert_eq!(
+        fs::metadata(copy).unwrap().len(),
+        candidate.optimized,
+        "measured output"
+    );
+    assert!(qpdf_check(copy));
+    assert_eq!(texts(copy), texts(&source), "the text layer is kept");
+    let boxes = |path: &Path| {
+        engine::read_page_sizes(path)
+            .unwrap()
+            .pages
+            .iter()
+            .map(|page| (page.width_points, page.height_points, page.rotation))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(boxes(copy), boxes(&source), "page geometry is kept");
+    let (before, after) = optimize::render_pair(&source, copy, 1).unwrap();
+    let lossy = optimize::difference(&before, &after).unwrap();
+    assert!(lossy < 6., "decoded pixels stay close: {lossy}");
+    assert_eq!(candidate.preview_pages(found.sample_page)[0], 1);
+    eprintln!(
+        "control: original {} high {} difference {lossy:.3}",
+        candidate.original, candidate.optimized
+    );
+
+    // The reader's own settings: grayscale at 100 DPI, quality 40, smaller than High quality's copy.
+    let mut values = optimize::Settings::of_preset(1);
+    values.max_dpi = Some(100);
+    values.jpeg_quality = 40;
+    values.color = 1;
+    let custom = optimize::Choice::Custom(values);
+    let Optimized::Ready(gray) = optimize::optimize(
+        &supervisor,
+        1,
+        &source,
+        &custom,
+        false,
+        &stop,
+        &mut |_, _| {},
+    )
+    .unwrap() else {
+        panic!("custom settings shrink further");
+    };
+    assert!(gray.optimized < candidate.optimized);
+    eprintln!("control: custom grayscale 100 DPI q40 {}", gray.optimized);
+    let (_, after) = optimize::render_pair(&source, &gray.output.path, 1).unwrap();
+    let colored = after
+        .pixels()
+        .filter(|p| p[0].abs_diff(p[1]) > 12 || p[1].abs_diff(p[2]) > 12)
+        .count();
+    assert!(
+        colored * 100 < after.pixels().len(),
+        "grayscale output: {colored} coloured pixels"
+    );
+
+    // A run stopped while it works makes nothing.
+    let stopping = jobs::Stop::default();
+    let held = stopping.clone();
+    let stopped = optimize::optimize(
+        &supervisor,
+        1,
+        &source,
+        &high,
+        false,
+        &stopping,
+        &mut |_, _| held.stop(),
+    );
+    assert!(matches!(stopped, Err(None)), "a stop during the run wins");
+
+    // A destination that cannot be written writes nothing and leaves the source.
+    let missing = docs.join("missing-folder").join("copy.pdf");
+    assert!(optimize::save_copy(copy, &missing, &source).is_err());
+    assert!(!missing.exists());
+    assert_eq!(
+        fs::read(&source).unwrap(),
+        original,
+        "the source is never written"
+    );
 }
