@@ -58,6 +58,8 @@ pub enum Action {
     /// Makes the current page the one the document opens on, or the default again (M18).
     SetOpeningPage,
     ResetOpeningPage,
+    /// Rebuilds the PDF's structure, validates it and saves it to its file (M18).
+    RepairAndSave,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     NextTab,
@@ -201,6 +203,7 @@ impl Action {
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", ""),
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", ""),
             Self::ResetOpeningPage => ("reset-opening-page", "pageOps.resetOpeningPage", ""),
+            Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", ""),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::NextTab => ("next-tab", "menu.newTab", ""),
             Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
@@ -332,6 +335,8 @@ impl Action {
                     }),
             ),
             ResetOpeningPage => (focus.pdf, editing && matches!(focus.opening, Some(Some(_)))),
+            // Unlike Save it runs on a clean document too (`canRepairSave`).
+            RepairAndSave => (focus.pdf, editing && !focus.saving),
             Reader(NavigateBack) => (open, focus.back && !focus.composing),
             Reader(NavigateForward) => (open, focus.forward && !focus.composing),
             Reader(ToggleSidebar) => (open, true),

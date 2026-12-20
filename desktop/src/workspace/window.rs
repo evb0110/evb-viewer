@@ -508,6 +508,43 @@ impl WorkspaceWindow {
         true
     }
 
+    /// Brings the tab of the open working copy whose destination is `path` to the front (M18).
+    pub fn reveal_prepared(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab = self.model.tabs().into_iter().find(|tab| {
+            self.tabs[tab].read(cx).owner().is_some_and(|owner| {
+                crate::store::fsio::same_file(&owner.read(cx).destination(), path)
+            })
+        });
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.activate(&tab, window, cx);
+        window.activate_window();
+        true
+    }
+
+    /// An activation of a protected or damaged PDF (M18): the view opens it through its working copy.
+    pub fn open_prepared(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.active_viewer().cloned()
+            && viewer.read(cx).vacant()
+        {
+            viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
+            self.focus_active(window, cx);
+            return;
+        }
+        let seed = Seed::of(TabSeed {
+            path: Some(path),
+            ..TabSeed::default()
+        });
+        let id = self.add(seed, false, window, cx);
+        self.activate(&id, window, cx);
+    }
+
     /// An activation: the tab in front takes it when it is empty, otherwise a new tab does.
     pub fn open_document(
         &mut self,
@@ -577,6 +614,12 @@ impl WorkspaceWindow {
                 self.arrived(tab, ok, window, cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
+            TabEvent::Unlock(path) => {
+                let path = path.clone();
+                if let Some(viewer) = self.tabs.get(tab).cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
+                }
+            }
         }
     }
 

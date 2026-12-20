@@ -299,6 +299,24 @@ impl Settings {
         cx.refresh_windows();
     }
 
+    /// `suppressUnencryptedSaveNotice`: a Save of a protected PDF does not ask first (M18).
+    pub fn suppresses_unencrypted_notice(&self) -> bool {
+        self.data["suppressUnencryptedSaveNotice"] == true
+    }
+
+    /// The reader asked not to see the unencrypted-save notice again. A settings file that cannot be
+    /// written keeps it on, as `unencryptedSaveNoticeGate` does.
+    pub fn suppress_unencrypted_notice(cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice() {
+            return;
+        }
+        Preferences::migrate(&mut store.data);
+        store.data["suppressUnencryptedSaveNotice"] = true.into();
+        store.pending = true;
+        Self::flush(cx);
+    }
+
     /// The stored object, for readers of fields this projection does not own.
     pub fn raw(&self) -> &Value {
         &self.data

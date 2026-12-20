@@ -607,6 +607,10 @@ impl Viewer {
         } = match opened {
             Ok(opened) => opened,
             Err(error) => {
+                // M18: a protected or damaged PDF opens through its own working copy.
+                if self.prepare_open(&error, cx) {
+                    return;
+                }
                 self.record(json!({"event": "open-failed", "error": error.to_string()}));
                 self.status = Status::Failed(error.to_string());
                 self.open_failed(cx);

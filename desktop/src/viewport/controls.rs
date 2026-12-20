@@ -26,6 +26,7 @@ use std::path::PathBuf;
 mod crop;
 mod numbering;
 mod ocr;
+mod protected;
 mod view;
 
 enum Panel {
@@ -49,6 +50,10 @@ enum Panel {
     Crop(crop::CropDialog),
     /// M18: printed page labels.
     Numbering(numbering::NumberingDialog),
+    /// M18: the password of a protected PDF.
+    Password(protected::PasswordDialog),
+    /// M18: a Save of a protected PDF writes it without the protection.
+    Unprotected(protected::UnprotectedDialog),
 }
 
 struct Dialog {
@@ -294,6 +299,8 @@ impl Viewer {
                     }
                 }
                 Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
+                Panel::Password(_) => self.password_cancelled(cx),
+                Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 _ => {}
             }
             cx.notify();
@@ -380,6 +387,8 @@ impl Viewer {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
             Panel::Numbering(_) => ("numbering", Vec::new()),
+            Panel::Password(_) => ("password", self.password_rows()),
+            Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             _ => ("other", Vec::new()),
         };
@@ -493,8 +502,9 @@ impl Viewer {
                 self.paste_image(cx);
             }
             Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
-            Reader(Save) => self.save(cx),
-            Reader(SaveAs) => self.save_as(cx),
+            Reader(Save) => self.save_guarded(protected::Saving::Save, window, cx),
+            Reader(SaveAs) => self.save_guarded(protected::Saving::SaveAs, window, cx),
+            RepairAndSave => self.save_guarded(protected::Saving::Repair, window, cx),
             Edit => self.editor.show(),
             Copy => {
                 if let Some(document) = &self.document {
@@ -551,6 +561,7 @@ impl Viewer {
                     .map(Reader)
                     .chain((!session::recent_entries(cx).is_empty()).then_some(OpenRecent))
                     .chain([
+                        RepairAndSave,
                         PreviousPage,
                         NextPage,
                         ZoomOut,
@@ -659,6 +670,8 @@ impl Viewer {
             Panel::Ocr(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
             Panel::Numbering(_) => return self.numbering_row(index, delta, window, cx),
+            Panel::Password(_) => return self.password_row(index, window, cx),
+            Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -677,7 +690,7 @@ impl Viewer {
                         cx.emit(super::TabEvent::Cancelled(scope));
                     } else {
                         self.controls.closing = Some((scope, changes));
-                        self.save(cx);
+                        self.save_guarded(protected::Saving::Save, window, cx);
                     }
                 } else if index == 2 && current {
                     let event = super::TabEvent::Discarded {
@@ -733,6 +746,8 @@ impl Viewer {
                 Panel::Page(_) => return true,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Numbering(_) => return self.numbering_key(event, window, cx),
+                Panel::Password(_) => return self.password_key(event, window, cx),
+                Panel::Unprotected(_) => 3,
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             // The history waits for the question's answer instead of changing under it (E018).
