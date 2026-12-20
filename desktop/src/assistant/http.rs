@@ -341,16 +341,22 @@ pub fn serves_http(port: u16) -> bool {
     use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset};
 
     fn probe(port: u16) -> io::Result<bool> {
-        let timeout = Duration::from_secs(5);
-        let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout)?;
-        stream.set_write_timeout(Some(timeout))?;
-        stream.set_read_timeout(Some(timeout))?;
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
         stream
             .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
         Ok(stream.read(&mut [0])? != 0)
     }
 
-    match probe(port) {
+    // Bound the entire exchange. On Darwin, setting a socket timeout after
+    // the peer has already reset the connection can itself fail with EINVAL.
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(probe(port));
+    });
+    match receive
+        .recv_timeout(Duration::from_secs(5))
+        .expect("HTTP probe did not finish")
+    {
         Ok(served) => served,
         Err(e)
             if matches!(

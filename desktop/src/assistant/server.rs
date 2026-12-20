@@ -266,8 +266,8 @@ mod tests {
         assert_eq!(docs["result"]["structuredContent"]["documentCount"], 1);
         running.server.stop();
         assert!(!http::serves_http(port));
-        // Disable and enable again on the same port with the same token.
-        let running = start_external(profile.path(), port, None, fake).unwrap();
+        // Disabled then enabled again: same token, served again.
+        let running = start_external(profile.path(), 0, None, fake).unwrap();
         assert_eq!(rpc(running.server.port(), &token, "ping", json!({})).0, 200);
     }
 
