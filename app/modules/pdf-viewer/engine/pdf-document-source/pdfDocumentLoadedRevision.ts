@@ -14,10 +14,12 @@ interface ITextBoxHistory {
 
 // An immutable Blob may outlive a working-copy save. Record its original
 // revision once, even when another view joins after the save.
-const loadedRevisions = new WeakMap<
+// A view can still present a retired reader until the replacement is ready.
+// Its revision belongs to the document for its lifetime, even after teardown.
+const loadedRevisions = new WeakMap<IPdfDocument, string | null>();
+const originalAnnotations = new WeakMap<
     IPdfDocument,
     {
-        readonly revision: string | null;
         annotations: IPdfAnnotationParseResult | null;
         history?: ITextBoxHistory;
     }
@@ -27,8 +29,8 @@ export function recordPdfDocumentLoadedRevision(document: IPdfDocument, revision
     const raw = toRaw(document);
     // A later view cannot establish different bytes, including when the first load's revision was unknown.
     if (!loadedRevisions.has(raw)) {
-        loadedRevisions.set(raw, {
-            revision,
+        loadedRevisions.set(raw, revision);
+        originalAnnotations.set(raw, {
             annotations: null,
             ...(history && { history }),
         });
@@ -38,7 +40,7 @@ export function recordPdfDocumentLoadedRevision(document: IPdfDocument, revision
 /** The working-copy revision of the loaded document, or null when unknown. */
 export function readPdfDocumentLoadedRevision(document: IPdfDocument) {
     // A reactive ref hands out a proxy of the document; the record is on the document itself.
-    return loadedRevisions.get(toRaw(document))?.revision ?? null;
+    return loadedRevisions.get(toRaw(document)) ?? null;
 }
 
 function freezeParsedInput<T>(value: T): T {
@@ -55,8 +57,8 @@ export async function recordPdfDocumentOriginalAnnotations(
     result: IPdfAnnotationParseResult,
     preserveOriginalSource?: () => Promise<IPdfOriginalAnnotationSource>,
 ) {
-    const loaded = loadedRevisions.get(toRaw(document));
-    if (loaded && loaded.revision === result.documentRevisionToken) {
+    const loaded = originalAnnotations.get(toRaw(document));
+    if (loaded && readPdfDocumentLoadedRevision(document) === result.documentRevisionToken) {
         loaded.annotations ??= freezeParsedInput(structuredClone(result));
         if (!loaded.history) {
             const entities = loaded.annotations.entities.filter((entry) => entry.kind === 'text-box' && !entry.readOnly);
@@ -67,7 +69,7 @@ export async function recordPdfDocumentOriginalAnnotations(
         const history = loaded.history;
         if (
             history &&
-            history.annotations.documentRevisionToken === loaded.revision &&
+            history.annotations.documentRevisionToken === result.documentRevisionToken &&
             !history.source &&
             preserveOriginalSource &&
             history.annotations.entities.some((entry) => entry.kind === 'text-box' && !entry.recoveryData)
@@ -85,17 +87,17 @@ export async function recordPdfDocumentOriginalAnnotations(
 }
 
 export function readPdfDocumentOriginalAnnotations(document: IPdfDocument) {
-    return loadedRevisions.get(toRaw(document))?.annotations ?? null;
+    return originalAnnotations.get(toRaw(document))?.annotations ?? null;
 }
 
 /** Undo can restore an imported box after Save has replaced the reader and its current parse. */
 export function readPdfTextBoxHistory(document: IPdfDocument) {
-    return loadedRevisions.get(toRaw(document))?.history?.annotations ?? null;
+    return originalAnnotations.get(toRaw(document))?.history?.annotations ?? null;
 }
 
 /** Transfer ownership before the old reader retires. No page or reader state follows it. */
 export function takePdfTextBoxHistory(document: IPdfDocument) {
-    const loaded = loadedRevisions.get(toRaw(document));
+    const loaded = originalAnnotations.get(toRaw(document));
     const history = loaded?.history;
     if (loaded) {
         delete loaded.history;
@@ -105,7 +107,7 @@ export function takePdfTextBoxHistory(document: IPdfDocument) {
 
 /** The managed immutable source retained when an original graph exceeds inline recovery. */
 export function readPdfDocumentOriginalAnnotationSource(document: IPdfDocument) {
-    return loadedRevisions.get(toRaw(document))?.history?.source?.then((source) => source.ref) ?? Promise.resolve(null);
+    return originalAnnotations.get(toRaw(document))?.history?.source?.then((source) => source.ref) ?? Promise.resolve(null);
 }
 
 export async function releasePdfTextBoxHistory(history: ITextBoxHistory | undefined) {
@@ -117,7 +119,7 @@ export async function releasePdfTextBoxHistory(history: ITextBoxHistory | undefi
 /** The document owner releases these immutable bytes after the last view releases the document. */
 export async function releasePdfDocumentOriginalAnnotations(document: IPdfDocument) {
     const raw = toRaw(document);
-    const loaded = loadedRevisions.get(raw);
-    loadedRevisions.delete(raw);
+    const loaded = originalAnnotations.get(raw);
+    originalAnnotations.delete(raw);
     await releasePdfTextBoxHistory(loaded?.history);
 }

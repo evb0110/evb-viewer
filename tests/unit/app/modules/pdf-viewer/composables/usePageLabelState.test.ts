@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { effectScope, nextTick, ref } from 'vue';
 import type { Ref } from 'vue';
 import { usePageLabelState } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
-import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import {
+    recordPdfDocumentLoadedRevision,
+    releasePdfDocumentOriginalAnnotations,
+} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/engine/resolveVisiblePageLabelsDuringMetadataRefresh';
 import { PAGE_LABEL_DENSE_READ_MAX_PAGES } from '@app/modules/document-viewer/pageLabels';
 import { cast } from '@tests/helpers/cast';
@@ -33,6 +36,39 @@ function createPdfDocumentRef(numPages: number, getPageLabels: () => Promise<str
 }
 
 describe('usePageLabelState', () => {
+    it('reads the inserted page when the old reader retires before the view presents its replacement', async () => {
+        const pdfDocument = createPdfDocumentRef(200, async () => null);
+        const revision = ref(requireDocumentRevisionToken('10'));
+        const totalPages = ref(200);
+        recordPdfDocumentLoadedRevision(pdfDocument.value!, revision.value);
+        const state = usePageLabelState({
+            pdfDocument,
+            totalPages,
+            markDirty: vi.fn(),
+            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
+            documentRevisionToken: revision,
+            readPageLabelRanges: async () => [{ startPage: 151, style: 'a', prefix: 'Appendix-', startNumber: 1 }],
+        });
+        await state.whenPageLabelsSettled();
+        expect(state.pageLabels.value).toHaveLength(200);
+
+        // A stale range read can retire the reader before the revision notification.
+        // The view still presents those 200 pages while the new reader opens.
+        await releasePdfDocumentOriginalAnnotations(pdfDocument.value!);
+        revision.value = requireDocumentRevisionToken('11');
+        await nextTick();
+        await state.whenPageLabelsSettled();
+        pdfDocument.value = createPdfDocumentRef(201, async () => null).value;
+        recordPdfDocumentLoadedRevision(pdfDocument.value!, revision.value);
+        totalPages.value = 201;
+        await nextTick();
+        await state.whenPageLabelsSettled();
+
+        expect(state.pageLabelsResolved.value).toBe(true);
+        expect(state.labelAt(201)).toBe('Appendix-yy');
+        expect(state.pageLabels.value).toBeNull();
+    });
+
     it('keeps accepted labels when the document arrives after the preserved revision scope ends', async () => {
         const pdfDocument = createPdfDocumentRef(1, async () => null);
         const revision = ref(requireDocumentRevisionToken('revision-1'));
