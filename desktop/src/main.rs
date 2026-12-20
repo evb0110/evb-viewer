@@ -4,8 +4,10 @@
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
 //! with its window at X,Y on the display attached last when given. M04:
 //! `--view-check FILE LOG` runs the view-session checks without a window.
-//! M06: a DjVu file is read through a view session, and
-//! `--djvu-check FIXTURES LOG` runs workloads P05 and P06 without a window.
+//! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
+//! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
+//! viewport. M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
+//! without a window.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
@@ -16,6 +18,8 @@ mod djvu;
 mod djvu_check;
 mod engine;
 mod job_check;
+mod layout;
+mod ledger;
 // The windows start submitting jobs with M20 to M22; `--job-check` drives
 // the supervisor until then, and its lifecycle tests run on Unix.
 #[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
@@ -27,127 +31,13 @@ mod session;
 #[allow(dead_code)]
 mod store;
 mod text_layout;
+mod tiles;
 mod view_check;
+mod viewport;
+mod viewport_djvu;
 
-use gpui::{
-    App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
-};
-use std::{path::PathBuf, time::Duration};
-
-/// How long the window waits for the engine to open a DjVu document.
-const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
-
-enum State {
-    Usage,
-    Reading,
-    Read(engine::PageSizes),
-    ReadDjvu(engine::DjvuDocument),
-    Failed(engine::Error),
-}
-
-struct Viewer {
-    file: Option<PathBuf>,
-    state: State,
-}
-
-impl Viewer {
-    fn new(file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let Some(path) = file.clone() else {
-            return Self {
-                file,
-                state: State::Usage,
-            };
-        };
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if !djvu::is_djvu(&path) {
-                        return engine::read_page_sizes(&path).map(State::Read);
-                    }
-                    let opened = djvu::open(path, "window".into(), DJVU_OPEN_TIMEOUT)?;
-                    opened.session.close()?;
-                    Ok(State::ReadDjvu(opened.document))
-                })
-                .await;
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.state = result.unwrap_or_else(State::Failed);
-                cx.notify();
-            });
-        })
-        .detach();
-        Self {
-            file,
-            state: State::Reading,
-        }
-    }
-
-    fn lines(&self) -> Vec<SharedString> {
-        let mut lines: Vec<SharedString> = Vec::new();
-        if let Some(file) = &self.file {
-            lines.push(file.display().to_string().into());
-        }
-        match &self.state {
-            State::Usage => lines.push("Usage: evb-viewer-next FILE".into()),
-            State::Reading => lines.push("Reading page sizes…".into()),
-            State::Failed(error) => lines.push(format!("Engine error {error}").into()),
-            State::Read(sizes) => {
-                lines.push(format!("Pages: {}", sizes.page_count).into());
-                for page in &sizes.pages {
-                    let rotation = match page.rotation {
-                        0 => String::new(),
-                        degrees => format!(", rotated {degrees}°"),
-                    };
-                    lines.push(
-                        format!(
-                            "Page {}: {} × {} pt{rotation}",
-                            page.page_number, page.width_points, page.height_points
-                        )
-                        .into(),
-                    );
-                }
-            }
-            State::ReadDjvu(document) => {
-                lines.push(
-                    format!(
-                        "Pages: {} ({} DjVu)",
-                        document.page_count, document.doc_type
-                    )
-                    .into(),
-                );
-                for (index, page) in document.pages.iter().enumerate() {
-                    let number = index + 1;
-                    lines.push(match page {
-                        Some(page) => format!(
-                            "Page {number}: {} × {} px at {} dpi",
-                            page.width, page.height, page.dpi
-                        )
-                        .into(),
-                        None => format!("Page {number}: its component cannot be read").into(),
-                    });
-                }
-            }
-        }
-        lines
-    }
-}
-
-impl Render for Viewer {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("viewer")
-            .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_4()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x1f1f1f))
-            .children(self.lines().into_iter().map(|line| div().child(line)))
-    }
-}
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use std::path::PathBuf;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -199,7 +89,59 @@ fn main() {
         }
         return;
     }
-    let file = first.map(PathBuf::from);
+    let mut options = viewport::Options {
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+    };
+    let mut window_size = (1000.0, 800.0);
+    let mut next = first;
+    while let Some(arg) = next {
+        let mut value = || args.next().and_then(|value| value.into_string().ok());
+        match arg.to_str() {
+            Some("--log") => options.log = value().map(PathBuf::from),
+            Some("--edits") => options.edits = value().map(PathBuf::from),
+            Some("--tile") => {
+                options.tile = value()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(512)
+                    .clamp(64, 4096)
+            }
+            Some("--cycles") => {
+                options.cycles = value().and_then(|v| v.parse().ok());
+                options.script = viewport::Step::cycles(options.cycles.unwrap_or(0));
+            }
+            Some("--script") => {
+                options.script = value()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(viewport::Step::parse)
+                    .collect();
+            }
+            Some("--pause") => {
+                let millis = value().and_then(|v| v.parse().ok()).unwrap_or(0);
+                options.pause = std::time::Duration::from_millis(millis);
+            }
+            Some("--size") => {
+                if let Some((w, h)) = value().as_deref().and_then(|v| v.split_once('x')) {
+                    window_size = (w.parse().unwrap_or(1000.0), h.parse().unwrap_or(800.0));
+                }
+            }
+            _ => options.file = Some(PathBuf::from(arg)),
+        }
+        next = args.next();
+    }
+    // A panic unwinding out of an AppKit callback becomes a crash dialog;
+    // the viewer exits instead, as the probe does.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::exit(70);
+    }));
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -207,10 +149,10 @@ fn main() {
             }
         })
         .detach();
-        let options = WindowOptions {
+        let options_window = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(560.0), px(420.0)),
+                size(px(window_size.0), px(window_size.1)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -219,10 +161,27 @@ fn main() {
             }),
             ..Default::default()
         };
-        let window = cx.open_window(options, |_, cx| cx.new(|cx| Viewer::new(file, cx)));
+        // Xwayland can keep the loading frame on screen when the open
+        // finishes before the window is first presented and no tile
+        // follows, as after a failed open of a PDF or DjVu file. Resolve
+        // the initial session off the UI thread so the first frame
+        // already knows the outcome.
+        let initial = options.file.as_ref().map(|path| {
+            let path = path.clone();
+            let edits = options.edits.clone();
+            cx.background_executor()
+                .spawn(async move { viewport::Opened::open(path, edits) })
+        });
         cx.spawn(async move |cx| {
-            if let Err(error) = window.await {
-                eprintln!("evb-viewer-next: cannot open a window: {error:#}");
+            let initial = match initial {
+                Some(task) => Some(task.await),
+                None => None,
+            };
+            let opened = cx.open_window(options_window, |window, cx| {
+                cx.new(|cx| viewport::Viewer::new(options, initial, window, cx))
+            });
+            if let Err(error) = opened.await {
+                eprintln!("evb-viewer-next: cannot open a window: {error}");
                 cx.update(|cx| cx.quit());
             }
         })

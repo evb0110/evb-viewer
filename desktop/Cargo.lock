@@ -1447,6 +1447,7 @@ name = "evb-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "futures",
  "futures-lite",
  "getrandom 0.3.4",
  "gpui",
