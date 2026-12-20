@@ -107,6 +107,18 @@ describe('PdfAnnotationEditorLayer in pen tablet mode', () => {
         expect(shapeIds()).toContain(EXISTING_STROKE_ID);
     });
 
+    it('keeps a pen stroke whose capture ends on the lift before pointerup arrives', async () => {
+        const { layer, shapeIds } = await mountPenTabletLayer();
+
+        layer.dispatchEvent(pointer('pointerdown', { pointerType: 'pen', pointerId: 2, clientX: 20, clientY: 20, pressure: 0.5 }));
+        layer.dispatchEvent(pointer('pointermove', { pointerType: 'pen', pointerId: 2, clientX: 40, clientY: 30, pressure: 0.5 }));
+        layer.dispatchEvent(pointer('lostpointercapture', { pointerType: 'pen', pointerId: 2, buttons: 0, clientX: 40, clientY: 30 }));
+        layer.dispatchEvent(pointer('pointerup', { pointerType: 'pen', pointerId: 2, clientX: 40, clientY: 30, pressure: 0 }));
+        await settle();
+
+        expect(shapeIds()).toHaveLength(2);
+    });
+
     it('lets the mouse select and move a stroke while the draw tool stays armed', async () => {
         const { layer, shapeIds, stroke, surface } = await mountPenTabletLayer();
 

@@ -192,7 +192,7 @@ import {
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import { markerRectFromPoint } from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
 import { useAnnotationCreationTools } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationCreationTools';
-import { isReleasedMouseCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
+import { isReleasedPointerCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedPointerCapture';
 import {
     annotationInkSamples,
     rectForMovableEntity,
@@ -1468,7 +1468,7 @@ async function handlePointerUp(event: PointerEvent) {
 }
 
 function handleLostPointerCapture(event: PointerEvent) {
-    if (isReleasedMouseCapture(event)) {
+    if (isReleasedPointerCapture(event)) {
         return handlePointerUp(event);
     }
     return handlePointerCancel(event);

@@ -92,6 +92,17 @@ async function penStroke(
     }
     await beforeLift?.();
     const last = rest.at(-1) ?? first;
+    // A macOS tablet lift reports released buttons on a final move before the
+    // release, and Chromium drops pointer capture before delivering pointerup.
+    await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: last.x,
+        y: last.y,
+        button: 'none',
+        buttons: 0,
+        pointerType: 'pen',
+        force: 0,
+    });
     await cdp.send('Input.dispatchMouseEvent', {
         type: 'mouseReleased',
         x: last.x,
