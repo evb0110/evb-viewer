@@ -78,7 +78,13 @@ impl Viewer {
             };
             button = button.child(format!("{page} / {count}"));
         } else if let Some(data) = icons::svg(icon) {
-            button = button.child(svg().data(data).size(px(19. * scale)));
+            // GPUI only paints inline SVGs with a color on the SVG itself.
+            button = button.child(
+                svg()
+                    .data(data)
+                    .size(px(19. * scale))
+                    .text_color(theme.primary),
+            );
         } else {
             button = button.child(label);
         }

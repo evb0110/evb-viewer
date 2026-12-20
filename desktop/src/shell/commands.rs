@@ -83,6 +83,7 @@ impl Action {
         };
         let key = match self {
             Reader(OpenFile) => "O",
+            Reader(PageNavigation) => "G",
             Reader(Settings) => ",",
             Reader(Fullscreen) => return "F11".into(),
             Reader(Save) => "S",
@@ -161,6 +162,7 @@ impl Action {
             (false, false, "f11") if !m.modified() => Reader(Fullscreen),
             (false, false, "f10") if !m.modified() => Menu,
             (true, false, "o") => Reader(OpenFile),
+            (true, false, "g") => Reader(PageNavigation),
             (true, false, ",") => Reader(Settings),
             (true, false, "s") => Reader(Save),
             (true, true, "s") => Reader(SaveAs),
@@ -259,6 +261,12 @@ mod tests {
             Action::shortcut(&event),
             Some(Action::Reader(Command::OpenFile))
         );
+        event.keystroke.key = "g".into();
+        assert_eq!(
+            Action::shortcut(&event),
+            Some(Action::Reader(Command::PageNavigation))
+        );
+        event.keystroke.key = "o".into();
         event.is_held = true;
         assert_eq!(Action::shortcut(&event), None);
         event.is_held = false;

@@ -116,11 +116,15 @@ impl Viewer {
             return true;
         }
         self.editor.busy = true;
+        let strings = cx.global::<Settings>().active.strings.clone();
         let choice = window.prompt(
             PromptLevel::Warning,
-            "Discard unsaved edits?",
-            Some("Choose Cancel to keep editing or save a copy."),
-            &["Cancel", "Discard"],
+            strings.text("tabs.confirmCloseWindowDirtyTitle"),
+            Some(strings.text("tabs.confirmCloseWindowDirtyDescription")),
+            &[
+                strings.text("common.cancel"),
+                strings.text("tabs.discardChanges"),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -244,8 +248,7 @@ impl Viewer {
             number,
             rect: note_rect(doc.pages[number - 1], point),
         });
-        self.editor
-            .feedback("Enter your note, then choose Add note.");
+        self.editor.feedback("");
         self.record(json!({"event":"note-draft","page":number}));
         cx.notify();
         true
@@ -390,7 +393,11 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let labels = active.strings.clone();
-        let message = SharedString::from(self.editor.message.clone());
+        let message = if self.editor.composing() && self.editor.message.is_empty() {
+            SharedString::from(labels.text("noteWindow.writeNote").to_owned())
+        } else {
+            SharedString::from(self.editor.message.clone())
+        };
         let base = div()
             .flex_none()
             .flex()
@@ -453,6 +460,7 @@ impl Viewer {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .child(button("annotations.createNotes", true, cx))
                                     .child(button("common.cancel", false, cx)),

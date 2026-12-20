@@ -933,7 +933,11 @@ impl Focusable for Field {
 }
 
 impl Render for Field {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.mode, Mode::Draft | Mode::Pending) {
+            // Reserve room for both note buttons at the minimum window size.
+            self.width = (f32::from(window.viewport_size().width) - 256.).clamp(166., 360.);
+        }
         let (id, label, context) = match self.mode {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),

@@ -967,7 +967,11 @@ impl Viewer {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.shell_key(event, window, cx) {
-            cx.stop_propagation();
+            // Enter and Escape are field actions. Leave character input
+            // to the OS without forwarding it to the reader shortcuts.
+            if !self.controls.entering_page() {
+                cx.stop_propagation();
+            }
             return;
         }
         // Local text and composition never enter the document shortcuts or log.

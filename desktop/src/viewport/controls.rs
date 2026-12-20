@@ -44,6 +44,10 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    pub(super) fn entering_page(&self) -> bool {
+        matches!(self.dialog.as_ref().map(|d| &d.panel), Some(Panel::Page(_)))
+    }
+
     pub(super) fn new(cx: &App) -> Self {
         Self {
             modal: cx.focus_handle(),
@@ -236,6 +240,7 @@ impl Viewer {
             Reader(Settings) => self.show_panel(Panel::Settings, window, cx),
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
             Reader(PageNavigation) => {
+                self.entry.clear();
                 let page = cx.new(|cx| Field::page(self.page, cx));
                 self.show_panel(Panel::Page(page), window, cx);
             }
