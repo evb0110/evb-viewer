@@ -206,7 +206,9 @@ pub(crate) fn extension(path: &Path) -> &str {
 }
 
 fn supported(path: &Path) -> bool {
-    extension(path).eq_ignore_ascii_case("pdf") || crate::djvu::is_djvu(path)
+    extension(path).eq_ignore_ascii_case("pdf")
+        || crate::djvu::is_djvu(path)
+        || crate::pilot_edit::combine::is_image(path)
 }
 
 fn pump(cx: &mut App) {
@@ -218,6 +220,10 @@ fn pump(cx: &mut App) {
         let task = cx.background_executor().spawn(async move {
             if !supported(&path) {
                 return Err(Error::new("file-type", "Unsupported document type"));
+            }
+            // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
+            if crate::pilot_edit::combine::is_image(&path) {
+                return Err(Error::new("image", "An image opens as a new PDF"));
             }
             Opened::open(path, None, readers, None)
         });
@@ -253,6 +259,7 @@ fn pump(cx: &mut App) {
                 Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
                     session::open_prepared(path, cx)
                 }
+                Err(error) if error.code == "image" => session::open_image(path, cx),
                 Err(_) => session::show_error("errors.file.open", Some(path), cx),
             });
             cx.update(|cx| {
