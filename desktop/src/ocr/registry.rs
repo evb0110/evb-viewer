@@ -6,6 +6,7 @@ pub struct Language {
     pub code: &'static str,
     /// The writing system: `latin`, `cyrillic`, `greek`, `georgian`, `hebrew`, `arabic` or `syriac`.
     pub script: &'static str,
+    pub rtl: bool,
     pub name_key: &'static str,
     /// The canonical English name, which search also matches in other interface languages.
     pub english: &'static str,

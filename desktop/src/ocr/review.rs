@@ -447,6 +447,60 @@ pub fn lines(page: &Page, paragraphs: &[Paragraph]) -> String {
     out
 }
 
+/// `reviewedPage`: the page as the draft has it, for DOCX. Each paragraph that still stands where
+/// the page put it takes its reviewed text, and a direction the reader chose overrides the automatic one.
+pub fn reviewed_page(page: &Page, paragraphs: &[Paragraph]) -> super::docx::DocxPage {
+    let mut directions = super::docx::Directions::new();
+    let mut cursor = 0;
+    let mut review = |texts: &[String], key: (usize, usize)| -> Vec<String> {
+        texts
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let paragraph = paragraphs.get(cursor);
+                cursor += 1;
+                match paragraph {
+                    Some(p) if p.source == *source => {
+                        if p.direction != Choice::Auto {
+                            directions
+                                .entry(key)
+                                .or_default()
+                                .insert(index, p.direction == Choice::Rtl);
+                        }
+                        join_lines(&p.text)
+                    }
+                    _ => source.clone(),
+                }
+            })
+            .collect()
+    };
+    let mut layout = page_layout(page);
+    for (r, region) in layout.regions.iter_mut().enumerate() {
+        match &mut region.table {
+            Some(table) => {
+                for (c, cell) in table.cells.iter_mut().enumerate() {
+                    cell.paragraphs = review(&cell.paragraphs, (r, c));
+                }
+            }
+            None => {
+                for (c, column) in region.columns.iter_mut().enumerate() {
+                    *column = review(column, (r, c));
+                }
+            }
+        }
+    }
+    super::docx::DocxPage {
+        text: paragraphs
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        layout: Some(layout),
+        number: Some(page.number),
+        directions,
+    }
+}
+
 /// The draft of one page: its paragraphs and an undo of at most 100 changes (`useTextReview`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
@@ -500,6 +554,13 @@ impl Draft {
         }
     }
 
+    /// Whether an export reads this draft instead of the page (`snapshot`).
+    pub fn changed(&self) -> bool {
+        self.paragraphs
+            .iter()
+            .any(|p| p.source != p.text || p.direction != Choice::Auto)
+    }
+
     pub fn edited(&self) -> bool {
         self.paragraphs.iter().any(|p| p.source != p.text)
     }
@@ -517,6 +578,11 @@ impl Drafts {
             .get(&page.digest)
             .cloned()
             .unwrap_or_else(|| Draft::new(page))
+    }
+
+    /// Every draft, for an export that runs off the interface thread.
+    pub fn snapshot(&self) -> HashMap<String, Draft> {
+        self.pages.clone()
     }
 
     pub fn put(&mut self, page: &Page, draft: Draft) {
