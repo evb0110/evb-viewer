@@ -345,11 +345,11 @@ pub fn encode_pixels_as_jpeg(
         if channels == 1 {
             (Cow::Borrowed(pixels), ColorType::Luma, "DeviceGray")
         } else if is_rgb_data_grayscale(pixels, total_pixels) {
-            let mut grayscale = Vec::with_capacity(total_pixels);
-            for pixel in pixels.chunks_exact(3).take(total_pixels) {
-                grayscale.push(pixel[0]);
-            }
-            (Cow::Owned(grayscale), ColorType::Luma, "DeviceGray")
+            (
+                Cow::Owned(extract_rgb_channel0(pixels, total_pixels)),
+                ColorType::Luma,
+                "DeviceGray",
+            )
         } else {
             (Cow::Borrowed(pixels), ColorType::Rgb, "DeviceRGB")
         };
@@ -418,13 +418,48 @@ pub fn resize_pixels(
         .and_then(|value| value.checked_mul(ch))
         .ok_or("Resized pixel payload size overflow")?;
 
+    if sw.is_multiple_of(nw) && sh.is_multiple_of(nh) {
+        return Ok(resize_exact_integer_box(
+            pixels,
+            sw,
+            nw,
+            nh,
+            ch,
+            sw / nw,
+            sh / nh,
+            output_len,
+        ));
+    }
+
     #[derive(Clone, Copy)]
     struct XSpan {
         sx_start: usize,
         sx_end: usize,
         first_ox: f64,
         last_ox: f64,
-        span_x: f64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Tap3 {
+        sx: usize,
+        w0: f64,
+        w1: f64,
+        w2: f64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Tap34 {
+        sx: usize,
+        last_sx: usize,
+        mid2_mask: u8,
+        first_ox: f64,
+        last_ox: f64,
+    }
+
+    enum HKernel {
+        Tap3 { taps: Vec<Tap3>, safe_nw: usize },
+        Tap34 { taps: Vec<Tap34>, safe_nw: usize },
+        General,
     }
 
     let mut output = vec![0u8; output_len];
@@ -434,11 +469,17 @@ pub fn resize_pixels(
     let dst_row_len = nw * ch;
 
     let mut x_spans = Vec::with_capacity(nw);
+    let mut span_xs = Vec::with_capacity(nw);
+    let mut min_span = usize::MAX;
+    let mut max_span = 0usize;
     for x in 0..nw {
         let x0 = x as f64 * scale_x;
         let x1 = (x + 1) as f64 * scale_x;
         let sx_start = x0.floor() as usize;
         let sx_end = x1.ceil().min(sw as f64) as usize;
+        let len = sx_end.saturating_sub(sx_start);
+        min_span = min_span.min(len);
+        max_span = max_span.max(len);
         let first_ox = if sx_start < sx_end {
             ((sx_start + 1) as f64).min(x1) - (sx_start as f64).max(x0)
         } else {
@@ -455,9 +496,118 @@ pub fn resize_pixels(
             sx_end,
             first_ox,
             last_ox,
-            span_x: x1 - x0,
         });
+        span_xs.push(x1 - x0);
     }
+
+    let h_kernel = if min_span >= 1 && max_span <= 3 {
+        let mut taps = Vec::with_capacity(nw);
+        let mut safe_nw = nw;
+        for (i, span) in x_spans.iter().enumerate() {
+            let len = span.sx_end - span.sx_start;
+            let (w0, w1, w2) = match len {
+                1 => (span.first_ox, 0.0, 0.0),
+                2 => (span.first_ox, span.last_ox, 0.0),
+                _ => (span.first_ox, 1.0, span.last_ox),
+            };
+            if safe_nw == nw && span.sx_start + 2 >= sw {
+                safe_nw = i;
+            }
+            taps.push(Tap3 {
+                sx: span.sx_start,
+                w0,
+                w1,
+                w2,
+            });
+        }
+        HKernel::Tap3 { taps, safe_nw }
+    } else if min_span >= 3 && max_span <= 4 {
+        let mut taps = Vec::with_capacity(nw);
+        let mut safe_nw = nw;
+        for (i, span) in x_spans.iter().enumerate() {
+            let len = span.sx_end - span.sx_start;
+            if safe_nw == nw && span.sx_start + 3 >= sw {
+                safe_nw = i;
+            }
+            taps.push(Tap34 {
+                sx: span.sx_start,
+                last_sx: span.sx_end - 1,
+                mid2_mask: if len == 4 { 0xFF } else { 0x00 },
+                first_ox: span.first_ox,
+                last_ox: span.last_ox,
+            });
+        }
+        HKernel::Tap34 { taps, safe_nw }
+    } else {
+        HKernel::General
+    };
+
+    let fill_h_row_general = |src_row: &[u8], h_row: &mut [f64], spans: &[XSpan]| {
+        if ch == 1 {
+            for (dst, span) in h_row.iter_mut().zip(spans) {
+                if span.sx_start >= span.sx_end {
+                    *dst = 0.0;
+                    continue;
+                }
+                let mut sum = if span.first_ox > 0.0 {
+                    f64::from(src_row[span.sx_start]) * span.first_ox
+                } else {
+                    0.0
+                };
+                let interior_end = span.sx_end.saturating_sub(1);
+                if span.sx_start + 1 < interior_end {
+                    let mut interior_sum = 0u32;
+                    for &px in &src_row[span.sx_start + 1..interior_end] {
+                        interior_sum = interior_sum.wrapping_add(u32::from(px));
+                    }
+                    sum += f64::from(interior_sum);
+                }
+                if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
+                    sum += f64::from(src_row[span.sx_end - 1]) * span.last_ox;
+                }
+                *dst = sum;
+            }
+        } else {
+            for (dst, span) in h_row.chunks_exact_mut(3).zip(spans) {
+                if span.sx_start >= span.sx_end {
+                    dst.fill(0.0);
+                    continue;
+                }
+                let (mut s0, mut s1, mut s2) = if span.first_ox > 0.0 {
+                    let base = span.sx_start * 3;
+                    (
+                        f64::from(src_row[base]) * span.first_ox,
+                        f64::from(src_row[base + 1]) * span.first_ox,
+                        f64::from(src_row[base + 2]) * span.first_ox,
+                    )
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let interior_end = span.sx_end.saturating_sub(1);
+                if span.sx_start + 1 < interior_end {
+                    let interior = &src_row[(span.sx_start + 1) * 3..interior_end * 3];
+                    let (mut i0, mut i1, mut i2) = (0u32, 0u32, 0u32);
+                    for px in interior.chunks_exact(3) {
+                        i0 = i0.wrapping_add(u32::from(px[0]));
+                        i1 = i1.wrapping_add(u32::from(px[1]));
+                        i2 = i2.wrapping_add(u32::from(px[2]));
+                    }
+                    s0 += f64::from(i0);
+                    s1 += f64::from(i1);
+                    s2 += f64::from(i2);
+                }
+                if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
+                    let base = (span.sx_end - 1) * 3;
+                    s0 += f64::from(src_row[base]) * span.last_ox;
+                    s1 += f64::from(src_row[base + 1]) * span.last_ox;
+                    s2 += f64::from(src_row[base + 2]) * span.last_ox;
+                }
+                dst[0] = s0;
+                dst[1] = s1;
+                dst[2] = s2;
+            }
+        }
+    };
 
     // Separable 2-pass streaming row-band resize: every source row is read once
     // sequentially into `h_row` (caching boundary rows shared between adjacent
@@ -470,10 +620,23 @@ pub fn resize_pixels(
         let y0 = y as f64 * scale_y;
         let y1 = (y + 1) as f64 * scale_y;
         let sy_start = y0.floor() as usize;
-        let sy_end = y1.ceil().min(sh as f64) as usize;
+        let mut sy_end = y1.ceil().min(sh as f64) as usize;
+        while sy_end > sy_start {
+            let sy = sy_end - 1;
+            let oy = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
+            if oy > 0.0 {
+                break;
+            }
+            sy_end -= 1;
+        }
         let span_y = y1 - y0;
+        let out_row = &mut output[y * dst_row_len..(y + 1) * dst_row_len];
+        if sy_start >= sy_end {
+            out_row.fill(0);
+            continue;
+        }
 
-        v_row.fill(0.0);
+        let mut initialized = false;
         for sy in sy_start..sy_end {
             let overlap_y = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
             if overlap_y <= 0.0 {
@@ -481,73 +644,144 @@ pub fn resize_pixels(
             }
             if cached_sy != Some(sy) {
                 let src_row = &pixels[sy * source_row_len..(sy + 1) * source_row_len];
-                if ch == 1 {
-                    for (dst, span) in h_row.iter_mut().zip(&x_spans) {
-                        if span.sx_start >= span.sx_end {
-                            *dst = 0.0;
-                            continue;
-                        }
-                        let mut sum = if span.first_ox > 0.0 {
-                            f64::from(src_row[span.sx_start]) * span.first_ox
-                        } else {
-                            0.0
-                        };
-                        let interior_end = span.sx_end.saturating_sub(1);
-                        if span.sx_start + 1 < interior_end {
-                            let mut interior_sum = 0u64;
-                            for &px in &src_row[span.sx_start + 1..interior_end] {
-                                interior_sum += u64::from(px);
+                match &h_kernel {
+                    HKernel::Tap3 { taps, safe_nw } => {
+                        let safe_nw = *safe_nw;
+                        if ch == 1 {
+                            for (dst, tap) in h_row[..safe_nw].iter_mut().zip(&taps[..safe_nw]) {
+                                let sx = tap.sx;
+                                let p0 = f64::from(src_row[sx]) * tap.w0;
+                                let p1 = f64::from(src_row[sx + 1]) * tap.w1;
+                                let p2 = f64::from(src_row[sx + 2]) * tap.w2;
+                                *dst = (p0 + p1) + p2;
                             }
-                            sum += interior_sum as f64;
-                        }
-                        if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
-                            sum += f64::from(src_row[span.sx_end - 1]) * span.last_ox;
-                        }
-                        *dst = sum;
-                    }
-                } else {
-                    for (dst, span) in h_row.chunks_exact_mut(3).zip(&x_spans) {
-                        if span.sx_start >= span.sx_end {
-                            dst.fill(0.0);
-                            continue;
-                        }
-                        let (mut s0, mut s1, mut s2) = if span.first_ox > 0.0 {
-                            let base = span.sx_start * 3;
-                            (
-                                f64::from(src_row[base]) * span.first_ox,
-                                f64::from(src_row[base + 1]) * span.first_ox,
-                                f64::from(src_row[base + 2]) * span.first_ox,
-                            )
-                        } else {
-                            (0.0, 0.0, 0.0)
-                        };
-                        let interior_end = span.sx_end.saturating_sub(1);
-                        if span.sx_start + 1 < interior_end {
-                            let interior = &src_row[(span.sx_start + 1) * 3..interior_end * 3];
-                            let (mut i0, mut i1, mut i2) = (0u64, 0u64, 0u64);
-                            for px in interior.chunks_exact(3) {
-                                i0 += u64::from(px[0]);
-                                i1 += u64::from(px[1]);
-                                i2 += u64::from(px[2]);
+                            if safe_nw < nw {
+                                fill_h_row_general(
+                                    src_row,
+                                    &mut h_row[safe_nw..],
+                                    &x_spans[safe_nw..],
+                                );
                             }
-                            s0 += i0 as f64;
-                            s1 += i1 as f64;
-                            s2 += i2 as f64;
+                        } else {
+                            for (dst, tap) in h_row[..safe_nw * 3]
+                                .chunks_exact_mut(3)
+                                .zip(&taps[..safe_nw])
+                            {
+                                let b = tap.sx * 3;
+                                dst[0] = (f64::from(src_row[b]) * tap.w0
+                                    + f64::from(src_row[b + 3]) * tap.w1)
+                                    + f64::from(src_row[b + 6]) * tap.w2;
+                                dst[1] = (f64::from(src_row[b + 1]) * tap.w0
+                                    + f64::from(src_row[b + 4]) * tap.w1)
+                                    + f64::from(src_row[b + 7]) * tap.w2;
+                                dst[2] = (f64::from(src_row[b + 2]) * tap.w0
+                                    + f64::from(src_row[b + 5]) * tap.w1)
+                                    + f64::from(src_row[b + 8]) * tap.w2;
+                            }
+                            if safe_nw < nw {
+                                fill_h_row_general(
+                                    src_row,
+                                    &mut h_row[safe_nw * 3..],
+                                    &x_spans[safe_nw..],
+                                );
+                            }
                         }
-                        if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
-                            let base = (span.sx_end - 1) * 3;
-                            s0 += f64::from(src_row[base]) * span.last_ox;
-                            s1 += f64::from(src_row[base + 1]) * span.last_ox;
-                            s2 += f64::from(src_row[base + 2]) * span.last_ox;
-                        }
-                        dst[0] = s0;
-                        dst[1] = s1;
-                        dst[2] = s2;
                     }
+                    HKernel::Tap34 { taps, safe_nw } => {
+                        let safe_nw = *safe_nw;
+                        if ch == 1 {
+                            for (dst, tap) in h_row[..safe_nw].iter_mut().zip(&taps[..safe_nw]) {
+                                let sx = tap.sx;
+                                let mid = u32::from(src_row[sx + 1])
+                                    .wrapping_add(u32::from(src_row[sx + 2] & tap.mid2_mask));
+                                *dst = (f64::from(src_row[sx]) * tap.first_ox + f64::from(mid))
+                                    + f64::from(src_row[tap.last_sx]) * tap.last_ox;
+                            }
+                            if safe_nw < nw {
+                                fill_h_row_general(
+                                    src_row,
+                                    &mut h_row[safe_nw..],
+                                    &x_spans[safe_nw..],
+                                );
+                            }
+                        } else {
+                            for (dst, tap) in h_row[..safe_nw * 3]
+                                .chunks_exact_mut(3)
+                                .zip(&taps[..safe_nw])
+                            {
+                                let b = tap.sx * 3;
+                                let lb = tap.last_sx * 3;
+                                let m = tap.mid2_mask;
+                                let m0 = u32::from(src_row[b + 3])
+                                    .wrapping_add(u32::from(src_row[b + 6] & m));
+                                let m1 = u32::from(src_row[b + 4])
+                                    .wrapping_add(u32::from(src_row[b + 7] & m));
+                                let m2 = u32::from(src_row[b + 5])
+                                    .wrapping_add(u32::from(src_row[b + 8] & m));
+                                dst[0] = (f64::from(src_row[b]) * tap.first_ox + f64::from(m0))
+                                    + f64::from(src_row[lb]) * tap.last_ox;
+                                dst[1] = (f64::from(src_row[b + 1]) * tap.first_ox + f64::from(m1))
+                                    + f64::from(src_row[lb + 1]) * tap.last_ox;
+                                dst[2] = (f64::from(src_row[b + 2]) * tap.first_ox + f64::from(m2))
+                                    + f64::from(src_row[lb + 2]) * tap.last_ox;
+                            }
+                            if safe_nw < nw {
+                                fill_h_row_general(
+                                    src_row,
+                                    &mut h_row[safe_nw * 3..],
+                                    &x_spans[safe_nw..],
+                                );
+                            }
+                        }
+                    }
+                    HKernel::General => fill_h_row_general(src_row, &mut h_row, &x_spans),
                 }
                 cached_sy = Some(sy);
             }
-            if overlap_y == 1.0 {
+
+            let is_last = sy + 1 == sy_end;
+            if is_last {
+                if !initialized {
+                    if ch == 1 {
+                        if overlap_y == 1.0 {
+                            write_scaled_gray_single(out_row, &h_row, &span_xs, span_y);
+                        } else {
+                            write_scaled_gray_single_weighted(
+                                out_row, &h_row, &span_xs, overlap_y, span_y,
+                            );
+                        }
+                    } else if overlap_y == 1.0 {
+                        write_scaled_rgb_single(out_row, &h_row, &span_xs, span_y);
+                    } else {
+                        write_scaled_rgb_single_weighted(
+                            out_row, &h_row, &span_xs, overlap_y, span_y,
+                        );
+                    }
+                } else if ch == 1 {
+                    if overlap_y == 1.0 {
+                        write_scaled_gray_accum(out_row, &v_row, &h_row, &span_xs, span_y);
+                    } else {
+                        write_scaled_gray_accum_weighted(
+                            out_row, &v_row, &h_row, &span_xs, overlap_y, span_y,
+                        );
+                    }
+                } else if overlap_y == 1.0 {
+                    write_scaled_rgb_accum(out_row, &v_row, &h_row, &span_xs, span_y);
+                } else {
+                    write_scaled_rgb_accum_weighted(
+                        out_row, &v_row, &h_row, &span_xs, overlap_y, span_y,
+                    );
+                }
+            } else if !initialized {
+                if overlap_y == 1.0 {
+                    v_row.copy_from_slice(&h_row);
+                } else {
+                    for (v, &h) in v_row.iter_mut().zip(&h_row) {
+                        *v = h * overlap_y;
+                    }
+                }
+                initialized = true;
+            } else if overlap_y == 1.0 {
                 for (v, &h) in v_row.iter_mut().zip(&h_row) {
                     *v += h;
                 }
@@ -557,26 +791,647 @@ pub fn resize_pixels(
                 }
             }
         }
-
-        let out_row = &mut output[y * dst_row_len..(y + 1) * dst_row_len];
-        if ch == 1 {
-            for ((target, &sum), span) in out_row.iter_mut().zip(&v_row).zip(&x_spans) {
-                *target = (sum / (span.span_x * span_y)).round().clamp(0.0, 255.0) as u8;
-            }
-        } else {
-            for ((target, sums), span) in out_row
-                .chunks_exact_mut(3)
-                .zip(v_row.chunks_exact(3))
-                .zip(&x_spans)
-            {
-                let area = span.span_x * span_y;
-                target[0] = (sums[0] / area).round().clamp(0.0, 255.0) as u8;
-                target[1] = (sums[1] / area).round().clamp(0.0, 255.0) as u8;
-                target[2] = (sums[2] / area).round().clamp(0.0, 255.0) as u8;
-            }
-        }
     }
     Ok(output)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn neon_div_round_clamp_u8x2(
+    num: std::arch::aarch64::float64x2_t,
+    den: std::arch::aarch64::float64x2_t,
+    zero: std::arch::aarch64::float64x2_t,
+    c255: std::arch::aarch64::float64x2_t,
+) -> (u8, u8) {
+    use std::arch::aarch64::{
+        vcvtq_u64_f64, vdivq_f64, vgetq_lane_u64, vmaxq_f64, vminq_f64, vrndaq_f64,
+    };
+    let q = vdivq_f64(num, den);
+    let r = vminq_f64(vmaxq_f64(vrndaq_f64(q), zero), c255);
+    let u = vcvtq_u64_f64(r);
+    (vgetq_lane_u64::<0>(u) as u8, vgetq_lane_u64::<1>(u) as u8)
+}
+
+#[inline]
+fn write_scaled_gray_single(out: &mut [u8], h_row: &[f64], span_xs: &[f64], span_y: f64) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vdupq_n_f64, vld1q_f64, vmulq_f64};
+        let mut i = 0usize;
+        let len = out.len();
+        // SAFETY: NEON is baseline on aarch64; `i + 2 <= len`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let sy = vdupq_n_f64(span_y);
+            while i + 2 <= len {
+                let h = vld1q_f64(h_row.as_ptr().add(i));
+                let sx = vld1q_f64(span_xs.as_ptr().add(i));
+                let (b0, b1) = neon_div_round_clamp_u8x2(h, vmulq_f64(sx, sy), zero, c255);
+                out[i] = b0;
+                out[i + 1] = b1;
+                i += 2;
+            }
+        }
+        if i < len {
+            out[i] = (h_row[i] / (span_xs[i] * span_y)).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((target, &h), &sx) in out.iter_mut().zip(h_row).zip(span_xs) {
+        *target = (h / (sx * span_y)).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_gray_single_weighted(
+    out: &mut [u8],
+    h_row: &[f64],
+    span_xs: &[f64],
+    overlap_y: f64,
+    span_y: f64,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vdupq_n_f64, vld1q_f64, vmulq_f64};
+        let mut i = 0usize;
+        let len = out.len();
+        // SAFETY: NEON is baseline on aarch64; `i + 2 <= len`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let oy = vdupq_n_f64(overlap_y);
+            let sy = vdupq_n_f64(span_y);
+            while i + 2 <= len {
+                let h = vmulq_f64(vld1q_f64(h_row.as_ptr().add(i)), oy);
+                let sx = vld1q_f64(span_xs.as_ptr().add(i));
+                let (b0, b1) = neon_div_round_clamp_u8x2(h, vmulq_f64(sx, sy), zero, c255);
+                out[i] = b0;
+                out[i + 1] = b1;
+                i += 2;
+            }
+        }
+        if i < len {
+            out[i] = ((h_row[i] * overlap_y) / (span_xs[i] * span_y))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((target, &h), &sx) in out.iter_mut().zip(h_row).zip(span_xs) {
+        *target = ((h * overlap_y) / (sx * span_y)).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_gray_accum(
+    out: &mut [u8],
+    v_row: &[f64],
+    h_row: &[f64],
+    span_xs: &[f64],
+    span_y: f64,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vaddq_f64, vdupq_n_f64, vld1q_f64, vmulq_f64};
+        let mut i = 0usize;
+        let len = out.len();
+        // SAFETY: NEON is baseline on aarch64; `i + 2 <= len`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let sy = vdupq_n_f64(span_y);
+            while i + 2 <= len {
+                let sum = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(i)),
+                    vld1q_f64(h_row.as_ptr().add(i)),
+                );
+                let sx = vld1q_f64(span_xs.as_ptr().add(i));
+                let (b0, b1) = neon_div_round_clamp_u8x2(sum, vmulq_f64(sx, sy), zero, c255);
+                out[i] = b0;
+                out[i + 1] = b1;
+                i += 2;
+            }
+        }
+        if i < len {
+            out[i] = ((v_row[i] + h_row[i]) / (span_xs[i] * span_y))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (((target, &v), &h), &sx) in out.iter_mut().zip(v_row).zip(h_row).zip(span_xs) {
+        *target = ((v + h) / (sx * span_y)).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_gray_accum_weighted(
+    out: &mut [u8],
+    v_row: &[f64],
+    h_row: &[f64],
+    span_xs: &[f64],
+    overlap_y: f64,
+    span_y: f64,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vaddq_f64, vdupq_n_f64, vld1q_f64, vmulq_f64};
+        let mut i = 0usize;
+        let len = out.len();
+        // SAFETY: NEON is baseline on aarch64; `i + 2 <= len`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let oy = vdupq_n_f64(overlap_y);
+            let sy = vdupq_n_f64(span_y);
+            while i + 2 <= len {
+                // Separate vmulq + vaddq (not FMA) to keep IEEE 754 bit-exactness.
+                let sum = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(i)),
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(i)), oy),
+                );
+                let sx = vld1q_f64(span_xs.as_ptr().add(i));
+                let (b0, b1) = neon_div_round_clamp_u8x2(sum, vmulq_f64(sx, sy), zero, c255);
+                out[i] = b0;
+                out[i + 1] = b1;
+                i += 2;
+            }
+        }
+        if i < len {
+            out[i] = ((v_row[i] + h_row[i] * overlap_y) / (span_xs[i] * span_y))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (((target, &v), &h), &sx) in out.iter_mut().zip(v_row).zip(h_row).zip(span_xs) {
+        *target = ((v + h * overlap_y) / (sx * span_y))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_rgb_single(out: &mut [u8], h_row: &[f64], span_xs: &[f64], span_y: f64) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vdupq_n_f64, vld1q_f64, vmulq_f64, vtrn1q_f64, vtrn2q_f64};
+        let nw = span_xs.len();
+        let mut x = 0usize;
+        // SAFETY: NEON is baseline on aarch64; `x + 2 <= nw`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let sy = vdupq_n_f64(span_y);
+            while x + 2 <= nw {
+                let b = x * 3;
+                let area = vmulq_f64(vld1q_f64(span_xs.as_ptr().add(x)), sy);
+                let a00 = vtrn1q_f64(area, area);
+                let a11 = vtrn2q_f64(area, area);
+                let (o0, o1) =
+                    neon_div_round_clamp_u8x2(vld1q_f64(h_row.as_ptr().add(b)), a00, zero, c255);
+                let (o2, o3) = neon_div_round_clamp_u8x2(
+                    vld1q_f64(h_row.as_ptr().add(b + 2)),
+                    area,
+                    zero,
+                    c255,
+                );
+                let (o4, o5) = neon_div_round_clamp_u8x2(
+                    vld1q_f64(h_row.as_ptr().add(b + 4)),
+                    a11,
+                    zero,
+                    c255,
+                );
+                out[b] = o0;
+                out[b + 1] = o1;
+                out[b + 2] = o2;
+                out[b + 3] = o3;
+                out[b + 4] = o4;
+                out[b + 5] = o5;
+                x += 2;
+            }
+        }
+        if x < nw {
+            let b = x * 3;
+            let area = span_xs[x] * span_y;
+            out[b] = (h_row[b] / area).round().clamp(0.0, 255.0) as u8;
+            out[b + 1] = (h_row[b + 1] / area).round().clamp(0.0, 255.0) as u8;
+            out[b + 2] = (h_row[b + 2] / area).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((target, hs), &sx) in out
+        .chunks_exact_mut(3)
+        .zip(h_row.chunks_exact(3))
+        .zip(span_xs)
+    {
+        let area = sx * span_y;
+        target[0] = (hs[0] / area).round().clamp(0.0, 255.0) as u8;
+        target[1] = (hs[1] / area).round().clamp(0.0, 255.0) as u8;
+        target[2] = (hs[2] / area).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_rgb_single_weighted(
+    out: &mut [u8],
+    h_row: &[f64],
+    span_xs: &[f64],
+    overlap_y: f64,
+    span_y: f64,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vdupq_n_f64, vld1q_f64, vmulq_f64, vtrn1q_f64, vtrn2q_f64};
+        let nw = span_xs.len();
+        let mut x = 0usize;
+        // SAFETY: NEON is baseline on aarch64; `x + 2 <= nw`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let oy = vdupq_n_f64(overlap_y);
+            let sy = vdupq_n_f64(span_y);
+            while x + 2 <= nw {
+                let b = x * 3;
+                let area = vmulq_f64(vld1q_f64(span_xs.as_ptr().add(x)), sy);
+                let a00 = vtrn1q_f64(area, area);
+                let a11 = vtrn2q_f64(area, area);
+                let (o0, o1) = neon_div_round_clamp_u8x2(
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(b)), oy),
+                    a00,
+                    zero,
+                    c255,
+                );
+                let (o2, o3) = neon_div_round_clamp_u8x2(
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(b + 2)), oy),
+                    area,
+                    zero,
+                    c255,
+                );
+                let (o4, o5) = neon_div_round_clamp_u8x2(
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(b + 4)), oy),
+                    a11,
+                    zero,
+                    c255,
+                );
+                out[b] = o0;
+                out[b + 1] = o1;
+                out[b + 2] = o2;
+                out[b + 3] = o3;
+                out[b + 4] = o4;
+                out[b + 5] = o5;
+                x += 2;
+            }
+        }
+        if x < nw {
+            let b = x * 3;
+            let area = span_xs[x] * span_y;
+            out[b] = ((h_row[b] * overlap_y) / area).round().clamp(0.0, 255.0) as u8;
+            out[b + 1] = ((h_row[b + 1] * overlap_y) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[b + 2] = ((h_row[b + 2] * overlap_y) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((target, hs), &sx) in out
+        .chunks_exact_mut(3)
+        .zip(h_row.chunks_exact(3))
+        .zip(span_xs)
+    {
+        let area = sx * span_y;
+        target[0] = ((hs[0] * overlap_y) / area).round().clamp(0.0, 255.0) as u8;
+        target[1] = ((hs[1] * overlap_y) / area).round().clamp(0.0, 255.0) as u8;
+        target[2] = ((hs[2] * overlap_y) / area).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_rgb_accum(
+    out: &mut [u8],
+    v_row: &[f64],
+    h_row: &[f64],
+    span_xs: &[f64],
+    span_y: f64,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vaddq_f64, vdupq_n_f64, vld1q_f64, vmulq_f64, vtrn1q_f64, vtrn2q_f64,
+        };
+        let nw = span_xs.len();
+        let mut x = 0usize;
+        // SAFETY: NEON is baseline on aarch64; `x + 2 <= nw`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let sy = vdupq_n_f64(span_y);
+            while x + 2 <= nw {
+                let b = x * 3;
+                let area = vmulq_f64(vld1q_f64(span_xs.as_ptr().add(x)), sy);
+                let a00 = vtrn1q_f64(area, area);
+                let a11 = vtrn2q_f64(area, area);
+                let s0 = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(b)),
+                    vld1q_f64(h_row.as_ptr().add(b)),
+                );
+                let s1 = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(b + 2)),
+                    vld1q_f64(h_row.as_ptr().add(b + 2)),
+                );
+                let s2 = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(b + 4)),
+                    vld1q_f64(h_row.as_ptr().add(b + 4)),
+                );
+                let (o0, o1) = neon_div_round_clamp_u8x2(s0, a00, zero, c255);
+                let (o2, o3) = neon_div_round_clamp_u8x2(s1, area, zero, c255);
+                let (o4, o5) = neon_div_round_clamp_u8x2(s2, a11, zero, c255);
+                out[b] = o0;
+                out[b + 1] = o1;
+                out[b + 2] = o2;
+                out[b + 3] = o3;
+                out[b + 4] = o4;
+                out[b + 5] = o5;
+                x += 2;
+            }
+        }
+        if x < nw {
+            let b = x * 3;
+            let area = span_xs[x] * span_y;
+            out[b] = ((v_row[b] + h_row[b]) / area).round().clamp(0.0, 255.0) as u8;
+            out[b + 1] = ((v_row[b + 1] + h_row[b + 1]) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[b + 2] = ((v_row[b + 2] + h_row[b + 2]) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (((target, vs), hs), &sx) in out
+        .chunks_exact_mut(3)
+        .zip(v_row.chunks_exact(3))
+        .zip(h_row.chunks_exact(3))
+        .zip(span_xs)
+    {
+        let area = sx * span_y;
+        target[0] = ((vs[0] + hs[0]) / area).round().clamp(0.0, 255.0) as u8;
+        target[1] = ((vs[1] + hs[1]) / area).round().clamp(0.0, 255.0) as u8;
+        target[2] = ((vs[2] + hs[2]) / area).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
+fn write_scaled_rgb_accum_weighted(
+    out: &mut [u8],
+    v_row: &[f64],
+    h_row: &[f64],
+    span_xs: &[f64],
+    overlap_y: f64,
+    span_y: f64,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vaddq_f64, vdupq_n_f64, vld1q_f64, vmulq_f64, vtrn1q_f64, vtrn2q_f64,
+        };
+        let nw = span_xs.len();
+        let mut x = 0usize;
+        // SAFETY: NEON is baseline on aarch64; `x + 2 <= nw`.
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let c255 = vdupq_n_f64(255.0);
+            let oy = vdupq_n_f64(overlap_y);
+            let sy = vdupq_n_f64(span_y);
+            while x + 2 <= nw {
+                let b = x * 3;
+                let area = vmulq_f64(vld1q_f64(span_xs.as_ptr().add(x)), sy);
+                let a00 = vtrn1q_f64(area, area);
+                let a11 = vtrn2q_f64(area, area);
+                let s0 = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(b)),
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(b)), oy),
+                );
+                let s1 = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(b + 2)),
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(b + 2)), oy),
+                );
+                let s2 = vaddq_f64(
+                    vld1q_f64(v_row.as_ptr().add(b + 4)),
+                    vmulq_f64(vld1q_f64(h_row.as_ptr().add(b + 4)), oy),
+                );
+                let (o0, o1) = neon_div_round_clamp_u8x2(s0, a00, zero, c255);
+                let (o2, o3) = neon_div_round_clamp_u8x2(s1, area, zero, c255);
+                let (o4, o5) = neon_div_round_clamp_u8x2(s2, a11, zero, c255);
+                out[b] = o0;
+                out[b + 1] = o1;
+                out[b + 2] = o2;
+                out[b + 3] = o3;
+                out[b + 4] = o4;
+                out[b + 5] = o5;
+                x += 2;
+            }
+        }
+        if x < nw {
+            let b = x * 3;
+            let area = span_xs[x] * span_y;
+            out[b] = ((v_row[b] + h_row[b] * overlap_y) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[b + 1] = ((v_row[b + 1] + h_row[b + 1] * overlap_y) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[b + 2] = ((v_row[b + 2] + h_row[b + 2] * overlap_y) / area)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for (((target, vs), hs), &sx) in out
+        .chunks_exact_mut(3)
+        .zip(v_row.chunks_exact(3))
+        .zip(h_row.chunks_exact(3))
+        .zip(span_xs)
+    {
+        let area = sx * span_y;
+        target[0] = ((vs[0] + hs[0] * overlap_y) / area)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        target[1] = ((vs[1] + hs[1] * overlap_y) / area)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        target[2] = ((vs[2] + hs[2] * overlap_y) / area)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+}
+
+fn extract_rgb_channel0(pixels: &[u8], total_pixels: usize) -> Vec<u8> {
+    let mut grayscale = vec![0u8; total_pixels];
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vld3q_u8, vst1q_u8};
+        let mut src_chunks = pixels[..total_pixels * 3].chunks_exact(48);
+        let mut dst_chunks = grayscale.chunks_exact_mut(16);
+        for (src, dst) in src_chunks.by_ref().zip(dst_chunks.by_ref()) {
+            // SAFETY: `src` is 48 bytes and `dst` is 16 bytes; NEON is baseline on aarch64.
+            unsafe {
+                let rgb = vld3q_u8(src.as_ptr());
+                vst1q_u8(dst.as_mut_ptr(), rgb.0);
+            }
+        }
+        for (src, dst) in src_chunks
+            .remainder()
+            .chunks_exact(3)
+            .zip(dst_chunks.into_remainder().iter_mut())
+        {
+            *dst = src[0];
+        }
+        grayscale
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for (src, dst) in pixels[..total_pixels * 3]
+            .chunks_exact(3)
+            .zip(grayscale.iter_mut())
+        {
+            *dst = src[0];
+        }
+        grayscale
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resize_exact_integer_box(
+    pixels: &[u8],
+    sw: usize,
+    nw: usize,
+    nh: usize,
+    ch: usize,
+    kx: usize,
+    ky: usize,
+    output_len: usize,
+) -> Vec<u8> {
+    let mut output = vec![0u8; output_len];
+    let src_row_len = sw * ch;
+    let dst_row_len = nw * ch;
+
+    if kx == 2 && ky == 2 {
+        if ch == 1 {
+            for y in 0..nh {
+                let r0 = &pixels[(y * 2) * src_row_len..(y * 2 + 1) * src_row_len];
+                let r1 = &pixels[(y * 2 + 1) * src_row_len..(y * 2 + 2) * src_row_len];
+                let dst = &mut output[y * dst_row_len..(y + 1) * dst_row_len];
+                #[cfg(target_arch = "aarch64")]
+                {
+                    use std::arch::aarch64::{
+                        vaddq_u16, vcombine_u8, vld1q_u8, vpaddlq_u8, vrshrn_n_u16, vst1q_u8,
+                    };
+                    let mut x = 0usize;
+                    while x + 16 <= nw {
+                        let sx = x * 2;
+                        // SAFETY: `sx + 32 <= sw` and `x + 16 <= nw`; NEON is baseline on aarch64.
+                        unsafe {
+                            let a0 = vpaddlq_u8(vld1q_u8(r0.as_ptr().add(sx)));
+                            let a1 = vpaddlq_u8(vld1q_u8(r0.as_ptr().add(sx + 16)));
+                            let b0 = vpaddlq_u8(vld1q_u8(r1.as_ptr().add(sx)));
+                            let b1 = vpaddlq_u8(vld1q_u8(r1.as_ptr().add(sx + 16)));
+                            let lo = vrshrn_n_u16::<2>(vaddq_u16(a0, b0));
+                            let hi = vrshrn_n_u16::<2>(vaddq_u16(a1, b1));
+                            vst1q_u8(dst.as_mut_ptr().add(x), vcombine_u8(lo, hi));
+                        }
+                        x += 16;
+                    }
+                    for (dx, target) in dst[x..].iter_mut().enumerate() {
+                        let sx = (x + dx) * 2;
+                        let sum = u32::from(r0[sx])
+                            .wrapping_add(u32::from(r0[sx + 1]))
+                            .wrapping_add(u32::from(r1[sx]))
+                            .wrapping_add(u32::from(r1[sx + 1]));
+                        *target = ((sum + 2) >> 2) as u8;
+                    }
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    for (x, target) in dst.iter_mut().enumerate() {
+                        let sx = x * 2;
+                        let sum = u32::from(r0[sx])
+                            .wrapping_add(u32::from(r0[sx + 1]))
+                            .wrapping_add(u32::from(r1[sx]))
+                            .wrapping_add(u32::from(r1[sx + 1]));
+                        *target = ((sum + 2) >> 2) as u8;
+                    }
+                }
+            }
+            return output;
+        }
+        for y in 0..nh {
+            let r0 = &pixels[(y * 2) * src_row_len..(y * 2 + 1) * src_row_len];
+            let r1 = &pixels[(y * 2 + 1) * src_row_len..(y * 2 + 2) * src_row_len];
+            let dst = &mut output[y * dst_row_len..(y + 1) * dst_row_len];
+            for ((p0, p1), target) in r0
+                .chunks_exact(6)
+                .zip(r1.chunks_exact(6))
+                .zip(dst.chunks_exact_mut(3))
+            {
+                let s0 = u32::from(p0[0])
+                    .wrapping_add(u32::from(p0[3]))
+                    .wrapping_add(u32::from(p1[0]))
+                    .wrapping_add(u32::from(p1[3]));
+                let s1 = u32::from(p0[1])
+                    .wrapping_add(u32::from(p0[4]))
+                    .wrapping_add(u32::from(p1[1]))
+                    .wrapping_add(u32::from(p1[4]));
+                let s2 = u32::from(p0[2])
+                    .wrapping_add(u32::from(p0[5]))
+                    .wrapping_add(u32::from(p1[2]))
+                    .wrapping_add(u32::from(p1[5]));
+                target[0] = ((s0 + 2) >> 2) as u8;
+                target[1] = ((s1 + 2) >> 2) as u8;
+                target[2] = ((s2 + 2) >> 2) as u8;
+            }
+        }
+        return output;
+    }
+
+    let area = (kx * ky) as u32;
+    let half = area / 2;
+    let mut accum = vec![0u32; dst_row_len];
+    for y in 0..nh {
+        accum.fill(0);
+        for dy in 0..ky {
+            let src_row = &pixels[(y * ky + dy) * src_row_len..(y * ky + dy + 1) * src_row_len];
+            if ch == 1 {
+                for (acc, group) in accum.iter_mut().zip(src_row.chunks_exact(kx)) {
+                    let mut s = 0u32;
+                    for &v in group {
+                        s = s.wrapping_add(u32::from(v));
+                    }
+                    *acc = acc.wrapping_add(s);
+                }
+            } else {
+                for (acc, group) in accum.chunks_exact_mut(3).zip(src_row.chunks_exact(kx * 3)) {
+                    let (mut s0, mut s1, mut s2) = (0u32, 0u32, 0u32);
+                    for px in group.chunks_exact(3) {
+                        s0 = s0.wrapping_add(u32::from(px[0]));
+                        s1 = s1.wrapping_add(u32::from(px[1]));
+                        s2 = s2.wrapping_add(u32::from(px[2]));
+                    }
+                    acc[0] = acc[0].wrapping_add(s0);
+                    acc[1] = acc[1].wrapping_add(s1);
+                    acc[2] = acc[2].wrapping_add(s2);
+                }
+            }
+        }
+        let out_row = &mut output[y * dst_row_len..(y + 1) * dst_row_len];
+        for (target, &sum) in out_row.iter_mut().zip(&accum) {
+            *target = ((sum + half) / area) as u8;
+        }
+    }
+    output
 }
 
 /// Decodes an 8-bit gray or RGB JPEG, shrinks it to `width` x `height` by
@@ -595,14 +1450,96 @@ pub fn recompress_jpeg(
 /// Converts interleaved RGB8 pixels to one 8-bit luma channel with the
 /// ITU-R BT.601 weights JPEG's own YCbCr transform uses.
 pub fn rgb_to_luma(pixels: &[u8]) -> Vec<u8> {
-    pixels
-        .chunks_exact(3)
-        .map(|pixel| {
-            let luma =
-                299 * u32::from(pixel[0]) + 587 * u32::from(pixel[1]) + 114 * u32::from(pixel[2]);
-            ((luma + 500) / 1000) as u8
-        })
-        .collect()
+    let count = pixels.len() / 3;
+    let mut out = vec![0u8; count];
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vaddq_u32, vcombine_u16, vcombine_u8, vdup_n_u16, vdupq_n_s32, vdupq_n_u32,
+            vget_high_u16, vget_high_u8, vget_low_u16, vget_low_u8, vld3q_u8, vmlal_u16, vmovl_u8,
+            vmovn_u16, vmovn_u32, vmull_u16, vqdmulhq_s32, vreinterpretq_s32_u32,
+            vreinterpretq_u32_s32, vst1q_u8,
+        };
+        let mut src_chunks = pixels[..count * 3].chunks_exact(48);
+        let mut dst_chunks = out.chunks_exact_mut(16);
+        // SAFETY: NEON is baseline on aarch64; chunks are 48 and 16 bytes.
+        unsafe {
+            let kr = vdup_n_u16(299);
+            let kg = vdup_n_u16(587);
+            let kb = vdup_n_u16(114);
+            let bias = vdupq_n_u32(500);
+            // ceil(2^31 / 1000) = 2_147_484; exact floor(x / 1000) for all x <= 255_500.
+            let inv = vdupq_n_s32(2_147_484);
+            for (src, dst) in src_chunks.by_ref().zip(dst_chunks.by_ref()) {
+                let rgb = vld3q_u8(src.as_ptr());
+                let r_lo = vmovl_u8(vget_low_u8(rgb.0));
+                let g_lo = vmovl_u8(vget_low_u8(rgb.1));
+                let b_lo = vmovl_u8(vget_low_u8(rgb.2));
+                let r_hi = vmovl_u8(vget_high_u8(rgb.0));
+                let g_hi = vmovl_u8(vget_high_u8(rgb.1));
+                let b_hi = vmovl_u8(vget_high_u8(rgb.2));
+
+                let mut s0 = vmull_u16(vget_low_u16(r_lo), kr);
+                s0 = vmlal_u16(s0, vget_low_u16(g_lo), kg);
+                s0 = vmlal_u16(s0, vget_low_u16(b_lo), kb);
+                s0 = vaddq_u32(s0, bias);
+                let q0 = vreinterpretq_u32_s32(vqdmulhq_s32(vreinterpretq_s32_u32(s0), inv));
+
+                let mut s1 = vmull_u16(vget_high_u16(r_lo), kr);
+                s1 = vmlal_u16(s1, vget_high_u16(g_lo), kg);
+                s1 = vmlal_u16(s1, vget_high_u16(b_lo), kb);
+                s1 = vaddq_u32(s1, bias);
+                let q1 = vreinterpretq_u32_s32(vqdmulhq_s32(vreinterpretq_s32_u32(s1), inv));
+
+                let mut s2 = vmull_u16(vget_low_u16(r_hi), kr);
+                s2 = vmlal_u16(s2, vget_low_u16(g_hi), kg);
+                s2 = vmlal_u16(s2, vget_low_u16(b_hi), kb);
+                s2 = vaddq_u32(s2, bias);
+                let q2 = vreinterpretq_u32_s32(vqdmulhq_s32(vreinterpretq_s32_u32(s2), inv));
+
+                let mut s3 = vmull_u16(vget_high_u16(r_hi), kr);
+                s3 = vmlal_u16(s3, vget_high_u16(g_hi), kg);
+                s3 = vmlal_u16(s3, vget_high_u16(b_hi), kb);
+                s3 = vaddq_u32(s3, bias);
+                let q3 = vreinterpretq_u32_s32(vqdmulhq_s32(vreinterpretq_s32_u32(s3), inv));
+
+                let lo16 = vcombine_u16(vmovn_u32(q0), vmovn_u32(q1));
+                let hi16 = vcombine_u16(vmovn_u32(q2), vmovn_u32(q3));
+                vst1q_u8(
+                    dst.as_mut_ptr(),
+                    vcombine_u8(vmovn_u16(lo16), vmovn_u16(hi16)),
+                );
+            }
+        }
+        for (pixel, target) in src_chunks
+            .remainder()
+            .chunks_exact(3)
+            .zip(dst_chunks.into_remainder().iter_mut())
+        {
+            let luma = 299u32
+                .wrapping_mul(u32::from(pixel[0]))
+                .wrapping_add(587u32.wrapping_mul(u32::from(pixel[1])))
+                .wrapping_add(114u32.wrapping_mul(u32::from(pixel[2])))
+                .wrapping_add(500);
+            *target = ((u64::from(luma).wrapping_mul(4_294_968)) >> 32) as u8;
+        }
+        out
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for (pixel, target) in pixels[..count * 3].chunks_exact(3).zip(out.iter_mut()) {
+            let luma = 299u32
+                .wrapping_mul(u32::from(pixel[0]))
+                .wrapping_add(587u32.wrapping_mul(u32::from(pixel[1])))
+                .wrapping_add(114u32.wrapping_mul(u32::from(pixel[2])))
+                .wrapping_add(500);
+            // ceil(2^32 / 1000) = 4_294_968; exact for all luma <= 255_500.
+            *target = ((u64::from(luma).wrapping_mul(4_294_968)) >> 32) as u8;
+        }
+        out
+    }
 }
 
 /// Decodes a JPEG for recompression into its pixels and channel count. A
@@ -785,14 +1722,69 @@ fn validate_start_of_scan(
     Ok(())
 }
 
+#[inline]
+fn find_byte_ff(bytes: &[u8], start: usize) -> Option<usize> {
+    let slice = bytes.get(start..)?;
+    let mut i = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8};
+        // SAFETY: NEON is baseline on aarch64; `i + 32 <= slice.len()`.
+        unsafe {
+            let ff = vdupq_n_u8(0xFF);
+            while i + 32 <= slice.len() {
+                let v0 = vceqq_u8(vld1q_u8(slice.as_ptr().add(i)), ff);
+                let v1 = vceqq_u8(vld1q_u8(slice.as_ptr().add(i + 16)), ff);
+                if vmaxvq_u8(vorrq_u8(v0, v1)) != 0 {
+                    for j in 0..32 {
+                        if slice[i + j] == 0xFF {
+                            return Some(start + i + j);
+                        }
+                    }
+                }
+                i = i.wrapping_add(32);
+            }
+        }
+    }
+
+    while i + 8 <= slice.len() {
+        let word = u64::from_ne_bytes([
+            slice[i],
+            slice[i + 1],
+            slice[i + 2],
+            slice[i + 3],
+            slice[i + 4],
+            slice[i + 5],
+            slice[i + 6],
+            slice[i + 7],
+        ]);
+        let inv = !word;
+        let has_zero = inv.wrapping_sub(0x0101_0101_0101_0101) & !inv & 0x8080_8080_8080_8080;
+        if has_zero != 0 {
+            #[cfg(target_endian = "little")]
+            let lane = (has_zero.trailing_zeros() >> 3) as usize;
+            #[cfg(target_endian = "big")]
+            let lane = (has_zero.leading_zeros() >> 3) as usize;
+            return Some(start + i + lane);
+        }
+        i = i.wrapping_add(8);
+    }
+    for (j, &b) in slice[i..].iter().enumerate() {
+        if b == 0xFF {
+            return Some(start + i + j);
+        }
+    }
+    None
+}
+
 fn read_marker_after_scan(bytes: &[u8], offset: &mut usize) -> Result<u8> {
     loop {
-        while bytes.get(*offset).is_some_and(|byte| *byte != 0xFF) {
-            *offset += 1;
-        }
-        if *offset >= bytes.len() {
+        let Some(ff_pos) = find_byte_ff(bytes, *offset) else {
+            *offset = bytes.len();
             return Err("JPEG scan is missing an EOI marker".into());
-        }
+        };
+        *offset = ff_pos + 1;
         while bytes.get(*offset) == Some(&0xFF) {
             *offset += 1;
         }
@@ -849,6 +1841,43 @@ mod tests {
         assert_eq!(metadata.width, 2);
         assert_eq!(metadata.height, 1);
         assert_eq!(metadata.components, 1);
+    }
+
+    #[test]
+    fn rgb_to_luma_matches_exact_division_across_tails_and_boundaries() {
+        let mut rgb = Vec::new();
+        // Cover all channel boundary combinations plus deterministic pseudo-random triples.
+        for &r in &[0u8, 1, 2, 127, 128, 254, 255] {
+            for &g in &[0u8, 1, 2, 127, 128, 254, 255] {
+                for &b in &[0u8, 1, 2, 127, 128, 254, 255] {
+                    rgb.extend_from_slice(&[r, g, b]);
+                }
+            }
+        }
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for _ in 0..4096 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            rgb.push((state >> 56) as u8);
+            rgb.push((state >> 48) as u8);
+            rgb.push((state >> 40) as u8);
+        }
+        for len in [0usize, 1, 15, 16, 17, 31, 32, 33, rgb.len() / 3] {
+            let slice = &rgb[..len * 3];
+            let actual = rgb_to_luma(slice);
+            let expected: Vec<u8> = slice
+                .chunks_exact(3)
+                .map(|px| {
+                    ((299 * u32::from(px[0])
+                        + 587 * u32::from(px[1])
+                        + 114 * u32::from(px[2])
+                        + 500)
+                        / 1000) as u8
+                })
+                .collect();
+            assert_eq!(actual, expected, "len={len}");
+        }
     }
 
     #[test]
