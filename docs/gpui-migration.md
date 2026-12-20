@@ -1,6 +1,6 @@
 # EVB Viewer desktop migration ledger · Rust and GPUI
 
-**Execution ledger · draft 6 · 19 December 2026 · Desktop only · Ready to implement · No stage has started**
+**Execution ledger · draft 6 with owner amendments through 21 December 2026 · Desktop only**
 
 | Item | Value |
 |---|---|
@@ -10,8 +10,8 @@
 | Required desktop platforms | Windows x64 and ARM64, macOS 14+ Apple Silicon, Linux x64 and ARM64 with the current glibc floor. Direct installers and the Windows Store are separate delivery obligations. |
 | Source of record | [EVB Viewer 0d75f5d0235cbd3424521bf6a9c93b075cba3464](https://github.com/evb0110/evb-viewer/tree/0d75f5d0235cbd3424521bf6a9c93b075cba3464), tree `9ccbce8a0d7b89e3739f1c2e581057ae000ba8ad`, called BASE. All EVB links below use this immutable revision unless labelled otherwise. When draft 6 was written `main` was `0a89e75d07`. It differs from BASE in 68 files, nine of which this ledger cites: `.github/workflows/store-appx.yml`, `README.md`, `THIRD_PARTY_NOTICES.md`, `app/modules/document-viewer/layout/pdfViewportGeometry.ts`, `docs/user/formats-and-languages.md`, `native/evb-djvu/src/render.rs`, `packages/contracts/ocrLanguages.ts`, `scripts/generateElectronBuilderResources.ts` and `scripts/nativeResourceManifest.ts`. M00 handles the difference. |
 | Candidate | A Rust desktop executable on GPUI 0.3.0 from crates.io (tag `v0.3.0`, `531fd5df2f7f`). The existing Rust engine keeps every document operation and runs in separate processes. |
-| Evidence status | Existing code, prior measurements and independent reproductions are separated from targets and unrun checks below. There is no measured native EVB application result yet. |
-| Authority | Section 0.2. In short: build, test and land everything through M27 without asking, then cut the Nightly cutover release (M28, D24). Nightly releases are pre-authorized. Stop before anything reaches Stable, the Store or a wider rollout. |
+| Evidence status | Section 16 records measured results and outstanding checks. |
+| Authority | Section 0.2 and D29. Deliver M27 and publish EVB Viewer Next separately at M28. Keep Electron on its existing channels. M29 and M30 are deferred. |
 
 **Start here.** Read section 0, then the stage you are on in section 14. Open a reference section when the stage cites it. Begin with M00, then run M01 and M02 side by side.
 
@@ -46,12 +46,12 @@
 
 ### 0.1 End state
 
-One native Rust application replaces the Electron desktop client on Windows, macOS and Linux.
+EVB Viewer Next ships alongside EVB Viewer on Windows, macOS and Linux. Replacing Electron remains a possible later step and requires a new owner decision.
 
 - **Rust UI process (`desktop/`):** windows, workspace, document sessions, the document store, viewport planning, presentation, input, commands, OS integration, updater and the assistant host.
 - **Rust engine (`native/`):** unchanged owner of every operation that reads or writes document bytes or pixels. It runs in separate processes, as it does under Electron today.
-- **Gone from desktop at the end:** Electron, Chromium, Node, preload and IPC adapters, the desktop Vue renderer and the desktop WASM packaging.
-- **Untouched:** the web reader, the Chrome extension and Android stay on Vue and WASM. The shipping Electron app keeps releasing on Stable and the Store until M30. On the Nightly channel the native app replaces it at the cutover of D24.
+- **Deferred to M30.** Retire Electron, Chromium, Node, preload and IPC adapters, the desktop Vue renderer and desktop WASM packaging only after approval and a consumer audit.
+- The web reader, the Chrome extension and Android stay on Vue and WASM. Electron keeps its existing Nightly, Stable and Store delivery.
 
 The priority order in section 1.1 decides every trade. Document safety comes first, then OCR and text fidelity, then cost of ordinary reading, then download and startup, then ownership clarity, then breadth and accessibility.
 
@@ -72,7 +72,7 @@ Stop and ask the owner only when one of these is true:
 2. The next step would reach users outside the Nightly channel: the Stable channel, a Store submission, or any wider rollout. That is M29 and later. Nightly is pre-authorized (D24).
 3. The next step would write to a real user profile or a user's own documents. Use disposable copies and synthetic profiles everywhere else. A Nightly that meets the D24 guardrail is not this case.
 4. The next step deletes or retires Electron, web, extension or Android code. That is M30.
-5. A stage would change user-visible behaviour of the shipping Electron app. Replacing it on Nightly under D24 is not this case.
+5. A stage would change user-visible behaviour of the shipping Electron app, its profile or its update paths.
 6. A kill criterion in section 15.4 is met after the bounded fix it allows, or an M10 pass line still fails after one fix attempt.
 7. The OCR quality gate or a data-loss check (G08) fails and you cannot find the cause.
 
@@ -90,7 +90,7 @@ D01–D07 are in section 1.3. The decisions below settle every item that draft 4
 
 **D11. One UI package.** `desktop/` is its own Cargo workspace with its own toolchain file (Rust 1.100.0) and lockfile. It holds one package, `evb-desktop`, with modules as in section 3.5. Split a crate only when a second consumer exists. `native/` keeps Rust 1.92.0. The two meet at the engine's process protocol.
 
-**D12. Development identity.** Through M26 and until the M28 cutover, native builds default to "EVB Viewer Next" (`evb-viewer-next`, `com.evb.viewer.next`, Cargo fallback `0.1.0`). Next has its own profile, no updater, file associations or shell registrations, and stays clear of EVB Viewer’s installer process checks. On 20 December 2026 the owner chose to promote the native app to "EVB Viewer" on Nightly after M27. It keeps the existing profile (U2 and U3), file associations, shell registrations, updater policy and package identities (D18). The workflow supplies one version for the binary, updater and packages, using the tilde form for Debian prereleases.
+**D12. Native identity, amended by D29.** Development and released native builds use EVB Viewer Next (`evb-viewer-next`, `com.evb.viewer.next`) with a separate installation and profile. Development builds report the Cargo fallback version and have no updater. A released Next build updates only to a newer Next version. Keep existing file associations and shell registrations intact.
 
 **D13. Text input.** M03 tries three routes in this order and takes the first that passes the section 8.2 vectors on all three systems: GPUI's text system as shipped, GPUI with a vendored fix for the bidi defects (D08), then EVB-owned line layout that shapes with the fonts and shaping code the engine already uses for FreeText appearances and paints glyph runs through GPUI. Record the result. A fourth route is a kill criterion, not a task.
 
@@ -102,7 +102,7 @@ D01–D07 are in section 1.3. The decisions below settle every item that draft 4
 
 **D17. Printing.** macOS keeps the existing Swift helper. Linux hands the prepared PDF to the print portal, falling back to CUPS. Windows shows the native print dialog and sends engine-rasterized pages at bounded printer resolution to the device context. M09 proves one document on each.
 
-**D18. Packaging and updates.** Installers must keep today's identities so old clients can update into the native build: NSIS per user on Windows, DMG and update ZIP on macOS, deb on Linux, AppX for the Store. In M09 try `electron-builder --prepackaged` on the native app directory first, because it reproduces the current installer identity and update metadata. If it cannot package a non-Electron directory, write the NSIS, deb and AppX scripts that reproduce the same identities. The native updater is a Rust selector that verifies metadata, digest and publisher, then hands off to the verified installer (section 13.1). At M26 rehearse the production identity privately on disposable accounts only (U2 and U3). The native app first ships and takes over updates and shell registrations at M28.
+**D18. Packaging and updates, amended by D29.** Use `electron-builder --prepackaged` with Next’s identity for per-user Windows NSIS, macOS DMG and update ZIP, and Linux debs. Windows and macOS verify the Next offer, GitHub release and asset digests before installing. Linux uses its package manager. Store distribution remains deferred.
 
 **D18 implementation (M26, partial).** M09 established the `electron-builder --prepackaged` route. `desktop/scripts/package.mjs` defaults to Next and can stage a private production-identity package. The Rust updater rechecks eligibility, GitHub asset records, digests and publisher policy at handoff. It has separate Windows launcher and macOS helper binaries. Direct macOS and Windows builds start the updater once per interactive profile. They hold a restart while documents, prompts, pending opens or settings writes remain. Cancel or dismissal of that refusal returns to the editor without charging an installation attempt. The production identity shares the old client's profile lock and inspects the document store before recovery. A Windows x64 install kept the existing MCP command working across the switch from Electron. Full workspace and provider preservation and installed delivery through the updater remain open.
 
@@ -116,12 +116,11 @@ D01–D07 are in section 1.3. The decisions below settle every item that draft 4
 
 **D23. Owner gates.** M29 and M30 each need the owner's explicit go-ahead. Prepare everything up to the gate, then report. The owner gave the M28 go-ahead for the Nightly channel on 19 December 2026 (D24).
 
-**D24. Nightly cutover and intermediate Nightlies.** The finish line is a real Nightly after M27 (M28), cut through the existing Nightly path: `pnpm run release:nightly:publish` (`scripts/release/release-nightly.mjs`), which dispatches `.github/workflows/release.yml` with channel `nightly`. In that release the native app replaces the Electron desktop build on the Nightly channel for macOS, Windows and Linux. Before it, publish as many Nightlies as useful without asking. One release is in flight at a time, under the repository's existing release rules.
-- **Guardrail.** A Nightly may carry the native desktop app in place of Electron only once (a) an installed Electron Nightly updates into it (U3 and the legacy-to-candidate row of section 13.1, through the existing updater on macOS and Windows and a deb upgrade on Linux) and can return to a known-good build (U2 and section 13.3, for Nightly), (b) no G08 or data-loss check is failing, and (c) it opens, reads and saves PDF and DjVu without regressing a user's documents. Until then Nightlies keep shipping Electron and the native code lands unpackaged under `desktop/`.
-- **Return path.** For Nightly, the known-good build is a higher-version Nightly published through the same path (section 13.3 item 6). Nightly sorts below the Stable of the same number, so a downgrade cannot be forced (section 13.1).
-- **Signing.** `release.yml` signs and notarizes from repository secrets: `CSC_LINK` and `CSC_KEY_PASSWORD` with `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` for macOS, required for every public release, and `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` for Windows, required when the `EVB_WINDOWS_UPDATER_PUBLISHER` repository variable is set, which signed Nightlies also need. Native Nightly packages are signed inside that workflow. Wiring them into those steps is M26 work, not an owner request.
-- **Identity and version.** The M28 Nightly uses the D12 production identity and must sort strictly above the latest Electron release.
-- **Waiver and scope.** Section 18 items 1–5 are waived for Nightly publication. They still apply to M29. Stable, the Store, web, the extension and Android are untouched. Electron keeps shipping on Stable and nothing is deleted before M30.
+**D24. Nightly guardrail, amended by D29.** Publish Next after M27 through the protected Nightly environment of `.github/workflows/release.yml`. Keep one release in flight. The existing Electron Nightly command continues to ship Electron.
+- **Safety.** Check that no G08 or data-loss failure is open, that PDF and DjVu open, read and save without loss and that an installed Next can update and recover. Verify that Electron receives no Next offer and that its profile, channels and files are unchanged.
+- **Recovery.** Rehearse withdrawing a Next offer and installing a higher, known-good Next repair while retaining later work (section 13.3). Never force a downgrade.
+- **Signing.** Use the existing Developer ID and notarization credentials inside the hosted workflow. Windows follows EVB Viewer’s enrollment policy. Without a publisher and credentials, verify the installer against the independent GitHub asset digest and feed checksum. When enrolled, require both credentials and the pinned Authenticode publisher.
+- **Scope.** Section 18 items 1–5 remain waived for Nightly only. M29 still requires the owner.
 
 **D25. Windows test scope (owner, 19 December 2026).** Windows testing is limited to Windows-specific mechanisms and Windows-only blockers:
 - Direct3D presentation, device loss and RDP recovery;
@@ -154,6 +153,8 @@ Everything else is proven on macOS and Linux. Windows coverage for those behavio
 - **Deliberate changes allowed.** AS7 loosens. A deliberate behaviour change is allowed when the native design is clearly simpler and the user's outcome is the same or better. Note it in the stage's PR and in section 17. D26 already allows this for styling. Real fixes in Electron history are user-visible outcomes and stay, for example #2510 (command-wheel zoom gain) and #2511 (scaled divider).
 - **Kept without change:** the OCR quality gate, G08, the public-repository private-name denylist, D24 and all safety rules.
 - **Reason.** W1 already says to port behaviour, not mechanism. But AS7 together with the recorded outputs led workers to treat accidental edge cases as spec. That cost work in each stage and left awkward code behind.
+
+**D29. EVB Viewer Next alongside Electron (owner, 21 December 2026).** This supersedes the M28 cutover in D12, D18, D23 and D24. Offer Next as a separate opt-in product on the landing page. Give it its own app name and IDs, installer paths, data, tag, assets and update feed. Do not offer migration, read or write Electron’s live profile, change `NIGHTLY_DESKTOP`, or replace Electron on any channel. U2 covers updates and recovery between Next builds. The U3 migration rehearsal, ShipIt compatibility handoff and any promotion or retirement of Electron are deferred.
 
 ### 0.4 Assumptions the owner can veto
 
@@ -192,7 +193,7 @@ No validation between Rust modules inside the UI process.
 
 **W6. Errors stay simple.** `?` inside a module, one error type with a code and a message at each boundary in W2. A panic in a view process ends that document's session and the UI offers reopen. No retries and no fallback chains except those a user can observe at BASE.
 
-**W7. The shipping app stays shippable.** Every pull request passes the existing gates. Engine changes are additive. No feature flag in Electron points at native code. Nothing is cut over before the D24 guardrail holds, and only Nightly is cut over before M29. Nothing is deleted before M30.
+**W7. The shipping app stays shippable.** Every pull request passes the existing gates. Engine changes are additive. Electron continues shipping independently. Any cutover or removal requires a new owner decision (D29).
 
 **W8. Watch the size.** When a native module needs more Rust than the Vue and TypeScript it replaces, write two sentences in section 17 about what grew and why, then decide whether to simplify.
 
@@ -1123,6 +1124,8 @@ M23 has three additional controls.
 
 ### 13.1 Treat old installers as clients of the new build
 
+**D29 scope.** The legacy identity, Electron upgrade paths, and Stable and Store requirements below describe future promotion work. They remain recorded for that decision. Only Next-to-Next delivery and forward recovery apply to M26–M28. The ShipIt helper stays in source and is omitted from Next packages.
+
 Start with [electron-builder.yml](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/electron-builder.yml), [release-channels.md](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/docs/release-channels.md), [updates.ts L398-L412](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/electron/updates.ts#L398-L412), [updateHealthMarker.ts](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/electron/updateHealthMarker.ts), [release.yml](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/.github/workflows/release.yml), [store-appx.yml](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/.github/workflows/store-appx.yml) and [assert-windows-publisher.mjs](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/scripts/release/assert-windows-publisher.mjs). Preserve existing package identity and client behaviour while changing build technology. Separate the packaging proof from publication. Check license and attribution requirements against [LICENSE](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/LICENSE), [NOTICE](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/NOTICE) and [THIRD_PARTY_NOTICES.md](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/THIRD_PARTY_NOTICES.md) for the complete locked graph, including bundled fonts, precompiled shaders and native runtimes. The GPUI license does not automatically cover third-party widgets or assets. Release drills use isolated profiles, test channels and disposable identities where appropriate. Never point an experiment at a live feed. A Nightly published under D24 through `release.yml` is a release, not an experiment.
 
 | Channel | Carry forward | Required evidence |
@@ -1162,11 +1165,11 @@ Against `scripts/release/rehearsal/privateUpdateFeed.ts` (`b4f28f55a0`), 12/12 R
 
 The windowless macOS arm64 build at `d4f4bb806b` produced the viewer, engine, print helper and update helper. Both build reports matched the private feed, version and test team. The update helper reported handoff schema 1. This checks the payload before Developer ID signing, notarization and installation. Normal Nightly runs still build Electron.
 
-**Nightly packaging.** On protected main, dispatch `release.yml` with `channel=nightly`, the current green `candidate_sha`, `dry_run=true` and `native_drill=true`. Each of the five targets builds the Electron predecessor .1 and three native versions .2–.4 under the reserved `0.0.1-nightly` line. The shared build archive passes to the runners by artifact ID. Only the runners receive the installers. The drill creates no GitHub release, live mirror write or Android signature. Package delivery and installed recovery have separate results.
+**Next packaging.** Use a green commit on protected main. The private rehearsal uses `channel=nightly`, `dry_run=true` and `native_drill=true` in `release.yml`. Each of the five targets installs a private Next build, upgrades to its successor and recovers with a higher Next repair. Use disposable accounts, a private feed and the reserved `0.0.1-nightly` version series. No public release, mirror or Android writes are permitted. Prior runs below used the earlier identity and are historical evidence only.
 
 [The private delivery run](https://github.com/evb0110/evb-viewer/actions/runs/50579924757) at `10ab8789ee` passed on 20 December 2026. All three versions reached both routes on macOS arm64, Windows x64 and arm64, and Ubuntu 22.04 amd64 and arm64. The 27 package and metadata records matched their local sizes and SHA-256 digests. Each withdrawal stopped the selector. macOS used Developer ID and notarization. Both Windows jobs had no configured publisher or signing credentials and used the unenrolled policy. This run exercised no installed updater and published no release.
 
-The reviewed `NIGHTLY_DESKTOP` setting in the workflow stays `electron` through M27. After D24 passes, changing it to `native` selects the same package builders with the production feed and the actual Nightly version. Stable and regular dry runs stay on Electron. Finalization accepts only the selected matrix with five distinct artifact IDs. It rechecks native installer and feed digests against the version and source commit, and still verifies the shared archive consumed by Android. Only final release files enter the existing checksums and attestation steps.
+Keep `NIGHTLY_DESKTOP: electron`. A separate Next prerelease uses `next-v<V>` with `V = MAJOR.MINOR.PATCH-nightly.YYYYMMDD.N`. Next installers start with `EVB-Viewer-Next-<V>-`. A dedicated landing endpoint at `/api/releases/next` selects an eligible Next tag. Require all five targets and check the final files against their source and digests. Keep the Stable and Electron Nightly tag, metadata, mirror and activation paths unchanged.
 
 On Ubuntu 22.04 amd64 the private primary and mirror each delivered both native debs and the higher Electron repair. The three files matched independently pinned digests. Corrupt and truncated downloads failed, and inactive and withdrawn releases returned 503. The native binaries met the glibc 2.35 ceiling. The native deb uses its own maintainer scripts because the default post-install hook tried to change permissions on a missing Chromium sandbox. No desktop self-updater runs on Linux.
 
@@ -1463,11 +1466,11 @@ Before starting one of these stages, expand its row into the Goal, Build, Done w
 
 | Stage and owner | Needs | Build | Done when or gate |
 |---|---|---|---|
-| M26 · O12 | M09, M12, M23 | Production-identity packages for every target (private rehearsals on disposable accounts, D12), release metadata, notices, the native updater of D18, the U2 round trip and the U3 installer rehearsal against a private mirror (section 13) | Everything that needs no signing identity passes on the fleet. A predecessor built against the private feed updates into the candidate, and the candidate into its successor. Row 9 of section 3.6 passes. Native packages are signed and notarized inside `release.yml` from its existing secrets (D24). Store validation is prepared and listed in section 18. Stop condition 1 applies to the Store and to any signing outside the hosted workflow. |
+| M26 · O12 | M09, M12, M23 | Build Next installers and update metadata for all five targets, notices, U2 and private recovery (D29). | Verify installation, Next-to-Next upgrade, withdrawal, higher-version recovery, isolation from Electron and D24 signing policy. Keep the Store and U3 deferred. |
 | M27 · O1/O12 | M24–M26 | Feature-complete private release candidate. Reconcile every command of appendix A and every scenario of appendix D with a native result or a recorded reason. | No unowned gap. Post the M27 packet: targets, the appendix D reconciliation, section 18 and the rollback rehearsal. Continue with M28. |
-| M28 · O12 | M27 | **Nightly cutover, go-ahead given 19 December 2026 (D23, D24).** Cut a real Nightly through the existing Nightly path in which the native app replaces the Electron desktop build on macOS, Windows and Linux (U4 on the Nightly channel). The Nightly carries the production identity of D12 and continues the existing release line above the latest Electron version. | The Nightly is published. On each system an installed Electron Nightly updates into it and returns to a known-good build per section 13.3, through a real higher-version recovery. The D24 guardrail holds. Section 18 items 1–5 are waived here. |
-| M29 · O12 | M28 | **Owner gate.** Stable, Store and wider rollout per platform and channel (U5), with old-to-native, native-to-native and native-to-recovery updates demonstrated. | The owner says go. |
-| M30 · O1/O12 | M29 | **Owner gate.** Remove the Electron desktop host by the deletion manifest of section 15.3, after a consumer audit. | The owner says go. Web, extension, Android, release tooling and old-format import still build and pass. |
+| M28 · O12 | M27 | **EVB Viewer Next release (D29).** Publish a standalone opt-in prerelease for all five targets through the protected release workflow. Offer it separately on the landing page. | Verify the packages, signing and notarization under D24, independent Next feed, U2 recovery and unchanged Electron profiles and delivery. |
+| M29 · O12 | M28 | **Deferred.** Promotion, U3 migration, Stable, Store and wider rollout await the owner’s decision on replacing Electron. | Explicit owner approval and the applicable section 18 and update checks. |
+| M30 · O1/O12 | M29 | **Deferred.** Retire the Electron host only after the owner approves removal and the consumer audit passes. | Follow section 15.3 and verify the remaining products and old-format import. |
 | M31 · O1 | M30 | Final reconciliation of targets, incidents, unrun items, the support floor and maintainer documentation | Sections 16–18 are final and the ledger is marked closed. |
 
 ### 14.4 Changes that land while this runs
@@ -1625,8 +1628,9 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 | M25 | OPEN | | |
 | M26 | ACTIVE | [#2545](https://github.com/evb0110/evb-viewer/pull/2545), [#2546](https://github.com/evb0110/evb-viewer/pull/2546), [#2548](https://github.com/evb0110/evb-viewer/pull/2548), [#2549](https://github.com/evb0110/evb-viewer/pull/2549), [#2553](https://github.com/evb0110/evb-viewer/pull/2553), [#2556](https://github.com/evb0110/evb-viewer/pull/2556), [#2558](https://github.com/evb0110/evb-viewer/pull/2558), [#2579](https://github.com/evb0110/evb-viewer/pull/2579) | Private delivery passed for three versions on all five targets. Linux amd64 installed draft recovery with both native and Electron repairs, M12 bidirectional store tests on macOS arm64 and Windows x64, and Linux profile exclusion and pilot v3 replay passed (section 13). Section 3.6 row 9 passed on X11 with a blocked draft, Cancel and Escape, a recording installer and no attempt marker. The Windows x64 installed legacy MCP control and unsigned AppX validation passed. Full U2, installed U3 and recovery on each lane remain open. |
 | M27 | OPEN | | |
-| M28 | OPEN | | The release workflow has a native package path. Public Nightly remains on Electron. After M27 and D24, promote EVB Viewer under D12 and verify recovery through a strictly higher Nightly. |
-| M29–M31 | OPEN | | |
+| M28 | OPEN | | After M27, publish EVB Viewer Next independently, as required by D29. Electron Nightly and Stable keep their existing feeds. |
+| M29–M30 | DEFERRED | | Waiting for a new owner decision on replacing Electron. |
+| M31 | OPEN | | |
 
 **Numbers.** Five warm runs per cell, median first, raw values in parentheses. The original M01 rows below are historical. The codec and workspace changes through #2530 supersede these Electron measurements for pilot comparisons. Use paired builds with the same engine for the next verdict.
 
@@ -1954,6 +1958,8 @@ Newest last. One or two lines each: date, stage, what was decided, the number or
 - 2026-12-20 · M26 · macOS U3. Electron 44.9.1 pins [Squirrel.Mac fffea30e](https://github.com/Squirrel/Squirrel.Mac/blob/fffea30e4a339a7f7d69a3391314b72548d209bd/Squirrel/ShipIt-main.m#L169-L205). After the swap it runs the new bundle’s `Resources/ShipIt ___launch___ <app>` at the original framework path. Keep the signed, launch-only helper in every direct native macOS package through M29 and M30 until no Electron installation can update to native. It opens only its enclosing app through LaunchServices.
 - 2026-12-20 · M25 · X11 second-window teardown attribution (closing M07's 3.6 MiB note). With the `malloc_trim(0)` build (#2621), real-reader `--reader-teardown` over ten cycles ended −3.33 MiB below idle (`growthPercent` −2.67%, zero retained pool accounts). On the empty `--teardown-check` probe under glibc trim, an `LD_PRELOAD` live-heap stack diff from idle to close 3 showed 1.21 MiB of live post-idle allocations (854 blocks, zero DRM/memfd growth, +32 KiB `[anon]`): 94.2% (1,167 KiB) is the one-time process-wide Mesa RADV `llvm::PassRegistry::registerPass` singleton initialized on first second-swapchain creation, with the remaining ~70 KiB in GPUI/wgpu two-window slot growth and RADV command-buffer metadata; nothing is retained by EVB. Evidence: `.devkit/gpui/M25/evidence/x11-teardown/`.
 - 2026-12-20 · M25 · Linux memory-pressure retest, event-driven hidden-tab release and OCR low-tier cap. Retesting three 116-page 400 dpi Group 4 tabs at 1900×1050 (2× scale) on Linux x64 X11 under cgroup v2 `memory.high` caps (unconstrained down to 64 MiB with up to 74 kernel `high` throttle events and `EVB_MEMORY_MIB=2048`) hit zero stalls, zero paint failures and zero OOMs; baseline rest took 3.19–3.71 s because `viewport/health.rs` polled every 1 s (`STARVED_AFTER=1 s`, `PROBE_SETTLES=500 ms`). Replacing that poll with an event-driven multi-window starvation timer (`150 ms`), `observe_global::<VisibilityProbe>` hidden release (`200 ms`) and once-per-release `tiles::trim_allocator()` (`p50=0.47 ms`, `max=2.26 ms` across 13 releases) cut third-tab rest to 629 ms unconstrained, 637 ms at `MemoryHigh=180M`, 701 ms at `MemoryHigh=80M`, 683 ms at `MemoryHigh=64M` and 732 ms at `MemoryHigh=80M` (`EVB_MEMORY_MIB=2048`), with single-tab P02/P04 unchanged (`0` probes, 0 ms blank-only). `ocr/models.rs` also applies M20's host-tier download cap (`1` concurrent download on `HostTier::Low`, `3` otherwise). Evidence: `.devkit/gpui/M25/evidence/linux-pressure/`.
+
+- 2026-12-21 · D29 · The owner chose to use EVB Viewer Next alongside Electron before deciding whether to replace it. Keep a separate Next identity, profile, release and updater. Use the existing hosted signing policy. The Windows publisher is currently unenrolled. The earlier migration and ShipIt observations are retained for possible future work. M29 and M30 are deferred.
 
 ## 18. Needs the owner
 

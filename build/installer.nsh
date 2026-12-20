@@ -32,6 +32,8 @@
     ${endIf}
 !macroend
 
+; Next shares the graceful shutdown check but never owns the Electron shell command.
+!if "${APP_ID}" == "com.evb.viewer"
 !macro customInstall
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "" "Combine into PDF with EVB Viewer"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
@@ -42,3 +44,4 @@
 !macro customUnInstall
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
 !macroend
+!endif

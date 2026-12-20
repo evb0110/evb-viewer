@@ -67,11 +67,10 @@ run(
         '--bin',
         'evb-viewer-next',
         ...(plan.helper ? ['--package', 'evb-updater', '--bin', plan.helper] : []),
-        ...(plan.legacyLauncher ? ['--bin', plan.legacyLauncher] : []),
         ...(rehearsal ? ['--features', 'evb-desktop/rehearsal-feed'] : []),
     ],
     desktop,
 );
-for (const name of ['evb-viewer-next', plan.helper, plan.legacyLauncher].filter(Boolean)) {
+for (const name of ['evb-viewer-next', plan.helper].filter(Boolean)) {
     copy(path.join(target, 'release'), name + plan.extension);
 }

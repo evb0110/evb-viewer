@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { linuxFloor, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
-import { legacyLaunchPath, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
+import { prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,7 +63,7 @@ writeFileSync(
         license: 'MIT',
     }),
 );
-const artwork = preview ? path.join(desktop, 'assets', 'next') : path.join(root, 'resources');
+const artwork = !store ? path.join(desktop, 'assets', 'next') : path.join(root, 'resources');
 for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
     copyFileSync(path.join(artwork, icon), path.join(stage, icon));
 }
@@ -95,7 +95,7 @@ const generator = path.join(desktop, 'scripts', 'notices.mjs');
 execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
 execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
 if (mac) {
-    prepareMacBundle({ plan, stage, prepackaged, resources, payload, bin, shipping, builder });
+    prepareMacBundle({ plan, stage, prepackaged, resources, payload, shipping, builder });
 }
 const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
 checkBinaries();
@@ -138,7 +138,7 @@ const config = {
     directories: { output: installers },
     artifactName: prefix + '-${version}-${arch}.${ext}',
     publish: null,
-    ...(!preview && { fileAssociations: shipping.fileAssociations }),
+    ...(store && { fileAssociations: shipping.fileAssociations }),
     mac: {
         identity: null,
         notarize: false,
@@ -220,9 +220,6 @@ if (process.platform === 'linux') {
     }
 }
 const files = Object.fromEntries(plan.files.map(([, name]) => [name, sha256(path.join(payload, name))]));
-if (plan.legacyLauncher) {
-    files[plan.legacyLauncher] = sha256(path.join(prepackaged, legacyLaunchPath));
-}
 writeFileSync(
     path.join(out, 'native-package.json'),
     JSON.stringify(

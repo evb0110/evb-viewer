@@ -21,17 +21,17 @@ const matrix = {
 } as const satisfies Readonly<Record<string, INativeTarget>>;
 
 export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string) {
-    const base = 'EVB-Viewer-' + version + '-';
+    const base = 'EVB-Viewer-Next-' + version + '-';
     if (platform === 'linux') {
         return { primary: base + (arch === 'x64' ? 'amd64' : arch) + '.deb', other: [] };
     }
     if (platform === 'win32') {
-        return { primary: base + arch + '-setup.exe', other: ['latest-win-' + arch + '.yml'] };
+        return { primary: base + arch + '-setup.exe', other: ['next-win-' + arch + '.yml'] };
     }
     if (arch !== 'arm64') {
         throw new Error('The native macOS package requires Apple silicon');
     }
-    return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', 'latest-mac.yml'] };
+    return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', 'next-mac.yml'] };
 }
 
 export interface INativeBuild {
