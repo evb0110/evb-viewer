@@ -56,6 +56,8 @@ pub struct ViewState {
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel)>,
+    /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
+    scan: bool,
 }
 
 fn zoom_mode(zoom: Zoom) -> &'static str {
@@ -89,6 +91,7 @@ impl ViewState {
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
+            scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
 
@@ -101,6 +104,7 @@ impl ViewState {
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
+            scan: false,
         }
     }
 }
@@ -371,6 +375,7 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+            scan: self.scan_open(),
         }
     }
 
@@ -431,6 +436,7 @@ impl Viewer {
             continuous_scroll: Some(self.continuous),
             view_rotation: Some(self.rotation),
             anchor: self.geometry.as_ref().map(|_| self.live_anchor()),
+            surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
             ..TabState::default()
         }
     }
@@ -494,6 +500,9 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.tab.anchor = view.anchor;
+            if view.scan {
+                self.scan_restore(cx);
+            }
             if let Some((open, text, selected, panel)) = view.sidebar {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar and its focus handles, so the page list or the

@@ -7,7 +7,7 @@ use crate::{
     pilot_edit::{OcrBasis, PilotEdit},
     scan::{
         job::{self, Basis},
-        output,
+        output, preferences,
         review::{Ended, RunEnd},
     },
 };
@@ -261,6 +261,84 @@ impl SharedDocument {
         }
     }
 
+    /// Reads the saved choices for these bytes once (`scan-cleanup-settings.json`), then starts
+    /// detection: a workspace opened for the first time does not measure under defaults it is about
+    /// to replace. An edit made meanwhile wins over what is read.
+    pub fn open_scan(&mut self, pages: u32, cx: &mut Context<Self>) {
+        if self.scan.loaded {
+            self.ensure_scan_detection(pages, cx);
+            return;
+        }
+        let profile = session::profile(cx);
+        let bytes = self.view_path();
+        let read = cx.background_executor().spawn(async move {
+            let sha256 = preferences::sha256(&bytes).ok();
+            let saved = profile.map(|profile| preferences::load(&profile, preferences::now_ms()));
+            (sha256, saved)
+        });
+        cx.spawn(async move |this, cx| {
+            let (sha256, saved) = read.await;
+            let _ = this.update(cx, |document, cx| {
+                if document.scan.loaded {
+                    return;
+                }
+                document.scan.loaded = true;
+                if let Some(saved) = saved
+                    && !document.scan.can_undo()
+                {
+                    document.scan.options = saved.options_for(sha256.as_deref());
+                }
+                session::log(
+                    json!({"event": "scan-settings-read", "known": sha256.is_some(),
+                        "pages": document.scan.options.page_overrides.len()}),
+                    cx,
+                );
+                document.scan.sha256 = sha256;
+                document.ensure_scan_detection(pages, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the choices once edits rest, so a run of steps writes once.
+    fn save_scan(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = session::profile(cx) else {
+            return;
+        };
+        self.scan.saves += 1;
+        let save = self.scan.saves;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let Ok(Some((options, sha256))) = this.update(cx, |document, _| {
+                (document.scan.saves == save)
+                    .then(|| (document.scan.options.clone(), document.scan.sha256.clone()))
+            }) else {
+                return;
+            };
+            let written = cx
+                .background_executor()
+                .spawn(async move {
+                    preferences::update(
+                        &profile,
+                        &options,
+                        sha256.as_deref(),
+                        preferences::now_ms(),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                session::log(
+                    json!({"event": "scan-settings-written", "ok": written.is_ok()}),
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+
     /// One review edit, then detection for the new choices if they need it.
     pub fn edit_scan(
         &mut self,
@@ -270,6 +348,7 @@ impl SharedDocument {
     ) {
         if self.scan.edit(edit) {
             self.ensure_scan_detection(pages, cx);
+            self.save_scan(cx);
             cx.notify();
         }
     }
@@ -282,6 +361,7 @@ impl SharedDocument {
         };
         if stepped {
             self.ensure_scan_detection(pages, cx);
+            self.save_scan(cx);
             cx.notify();
         }
     }

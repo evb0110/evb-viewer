@@ -64,6 +64,9 @@ pub struct TabState {
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from: Option<String>,
+    /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_mode: Option<String>,
 }
 
 impl TabState {

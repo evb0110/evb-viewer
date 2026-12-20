@@ -3,7 +3,7 @@
 //! `two-pages.pdf` (`tests/fixtures/electron/scans/reckendorf-1895-scan-{1-page,2-pages}.pdf`).
 use super::{
     job::{self, Basis, Layout, Records},
-    settings::{Binarization, LayoutMode, Options, OutputMode, Rect},
+    settings::{Binarization, Half, LayoutMode, Options, OutputMode, Rect},
 };
 use crate::jobs::{self, Stop};
 use std::{env, path::PathBuf, sync::mpsc, thread, time::Duration};
@@ -698,4 +698,281 @@ fn auto_keeps_the_midtones_of_a_tonal_plate() {
     assert!(out.midtone_bins >= 15, "midtone range collapsed: {detail}");
     assert!(out.light > 0.05, "paper lost: {detail}");
     assert!(out.dark > 0.02, "ink lost: {detail}");
+}
+
+// Appendix D witnesses whose fixtures `desktop/scripts/make-scan-witnesses.mjs` writes into the check
+// folder with the Electron tests' own builders.
+
+/// The text of one output page, its whitespace collapsed.
+fn page_text(pdf: &std::path::Path, page: u32) -> String {
+    let n = page.to_string();
+    let out = std::process::Command::new("pdftotext")
+        .args(["-f", &n, "-l", &n])
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Each output page's leading marker, or its whole text (`cleanUp` in the Electron test).
+fn markers(pdf: &std::path::Path) -> Vec<String> {
+    let count = crate::engine::read_page_sizes(pdf).unwrap().page_count;
+    (1..=count)
+        .map(|page| {
+            let text = page_text(pdf, page);
+            ["TITLE PAGE", "VERSO TWO", "RECTO TWO", "RECTO THREE"]
+                .iter()
+                .find(|marker| text.starts_with(*marker))
+                .map_or(text.clone(), |marker| (*marker).to_owned())
+        })
+        .collect()
+}
+
+fn layouts_and_cuts(records: &Records) -> Vec<(Layout, Option<f64>)> {
+    records.pages.iter().map(|p| (p.layout, p.cut)).collect()
+}
+
+/// E143: a born-digital spread export is cut where its pages meet, and each page keeps its text.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
+fn e143_spreads_are_cut_where_pages_meet_and_keep_their_text() {
+    let basis = fixture("born-digital-spreads.pdf");
+    let options = Options::default();
+    let records = detect(&basis, &options);
+    assert_eq!(
+        layouts_and_cuts(&records),
+        [
+            (Layout::Single, None),
+            (Layout::Spread, Some(0.5)),
+            (Layout::Spread, Some(0.5))
+        ]
+    );
+    let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    assert_eq!(
+        markers(&cleaned.output.path),
+        ["TITLE PAGE", "VERSO TWO", "RECTO TWO", "", "RECTO THREE"]
+    );
+}
+
+/// E144: when a split cannot measure its text, the run names the source pages whose text it omitted.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
+fn e144_the_pages_whose_text_a_split_could_not_keep_are_named() {
+    let basis = fixture("born-digital-unmeasured.pdf");
+    let options = Options::default();
+    let records = detect(&basis, &options);
+    assert_eq!(
+        records.pages.iter().map(|p| p.layout).collect::<Vec<_>>(),
+        [Layout::Single, Layout::Spread, Layout::Spread]
+    );
+    let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    assert_eq!(
+        markers(&cleaned.output.path),
+        ["TITLE PAGE", "", "", "", ""]
+    );
+    let omitted = cleaned.summary.source_text_omission.clone().unwrap();
+    assert_eq!((omitted.count, omitted.pages), (2, vec![2, 3]));
+}
+
+/// E149: a scan stored at one pixel per point previews as a cleaned page, not as unavailable.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
+fn e149_a_one_pixel_per_point_scan_previews() {
+    let basis = fixture("one-pixel-per-point.pdf");
+    let options = Options::default();
+    let records = detect(&basis, &options);
+    let shown = preview(&basis, &options, Some(&records), 1);
+    let image = shown.outputs[0].composed();
+    assert!(image.width() > 100 && image.height() > 100);
+    let luma: Vec<u8> = image::DynamicImage::ImageRgba8(image)
+        .into_luma8()
+        .into_raw();
+    let (min, max) = (luma.iter().min().unwrap(), luma.iter().max().unwrap());
+    assert!(max - min > 64, "contrast {min}..{max}");
+}
+
+/// `facingInk`: the first ink row, the head block's centre and the body's left edge, in points.
+#[derive(Debug)]
+struct Ink {
+    body_x: Option<f64>,
+    head_x: Option<f64>,
+    head_y: Option<f64>,
+    tallest_column_share: f64,
+}
+
+fn facing_ink(gray: &[u8], width: usize, height: usize, dpi: f64) -> Ink {
+    let mut rows = Vec::new();
+    let mut columns = vec![0u32; width];
+    for y in 0..height {
+        let (mut left, mut right, mut count) = (width, 0, 0);
+        for x in 0..width {
+            if gray[y * width + x] < 100 {
+                left = left.min(x);
+                right = x;
+                count += 1;
+                columns[x] += 1;
+            }
+        }
+        if count >= 8 {
+            rows.push((y, left, right));
+        }
+    }
+    let pt = 72.0 / dpi;
+    let body = (1..rows.len()).find(|&i| (rows[i].0 - rows[i - 1].0) as f64 > dpi / 12.0);
+    let head = &rows[..body.unwrap_or(rows.len())];
+    Ink {
+        body_x: body.map(|b| {
+            rows[b..(b + 6).min(rows.len())]
+                .iter()
+                .map(|r| r.1)
+                .min()
+                .unwrap() as f64
+                * pt
+        }),
+        head_x: rows.first().map(|_| {
+            (head.iter().map(|r| r.1).min().unwrap() + head.iter().map(|r| r.2).max().unwrap())
+                as f64
+                * pt
+                / 2.0
+        }),
+        head_y: rows.first().map(|r| r.0 as f64 * pt),
+        tallest_column_share: *columns.iter().max().unwrap_or(&0) as f64 / height as f64,
+    }
+}
+
+fn saved_ink(pdf: &std::path::Path, page: u32, dpi: f64) -> Ink {
+    let dir = PathBuf::from(env::var_os("EVB_SCAN_CHECK_DIR").unwrap());
+    let prefix = dir.join(format!("saved-ink-{page}"));
+    let n = page.to_string();
+    let r = format!("{dpi}");
+    assert!(
+        std::process::Command::new("pdftoppm")
+            .args(["-f", &n, "-l", &n, "-singlefile", "-gray", "-png", "-r", &r])
+            .arg(pdf)
+            .arg(&prefix)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let render = image::open(prefix.with_extension("png"))
+        .unwrap()
+        .into_luma8();
+    facing_ink(
+        render.as_raw(),
+        render.width() as usize,
+        render.height() as usize,
+        dpi,
+    )
+}
+
+/// `FACING_FIXTURE_INDEX` and `FACING_FIXTURE_PLATE` of `createScanCleanupFacingFixture.ts`.
+const FACING_INDEX: u32 = 1;
+const FACING_PLATE: u32 = 6;
+
+/// E147: the facing index is placed alike in the preview and the saved raster, the scanner rail is
+/// removed, and the plate keeps its border.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
+fn e147_ink_lands_where_the_preview_shows_it() {
+    let basis = fixture("facing-book.pdf");
+    let options = Options {
+        output_mode: OutputMode::Bw,
+        ..Default::default()
+    };
+    let records = detect(&basis, &options);
+    let shown = preview(&basis, &options, Some(&records), FACING_INDEX);
+    let previews: Vec<(Half, f64, Ink)> = shown
+        .outputs
+        .iter()
+        .map(|output| {
+            let dpi = output.metadata["renderDpi"].as_f64().unwrap();
+            let composed = image::DynamicImage::ImageRgba8(output.composed()).into_luma8();
+            let ink = facing_ink(
+                composed.as_raw(),
+                composed.width() as usize,
+                composed.height() as usize,
+                dpi,
+            );
+            (output.half(), dpi, ink)
+        })
+        .collect();
+    assert_eq!(
+        previews.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [Half::Left, Half::Right]
+    );
+    let mm2 = 2.0 * 72.0 / 25.4;
+    let pick = |ink: &Ink| [ink.body_x, ink.head_x, ink.head_y];
+    for (a, b) in pick(&previews[0].2).iter().zip(pick(&previews[1].2)) {
+        assert!(
+            (a.unwrap() - b.unwrap()).abs() < mm2,
+            "halves disagree: {previews:?}"
+        );
+    }
+    let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    for (index, (half, dpi, ink)) in previews.iter().enumerate() {
+        let saved = saved_ink(
+            &cleaned.output.path,
+            FACING_INDEX * 2 - 1 + index as u32,
+            *dpi,
+        );
+        assert!(
+            saved.tallest_column_share < 0.42,
+            "{half:?} keeps the rail: {saved:?}"
+        );
+        for (p, s) in pick(ink).iter().zip(pick(&saved)) {
+            assert!(
+                (p.unwrap() - s.unwrap()).abs() <= 72.0 / dpi + 0.01,
+                "{half:?} preview {ink:?} saved {saved:?}"
+            );
+        }
+    }
+    let plate = saved_ink(&cleaned.output.path, FACING_PLATE * 2, 150.0);
+    assert!(
+        plate.tallest_column_share > 0.5 && plate.body_x.is_some(),
+        "{plate:?}"
+    );
+}
+
+/// E148: with Original images the plate is kept, its caption follows it inside the matched page's
+/// margins, and source text outside its placed crop is clipped.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
+fn e148_original_images_keep_the_plate_and_clip_outside_text() {
+    let basis = fixture("facing-book.pdf");
+    let options = Options {
+        preserve_original_quality: true,
+        ..Default::default()
+    };
+    let records = detect(&basis, &options);
+    let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    let page = FACING_PLATE * 2;
+    let n = page.to_string();
+    let bbox = std::process::Command::new("pdftotext")
+        .args(["-bbox", "-f", &n, "-l", &n])
+        .arg(&cleaned.output.path)
+        .arg("-")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&bbox.stdout).into_owned();
+    let caption = text
+        .lines()
+        .find(|line| line.contains(">Vat.</word>"))
+        .unwrap_or_else(|| panic!("no caption: {text}"));
+    let attr = |name: &str| -> f64 {
+        let start = caption.find(&format!("{name}=\"")).unwrap() + name.len() + 2;
+        caption[start..].split('"').next().unwrap().parse().unwrap()
+    };
+    let height = crate::engine::read_page_sizes(&cleaned.output.path)
+        .unwrap()
+        .pages[page as usize - 1]
+        .height_points;
+    let margin = 5.0 * 72.0 / 25.4;
+    assert!(attr("xMin") >= margin - 1.0, "{caption}");
+    assert!(attr("yMin") < height - margin, "{caption}");
+    assert!(!text.contains("Outside"), "text outside the crop survives");
+    assert!(saved_ink(&cleaned.output.path, page, 150.0).tallest_column_share > 0.5);
 }

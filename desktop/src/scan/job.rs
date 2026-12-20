@@ -233,6 +233,33 @@ pub struct PreviewOutput {
 }
 
 impl PreviewOutput {
+    /// The output as its page shows it: the cleaned raster at its placement on the output's canvas
+    /// (`canvasWidthPx` × `canvasHeightPx`, placed at `placementOffsetXPx`, `placementOffsetYPx`), white
+    /// around it and clipped to the canvas, as Electron's preview frame composes it.
+    pub fn composed(&self) -> image::RgbaImage {
+        let m = &self.metadata;
+        let size = |key: &str, fallback: u32| {
+            m[key]
+                .as_f64()
+                .filter(|v| *v >= 1.0)
+                .map_or(fallback, |v| v.round() as u32)
+        };
+        let (width, height) = (
+            size("canvasWidthPx", self.image.width()),
+            size("canvasHeightPx", self.image.height()),
+        );
+        let offset = |key: &str| m[key].as_f64().unwrap_or(0.0).round() as i64;
+        let mut canvas =
+            image::RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255]));
+        image::imageops::overlay(
+            &mut canvas,
+            &self.image,
+            offset("placementOffsetXPx"),
+            offset("placementOffsetYPx"),
+        );
+        canvas
+    }
+
     pub fn half(&self) -> Half {
         self.metadata["half"]
             .as_str()
