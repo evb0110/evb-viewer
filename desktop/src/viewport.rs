@@ -2419,6 +2419,18 @@ impl Render for Viewer {
             )
             .children(text_status)
             .children(opening)
+            .when(
+                reading && self.focus.is_focused(window) && window.last_input_was_keyboard(),
+                |view| {
+                    view.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_2()
+                            .border_color(theme.primary),
+                    )
+                },
+            )
             .children(style_strip);
         div()
             .id("viewer")

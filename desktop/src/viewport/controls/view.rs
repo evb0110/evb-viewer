@@ -85,7 +85,10 @@ impl Viewer {
             .px_1()
             .text_color(theme.primary)
             .when(state.selected, |item| item.bg(theme.selected))
-            .when(!state.enabled, |item| item.opacity(0.45));
+            .when(!state.enabled, |item| {
+                item.opacity(0.45)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
         if action == Action::Reader(Command::PageNavigation) {
             let count = self.pages().len();
             let page = if self.entry.is_empty() {
@@ -216,6 +219,10 @@ impl Viewer {
                         .text_center()
                         .rounded_md()
                         .child(self.zoom_label())
+                        .when(!state.enabled, |item| {
+                            item.opacity(0.45)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        })
                         .when(state.enabled, |button| {
                             button
                                 .keyboard_control(theme)
@@ -399,6 +406,7 @@ impl Viewer {
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(cancel.clone())
                     .flex_none()
                     .cursor_pointer()
@@ -524,6 +532,7 @@ impl Viewer {
                 div()
                     .id("retry-render")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(text(cx, "common.retry"))
                     .cursor_pointer()
                     .text_color(theme.primary)
@@ -536,6 +545,7 @@ impl Viewer {
                 div()
                     .id("retry-open")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(text(cx, "common.retry"))
                     .cursor_pointer()
                     .text_color(theme.primary)
@@ -555,6 +565,7 @@ impl Viewer {
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(dismiss.clone())
                     .cursor_pointer()
                     .child(dismiss)
@@ -595,6 +606,8 @@ impl Viewer {
                 div()
                     .id("show-updates")
                     .role(Role::Button)
+                    .aria_label(text(cx, "settings.updates"))
+                    .keyboard_control(theme)
                     .cursor_pointer()
                     .child(text(cx, "settings.updates"))
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -609,6 +622,7 @@ impl Viewer {
                 div()
                     .id("dismiss-update")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .cursor_pointer()
                     .aria_label(text(cx, "common.dismiss"))
                     .child("×")
@@ -1054,10 +1068,12 @@ impl Viewer {
                         .aria_label(SharedString::from(format!("{label} {value}")))
                         .aria_selected(selected)
                         .when(disabled, |s| {
-                            s.opacity(0.45).aria_description(text(
-                                cx,
-                                "scanCleanup.settingsBadges.values.disabled",
-                            ))
+                            s.opacity(0.45)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                                .aria_description(text(
+                                    cx,
+                                    "scanCleanup.settingsBadges.values.disabled",
+                                ))
                         })
                         .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
                         .flex()

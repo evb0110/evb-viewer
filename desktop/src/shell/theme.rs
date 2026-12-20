@@ -7,9 +7,14 @@ use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgb};
 pub trait KeyboardControl: StatefulInteractiveElement {
     fn keyboard_control(self, theme: Theme) -> Self {
         self.focusable().tab_stop(true).focus_visible(move |style| {
-            style.shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.primary).spread_radius(px(2.)),
-            ])
+            style
+                .bg(theme.selected)
+                .text_color(theme.primary)
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), theme.primary)
+                        .spread_radius(px(2.))
+                        .inset(),
+                ])
         })
     }
 }

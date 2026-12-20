@@ -1302,13 +1302,6 @@ impl WorkspaceWindow {
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
             .role(Role::TabList)
             .aria_label(strings.text("tabs.tabListLabel").to_owned())
-            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
-                if let Some(viewer) = workspace.active_viewer()
-                    && viewer.update(cx, |viewer, cx| viewer.shell_key(event, window, cx))
-                {
-                    cx.stop_propagation();
-                }
-            }))
             .flex()
             .flex_none()
             .items_end()
@@ -1618,7 +1611,7 @@ impl Render for WorkspaceWindow {
             .collect();
         div()
             .id("workspace")
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -1628,8 +1621,15 @@ impl Render for WorkspaceWindow {
                         window.focus_next(cx);
                     }
                     cx.stop_propagation();
+                } else if Action::shortcut(event).is_some()
+                    && let Some(viewer) = workspace.active_viewer()
+                    && viewer.update(cx, |viewer, cx| viewer.shell_key(event, window, cx))
+                {
+                    // Shortcuts that bubbled from outside the viewer (tab
+                    // strip, notices, collapsed assistant) use its commands.
+                    cx.stop_propagation();
                 }
-            })
+            }))
             .size_full()
             .flex()
             .flex_col()
