@@ -119,6 +119,7 @@ export const browserDocumentsMenuCapability = {
     onMenuToggleAssistant: subscribeBrowserMenuEvent('onMenuToggleAssistant'),
     onMenuToggleMaximizePane: subscribeBrowserMenuEvent('onMenuToggleMaximizePane'),
     onMenuTogglePenTabletMode: subscribeBrowserMenuEvent('onMenuTogglePenTabletMode'),
+    onMenuNewWhiteboard: subscribeBrowserMenuEvent('onMenuNewWhiteboard'),
     onMenuFind: subscribeBrowserMenuEvent('onMenuFind'),
     onMenuUndo: subscribeBrowserMenuEvent('onMenuUndo'),
     onMenuRedo: subscribeBrowserMenuEvent('onMenuRedo'),

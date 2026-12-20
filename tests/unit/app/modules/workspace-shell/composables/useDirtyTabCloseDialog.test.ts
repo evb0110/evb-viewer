@@ -17,12 +17,12 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
 
 const scopes: Array<ReturnType<typeof effectScope>> = [];
 
-function createDirtyTab(id: string, fileName: string, documentInstanceId: string) {
+function createDirtyTab(id: string, fileName: string, documentInstanceId: string, folder = '/documents') {
     return createWorkspaceDocumentController({
         tabId: id,
         assignment: {
             fileName,
-            originalPath: requireDocumentRef(`/documents/${fileName}`),
+            originalPath: requireDocumentRef(`${folder}/${fileName}`),
             documentInstanceId: requireDocumentInstanceId(documentInstanceId),
             isDirty: true,
             isDjvu: false,
@@ -51,6 +51,22 @@ afterEach(() => {
 });
 
 describe('useDirtyTabCloseDialog', () => {
+    it('saves a whiteboard without asking, and still asks for an ordinary PDF of the same name', async () => {
+        const whiteboardName = 'Whiteboard 2026-12-20 21.15.pdf';
+        const { dialog } = createHarness([
+            createDirtyTab('whiteboard', whiteboardName, 'generation-1', '/data/Whiteboards'),
+            createDirtyTab('copy', whiteboardName, 'generation-2', '/documents'),
+        ]);
+
+        await expect(dialog.requestDirtyTabCloseConfirmation('whiteboard')).resolves.toBe('save');
+        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(false);
+
+        const copy = dialog.requestDirtyTabCloseConfirmation('copy');
+        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(true);
+        dialog.resolveDirtyTabCloseDialog('cancel');
+        await expect(copy).resolves.toBe('cancel');
+    });
+
     it('names the document and resolves with the chosen decision', async () => {
         const { dialog } = createHarness([createDirtyTab('tab-1', 'a.pdf', 'generation-1')]);
 

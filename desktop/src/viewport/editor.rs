@@ -651,7 +651,7 @@ impl Viewer {
 
     /// Ends a close that waited on a Save: on with it once the edits are published, else abandoned with
     /// the edits kept.
-    fn settle_close(&mut self, published: bool, cx: &mut Context<Self>) {
+    pub(super) fn settle_close(&mut self, published: bool, cx: &mut Context<Self>) {
         if let Some((scope, changes)) = self.controls.closing.take() {
             cx.emit(if published {
                 super::TabEvent::Discarded { scope, changes }
@@ -664,7 +664,14 @@ impl Viewer {
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
-        self.publish(None, cx);
+        self.publish(None, false, cx);
+    }
+
+    /// Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
+    /// validated, then published to its destination like a Save. A copy that fails validation writes
+    /// nothing and says so.
+    pub(super) fn repair_and_save(&mut self, cx: &mut Context<Self>) {
+        self.publish(None, true, cx);
     }
 
     /// The `save-as` command: a destination from the picker, which proposes the current name.
@@ -707,7 +714,7 @@ impl Viewer {
                 }
                 viewer.editor.busy = false;
                 match choice {
-                    Ok(Some(path)) => viewer.publish(Some(path), cx),
+                    Ok(Some(path)) => viewer.publish(Some(path), false, cx),
                     Ok(None) => {
                         viewer.settle_close(false, cx);
                         viewer.editor.feedback_key("status.unsavedChanges");
@@ -729,7 +736,12 @@ impl Viewer {
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
-    fn publish(&mut self, target: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    fn publish(
+        &mut self,
+        target: Option<std::path::PathBuf>,
+        repair: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.blocked() {
             self.settle_close(false, cx);
             return;
@@ -738,7 +750,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        if !edits.dirty() {
+        if !repair && !edits.dirty() {
             self.editor.feedback_key("status.allSaved");
             self.settle_close(true, cx);
             cx.notify();
@@ -752,7 +764,7 @@ impl Viewer {
         let pages: std::sync::Arc<[PageBox]> = doc.pages.as_slice().into();
         let save_as = target.is_some();
         let ticket = shared.update(cx, |shared, cx| {
-            shared.begin_save(target.as_deref(), &revision, pages, cx)
+            shared.begin_save(target.as_deref(), &revision, pages, repair, cx)
         });
         let ticket = match ticket {
             None => {
@@ -786,7 +798,7 @@ impl Viewer {
                 match result {
                     Ok(message) => {
                         viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,
-                            "kept": message.contains("was kept")}));
+                            "kept": message.contains("was kept"), "repair": repair}));
                         if message == "Saved" {
                             viewer.editor.feedback_key("status.saved");
                         } else {
@@ -794,9 +806,14 @@ impl Viewer {
                         }
                         viewer.settle_close(true, cx);
                     }
-                    Err(error) if error.code == "save-as" && !save_as => {
+                    Err(error) if error.code == "save-as" && !save_as && !repair => {
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
+                    }
+                    Err(error) if error.code == "validation" => {
+                        viewer.settle_close(false, cx);
+                        viewer.editor.feedback_key("errors.save.validation");
+                        viewer.record(json!({"event":"save-refused","code":error.code}));
                     }
                     Err(error) => {
                         // The close is abandoned: the edits and the document stay open.

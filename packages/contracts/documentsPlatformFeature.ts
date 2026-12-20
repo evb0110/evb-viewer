@@ -630,6 +630,8 @@ export const DOCUMENT_WINDOW_PLATFORM_FEATURE = definePlatformFeature({
             'showItemInFolder',
             'sender',
         ),
+        createWhiteboard: defineIpcMethod('createWhiteboard', noArgs, documentRefResult, 'createWhiteboard', 'sender'),
+        createWhiteboardPage: defineIpcMethod('createWhiteboardPage', noArgs, documentRefResult, 'createWhiteboardPage', 'sender'),
     },
     events: {},
 });
@@ -681,6 +683,7 @@ export const DOCUMENT_MENU_PLATFORM_FEATURE = definePlatformFeature({
         onMenuToggleAssistant: defineEvent('onMenuToggleAssistant', noPayload),
         onMenuToggleMaximizePane: defineEvent('onMenuToggleMaximizePane', noPayload),
         onMenuTogglePenTabletMode: defineEvent('onMenuTogglePenTabletMode', noPayload),
+        onMenuNewWhiteboard: defineEvent('onMenuNewWhiteboard', noPayload),
         onMenuFind: defineEvent('onMenuFind', noPayload),
         onMenuUndo: defineEvent('onMenuUndo', noPayload),
         onMenuRedo: defineEvent('onMenuRedo', noPayload),

@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 mod ocr;
 #[path = "document_pages.rs"]
 mod pages;
+#[path = "document_protected.rs"]
+mod protected;
+pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
@@ -60,6 +63,9 @@ pub struct SharedDocument {
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
     moves: Vec<(u64, std::sync::Arc<crate::history::pages::PageMap>)>,
+    /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
+    pub protected: bool,
+    unprotected_ok: bool,
 }
 
 #[derive(Default)]
@@ -102,6 +108,8 @@ impl SharedDocument {
             scan: Default::default(),
             paging: false,
             moves: Vec::new(),
+            protected: false,
+            unprotected_ok: false,
         }
     }
 
@@ -361,16 +369,25 @@ impl SharedDocument {
         .detach();
     }
 
-    /// S1 of a Save from any view. `None` when one is already running.
+    /// S1 of a Save from any view, or of Repair PDF and Save (`repair`, M18). `None` when one is
+    /// already running.
     pub fn begin_save(
         &mut self,
         save_as: Option<&Path>,
         revision: &str,
         pages: std::sync::Arc<[crate::layout::PageBox]>,
+        repair: bool,
         cx: &mut Context<Self>,
     ) -> Option<Result<SaveTicket, Error>> {
         if self.saving {
             return None;
+        }
+        // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
+        if self.asks_before_save(cx) {
+            return Some(Err(Error::new(
+                "unprotected",
+                "Saving removes this PDF's password protection.",
+            )));
         }
         if self.ocr.applying() || self.correcting || self.paging {
             return Some(Err(Error::new(
@@ -378,7 +395,10 @@ impl SharedDocument {
                 "OCR is applying its result. Save again in a moment.",
             )));
         }
-        let ticket = self.edits.as_mut()?.begin_save(save_as, revision, pages);
+        let ticket = self
+            .edits
+            .as_mut()?
+            .begin_save(save_as, revision, pages, repair);
         self.saving = ticket.is_ok();
         if self.saving {
             self.drafts = Drafts::default();

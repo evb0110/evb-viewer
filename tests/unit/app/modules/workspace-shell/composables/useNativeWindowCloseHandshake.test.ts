@@ -50,6 +50,7 @@ function createDocument(
     options: {
         tabId?: string;
         fileName?: string;
+        folder?: string;
         saveFails?: boolean;
     } = {},
 ) {
@@ -59,7 +60,7 @@ function createDocument(
         tabId,
         assignment: {
             fileName,
-            originalPath: requireDocumentRef(`/tmp/${fileName}`),
+            originalPath: requireDocumentRef(`${options.folder ?? '/tmp'}/${fileName}`),
             isDirty: false,
             isDjvu: false,
         },
@@ -187,6 +188,42 @@ function listenForWindowClose(
 }
 
 describe('native window close', () => {
+    async function openDirtyDocument(options: Parameters<typeof createDocument>[0]) {
+        const document = createDocument(options);
+        document.publish(new Blob(['opened']), 'open');
+        await flush();
+        setTestDocumentDirty(document.controller, true);
+        return document;
+    }
+
+    it('saves a dirty whiteboard without asking and asks only about the other documents', async () => {
+        const whiteboard = await openDirtyDocument({
+            tabId: 'whiteboard',
+            fileName: 'Whiteboard 2026-12-20 21.15.pdf',
+            folder: '/data/Whiteboards',
+        });
+        const other = await openDirtyDocument({ tabId: 'other', fileName: 'notes.pdf' });
+        const confirm = vi.fn(async (): Promise<TWindowCloseDecision> => 'discard');
+
+        expect(await listenForWindowClose([whiteboard, other], confirm)()).toBe('discard');
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(whiteboard.saves.map((save) => save.ok)).toEqual([true]);
+        expect(other.saves).toEqual([]);
+    });
+
+    it('closes without asking when only a whiteboard has unsaved strokes', async () => {
+        const whiteboard = await openDirtyDocument({
+            tabId: 'whiteboard',
+            fileName: 'Whiteboard 2026-12-20 21.15.pdf',
+            folder: '/data/Whiteboards',
+        });
+        const confirm = vi.fn(async (): Promise<TWindowCloseDecision> => 'cancel');
+
+        expect(await listenForWindowClose(whiteboard, confirm)()).toBe('save');
+        expect(confirm).not.toHaveBeenCalled();
+        expect(whiteboard.saves.map((save) => save.ok)).toEqual([true]);
+    });
+
     // An OCR result applied over pending annotation edits publishes a reload that a slow read holds. The window's
     // close ends that read, then its Save plans from the revision on screen and its adoption ends too (#1598, N7).
     it('saves edits that need the PDF after ending a held reload, and ends the Save adoption read', async () => {

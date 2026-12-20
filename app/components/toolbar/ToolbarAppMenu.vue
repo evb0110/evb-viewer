@@ -950,6 +950,9 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             checked: state?.penTabletMode === true,
             shortcut: shortcutLabels.value.togglePenTabletMode,
         }),
+        createMenuEventItem('onMenuNewWhiteboard', t('menu.newWhiteboard'), 'i-ph-chalkboard-simple', {
+            shortcut: shortcutLabels.value.newWhiteboard,
+        }),
     );
     items.push(
         { type: 'separator' },

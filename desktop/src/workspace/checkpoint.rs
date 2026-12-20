@@ -20,7 +20,9 @@ use super::layout::Node;
 use crate::{
     layout::Anchor,
     store::{
-        Store, fsio,
+        Store,
+        directory::DocumentDirectory,
+        fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
 };
@@ -175,7 +177,10 @@ pub struct Checkpoints {
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
     match fs::read(&path) {
-        Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| manifest.is_dirty()),
+        // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
+        Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
+            manifest.is_dirty() && !manifest.is_unedited_prepared_open()
+        }),
         Err(error) => !fsio::is_missing(&error),
     }
 }
@@ -236,6 +241,25 @@ impl Checkpoints {
         ))
     }
 
+    /// M18: the open's own decrypted or repaired copies nobody edited that a crash left behind. They
+    /// hold nothing to restore, and a decrypted one must not outlive its session: they go before a start
+    /// restores anything, while no view holds a document.
+    pub fn remove_unedited_prepared(&self) {
+        let dir = self.store.root().join(DOCUMENTS_DIR);
+        for id in fsio::list(&dir).unwrap_or_default() {
+            if !manifest::is_store_id(&id) {
+                continue;
+            }
+            let unedited = fs::read(dir.join(&id).join(MANIFEST_NAME)).is_ok_and(|bytes| {
+                manifest::decode_bytes(&bytes)
+                    .is_ok_and(|manifest| manifest.is_unedited_prepared_open())
+            });
+            if unedited && let Ok(document) = DocumentDirectory::open(&self.store, &id) {
+                let _ = document.remove();
+            }
+        }
+    }
+
     /// Document directories with unsaved work that no surviving tab shows, offered as recovered tabs
     /// (`findUnshownUnsavedDirectories`). Only PDFs, as the old app offers them.
     pub fn unshown(&self, named: &BTreeSet<String>) -> Vec<Recovered> {
@@ -251,7 +275,9 @@ impl Checkpoints {
             let Ok(manifest) = manifest::decode_bytes(&bytes) else {
                 continue;
             };
-            if !manifest.is_dirty() || manifest.ext != "pdf" {
+            // M18: an open's own copy nobody edited is not offered; `remove_unedited_prepared` takes it.
+            if !manifest.is_dirty() || manifest.is_unedited_prepared_open() || manifest.ext != "pdf"
+            {
                 continue;
             }
             let protected = self
@@ -624,6 +650,87 @@ mod tests {
             window.directories[&window.workspace.tabs[1].tab_id],
             "new-doc"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// M18: a crash restores every unsaved document, M21's unsaved generated output and a recovered
+    /// document's drafts included, and an open's own decrypted or repaired copy once the reader edits
+    /// it. Only that copy unedited stays behind, and its last view removes it.
+    #[test]
+    fn a_crash_restores_unsaved_work_but_not_an_unedited_prepared_open() {
+        use crate::store::directory::{
+            Change, DocumentDirectory, DraftGuard, Init, Mutation, Name, Source,
+        };
+        let root = crate::store::testing::scratch("workspace-prepared");
+        let store = Store::open(&root).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let source = root.join("book.pdf");
+        fs::write(&source, b"%PDF-1.7 source").unwrap();
+        let make = |open_only: bool, marked: bool, drafted: bool| {
+            let mut doc = DocumentDirectory::create(
+                &store,
+                Name::File("book.pdf"),
+                None,
+                Init::Destination(&source),
+            )
+            .unwrap();
+            doc.mutate(
+                None,
+                Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(b"%PDF-1.7 working copy"),
+                    imported: false,
+                    open_only,
+                    destination: None,
+                }),
+            )
+            .unwrap();
+            if marked {
+                doc.mark_prepared_open().unwrap();
+            }
+            if drafted {
+                let expected = doc.state().current.map(|current| current.id);
+                doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
+                    .unwrap();
+            }
+            doc
+        };
+        let prepared = make(true, true, false);
+        let edited = make(true, true, true);
+        let generated = make(false, false, false);
+        let recovered = make(true, false, true);
+        let ids = [&prepared, &edited, &generated, &recovered].map(|doc| doc.id().to_owned());
+        let stored = window(
+            1,
+            &[
+                ("tab-p", Some(&ids[0]), None),
+                ("tab-e", Some(&ids[1]), None),
+                ("tab-g", Some(&ids[2]), None),
+                ("tab-r", Some(&ids[3]), None),
+            ],
+        );
+        checkpoints.write("w-1", &stored).unwrap();
+        // The crash: nothing retires the directories, and the next start reads the checkpoint. Its
+        // claim recovers the directories that hold unsaved work (`session::claim`); the tab of the
+        // unedited copy opens its source again, which asks for the password again.
+        drop((prepared, edited, generated, recovered));
+        assert!(!holds_unsaved_work(&root, &ids[0]));
+        for id in &ids[1..] {
+            assert!(holds_unsaved_work(&root, id), "{id} is unsaved work");
+        }
+        assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 1);
+        // Unnamed by any checkpoint, the same directories: only unsaved work is offered.
+        let offered: BTreeSet<String> = checkpoints
+            .unshown(&BTreeSet::new())
+            .into_iter()
+            .map(|recovered| recovered.directory)
+            .collect();
+        assert_eq!(offered, ids[1..].iter().cloned().collect());
+        checkpoints.remove_unedited_prepared();
+        let left: BTreeSet<String> = fsio::list(&root.join(DOCUMENTS_DIR))
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(left, ids[1..].iter().cloned().collect());
         fs::remove_dir_all(root).unwrap();
     }
 
