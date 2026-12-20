@@ -2163,3 +2163,137 @@ fn resident_search_answers_generated_mark_heavy_queries_like_a_fresh_search() {
         }
     }
 }
+
+#[test]
+fn fast_tables_and_predicates_match_reference_over_all_unicode_scalars() {
+    let word_re = Regex::new(&format!("^[{WORD_CHARACTER_CLASS}]$")).unwrap();
+    let mut buf = [0u8; 4];
+    for character in (0..=0x10ffff).filter_map(char::from_u32) {
+        let s = character.encode_utf8(&mut buf);
+        assert_eq!(
+            is_combining_mark_fast(character),
+            is_combining_mark(character),
+            "combining mark mismatch for {character:?}"
+        );
+        assert_eq!(
+            is_word_character(character),
+            word_re.is_match(s),
+            "word character mismatch for {character:?}"
+        );
+        assert_eq!(
+            utf16_len(s),
+            s.encode_utf16().count(),
+            "utf16_len mismatch for {character:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_page_bloom_and_meta_match_reference_on_multilingual_corpus() {
+    let reference_bloom = |text: &str| {
+        let mut bits = Box::new([0u64; BLOOM_WORDS]);
+        let mut run = TrigramRun::default();
+        for character in text.chars() {
+            emit_bloom_keys(character, &mut |key| run.push(key, &mut bits));
+        }
+        bits
+    };
+    let reference_meta = |text: &str| {
+        if text.is_ascii() {
+            return PAGE_META_INIT;
+        }
+        let mut flags = PAGE_META_INIT | (MarkScripts::ALL.0 & !search_mark_folds(text).0);
+        if needs_normalization(text, MarkScripts::NONE) {
+            flags |= PAGE_META_NEEDS_BASE_NORM;
+        }
+        flags
+    };
+    let samples = [
+        "Plain ASCII text with\ttabs\nand\r\nnewlines.",
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ أَحْمَدُ ؤ إ ئ ۀ ۂ ۓ",
+        "בְּרֵאשִׁית בָּרָא אֱלֹהִים \u{fb2a}",
+        "ܒ݁ܪܺܫܺܝܬ݂ ܐܺܝܬ݂ܰܘܗ݈ܝ \u{711} ܡܶܠܬ݂ܳܐ",
+        "Ἐν ἀρχῇ ἦν ὁ λό\u{0301}γος, καὶ ὁ λόγος ῍ Ω",
+        "ﬁnal ſtate Kelvin İstanbul ıslak café ёлка",
+        "a\u{711}\u{301} α\u{711} 한글 \u{1100}\u{1161}\u{11a8} 😀🌍",
+    ];
+    for sample in samples {
+        assert_eq!(
+            build_page_bloom(sample),
+            reference_bloom(sample),
+            "bloom mismatch for {sample:?}"
+        );
+        assert_eq!(
+            scan_page_meta(sample),
+            reference_meta(sample),
+            "meta mismatch for {sample:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_literal_matchers_preserve_unicode_case_edge_cases() {
+    // Turkish dotted/dotless I, Kelvin sign, long s, overlapping whole-word boundaries,
+    // and caseless Semitic queries must match the general regex path identically.
+    let pages = [
+        (1, "İstanbul ıslak I i Kelvin Kelvin kelvin ſtate state"),
+        (2, "αβγδεζηθικλμνξοπρστυφχψω Σ σ ς λόγος"),
+        (3, "אֱלֹהִים אלהים בְּיִשְׂרָאֵל"),
+        (4, "بِسْمِ اللَّهِ الرَّحْمَٰنِ manuscripts MANUSCRIPTS MaNuScRiPtS"),
+    ];
+    let index = serialized_index(REVISION, &pages);
+    let queries = [
+        ("i", false, false),
+        ("i", true, false),
+        ("istanbul", false, true),
+        ("islak", false, true),
+        ("kelvin", false, true),
+        ("state", false, true),
+        ("manuscripts", false, true),
+        ("manuscripts", true, false),
+        ("אלהים", false, true),
+        ("الله", false, true),
+        ("λογος", false, true),
+        ("ς", false, false),
+        ("s", false, false),
+    ];
+    for (query, match_case, whole_word) in queries {
+        let mut opts = options(query);
+        opts.match_case = match_case;
+        opts.whole_word = whole_word;
+        let expected = {
+            let escaped = regex::escape(&normalize_search_fragment(query));
+            let re = RegexBuilder::new(&escaped)
+                .case_insensitive(!match_case)
+                .build()
+                .unwrap();
+            let mut count = 0usize;
+            for &(_, text) in &pages {
+                let norm = NormalizedText::new(text, search_mark_folds(query), &mut String::new());
+                for m in re.find_iter(&norm.text) {
+                    if whole_word {
+                        let prev = norm.text[..m.start()]
+                            .chars()
+                            .next_back()
+                            .is_some_and(is_word_character);
+                        let next = norm.text[m.end()..]
+                            .chars()
+                            .next()
+                            .is_some_and(is_word_character);
+                        if prev || next {
+                            continue;
+                        }
+                    }
+                    count += 1;
+                }
+            }
+            count
+        };
+        let actual = uncached_search(REVISION, &index, &opts);
+        assert_eq!(
+            actual.results.len(),
+            expected,
+            "query={query:?} match_case={match_case} whole_word={whole_word}"
+        );
+    }
+}
