@@ -8,7 +8,11 @@ use crate::{
         registry,
         session::fill,
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        status,
+        theme::{KeyboardControl, Theme},
+    },
 };
 use gpui::{AnyElement, ClickEvent, Context, Role, SharedString, Task, div, prelude::*};
 use std::path::{Path, PathBuf};
@@ -113,7 +117,7 @@ impl Viewer {
                 let (event, outcome) = match result {
                     Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => (
                         "saved",
-                        Some((
+                        (
                             format!(
                                 "{} · {}",
                                 strings.text("notifications.docxSavedTitle"),
@@ -123,20 +127,19 @@ impl Viewer {
                                 )
                             ),
                             false,
-                        )),
+                        ),
                     ),
                     Ok(Outcome::Saved { unavailable }) => {
-                        let mut pages: Vec<String> =
+                        let pages: Vec<String> =
                             unavailable.iter().take(5).map(u32::to_string).collect();
                         let more = unavailable.len() > 5;
                         let mut listed = pages.join(", ");
                         if more {
                             listed.push('…');
                         }
-                        pages.clear();
                         (
                             "partial",
-                            Some((
+                            (
                                 format!(
                                     "{} · {}",
                                     strings.text("notifications.docxSavedTitle"),
@@ -146,21 +149,31 @@ impl Viewer {
                                     )
                                 ),
                                 true,
-                            )),
+                            ),
                         )
                     }
                     Ok(Outcome::NoText) => (
                         "no-text",
-                        Some((strings.text("errors.ocr.noText").to_owned(), true)),
+                        (strings.text("errors.ocr.noText").to_owned(), true),
                     ),
-                    Ok(Outcome::Cancelled) => ("cancelled", None),
+                    Ok(Outcome::Cancelled) => (
+                        "cancelled",
+                        (
+                            format!(
+                                "{} · {}",
+                                strings.text("toolbar.exportDocx"),
+                                strings.text("annotations.replyStatus.cancelled")
+                            ),
+                            false,
+                        ),
+                    ),
                     Err(_) => (
                         "failed",
-                        Some((strings.text("errors.ocr.exportDocx").to_owned(), true)),
+                        (strings.text("errors.ocr.exportDocx").to_owned(), true),
                     ),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
-                viewer.docx.outcome = outcome;
+                viewer.docx.outcome = Some(outcome);
                 cx.notify();
             });
         }));
@@ -179,14 +192,24 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = &settings.active.strings;
-        let (line, warn, running) = match (&self.docx.running, &self.docx.outcome) {
-            (Some((_, done, total)), _) => (
-                format!("{} · {done}/{total}", strings.text("toolbar.exportDocx")),
+        let running = self.exporting();
+        let (message, warn) = if let Some((_, done, total)) = &self.docx.running {
+            let line = format!("{} · {done}/{total}", strings.text("toolbar.exportDocx"));
+            (
+                status::progress(
+                    "docx-status",
+                    line.clone(),
+                    Some((f64::from(*done), f64::from(*total))),
+                )
+                .child(line),
                 false,
-                true,
-            ),
-            (None, Some((line, warn))) => (line.clone(), *warn, false),
-            (None, None) => return None,
+            )
+        } else {
+            let (line, warn) = self.docx.outcome.as_ref()?;
+            (
+                status::outcome("docx-status", line.clone(), *warn).child(line.clone()),
+                *warn,
+            )
         };
         let action = if running {
             strings.text("toolbar.cancelDocxExport")
@@ -205,20 +228,12 @@ impl Viewer {
                 .bg(theme.overlay)
                 .text_sm()
                 .text_color(if warn { theme.warning } else { theme.muted })
-                .child(
-                    div()
-                        .id("docx-status")
-                        .role(if warn { Role::Alert } else { Role::Status })
-                        .aria_label(SharedString::from(line.clone()))
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(line),
-                )
+                .child(message.flex_1().min_w_0().whitespace_normal())
                 .child(
                     div()
                         .id("docx-status-action")
                         .role(Role::Button)
+                        .keyboard_control(theme)
                         .aria_label(SharedString::from(action.clone()))
                         .cursor_pointer()
                         .text_color(theme.primary)

@@ -3,6 +3,7 @@ pub mod commands;
 pub mod icons;
 mod menus;
 pub mod settings;
+pub mod status;
 pub mod theme;
 
 use crate::application::update;
