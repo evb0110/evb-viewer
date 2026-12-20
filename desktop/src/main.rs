@@ -15,6 +15,8 @@
 //! file activations before opening the workspace and uses the M12 store's
 //! witnesses to track which revision the user granted. M13: `history` is the
 //! document's semantic history and Save frontier. Save publishes through the store.
+//! M14: `workspace` owns windows, panes, tabs, tab transfer, linked views, recent
+//! files and reading positions, crash checkpoints, and the start-up claim and restore.
 //! M26: `--version` and `--build-info` inspect the compiled package before
 //! opening a profile, launching a helper or starting the window system.
 //! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
@@ -49,14 +51,13 @@ mod roundtrip;
 pub mod selection;
 mod session;
 mod shell;
-// Save calls the store; reopening and recovery (M14) call the rest. Tests use all of it.
-#[cfg_attr(not(test), allow(dead_code))]
 mod store;
 mod text_layout;
 mod tiles;
 mod view_check;
 mod viewport;
 mod viewport_djvu;
+mod workspace;
 
 use evb_desktop::version;
 use std::path::PathBuf;

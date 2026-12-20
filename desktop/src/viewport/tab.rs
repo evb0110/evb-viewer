@@ -1,0 +1,838 @@
+//! A reader as one tab of a window (M14): how it starts (a seed), what it keeps when it moves, is
+//! linked or comes back after a crash (its view), its document shared with linked views, its Back and
+//! Forward history, and its sidebar.
+//!
+//! The sidebar (A26) lists the pages with a query that narrows them. Hiding it keeps the query, the
+//! selected page and the reading position; only the page area's width changes, and the layout holds
+//! its anchor through that as through any resize. Full-text search fills the same panel with M16.
+use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
+use crate::{
+    field::{self, Field},
+    layout::Anchor,
+    pilot_edit::NoteDraft,
+    shell::{commands::Action, settings::Settings, theme::Theme},
+    workspace::{
+        checkpoint::TabState,
+        close::{Changes, Scope},
+        document::{self, SharedDocument},
+        navigation::{self, Distance, History, Step},
+        recent::ReadingView,
+        session,
+    },
+};
+use gpui::{
+    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, MouseButton, ParentElement, Role, Styled, Subscription, Window, div, prelude::*,
+    px,
+};
+use serde_json::json;
+use std::{path::PathBuf, time::Instant};
+
+pub const SIDEBAR: f32 = 200.0;
+
+/// How a tab starts.
+#[derive(Default)]
+pub struct TabSeed {
+    pub tab_id: Option<String>,
+    /// A document an activation already opened.
+    pub initial: Option<Result<Opened, Error>>,
+    /// A file to open.
+    pub path: Option<PathBuf>,
+    /// The document this view joins: a linked view, a moved tab, a recovered document.
+    pub shared: Option<Entity<SharedDocument>>,
+    pub view: Option<ViewState>,
+    pub note: Option<NoteDraft>,
+}
+
+/// Where a view is in its document, and what it carries when it moves.
+#[derive(Clone)]
+pub struct ViewState {
+    page: usize,
+    zoom: Zoom,
+    rotation: u16,
+    continuous: bool,
+    anchor: Option<Anchor>,
+    history: History,
+    sidebar: Option<(bool, String, usize)>,
+}
+
+fn zoom_mode(zoom: Zoom) -> &'static str {
+    match zoom {
+        Zoom::FitWidth => "fit-width",
+        Zoom::FitHeight => "fit-height",
+        Zoom::Manual(_) => "custom",
+    }
+}
+
+fn zoom_of(mode: Option<&str>, value: Option<f64>) -> Option<Zoom> {
+    match mode? {
+        "fit-width" => Some(Zoom::FitWidth),
+        "fit-height" => Some(Zoom::FitHeight),
+        _ => value
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| Zoom::Manual(crate::layout::clamp_manual_zoom(v))),
+    }
+}
+
+impl ViewState {
+    pub fn from_checkpoint(tab: &TabState) -> Self {
+        Self {
+            page: tab.current_page.unwrap_or(1).max(1) as usize,
+            zoom: zoom_of(tab.zoom_mode.as_deref(), tab.zoom).unwrap_or(Zoom::FitWidth),
+            rotation: tab
+                .view_rotation
+                .filter(|r| r % 90 == 0 && *r < 360)
+                .unwrap_or(0),
+            continuous: tab.continuous_scroll.unwrap_or(true),
+            anchor: tab.anchor,
+            history: History::default(),
+            sidebar: None,
+        }
+    }
+
+    fn from_reading(view: ReadingView) -> Self {
+        Self {
+            page: view.current_page.max(1),
+            zoom: zoom_of(Some(&view.zoom_mode), Some(view.zoom)).unwrap_or(Zoom::FitWidth),
+            rotation: view.view_rotation % 360,
+            continuous: view.continuous_scroll,
+            anchor: view.anchor,
+            history: History::default(),
+            sidebar: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorkspaceContext {
+    pub tabs: usize,
+    pub can_split: bool,
+    pub moving: bool,
+}
+
+pub enum TabEvent {
+    CloseRequested,
+    /// One affirmative answer. Keep every draft intact until the last answer.
+    Discarded {
+        scope: Scope,
+        changes: Changes,
+    },
+    Cancelled(Scope),
+    /// The view's document opened, or failed to.
+    Ready {
+        ok: bool,
+    },
+    Workspace(Action),
+}
+
+impl EventEmitter<TabEvent> for Viewer {}
+
+pub(super) struct Sidebar {
+    pub open: bool,
+    pub query: Option<Entity<Field>>,
+    pub text: String,
+    pub selected: usize,
+    pub scroll: gpui::ScrollHandle,
+}
+
+#[derive(Default)]
+pub(super) struct Tab {
+    pub id: String,
+    shared: Option<Entity<SharedDocument>>,
+    attached: bool,
+    _observe: Option<Subscription>,
+    generation: u64,
+    reopening: bool,
+    pub history: History,
+    pending_view: Option<ViewState>,
+    pending_note: Option<NoteDraft>,
+    /// The anchor the first layout of an opened document scrolls to.
+    pub anchor: Option<Anchor>,
+    /// What the checkpoint keeps of a tab whose document is still opening.
+    restoring: Option<TabState>,
+    pub context: WorkspaceContext,
+    pub sidebar: Option<Sidebar>,
+    settled: bool,
+    opened_ok: bool,
+    settle_running: bool,
+    page_seen: usize,
+}
+
+impl Viewer {
+    pub fn tab(
+        options: super::Options,
+        seed: TabSeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let TabSeed {
+            tab_id,
+            initial,
+            path,
+            shared,
+            view,
+            note,
+        } = seed;
+        let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        let path = match &shared {
+            Some(shared) => Some(shared.read(cx).view_path()),
+            None => path,
+        };
+        if let Some(view) = &view {
+            viewer.tab.history = view.history.clone();
+        }
+        if let Some(path) = &path {
+            viewer.tab.restoring = Some(TabState {
+                source_ref: Some(
+                    shared
+                        .as_ref()
+                        .map_or_else(|| path.clone(), |s| s.read(cx).destination())
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                file_name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned()),
+                current_page: view.as_ref().map(|v| v.page as u64),
+                zoom: view.as_ref().map(|v| match v.zoom {
+                    Zoom::Manual(z) => z,
+                    _ => 1.0,
+                }),
+                zoom_mode: view.as_ref().map(|v| zoom_mode(v.zoom).to_owned()),
+                continuous_scroll: view.as_ref().map(|v| v.continuous),
+                view_rotation: view.as_ref().map(|v| v.rotation),
+                anchor: view.as_ref().and_then(|v| v.anchor),
+                ..TabState::default()
+            });
+        }
+        viewer.tab.pending_view = view;
+        viewer.tab.pending_note = note;
+        viewer.tab.shared = shared;
+        // Opening attaches this tab to its shared owner. Install the seed first
+        // so a synchronous open cannot lose that owner to an empty seed.
+        if let Some(result) = initial {
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, result, cx);
+        } else if let Some(path) = path {
+            viewer.open(path, cx);
+        } else {
+            viewer.tab.settled = true;
+        }
+        viewer
+    }
+
+    pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        self.editor
+            .draft_focus(cx)
+            .unwrap_or_else(|| self.focus.clone())
+    }
+
+    pub fn shared(&self) -> Option<&Entity<SharedDocument>> {
+        self.tab.shared.as_ref().filter(|_| self.tab.attached)
+    }
+
+    /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
+    pub fn owner(&self) -> Option<&Entity<SharedDocument>> {
+        self.tab.shared.as_ref()
+    }
+
+    pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
+        if let Some(shared) = self.owner() {
+            return shared.read(cx).shows(grant);
+        }
+        !self.tab.settled
+            && self
+                .tab
+                .restoring
+                .as_ref()
+                .and_then(|tab| tab.source_ref.as_deref())
+                .is_some_and(|path| {
+                    crate::store::fsio::same_file(std::path::Path::new(path), &grant.path)
+                })
+    }
+
+    pub fn settled(&self) -> bool {
+        self.tab.settled
+    }
+
+    pub fn opened_ok(&self) -> bool {
+        self.tab.opened_ok
+    }
+
+    pub fn set_context(&mut self, context: WorkspaceContext) {
+        self.tab.context = context;
+    }
+
+    pub fn title(&self, cx: &gpui::App) -> String {
+        match (self.shared(), &self.document) {
+            (Some(shared), _) => shared.read(cx).name(),
+            (None, Some(document)) => document.name.clone(),
+            (None, None) => self
+                .tab
+                .restoring
+                .as_ref()
+                .and_then(|tab| tab.file_name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn unsaved(&self, cx: &gpui::App) -> bool {
+        self.editor.composing() || self.shared().is_some_and(|shared| shared.read(cx).dirty())
+    }
+
+    pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
+        self.editor.note_draft(cx)
+    }
+
+    fn live_anchor(&self) -> Anchor {
+        let anchor = self
+            .geometry
+            .as_ref()
+            .map(|geometry| geometry.anchor_from_scroll(self.scroll, (0.5, 0.0)))
+            .unwrap_or_else(|| Anchor::page_start(self.page));
+        // A single-page layout holds one page: name it by its number in the document.
+        Anchor {
+            page: if self.continuous {
+                anchor.page
+            } else {
+                self.page
+            },
+            ..anchor
+        }
+    }
+
+    fn capture_view(&self, history: bool) -> ViewState {
+        ViewState {
+            page: self.page,
+            zoom: self.zoom,
+            rotation: self.rotation,
+            continuous: self.continuous,
+            anchor: self.document.as_ref().map(|_| self.live_anchor()),
+            history: if history {
+                self.tab.history.clone()
+            } else {
+                History::default()
+            },
+            sidebar: self
+                .tab
+                .sidebar
+                .as_ref()
+                .map(|s| (s.open, s.text.clone(), s.selected)),
+        }
+    }
+
+    fn movable(&self) -> bool {
+        self.accepts_input() && !matches!(self.status, Status::Opening) && !self.tab.reopening
+    }
+
+    /// What a move to another window carries, or `None` while the view is busy.
+    pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
+        if !self.movable() {
+            return None;
+        }
+        let shared = self.shared().cloned();
+        if self.document.is_some() && shared.is_none() {
+            return None;
+        }
+        Some(TabSeed {
+            tab_id: Some(self.tab.id.clone()),
+            shared,
+            view: self.document.as_ref().map(|_| self.capture_view(true)),
+            note: self.editor.note_draft(cx),
+            ..TabSeed::default()
+        })
+    }
+
+    /// A second view of this document for a split (`linkDocumentView`).
+    pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
+        let shared = self.shared()?.clone();
+        Some(TabSeed {
+            shared: Some(shared),
+            view: Some(self.capture_view(false)),
+            ..TabSeed::default()
+        })
+    }
+
+    /// The view as the window's checkpoint records it.
+    pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
+        let Some(document) = &self.document else {
+            return TabState {
+                tab_id: tab.to_owned(),
+                pane_id: Some(pane.to_owned()),
+                ..self.tab.restoring.clone().unwrap_or_default()
+            };
+        };
+        let shared = self.shared().map(|shared| shared.read(cx));
+        let source =
+            shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
+        TabState {
+            tab_id: tab.to_owned(),
+            pane_id: Some(pane.to_owned()),
+            file_name: Some(self.title(cx)),
+            source_ref: Some(source.to_string_lossy().into_owned()),
+            requires_save_as_on_first_save: shared.filter(|s| s.requires_save_as).map(|_| true),
+            is_djvu: matches!(document.source, super::Source::Djvu(_)),
+            current_page: Some(self.page as u64),
+            zoom: Some(self.scale(self.viewport)),
+            zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
+            continuous_scroll: Some(self.continuous),
+            view_rotation: Some(self.rotation),
+            anchor: self.geometry.as_ref().map(|_| self.live_anchor()),
+            ..TabState::default()
+        }
+    }
+
+    /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
+    /// restored session or a moved tab), else the recent position, else the defaults.
+    pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        if !self.tab.attached {
+            let grant = document.grant.clone();
+            let shared = self
+                .tab
+                .shared
+                .clone()
+                .or_else(|| document::find(&grant, cx))
+                .unwrap_or_else(|| {
+                    let edits = document.edits.clone();
+                    let revision = document.revision.to_string();
+                    let path = grant.path.clone();
+                    let shared = cx.new(|cx| SharedDocument::new(path, revision, edits, cx));
+                    session::register(&shared, cx);
+                    shared
+                });
+            shared.update(cx, |shared, _| {
+                shared.adopt_grant(&grant);
+                shared.attach();
+            });
+            self.tab.generation = shared.read(cx).generation;
+            self.tab._observe =
+                Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+            self.tab.shared = Some(shared);
+            self.tab.attached = true;
+            if self.tab.pending_view.is_none()
+                && let Some(view) = session::reading_view(&grant.path, cx)
+                && view.page_count == self.pages().len()
+                && (1..=view.page_count).contains(&view.current_page)
+            {
+                self.tab.pending_view = Some(ViewState::from_reading(view));
+            }
+            session::opened_file(&self.document.as_ref().unwrap().grant.path, cx);
+        }
+        let edits = self
+            .tab
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.read(cx).edits.clone());
+        if let Some(document) = &mut self.document {
+            document.project(edits);
+        }
+        if let Some(view) = self.tab.pending_view.take() {
+            let count = self.pages().len().max(1);
+            self.page = view.page.clamp(1, count);
+            self.zoom = view.zoom;
+            self.rotation = view.rotation;
+            self.continuous = view.continuous;
+            self.tab.anchor = view.anchor;
+            if let Some((open, text, selected)) = view.sidebar {
+                self.tab.sidebar = Some(Sidebar {
+                    open,
+                    query: None,
+                    text,
+                    selected,
+                    scroll: gpui::ScrollHandle::new(),
+                });
+            }
+        }
+        if let Some(note) = self.tab.pending_note.take() {
+            self.editor.restore_note(note, cx);
+        }
+        self.tab.restoring = None;
+        self.tab.reopening = false;
+        if !self.tab.settled {
+            self.tab.settled = true;
+            self.tab.opened_ok = true;
+            cx.emit(TabEvent::Ready { ok: true });
+        }
+    }
+
+    /// The view's open failed. A tab that was moving or restoring answers its window.
+    pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.reopening = false;
+        if !self.tab.settled {
+            self.tab.settled = true;
+            self.tab.opened_ok = false;
+            cx.emit(TabEvent::Ready { ok: false });
+        }
+    }
+
+    fn shared_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let (edits, generation, path) = {
+            let shared = shared.read(cx);
+            (shared.edits.clone(), shared.generation, shared.view_path())
+        };
+        if let Some(document) = &mut self.document {
+            document.project(edits);
+        }
+        if generation != self.tab.generation && !self.tab.reopening {
+            self.tab.generation = generation;
+            self.reopen(path, cx);
+        }
+        cx.notify();
+    }
+
+    /// The document's bytes changed (a Save, or a working revision after a refused publication): this
+    /// view reopens them where it is.
+    fn reopen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.tab.reopening = true;
+        let view = self.capture_view(true);
+        let readers = cx.global::<session::Session>().readers.clone();
+        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
+        let task = cx
+            .background_executor()
+            .spawn(async move { Opened::open(path, None, readers, lease) });
+        cx.spawn(async move |this, cx| {
+            let opened = task.await;
+            let _ = this.update(cx, |viewer, cx| match opened {
+                Ok(opened) => {
+                    viewer.close_session(cx);
+                    viewer.next_document += 1;
+                    viewer.tab.pending_view = Some(view);
+                    viewer.opened(viewer.next_document, Ok(opened), cx);
+                    viewer.record(json!({"event": "reopened", "page": viewer.page}));
+                }
+                Err(error) => {
+                    viewer.tab.reopening = false;
+                    viewer.editor.feedback(format!(
+                        "The file was saved but could not reopen. Your edits are still open. {error}"
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The tab closes for good: the view lets its document go, remembering where the reader left it.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.remember(cx);
+        self.close(cx);
+    }
+
+    /// Release after confirming every discard in the close request. A
+    /// transfer uses release() instead and retains this tab's draft.
+    pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.remember(cx);
+        let discard = self.unsaved(cx);
+        if self.editor.composing() {
+            self.editor = super::editor::Editor::default();
+            self.sync_note(cx);
+        }
+        self.close_document(discard, cx);
+    }
+
+    /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
+    pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.tab.attached) {
+            return;
+        }
+        self.tab._observe = None;
+        if let Some(shared) = self.tab.shared.take() {
+            shared.update(cx, |shared, cx| shared.detach(discarded, cx));
+        }
+        self.tab.history = History::default();
+        self.tab.sidebar = None;
+    }
+
+    fn remember(&self, cx: &gpui::App) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        if self.geometry.is_none() || !session::persists(cx) {
+            return;
+        }
+        let path = self
+            .shared()
+            .map_or_else(|| document.grant.path.clone(), |s| s.read(cx).destination());
+        session::remember_view(
+            &path,
+            ReadingView {
+                current_page: self.page,
+                page_count: self.pages().len().max(1),
+                zoom: self.scale(self.viewport),
+                zoom_mode: zoom_mode(self.zoom).into(),
+                view_mode: "single".into(),
+                continuous_scroll: self.continuous,
+                view_rotation: self.rotation,
+                anchor: Some(self.live_anchor()),
+            },
+            cx,
+        );
+    }
+
+    fn history_key(&self, cx: &gpui::App) -> Option<u64> {
+        self.shared().map(|shared| shared.read(cx).key)
+    }
+
+    /// After each frame: the first resting place of an open, and a settle one second after the reader
+    /// stops moving (`VIEW_NAVIGATION_HISTORY_SETTLE_MS`).
+    pub(super) fn navigation_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.history_key(cx) else {
+            return;
+        };
+        let total = self.pages().len();
+        if self.geometry.is_none() || total == 0 {
+            return;
+        }
+        if self.tab.history.needs_rest(key) {
+            let live = self.live_anchor();
+            self.tab.history.initial(key, live);
+        }
+        if self.page != self.tab.page_seen {
+            self.tab.page_seen = self.page;
+            self.last_input = Instant::now();
+        }
+        if self.tab.settle_running {
+            return;
+        }
+        self.tab.settle_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(navigation::SETTLE).await;
+                let done = this.update(cx, |viewer, cx| {
+                    if viewer.last_input.elapsed() < navigation::SETTLE {
+                        return false;
+                    }
+                    viewer.tab.settle_running = false;
+                    if let Some(key) = viewer.history_key(cx)
+                        && viewer.geometry.is_some()
+                    {
+                        let live = viewer.live_anchor();
+                        let total = viewer.pages().len();
+                        viewer.tab.history.settle(key, live, total, Distance::Far);
+                        viewer.remember(cx);
+                        cx.notify();
+                    }
+                    true
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn can_navigate(&self, step: Step, cx: &gpui::App) -> bool {
+        self.tab
+            .history
+            .can(self.history_key(cx), step, self.page, self.pages().len())
+    }
+
+    /// Back or Forward (A10, A11): the semantic anchor of the entry, in this tab only. Zoom stays.
+    pub(super) fn navigate(&mut self, step: Step, cx: &mut Context<Self>) {
+        let Some(key) = self.history_key(cx) else {
+            return;
+        };
+        let live = self.live_anchor();
+        let total = self.pages().len();
+        let Some(target) = self.tab.history.step(key, step, live, total) else {
+            return;
+        };
+        self.page = target.page;
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        let anchor = Anchor {
+            page: self.geometry_page(target.page),
+            ..target
+        };
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        self.geometry = Some(geometry);
+        self.rested = false;
+        self.record(
+            json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
+            "pageY": target.page_y_fraction}),
+        );
+        cx.notify();
+    }
+
+    /// Hides or shows the sidebar; its query, selection and the reading position stay.
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.page;
+        let sidebar = self.tab.sidebar.get_or_insert_with(|| Sidebar {
+            open: false,
+            query: None,
+            text: String::new(),
+            selected: page,
+            scroll: gpui::ScrollHandle::new(),
+        });
+        sidebar.open = !sidebar.open;
+        if sidebar.open {
+            let text = sidebar.text.clone();
+            let query = sidebar
+                .query
+                .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
+                .clone();
+            window.focus(&query.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        let line = json!({"event": "sidebar", "open": sidebar.open, "query": sidebar.text,
+            "selected": sidebar.selected, "page": page});
+        self.record(line);
+        cx.notify();
+    }
+
+    fn sidebar_pages(&self, cx: &gpui::App) -> Vec<usize> {
+        let Some(sidebar) = &self.tab.sidebar else {
+            return Vec::new();
+        };
+        let query = sidebar
+            .query
+            .as_ref()
+            .map_or_else(|| sidebar.text.clone(), |q| q.read(cx).text().to_owned());
+        let query = query.trim();
+        (1..=self.pages().len())
+            .filter(|page| query.is_empty() || page.to_string().contains(query))
+            .collect()
+    }
+
+    fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        if let Some(key) = self.history_key(cx) {
+            // A page chosen in the sidebar is an explicit jump: it records from any distance.
+            let live = self.live_anchor();
+            let total = self.pages().len();
+            self.tab.history.explicit_jump(key, live, total);
+        }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = page;
+        }
+        self.input("sidebar", json!({"page": page}));
+        self.jump(page);
+        cx.notify();
+    }
+
+    pub(super) fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pages = self.sidebar_pages(cx);
+        let Some(sidebar) = &mut self.tab.sidebar else {
+            return;
+        };
+        if let Some(query) = &sidebar.query {
+            sidebar.text = query.read(cx).text().to_owned();
+        }
+        let page = pages
+            .iter()
+            .copied()
+            .find(|page| *page == sidebar.selected)
+            .or_else(|| pages.first().copied());
+        if let Some(page) = page {
+            self.sidebar_jump(page, cx);
+        }
+        let _ = window;
+    }
+
+    pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pages = self.sidebar_pages(cx);
+        let sidebar = self.tab.sidebar.as_mut().filter(|s| s.open)?;
+        if let Some(query) = &sidebar.query {
+            sidebar.text = query.read(cx).text().to_owned();
+        }
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let strings = active.strings.clone();
+        let scale = active.scale();
+        let text = sidebar.text.clone();
+        let query = sidebar
+            .query
+            .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
+            .clone();
+        let selected = sidebar.selected;
+        let scroll = sidebar.scroll.clone();
+        let current = self.page;
+        let mut list = div()
+            .id("sidebar-pages")
+            .role(Role::List)
+            .aria_label(strings.text("sidebar.pages").to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
+        for page in pages {
+            let label = format!("{} {page}", strings.text("annotations.page"));
+            list = list.child(
+                div()
+                    .id(("sidebar-page", page))
+                    .role(Role::ListItem)
+                    .aria_label(label.clone())
+                    .aria_selected(page == selected)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(page == selected, |row| row.bg(theme.selected))
+                    .when(page == current, |row| row.text_color(theme.primary))
+                    .hover(move |row| row.bg(theme.selected))
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        viewer.sidebar_jump(page, cx)
+                    })),
+            );
+        }
+        Some(
+            div()
+                .id("sidebar")
+                .role(Role::Complementary)
+                .aria_label(strings.text("sidebar.panelLabel").to_owned())
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .p_2()
+                .w(px(SIDEBAR * scale))
+                .h_full()
+                .bg(theme.chrome)
+                .border_r_1()
+                .border_color(theme.border)
+                .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
+                    viewer.commit_search(window, cx)
+                }))
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                    viewer.cancel_search(window, cx)
+                }))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child(strings.text("sidebar.search").to_owned()),
+                )
+                .child(query)
+                .child(list)
+                .into_any_element(),
+        )
+    }
+}
+
+impl Document {
+    /// Shows the document's shared edits: this view's copy follows the owner.
+    pub(super) fn project(&mut self, edits: Option<PilotEdit>) {
+        match edits {
+            Some(edits) => self.set_edits(edits),
+            None => {
+                self.edits = None;
+                self.refresh_slices();
+            }
+        }
+    }
+}

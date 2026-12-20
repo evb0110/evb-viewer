@@ -7,6 +7,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+#[derive(Clone)]
 pub struct Djvu {
     pub counters: DjvuCounters,
     unavailable: BTreeSet<u32>,

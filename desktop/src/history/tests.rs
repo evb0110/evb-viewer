@@ -550,3 +550,51 @@ fn identity_reports_are_validated_at_the_engine_boundary() {
         plan::CHUNK_ITEMS + 1
     );
 }
+
+#[test]
+fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
+    let mut history = DocumentHistory::default();
+    history
+        .create(note(&json!({"id": "n", "contents": "new"}), false))
+        .unwrap();
+    let save = history.begin_save(Some("v1".into()));
+    assert!(history.undo());
+    let binding = Binding {
+        annotation_id: "n".into(),
+        pdf_ref: "16 0 R".into(),
+    };
+    history
+        .settle(save, Settled::Published(&[binding]))
+        .unwrap();
+    assert!(history.dirty());
+    let removed = history.annotations().get("n").unwrap();
+    assert!(removed.deleted && removed.is_dirty());
+    assert_eq!(removed.identity.pdf_ref.as_deref(), Some("16 0 R"));
+    let inverse = history.begin_save(Some("v2".into()));
+    assert_eq!(inverse.plan.steps.len(), 1);
+    assert_eq!(
+        inverse.plan.steps[0].operation,
+        plan::Operation::DeleteAnnotation
+    );
+    history.settle(inverse, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty());
+    assert!(history.redo());
+    assert!(history.dirty());
+    assert_eq!(
+        history.annotations().get("n").unwrap().identity.pdf_ref,
+        None
+    );
+}
+
+#[test]
+fn a_refused_save_does_not_retain_an_undone_creation() {
+    let mut history = DocumentHistory::default();
+    history
+        .create(note(&json!({"id": "n", "contents": "new"}), false))
+        .unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Unwritten).unwrap();
+    assert!(history.undo());
+    assert!(history.annotations().get("n").is_none());
+    assert!(!history.dirty());
+}

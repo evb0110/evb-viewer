@@ -424,7 +424,7 @@ impl<I> Tiles<I> {
     }
 
     /// Retires every tile, for closing the document. Requests in flight are
-    /// released too: the caller ends their view process first.
+    /// released too, after the caller withdraws this view from the reader.
     pub fn close(&mut self, ledger: &mut Ledger) {
         self.lost_in_flight(ledger);
         let keys: Vec<TileKey> = self.entries.keys().cloned().collect();

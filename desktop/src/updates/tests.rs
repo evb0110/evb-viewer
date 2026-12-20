@@ -339,7 +339,11 @@ fn marker_failure_and_spawn_refusal_keep_the_app_usable() {
         if !spawn {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        assert!(matches!(app.finish(prepared), Event::InstallFailed(_)));
+        let event = app.finish(prepared);
+        assert!(
+            matches!(event, Event::InstallFailed(_)),
+            "spawn={spawn}: {event:?}"
+        );
         assert!(app.accepts_mutations());
         if !spawn {
             fs::remove_dir(probe.store().legacy_marker_path()).unwrap();

@@ -108,7 +108,7 @@ impl Viewer {
     ) -> AnyElement {
         use Action::{Edit, Menu, Reader, RotateLeft, RotateRight, ZoomOut};
         use Command::*;
-        let focus = self.focus_state(window);
+        let focus = self.focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
