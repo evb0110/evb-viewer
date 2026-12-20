@@ -119,9 +119,29 @@ pub struct Guide {
     pub busy: bool,
     pub error: Option<String>,
     pub copied: Option<&'static str>,
+    /// The confirmation's default button, focused when it appears as
+    /// Electron's dialog focuses its Allow button.
+    pub allow: Option<gpui::FocusHandle>,
 }
 
 impl Global for Assistant {}
+
+/// The guide's state on the workspace trace of Next lanes.
+pub fn trace_guide(cx: &App) {
+    if !cx.has_global::<crate::workspace::session::Session>()
+        || !crate::workspace::session::logging(cx)
+    {
+        return;
+    }
+    let a = cx.global::<Assistant>();
+    crate::workspace::session::log(
+        serde_json::json!({"event": "mcp-guide", "open": !a.guides.is_empty(),
+            "pending": a.pending.map(|p| format!("{p:?}")), "running": a.external.is_some(),
+            "registration": a.guide.registration.as_ref().map(|r| format!("{r:?}")),
+            "busy": a.guide.busy, "error": a.guide.error.is_some(), "copied": a.guide.copied}),
+        cx,
+    );
+}
 
 pub fn enabled(cx: &App) -> bool {
     cx.try_global::<Assistant>().is_some_and(|a| a.applied.0)
@@ -161,6 +181,7 @@ pub fn install_with(
     })
     .detach();
     super::panel::bind(cx);
+    let allow = cx.focus_handle();
     cx.set_global(Assistant {
         profile,
         automation,
@@ -180,7 +201,10 @@ pub fn install_with(
         started: false,
         pending: None,
         guides: Default::default(),
-        guide: Guide::default(),
+        guide: Guide {
+            allow: Some(allow),
+            ..Guide::default()
+        },
         env: Arc::new(env),
     });
     apply(cx);
@@ -232,12 +256,16 @@ fn apply(cx: &mut App) {
         match ask {
             Some(pending) => {
                 assistant.pending = Some(pending);
+                let allow = assistant.guide.allow.clone();
                 if cx.has_global::<crate::workspace::session::Session>()
                     && let Some(front) = crate::workspace::session::front(cx)
                 {
                     cx.global_mut::<Assistant>()
                         .guides
                         .insert(front.window_id().as_u64());
+                    if let Some(allow) = allow {
+                        let _ = front.update(cx, |_, window, cx| window.focus(&allow, cx));
+                    }
                 }
                 refresh_guide(cx);
             }
@@ -262,6 +290,7 @@ fn apply(cx: &mut App) {
         }
     }
     cx.global_mut::<Assistant>().started = true;
+    trace_guide(cx);
     cx.refresh_windows();
 }
 
@@ -314,6 +343,7 @@ pub fn refresh_guide(cx: &mut App) {
                 Ok(state) => guide.registration = Some(state),
                 Err(error) => guide.error = Some(super::sanitize(&error)),
             }
+            trace_guide(cx);
             cx.refresh_windows();
         });
     })
@@ -339,6 +369,7 @@ pub fn answer(confirmed: bool, cx: &mut App) {
         (Pending::Enable, true) => change_external(true, cx),
         (Pending::Disable, true) => change_external(false, cx),
     }
+    trace_guide(cx);
     cx.refresh_windows();
 }
 
@@ -412,6 +443,7 @@ fn change_external(enable: bool, cx: &mut App) {
                     }
                 }
             }
+            trace_guide(cx);
             cx.refresh_windows();
         });
     })

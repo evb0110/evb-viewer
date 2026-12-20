@@ -437,9 +437,35 @@ fn guide(window_id: u64, theme: Theme, cx: &App) -> AnyElement {
                         .flex()
                         .gap_2()
                         .justify_end()
-                        .child(button("mcp-guide-allow", t(allow), theme, |_, cx| {
-                            runtime::answer(true, cx)
-                        }))
+                        .child({
+                            let label = t(allow);
+                            let act = |_: &mut Window, cx: &mut App| runtime::answer(true, cx);
+                            let key_act = act;
+                            let mut allow = div()
+                                .id("mcp-guide-allow")
+                                .role(A11y::Button)
+                                .aria_label(SharedString::from(label.clone()))
+                                .px_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_color(theme.primary)
+                                .hover(move |s| s.bg(theme.selected))
+                                .focus(move |s| s.border_1().border_color(theme.primary))
+                                .child(label)
+                                .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+                                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        && !event.keystroke.modifiers.modified()
+                                    {
+                                        key_act(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                });
+                            if let Some(focus) = &g.allow {
+                                allow = allow.track_focus(focus);
+                            }
+                            allow
+                        })
                         .child(button("mcp-guide-cancel", t(cancel), theme, |_, cx| {
                             runtime::answer(false, cx)
                         })),
@@ -552,6 +578,7 @@ fn guide(window_id: u64, theme: Theme, cx: &App) -> AnyElement {
                 move |_, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
                     cx.global_mut::<Assistant>().guide.copied = Some(name);
+                    runtime::trace_guide(cx);
                     cx.refresh_windows();
                 },
                 if copied {
