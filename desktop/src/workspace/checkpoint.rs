@@ -35,6 +35,7 @@ use std::{
 };
 
 pub const WORKSPACES_DIR: &str = "workspaces";
+const RECOVERED_NAME: &str = "Recovered document.pdf";
 const SUFFIX: &str = ".json";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -272,11 +273,21 @@ impl Checkpoints {
             if !manifest::is_store_id(&id) || named.contains(&id) {
                 continue;
             }
-            let Ok(bytes) = fs::read(dir.join(&id).join(MANIFEST_NAME)) else {
-                continue;
-            };
-            let Ok(manifest) = manifest::decode_bytes(&bytes) else {
-                continue;
+            // A manifest that exists but cannot be read is offered too: its recovery fails, which the
+            // start reports, and the directory stays for a later start (#1609).
+            let read = fs::read(dir.join(&id).join(MANIFEST_NAME));
+            let manifest = match read.as_deref().map(manifest::decode_bytes) {
+                Ok(Ok(manifest)) => manifest,
+                Err(error) if fsio::is_missing(error) => continue,
+                _ => {
+                    found.push(Recovered {
+                        directory: id,
+                        file_name: RECOVERED_NAME.to_owned(),
+                        source_ref: None,
+                        requires_save_as: true,
+                    });
+                    continue;
+                }
             };
             // M18: an open's own copy nobody edited is not offered; `remove_unedited_prepared` takes it.
             if !manifest.is_dirty() || manifest.is_unedited_prepared_open() || manifest.ext != "pdf"
@@ -295,7 +306,7 @@ impl Checkpoints {
                     .as_deref()
                     .and_then(|d| Path::new(d).file_name())
                     .map_or_else(
-                        || "Recovered document.pdf".to_owned(),
+                        || RECOVERED_NAME.to_owned(),
                         |name| name.to_string_lossy().into_owned(),
                     ),
                 requires_save_as: manifest.destination.is_none() || protected,
@@ -423,7 +434,33 @@ fn plan(
         .iter()
         .flat_map(|stored| stored.directories.values().cloned())
         .collect();
-    let unshown = unshown(&shown);
+    let mut unshown = unshown(&shown);
+    // A tab whose working copy a start could not find opened its file as last saved, and the next
+    // checkpoint no longer named the directory. The work comes back in that file's tabs (one, or the
+    // linked views of one document), not beside them.
+    unshown.retain(|recovered| {
+        let Some(source) = &recovered.source_ref else {
+            return true;
+        };
+        let mut owned = false;
+        for stored in &mut windows {
+            for tab in &mut stored.workspace.tabs {
+                if tab.source_ref.as_ref() != Some(source)
+                    || stored.directories.contains_key(&tab.tab_id)
+                {
+                    continue;
+                }
+                if recovered.requires_save_as {
+                    tab.requires_save_as_on_first_save = Some(true);
+                }
+                stored
+                    .directories
+                    .insert(tab.tab_id.clone(), recovered.directory.clone());
+                owned = true;
+            }
+        }
+        !owned
+    });
     if !unshown.is_empty() {
         if windows.is_empty() {
             let pane = super::model::new_id("pane");
@@ -625,6 +662,52 @@ mod tests {
         assert_eq!(claim.unreadable, ["w3"]);
     }
 
+    /// E023/E136: a start that lost a tab's working copy opened its file as last saved and wrote a
+    /// checkpoint without the directory. The start that finds it again restores it in that file's tabs only.
+    #[test]
+    fn a_lost_working_copy_found_again_comes_back_in_its_own_tab() {
+        let mut stored = window(
+            1,
+            &[("tab-lost", None, None), ("tab-other", Some("doc-o"), None)],
+        );
+        // A linked view of the same document.
+        let mut view = stored.workspace.tabs[0].clone();
+        view.tab_id = "tab-view".into();
+        view.linked_to_tab_id = Some("tab-lost".into());
+        stored.workspace.tabs.push(view);
+        stored.workspace.panes[0].tab_ids.push("tab-view".into());
+        let claim = plan(vec![("w1".into(), Ok(Some(stored)))], &|_| true, |shown| {
+            assert!(!shown.contains("doc-l"));
+            vec![
+                Recovered {
+                    directory: "doc-l".into(),
+                    file_name: "tab-lost.pdf".into(),
+                    source_ref: Some("/books/tab-lost.pdf".into()),
+                    requires_save_as: false,
+                },
+                Recovered {
+                    directory: "doc-new".into(),
+                    file_name: "new.pdf".into(),
+                    source_ref: Some("/books/new.pdf".into()),
+                    requires_save_as: false,
+                },
+            ]
+        });
+        let window = &claim.windows[0];
+        assert_eq!(window.directories["tab-lost"], "doc-l");
+        assert_eq!(window.directories["tab-view"], "doc-l");
+        assert_eq!(window.directories["tab-other"], "doc-o");
+        let tabs: Vec<_> = window
+            .workspace
+            .tabs
+            .iter()
+            .map(|t| t.source_ref.clone())
+            .collect();
+        assert_eq!(tabs.len(), 4, "{tabs:?}");
+        assert_eq!(tabs[3].as_deref(), Some("/books/new.pdf"));
+        assert_eq!(window.workspace.panes[0].tab_ids.len(), 4);
+    }
+
     #[test]
     fn an_edited_directory_named_before_its_tab_is_visible_is_recovered_once() {
         let root = crate::store::testing::scratch("workspace-unshown");
@@ -757,7 +840,18 @@ mod tests {
         fs::create_dir_all(&doc).unwrap();
         fs::write(doc.join(MANIFEST_NAME), b"not json").unwrap();
         assert!(holds_unsaved_work(&root, "doc-u"));
-        assert!(checkpoints.unshown(&BTreeSet::new()).is_empty());
+        // #1609: a corrupt manifest no checkpoint names is offered, so its loss is reported.
+        let offered = checkpoints.unshown(&BTreeSet::new());
+        assert_eq!(
+            offered,
+            [Recovered {
+                directory: "doc-u".into(),
+                file_name: RECOVERED_NAME.into(),
+                source_ref: None,
+                requires_save_as: true,
+            }]
+        );
+        assert_eq!(fs::read(doc.join(MANIFEST_NAME)).unwrap(), b"not json");
         fs::remove_dir_all(root).unwrap();
     }
 }
