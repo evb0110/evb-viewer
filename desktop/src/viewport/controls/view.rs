@@ -233,7 +233,8 @@ impl Viewer {
                 bar = bar.child(self.control(action, focus, cx));
             }
         }
-        let title = self.document.as_ref().map_or("", |doc| &doc.name);
+        // A working revision can have a different filename from its document.
+        let title = self.title(cx);
         let title = format!("\u{2068}{title}\u{2069}");
         ids.push("");
         bar = bar.child(
@@ -359,7 +360,7 @@ impl Viewer {
                 if document.source.unavailable(self.page) {
                     return None;
                 }
-                Some(document.name.as_str().into())
+                Some(self.title(cx).into())
             } else {
                 return None;
             };

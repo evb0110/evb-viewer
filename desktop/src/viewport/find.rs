@@ -25,6 +25,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::time::Instant;
+use unicode_bidi::{BidiClass, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Keep the match near the beginning of the visible excerpt even when the
@@ -54,6 +55,54 @@ fn preview(excerpt: &search::Excerpt) -> (String, std::ops::Range<usize>) {
         text.push('…');
     }
     (text.replace(['\n', '\r', '\t'], " "), matched)
+}
+
+fn preview_element(excerpt: &search::Excerpt, theme: Theme, scale: f32) -> impl IntoElement {
+    let (text, matched) = preview(excerpt);
+    let block = div()
+        .text_size(px(13. * scale))
+        .line_height(px(18. * scale));
+    // GPUI wraps a shaped line in glyph order. With right-to-left text
+    // this can leave only the last letter of the match visible. Give the
+    // match its own line and let each side shape independently.
+    if text
+        .chars()
+        .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL))
+    {
+        let before = text[..matched.start].trim_end();
+        let after = text[matched.end..].trim_start();
+        return block
+            .when(!before.is_empty(), |d| {
+                d.child(
+                    div()
+                        .truncate()
+                        .text_ellipsis_start()
+                        .child(before.to_owned()),
+                )
+            })
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.primary)
+                    .child(text[matched].to_owned()),
+            )
+            .when(!after.is_empty(), |d| {
+                d.child(div().truncate().child(after.to_owned()))
+            });
+    }
+    block
+        .whitespace_normal()
+        .line_clamp(3)
+        .text_ellipsis()
+        .child(StyledText::new(text).with_highlights([(
+            matched,
+            HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                color: Some(theme.primary),
+                ..Default::default()
+            },
+        )]))
 }
 
 #[cfg(test)]
@@ -852,15 +901,6 @@ impl Viewer {
                                 if hit.excerpt.suffix { "…" } else { "" }
                             )
                             .replace('\n', " ");
-                            let (visible, matched) = preview(&hit.excerpt);
-                            let excerpt_text = StyledText::new(visible).with_highlights([(
-                                matched,
-                                HighlightStyle {
-                                    font_weight: Some(FontWeight::BOLD),
-                                    color: Some(theme.primary),
-                                    ..Default::default()
-                                },
-                            )]);
                             let entity = entity.clone();
                             let list_focus = list_focus.clone();
                             Some(
@@ -889,15 +929,7 @@ impl Viewer {
                                             .truncate()
                                             .child(title),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(13. * scale))
-                                            .line_height(px(18. * scale))
-                                            .whitespace_normal()
-                                            .line_clamp(3)
-                                            .text_ellipsis()
-                                            .child(excerpt_text),
-                                    )
+                                    .child(preview_element(&hit.excerpt, theme, scale))
                                     // The list takes the keys after a click.
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         window.focus(&list_focus, cx)
