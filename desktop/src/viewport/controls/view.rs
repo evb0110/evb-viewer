@@ -361,7 +361,7 @@ impl Viewer {
                 if document.source.unavailable(self.page) {
                     return None;
                 }
-                Some(document.name.as_str().into())
+                Some(self.title(cx).into())
             } else {
                 return None;
             };
