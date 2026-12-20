@@ -1,0 +1,343 @@
+//! HTTPS to pinned endpoints only. The agent never follows redirects itself:
+//! each route names the single hop it accepts, and every read is bounded.
+
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const USER_AGENT: &str = concat!("EVB-Viewer-Updater/", env!("CARGO_PKG_VERSION"));
+
+/// The pinned endpoint set. A rehearsal binary contains no public routes.
+#[derive(Clone, Debug)]
+pub(crate) struct Endpoints {
+    /// Landing rollout endpoint; `?channel=nightly` selects Nightly.
+    pub landing_latest: String,
+    /// `…/repos/evb0110/evb-viewer/releases/tags/` (tag appended).
+    pub github_release_by_tag: String,
+    /// `https://github.com/evb0110/evb-viewer/releases/download/` (tag/name appended).
+    pub github_download: String,
+    /// Origins a GitHub download may redirect to, each ending in `/`.
+    pub github_asset_origins: Vec<String>,
+    pub stable_mirror: Mirror,
+    pub nightly_mirror: Mirror,
+}
+
+/// A release mirror: the public route redirects once to the same object path.
+#[derive(Clone, Debug)]
+pub(crate) struct Mirror {
+    /// Public release root ending in `/`, for example `…/evb-viewer/releases/`.
+    pub public_root: String,
+    /// Object-storage root the public route must redirect into, ending in `/`.
+    pub object_root: String,
+}
+
+impl Endpoints {
+    #[cfg(not(feature = "rehearsal-feed"))]
+    pub fn production() -> Self {
+        // Kept equal to electron/config.ts and packages/contracts/updateMirrorDefaults.mjs.
+        let mirror = "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer/";
+        let objects = "https://mss-backend.storage.yandexcloud.net/evb-viewer/";
+        Self {
+            landing_latest: "https://evb-viewer.com/api/releases/latest".to_owned(),
+            github_release_by_tag: "https://api.github.com/repos/evb0110/evb-viewer/releases/tags/"
+                .to_owned(),
+            github_download: "https://github.com/evb0110/evb-viewer/releases/download/".to_owned(),
+            github_asset_origins: vec![
+                "https://release-assets.githubusercontent.com/".to_owned(),
+                "https://objects.githubusercontent.com/".to_owned(),
+            ],
+            stable_mirror: Mirror {
+                public_root: format!("{mirror}releases/"),
+                object_root: format!("{objects}releases/"),
+            },
+            nightly_mirror: Mirror {
+                public_root: format!("{mirror}nightly/releases/"),
+                object_root: format!("{objects}nightly/releases/"),
+            },
+        }
+    }
+
+    #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
+    pub fn loopback(origin: &str) -> Self {
+        Self {
+            landing_latest: format!("{origin}/landing/api/releases/latest"),
+            github_release_by_tag: format!("{origin}/api/repos/evb0110/evb-viewer/releases/tags/"),
+            github_download: format!("{origin}/gh/evb0110/evb-viewer/releases/download/"),
+            github_asset_origins: vec![format!("{origin}/assets/")],
+            stable_mirror: Mirror {
+                public_root: format!("{origin}/mirror/releases/"),
+                object_root: format!("{origin}/objects/releases/"),
+            },
+            nightly_mirror: Mirror {
+                public_root: format!("{origin}/mirror/nightly/releases/"),
+                object_root: format!("{origin}/objects/nightly/releases/"),
+            },
+        }
+    }
+}
+
+/// Which single redirect a request may take.
+pub(crate) enum Route<'a> {
+    /// The answer must come from the requested URL itself.
+    Direct,
+    /// One redirect into one of these origins.
+    Origins(&'a [String]),
+    /// One redirect to `object_root + <same relative path> + '?'…` (a signed object URL).
+    MirrorObject { mirror: &'a Mirror },
+}
+
+#[derive(Debug)]
+pub(crate) enum TransportError {
+    /// Network, timeout, TLS or a server status the caller should retry later.
+    Unavailable(String),
+    /// A redirect outside the route, or a malformed one.
+    Redirect(String),
+    /// A body longer or shorter than its bound, or a wrong Content-Length.
+    Length(String),
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(message) | Self::Redirect(message) | Self::Length(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+pub(crate) struct Fetched {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub set_cookies: Vec<String>,
+}
+
+pub(crate) struct Transport {
+    agent: ureq::Agent,
+}
+
+impl Transport {
+    #[cfg(not(feature = "rehearsal-feed"))]
+    pub fn production() -> Self {
+        Self::new(RootCerts::WebPki, ureq::Proxy::try_from_env())
+    }
+
+    #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
+    pub fn loopback(ca_der: &[u8]) -> Self {
+        let certificate = ureq::tls::Certificate::from_der(ca_der).to_owned();
+        Self::new(RootCerts::new_with_certs(&[certificate]), None)
+    }
+
+    fn new(roots: RootCerts, proxy: Option<ureq::Proxy>) -> Self {
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::Rustls)
+            .root_certs(roots)
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .proxy(proxy)
+            .tls_config(tls)
+            .user_agent(USER_AGENT)
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .build()
+            .into();
+        Self { agent }
+    }
+
+    /// GETs at most `limit` bytes. Non-2xx statuses are returned, not raised,
+    /// so callers can tell a paused rollout (503) from a broken one.
+    pub fn get_bounded(
+        &self,
+        url: &str,
+        route: Route<'_>,
+        headers: &[(&str, &str)],
+        limit: u64,
+    ) -> Result<Fetched, TransportError> {
+        let mut response = self.call(url, route, headers, METADATA_TIMEOUT)?;
+        let status = response.status().as_u16();
+        let set_cookies = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok().map(str::to_owned))
+            .collect();
+        if status != 200 {
+            return Ok(Fetched {
+                status,
+                body: Vec::new(),
+                set_cookies,
+            });
+        }
+        if let Some(length) = content_length(&response)?
+            && length > limit
+        {
+            return Err(TransportError::Length(format!(
+                "{url} declares {length} bytes, limit {limit}"
+            )));
+        }
+        let mut body = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(limit + 1)
+            .read_to_end(&mut body)
+            .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))?;
+        if body.len() as u64 > limit {
+            return Err(TransportError::Length(format!(
+                "{url} exceeded {limit} bytes"
+            )));
+        }
+        Ok(Fetched {
+            status,
+            body,
+            set_cookies,
+        })
+    }
+
+    /// Streams exactly `expected` bytes into `sink`. Only HTTP 200 is accepted.
+    pub fn download(
+        &self,
+        url: &str,
+        route: Route<'_>,
+        expected: u64,
+        sink: &mut dyn Write,
+    ) -> Result<(), TransportError> {
+        let mut response = self.call(url, route, &[], DOWNLOAD_TIMEOUT)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(TransportError::Unavailable(format!(
+                "{url} answered HTTP {status}"
+            )));
+        }
+        if let Some(length) = content_length(&response)?
+            && length != expected
+        {
+            return Err(TransportError::Length(format!(
+                "{url} declares {length} bytes, expected {expected}"
+            )));
+        }
+        let mut reader = response.body_mut().as_reader().take(expected + 1);
+        let mut buffer = vec![0_u8; 256 * 1024];
+        let mut received = 0_u64;
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))?;
+            if read == 0 {
+                break;
+            }
+            received += read as u64;
+            if received > expected {
+                return Err(TransportError::Length(format!(
+                    "{url} sent more than {expected} bytes"
+                )));
+            }
+            sink.write_all(&buffer[..read])
+                .map_err(|error| TransportError::Unavailable(format!("writing {url}: {error}")))?;
+        }
+        if received != expected {
+            return Err(TransportError::Length(format!(
+                "{url} sent {received} of {expected} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    fn call(
+        &self,
+        url: &str,
+        route: Route<'_>,
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
+        let first = self.send(url, headers, timeout)?;
+        if !first.status().is_redirection() {
+            if first.status().is_success() && matches!(route, Route::MirrorObject { .. }) {
+                return Err(TransportError::Redirect(format!(
+                    "{url} did not redirect to object storage"
+                )));
+            }
+            return Ok(first);
+        }
+        let location = first
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                TransportError::Redirect(format!("{url} redirected without a usable Location"))
+            })?
+            .to_owned();
+        let allowed = match route {
+            Route::Direct => false,
+            Route::Origins(origins) => {
+                matches!(first.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+                    && origins
+                        .iter()
+                        .any(|origin| location.starts_with(origin.as_str()))
+            }
+            Route::MirrorObject { mirror } => {
+                first.status().as_u16() == 307
+                    && url
+                        .strip_prefix(mirror.public_root.as_str())
+                        .is_some_and(|relative| {
+                            location
+                                .strip_prefix(&format!("{}{relative}?", mirror.object_root))
+                                .is_some_and(|query| !query.is_empty())
+                        })
+            }
+        };
+        if !allowed {
+            return Err(TransportError::Redirect(format!(
+                "{url} redirected outside its pinned route"
+            )));
+        }
+        // Signed Location queries must never end up in diagnostics.
+        let second = self.send(&location, &[], timeout).map_err(|_| {
+            TransportError::Unavailable(format!("{url} redirect target unavailable"))
+        })?;
+        if second.status().is_redirection() {
+            return Err(TransportError::Redirect(format!("{url} redirected twice")));
+        }
+        Ok(second)
+    }
+
+    fn send(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
+        let mut request = self.agent.get(url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))
+    }
+}
+
+fn content_length(
+    response: &ureq::http::Response<ureq::Body>,
+) -> Result<Option<u64>, TransportError> {
+    let Some(value) = response.headers().get("content-length") else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .map(Some)
+        .ok_or_else(|| TransportError::Length("invalid Content-Length".to_owned()))
+}

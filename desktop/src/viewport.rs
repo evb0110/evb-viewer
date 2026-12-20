@@ -1402,6 +1402,7 @@ impl Viewer {
             return;
         }
         self.rested = true;
+        crate::application::update::page_ready(cx);
         let sf = f64::from(self.scale_factor);
         let geometry = self.geometry.clone().expect("laid out");
         let placed = self.place(&geometry, self.scale_factor);
@@ -1587,6 +1588,7 @@ impl Render for Viewer {
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
         let sidebar = self.sidebar_element(cx);
+        let update = self.update_notice(cx);
         let modal = self.overlay(window, cx);
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
@@ -1691,18 +1693,14 @@ impl Render for Viewer {
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         for (bounds, image, key) in frame.images {
-                            let _painted = window.paint_image(
-                                bounds,
-                                bounds,
-                                Corners::default(),
-                                image,
-                                0,
-                                false,
-                            );
-                            if _painted.is_err() && entity.read(cx).pilot.is_some() {
+                            if window
+                                .paint_image(bounds, bounds, Corners::default(), image, 0, false)
+                                .is_ok()
+                            {
+                                keys.extend(key);
+                            } else if entity.read(cx).pilot.is_some() {
                                 std::process::exit(74);
                             }
-                            keys.extend(key);
                         }
                         if let Some(document) = &entity.read(cx).document {
                             let overlay = document
@@ -1787,6 +1785,7 @@ impl Render for Viewer {
             ))
             .child(toolbar)
             .children(status)
+            .children(update)
             .child(
                 div()
                     .flex()

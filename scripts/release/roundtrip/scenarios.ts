@@ -1,0 +1,66 @@
+import * as v from 'valibot';
+import { jsonDigest, DRAFT, payloadDigest } from './payloads';
+
+export const scenarioSchema = v.picklist([
+    'graceful-quit',
+    'saved-then-crash',
+    'unsaved-drafts-crash',
+    'forward-edits-crash',
+    'earlier-unsettled-crash',
+    'partial-append-crash',
+    'uncommitted-rewrite-crash',
+    'publish-intent-crash',
+    'publish-ack-lost-crash',
+    'redo-prefix-crash',
+    'newer-unknown-settings-key',
+    'newer-settings-schema',
+    'reference-outside-sandbox',
+]);
+export type TScenario = v.InferOutput<typeof scenarioSchema>;
+
+const ORIGINAL = payloadDigest('original');
+const EDITED = payloadDigest('edited');
+const APPENDED = payloadDigest('original', 'appendA');
+
+interface IScenario {
+    readonly current?: string;
+    readonly destination?: string;
+    readonly dirty?: boolean;
+    readonly drafts?: string;
+    readonly history?: string;
+    readonly savedAs?: string;
+    readonly block?: 'quarantine' | 'unresolved-reference';
+}
+
+/** Independent expected bytes, including the last acknowledged Save and any later work. */
+export const SCENARIOS = {
+    'graceful-quit': { destination: EDITED },
+    'saved-then-crash': { current: EDITED, destination: EDITED },
+    'unsaved-drafts-crash': { current: EDITED, destination: ORIGINAL, dirty: true, drafts: jsonDigest(DRAFT) },
+    'forward-edits-crash': {
+        current: payloadDigest('editedAgain'),
+        destination: EDITED,
+        history: EDITED,
+        savedAs: 'later/report.pdf',
+        dirty: true,
+        drafts: jsonDigest(DRAFT),
+    },
+    'earlier-unsettled-crash': { current: EDITED, destination: EDITED, savedAs: 'later/report.pdf' },
+    'partial-append-crash': { current: APPENDED, destination: ORIGINAL, dirty: true },
+    'uncommitted-rewrite-crash': { current: EDITED, destination: ORIGINAL, dirty: true },
+    'publish-intent-crash': { current: EDITED, destination: ORIGINAL, dirty: true },
+    'publish-ack-lost-crash': { current: EDITED, destination: EDITED },
+    'redo-prefix-crash': {
+        current: APPENDED,
+        destination: ORIGINAL,
+        dirty: true,
+        history: payloadDigest('original', 'appendA', 'appendB'),
+    },
+    'newer-unknown-settings-key': {},
+    'newer-settings-schema': { block: 'quarantine' },
+    'reference-outside-sandbox': { block: 'unresolved-reference' },
+} as const satisfies Readonly<Record<TScenario, IScenario>>;
+
+export function expectation(name: TScenario): IScenario {
+    return SCENARIOS[name];
+}

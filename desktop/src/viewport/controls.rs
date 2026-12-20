@@ -2,7 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{Opened, PilotEdit, Source, Status, Viewer, Zoom, step_zoom};
 use crate::{
-    application,
+    application::{self, update},
     field::Field,
     shell::{
         self,
@@ -26,6 +26,7 @@ enum Panel {
         target: Option<u64>,
     },
     Settings,
+    Updates,
     ConfirmClose {
         target: u64,
         whole_window: bool,
@@ -65,6 +66,19 @@ impl Controls {
 }
 
 impl Viewer {
+    pub(crate) fn can_restart(&self) -> bool {
+        self.document.is_none()
+            && matches!(self.status, Status::Empty)
+            && !self.controls.picker
+            && !self.editor.busy()
+            && !self.editor.composing()
+            && self
+                .controls
+                .dialog
+                .as_ref()
+                .is_none_or(|dialog| matches!(dialog.panel, Panel::Updates))
+    }
+
     pub(crate) fn vacant(&self) -> bool {
         self.document.is_none() && !self.controls.picker && self.controls.dialog.is_none()
     }
@@ -154,7 +168,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.accepts_input() || cx.global::<Settings>().saving {
+        if !update::accepting(cx) || !self.accepts_input() || cx.global::<Settings>().saving {
             return false;
         }
         let Some(document) = &self.document else {
@@ -273,6 +287,9 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
+        if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
+            return;
+        }
         let focus = self.focus_state(window, cx);
         let state = action.state(focus);
         if !state.enabled || state.target != target {
@@ -372,8 +389,21 @@ impl Viewer {
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Settings if index + 1 == LABELS.len() => self.dismiss(window, cx),
-            Panel::Settings => Settings::change(index, delta, cx),
+            Panel::Settings if index == LABELS.len() - 1 && update::supported(cx) => {
+                dialog.panel = Panel::Updates;
+                dialog.selected = 0;
+                dialog.scroll = Default::default();
+            }
+            Panel::Settings if index >= LABELS.len() - 1 => self.dismiss(window, cx),
+            Panel::Settings if update::accepting(cx) => Settings::change(index, delta, cx),
+            Panel::Settings => return,
+            Panel::Updates => {
+                if let Some(command) = update::Command::ALL.get(index) {
+                    update::perform(*command, cx);
+                } else {
+                    self.dismiss(window, cx);
+                }
+            }
             Panel::Page(_) => self.commit_page(window, cx),
             Panel::ConfirmClose {
                 target,
@@ -415,7 +445,8 @@ impl Viewer {
         let m = event.keystroke.modifiers;
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
-                Panel::Settings => LABELS.len(),
+                Panel::Settings => LABELS.len() + usize::from(update::supported(cx)),
+                Panel::Updates => update::Command::ALL.len() + 1,
                 Panel::ConfirmClose { .. } => 2,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
@@ -434,7 +465,7 @@ impl Viewer {
                     cx.notify();
                 }
                 "left" | "right"
-                    if matches!(dialog.panel, Panel::Settings) && selected + 1 < len =>
+                    if matches!(dialog.panel, Panel::Settings) && selected + 1 < LABELS.len() =>
                 {
                     self.activate_row(selected, if key == "left" { -1 } else { 1 }, window, cx)
                 }

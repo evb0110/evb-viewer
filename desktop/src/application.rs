@@ -3,6 +3,7 @@
 //! invocation order among ready items and skips past slow probes after 1.5 s.
 pub mod grant;
 mod instance;
+pub(crate) mod update;
 
 use crate::{
     engine::Error,
@@ -160,6 +161,9 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
         }
         return;
     }
+    // An activation which arrives during revalidation wins over an update.
+    // Do not acknowledge a forwarded open only to quit before presenting it.
+    update::interrupt_install(cx);
     let Some(last) = cx.global_mut::<Workspace>().queue.enqueue(paths) else {
         cx.defer(|cx| session::show_error("errors.file.open", None, cx));
         return;
@@ -269,6 +273,11 @@ pub fn run(
         owner = Some(instance);
     }
     let settings = Settings::load(profile.as_deref());
+    let updates = match update::start(profile.clone(), &settings) {
+        Some(evb_desktop::updates::Launch::YieldToInstaller) => return Ok(()),
+        Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
+        None => None,
+    };
     let app = gpui_platform::application();
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
@@ -282,9 +291,13 @@ pub fn run(
     app.run(move |cx| {
         field::install(cx);
         cx.set_global(settings);
-        crate::shell::install(cx);
+        if let Some(updates) = updates {
+            update::install(updates, cx);
+        }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
-        session::install(profile.clone(), options.clone(), window_size, cx);
+        session::install(profile, options.clone(), window_size, cx);
+        update::observe_session(cx);
+        crate::shell::install(cx);
         // Xwayland can miss a redraw during mapping if an initial open fails
         // quickly and there are no tiles to follow. Resolve that first item
         // before presentation, within the same budget as any stalled batch.

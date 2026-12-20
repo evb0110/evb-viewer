@@ -603,6 +603,16 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    pub fn can_restart(&self, cx: &App) -> bool {
+        self.restoring.is_empty()
+            && self.incoming.is_empty()
+            && self.outgoing.is_empty()
+            && self
+                .tabs
+                .values()
+                .all(|viewer| viewer.read(cx).can_restart())
+    }
+
     /// The window close handshake: every document whose last view is here and holds unsaved work
     /// asks first, one at a time. `true` when the window may close; it has then let go of its tabs.
     pub fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

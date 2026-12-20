@@ -160,10 +160,6 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
-#[allow(
-    dead_code,
-    reason = "the release track's updater registers here for its install admission"
-)]
 pub fn on_session_inspected(
     callback: impl FnOnce(SessionInspected, &mut App) + 'static,
     cx: &mut App,
@@ -281,6 +277,21 @@ pub fn workspaces(cx: &App) -> Vec<WindowHandle<WorkspaceWindow>> {
         .into_iter()
         .filter_map(|w| w.downcast::<WorkspaceWindow>())
         .collect()
+}
+
+/// A restart may not skip a failed claim, a non-workspace window or a tab.
+pub fn can_restart(cx: &App) -> bool {
+    let session = cx.global::<Session>();
+    let windows = workspaces(cx);
+    session.inspected.is_some()
+        && !session.quitting
+        && !windows.is_empty()
+        && windows.len() == cx.windows().len()
+        && windows.iter().all(|window| {
+            window
+                .read(cx)
+                .is_ok_and(|workspace| workspace.can_restart(cx))
+        })
 }
 
 /// The window activations open into: the active one, else the last in front, else any.
@@ -546,7 +557,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
                 });
             }
         }
-    } else {
+    } else if cx.update(|cx| cx.global::<Session>().profile.is_none()) {
         cx.update(|cx| inspected(0, cx));
     }
     match initial {

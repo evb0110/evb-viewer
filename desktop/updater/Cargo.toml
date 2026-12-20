@@ -1,0 +1,47 @@
+# Native successor updater for EVB Viewer (docs/gpui-migration.md D18, 13.1).
+[package]
+name = "evb-updater"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+publish = false
+build = "tests/selector/build.rs"
+
+[features]
+# Lets the integration tests trust a generated loopback CA and fixture
+# endpoints. Refused in optimized builds; production has no trust override.
+fixture = []
+# U3 builds pin a private HTTPS origin and DER root. Publisher checks stay on.
+rehearsal-feed = ["dep:rustls-webpki"]
+
+[build-dependencies]
+rustls-webpki = { version = "0.103", optional = true, default-features = false }
+
+[dependencies]
+base64 = "0.23"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+# Redirects, roots and limits are set explicitly in src/transport.rs.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+evb-updater = { path = ".", features = ["fixture"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tempfile = "3"
+
+[lints.rust]
+warnings = "deny"

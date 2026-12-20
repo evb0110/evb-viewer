@@ -3,6 +3,9 @@
 # The two meet only at the evb-engine process protocol. Run cargo from this
 # directory so rustup and Cargo pick up the files next to this manifest.
 [workspace]
+members = ["updater"]
+default-members = [".", "updater"]
+resolver = "3"
 
 [package]
 name = "evb-desktop"
@@ -16,7 +19,11 @@ publish = false
 name = "evb-viewer-next"
 path = "src/main.rs"
 
+[features]
+rehearsal-feed = ["evb-updater/rehearsal-feed"]
+
 [dependencies]
+evb-updater = { path = "updater" }
 accesskit = "0.24"
 base64 = "0.23"
 dirs = "6"
@@ -53,6 +60,10 @@ uds_windows = "1.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Controls_Dialogs"] }
 
 [dev-dependencies]
+evb-updater = { path = "updater", features = ["fixture"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tempfile = "3"
 gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

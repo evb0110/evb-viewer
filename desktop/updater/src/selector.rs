@@ -1,0 +1,1342 @@
+//! Release selection, independent authentication, staging and the handoff recheck.
+//!
+//! Trust flows one way. Landing decides eligibility and withdrawal. GitHub's REST
+//! release record, over pinned TLS, authenticates sizes and SHA-256 digests that
+//! GitHub computed itself. The electron-builder feed adds the SHA-512 the
+//! legacy updater checks. A download source never vouches for its own bytes.
+
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256, Sha512};
+
+use crate::transport::{Endpoints, Mirror, Route, Transport, TransportError};
+use crate::version::{Channel, ReleaseTag};
+use crate::{
+    Distribution, Feed, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target,
+};
+
+const MAX_LANDING_BYTES: u64 = 64 * 1024;
+const MAX_RELEASE_RECORD_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_FEED_BYTES: u64 = 64 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
+const COHORT_COOKIE: &str = "evb_release_cohort";
+const RECEIPT: &str = "stage.json";
+const RECEIPT_SCHEMA: u32 = 1;
+const LOCK: &str = ".lock";
+const SCRATCH: &str = "scratch";
+const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
+
+/// One check. `running` is the installed version; `cohort` is the persisted
+/// rollout cookie the previous selection returned, if any.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckRequest<'a> {
+    pub running: &'a ReleaseTag,
+    pub channel: Channel,
+    pub cohort: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// Nothing newer is eligible. `latest` is the selected tag, if any.
+    UpToDate {
+        latest: Option<ReleaseTag>,
+        cohort: Option<String>,
+    },
+    /// A newer eligible release carries no feed for this target.
+    NoFeed {
+        tag: ReleaseTag,
+        cohort: Option<String>,
+    },
+    Available(Candidate),
+}
+
+/// An eligible, strictly newer release whose installer is bound to this target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub tag: ReleaseTag,
+    /// The rollout cookie to persist and send with later checks.
+    pub cohort: Option<String>,
+    artifact: Asset,
+}
+
+impl Candidate {
+    pub fn artifact_name(&self) -> &str {
+        &self.artifact.name
+    }
+
+    pub fn size(&self) -> u64 {
+        self.artifact.size
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Asset {
+    name: String,
+    size: u64,
+    sha256: [u8; 32],
+    sha512: [u8; 64],
+    github_url: String,
+    mirror_url: String,
+}
+
+/// A one-use result from the Nightly opt-in probe. This feed is already
+/// authenticated for a target, but it may be older than the installed app.
+#[derive(Debug)]
+pub struct NightlyProbe {
+    tag: ReleaseTag,
+    cohort: Option<String>,
+    artifact: Asset,
+    target: Target,
+}
+
+pub struct Updater {
+    transport: Transport,
+    endpoints: Endpoints,
+    target: Target,
+    policy: PublisherPolicy,
+}
+
+/// A staged installer whose bytes, eligibility and publisher were verified
+/// just now. Holds the staging lock and a shared lock on the open artifact;
+/// hand off before dropping it.
+pub struct VerifiedStage {
+    tag: ReleaseTag,
+    artifact_path: PathBuf,
+    sha256: [u8; 32],
+    publisher: PublisherEvidence,
+    // Field order is drop order: release the artifact before the directory.
+    file: File,
+    _lock: StageLock,
+}
+
+impl VerifiedStage {
+    pub fn tag(&self) -> &ReleaseTag {
+        &self.tag
+    }
+
+    pub fn artifact_path(&self) -> &Path {
+        &self.artifact_path
+    }
+
+    pub fn artifact_file(&self) -> &File {
+        &self.file
+    }
+
+    pub fn publisher(&self) -> &PublisherEvidence {
+        &self.publisher
+    }
+
+    pub fn sha256_hex(&self) -> String {
+        hex(&self.sha256)
+    }
+}
+
+impl Updater {
+    /// The production updater: pinned endpoints, Mozilla roots, build-time publisher.
+    pub fn for_this_build(distribution: Distribution) -> Result<Self, Refusal> {
+        if distribution == Distribution::Store {
+            return Err(Refusal::UnsupportedTarget(
+                "Store installs are serviced by the Store",
+            ));
+        }
+        let target = Target::this_build()
+            .ok_or(Refusal::UnsupportedTarget("unknown system or architecture"))?;
+        target.supported()?;
+        let policy = PublisherPolicy::for_this_build(target)?;
+        #[cfg(not(feature = "rehearsal-feed"))]
+        let (transport, endpoints) = (Transport::production(), Endpoints::production());
+        #[cfg(feature = "rehearsal-feed")]
+        let (transport, endpoints) = (
+            Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER"))),
+            Endpoints::loopback(env!("EVB_REHEARSAL_ORIGIN")),
+        );
+        Ok(Self {
+            transport,
+            endpoints,
+            target,
+            policy,
+        })
+    }
+
+    #[cfg(feature = "fixture")]
+    pub fn fixture(config: crate::fixture::FixtureConfig) -> Result<Self, Refusal> {
+        config.target.supported()?;
+        let port = config
+            .origin
+            .strip_prefix("https://127.0.0.1:")
+            .and_then(|p| p.parse::<u16>().ok());
+        if !port.is_some_and(|p| p != 0 && config.origin == format!("https://127.0.0.1:{p}")) {
+            return Err(Refusal::UnsupportedTrustPath(
+                "fixture requires a loopback HTTPS origin",
+            ));
+        }
+        if !config.policy.matches(config.target) {
+            return Err(Refusal::UnsupportedTrustPath(
+                "publisher policy is for another system",
+            ));
+        }
+        Ok(Self {
+            transport: Transport::loopback(&config.ca_der),
+            endpoints: Endpoints::loopback(&config.origin),
+            target: config.target,
+            policy: config.policy,
+        })
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+
+    pub fn policy(&self) -> &PublisherPolicy {
+        &self.policy
+    }
+
+    /// A channel switch requires a real feed even if the running version is
+    /// ahead, or a newer Stable would win an ordinary update check.
+    pub fn probe_nightly(&self, cohort: Option<&str>) -> Result<Option<NightlyProbe>, Refusal> {
+        let mut cohort = cohort.filter(|value| is_cohort(value)).map(str::to_owned);
+        let Some(tag) = self.query_landing(Channel::Nightly, &mut cohort)? else {
+            return Ok(None);
+        };
+        Ok(self.authenticate(&tag)?.map(|artifact| NightlyProbe {
+            tag,
+            cohort,
+            artifact,
+            target: self.target,
+        }))
+    }
+
+    /// Use the same Nightly decision and cohort the user opted into. Stable
+    /// can still win. Stage and handoff always perform fresh eligibility checks.
+    pub fn check_after_opt_in(
+        &self,
+        running: &ReleaseTag,
+        probe: NightlyProbe,
+    ) -> Result<Selection, Refusal> {
+        let NightlyProbe {
+            tag,
+            mut cohort,
+            artifact,
+            target,
+        } = probe;
+        if target != self.target {
+            return Err(Refusal::Metadata("Nightly probe target changed".into()));
+        }
+        if let Some(stable) = self.query_landing(Channel::Stable, &mut cohort)?
+            && stable > tag
+        {
+            return self.selection(running, Some(stable), cohort);
+        }
+        if tag <= *running {
+            return Ok(Selection::UpToDate {
+                latest: Some(tag),
+                cohort,
+            });
+        }
+        Ok(Selection::Available(Candidate {
+            tag,
+            cohort,
+            artifact,
+        }))
+    }
+
+    /// Selects and authenticates the newest eligible release for this target.
+    pub fn check(&self, request: &CheckRequest<'_>) -> Result<Selection, Refusal> {
+        let (selected, cohort) = self.select_tag(request)?;
+        self.selection(request.running, selected, cohort)
+    }
+
+    fn selection(
+        &self,
+        running: &ReleaseTag,
+        selected: Option<ReleaseTag>,
+        cohort: Option<String>,
+    ) -> Result<Selection, Refusal> {
+        let tag = match selected {
+            Some(tag) if tag > *running => tag,
+            latest => return Ok(Selection::UpToDate { latest, cohort }),
+        };
+        match self.authenticate(&tag)? {
+            None => Ok(Selection::NoFeed { tag, cohort }),
+            Some(artifact) => Ok(Selection::Available(Candidate {
+                tag,
+                cohort,
+                artifact,
+            })),
+        }
+    }
+
+    fn authenticate(&self, tag: &ReleaseTag) -> Result<Option<Asset>, Refusal> {
+        #[cfg(feature = "rehearsal-feed")]
+        if !tag.is_rehearsal() {
+            return Err(Refusal::Metadata(
+                "release is outside the private rehearsal series".into(),
+            ));
+        }
+        let feed = self.target.feed(tag)?;
+        let record = self.release_record(tag)?;
+        let Some(metadata) = record.asset(&feed.metadata, &self.endpoints, MAX_FEED_BYTES)? else {
+            return Ok(None);
+        };
+        let artifact = record
+            .asset(&feed.artifact, &self.endpoints, MAX_ARTIFACT_BYTES)?
+            .ok_or_else(|| {
+                Refusal::Metadata(format!(
+                    "{tag} has {} but not {}",
+                    feed.metadata, feed.artifact
+                ))
+            })?;
+        let entry = parse_feed(&self.fetch_feed(tag, &metadata)?, tag, &feed)?;
+        if entry.size != artifact.size {
+            return Err(Refusal::Metadata(format!(
+                "{} lists {} bytes for {}, GitHub {}",
+                feed.metadata, entry.size, feed.artifact, artifact.size
+            )));
+        }
+        let mirror_url = format!("{}{tag}/{}", self.mirror(tag).public_root, feed.artifact);
+        Ok(Some(Asset {
+            name: feed.artifact,
+            size: artifact.size,
+            sha256: artifact.sha256,
+            sha512: entry.sha512,
+            github_url: artifact.url,
+            mirror_url,
+        }))
+    }
+
+    /// Downloads the candidate into `dir`, then rechecks eligibility and the
+    /// GitHub record, re-hashes the bytes on disk and verifies the publisher.
+    /// A verified copy of the same release already in `dir` is reused.
+    pub fn stage(
+        &self,
+        request: &CheckRequest<'_>,
+        candidate: &Candidate,
+        dir: &Path,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<VerifiedStage, Refusal> {
+        let lock = StageLock::acquire(dir)?;
+        let sealed = discard_on_refusal(dir, || {
+            if candidate.tag <= *request.running {
+                return Err(Refusal::NotNewer {
+                    candidate: candidate.tag.clone(),
+                    running: request.running.clone(),
+                });
+            }
+            if self.target.feed(&candidate.tag)?.artifact != candidate.artifact.name {
+                return Err(Refusal::Metadata(
+                    "candidate does not match the target and tag".into(),
+                ));
+            }
+            if !self.holds(dir, candidate)? {
+                clear_stage(dir)?;
+                self.download(candidate, dir)?;
+                write_receipt(dir, candidate)?;
+            }
+            let request = CheckRequest {
+                cohort: candidate.cohort.as_deref().or(request.cohort),
+                ..*request
+            };
+            let fresh = self.reselect(&request, &candidate.tag)?;
+            if candidate.artifact != fresh.artifact {
+                return Err(Refusal::Integrity(
+                    "the release changed during staging".into(),
+                ));
+            }
+            self.seal(dir, &fresh, verifier)
+        })?;
+        Ok(sealed.holding(lock))
+    }
+
+    /// The handoff recheck. The receipt identifies the stage, but is never
+    /// trusted. Authenticate it and the bytes from fresh network evidence.
+    pub fn recheck(
+        &self,
+        request: &CheckRequest<'_>,
+        dir: &Path,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<VerifiedStage, Refusal> {
+        let lock = StageLock::acquire(dir)?;
+        let sealed = discard_on_refusal(dir, || {
+            let receipt = read_receipt(dir)?
+                .ok_or_else(|| Refusal::Storage("nothing is staged".to_owned()))?;
+            let staged = ReleaseTag::parse_tag(&receipt.tag).ok_or_else(|| {
+                Refusal::Integrity("the stage receipt names no valid tag".to_owned())
+            })?;
+            if self.target.feed(&staged)?.artifact != receipt.artifact {
+                return Err(Refusal::Integrity(
+                    "the stage receipt names another target's installer".to_owned(),
+                ));
+            }
+            if staged <= *request.running {
+                return Err(Refusal::NotNewer {
+                    candidate: staged,
+                    running: request.running.clone(),
+                });
+            }
+            let fresh = self.reselect(request, &staged)?;
+            if !receipt.matches(&fresh) {
+                return Err(Refusal::Integrity(
+                    "the stage receipt disagrees with the authenticated release".into(),
+                ));
+            }
+            self.seal(dir, &fresh, verifier)
+        })?;
+        Ok(sealed.holding(lock))
+    }
+
+    /// Removes the staged update, for example when health suppresses it.
+    pub fn discard(dir: &Path) -> Result<(), Refusal> {
+        let _lock = StageLock::acquire(dir)?;
+        clear_stage(dir)
+    }
+
+    fn mirror(&self, tag: &ReleaseTag) -> &Mirror {
+        match tag.channel() {
+            Channel::Stable => &self.endpoints.stable_mirror,
+            Channel::Nightly => &self.endpoints.nightly_mirror,
+        }
+    }
+
+    /// Landing's choice for the channel. A Nightly subscriber gets whichever
+    /// eligible release is newer, as the Electron updater does.
+    fn select_tag(
+        &self,
+        request: &CheckRequest<'_>,
+    ) -> Result<(Option<ReleaseTag>, Option<String>), Refusal> {
+        let mut cohort = request
+            .cohort
+            .filter(|value| is_cohort(value))
+            .map(str::to_owned);
+        let stable = self.query_landing(Channel::Stable, &mut cohort)?;
+        let selected = match request.channel {
+            Channel::Stable => stable,
+            Channel::Nightly => stable.max(self.query_landing(Channel::Nightly, &mut cohort)?),
+        };
+        Ok((selected, cohort))
+    }
+
+    fn query_landing(
+        &self,
+        channel: Channel,
+        cohort: &mut Option<String>,
+    ) -> Result<Option<ReleaseTag>, Refusal> {
+        let url = match channel {
+            Channel::Stable => self.endpoints.landing_latest.clone(),
+            Channel::Nightly => format!("{}?channel=nightly", self.endpoints.landing_latest),
+        };
+        let cookie = cohort
+            .as_ref()
+            .map(|value| format!("{COHORT_COOKIE}={value}"));
+        let mut headers = vec![("accept", "application/json")];
+        if let Some(cookie) = &cookie {
+            headers.push(("cookie", cookie));
+        }
+        let fetched = self
+            .transport
+            .get_bounded(&url, Route::Direct, &headers, MAX_LANDING_BYTES)
+            .map_err(unavailable)?;
+        if let Some(next) = fetched
+            .set_cookies
+            .iter()
+            .find_map(|header| cohort_from_set_cookie(header))
+        {
+            *cohort = Some(next);
+        }
+        match fetched.status {
+            200 => {}
+            // The rollout service is paused or has nothing eligible.
+            503 => return Ok(None),
+            status => {
+                return Err(Refusal::Unavailable(format!(
+                    "{url} answered HTTP {status}"
+                )));
+            }
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            release: Release,
+        }
+        #[derive(Deserialize)]
+        struct Release {
+            tag: String,
+        }
+        let body: Body = serde_json::from_slice(&fetched.body)
+            .map_err(|error| Refusal::Unavailable(format!("{url}: {error}")))?;
+        ReleaseTag::parse_tag(&body.release.tag)
+            .filter(|tag| tag.channel() == channel)
+            .map(Some)
+            .ok_or_else(|| {
+                Refusal::Unavailable(format!(
+                    "{url} selected a tag outside the {channel:?} channel"
+                ))
+            })
+    }
+
+    fn release_record(&self, tag: &ReleaseTag) -> Result<ReleaseRecord, Refusal> {
+        let url = format!("{}{tag}", self.endpoints.github_release_by_tag);
+        let headers = [
+            ("accept", "application/vnd.github+json"),
+            ("x-github-api-version", "2022-11-28"),
+        ];
+        let fetched = self
+            .transport
+            .get_bounded(&url, Route::Direct, &headers, MAX_RELEASE_RECORD_BYTES)
+            .map_err(unavailable)?;
+        match fetched.status {
+            200 => {}
+            404 => {
+                return Err(Refusal::Metadata(format!(
+                    "GitHub has no published release {tag}"
+                )));
+            }
+            // 403 and 429 are rate limits; nothing is trusted, try later.
+            status => {
+                return Err(Refusal::Unavailable(format!(
+                    "{url} answered HTTP {status}"
+                )));
+            }
+        }
+        let record: ReleaseRecord = serde_json::from_slice(&fetched.body)
+            .map_err(|error| Refusal::Metadata(format!("GitHub release record: {error}")))?;
+        if record.tag_name != tag.as_tag() {
+            return Err(Refusal::Metadata(format!(
+                "GitHub returned {} for {tag}",
+                record.tag_name
+            )));
+        }
+        if record.draft || record.prerelease != (tag.channel() == Channel::Nightly) {
+            return Err(Refusal::Metadata(format!(
+                "GitHub's {tag} is a draft or on the wrong channel"
+            )));
+        }
+        let mut names = HashSet::new();
+        if !record
+            .assets
+            .iter()
+            .all(|asset| names.insert(asset.name.as_str()))
+        {
+            return Err(Refusal::Metadata(format!(
+                "GitHub's {tag} has duplicate asset names"
+            )));
+        }
+        Ok(record)
+    }
+
+    /// The feed bytes from GitHub, else the mirror, matched to GitHub's digest.
+    fn fetch_feed(&self, tag: &ReleaseTag, asset: &AuthenticAsset) -> Result<Vec<u8>, Refusal> {
+        let mirror = self.mirror(tag);
+        let mirror_url = format!("{}{tag}/{}", mirror.public_root, asset.name);
+        let sources = [
+            (
+                asset.url.as_str(),
+                Route::Origins(&self.endpoints.github_asset_origins),
+            ),
+            (mirror_url.as_str(), Route::MirrorObject { mirror }),
+        ];
+        let mut failures = Vec::new();
+        let mut mismatched = false;
+        for (url, route) in sources {
+            match self.transport.get_bounded(url, route, &[], asset.size) {
+                Ok(fetched) if fetched.status == 200 => {
+                    if fetched.body.len() as u64 == asset.size
+                        && Sha256::digest(&fetched.body).as_slice() == asset.sha256
+                    {
+                        return Ok(fetched.body);
+                    }
+                    mismatched = true;
+                    failures.push(format!("{url} does not match GitHub's digest"));
+                }
+                Ok(fetched) => failures.push(format!("{url} answered HTTP {}", fetched.status)),
+                Err(TransportError::Length(message)) => {
+                    mismatched = true;
+                    failures.push(message);
+                }
+                Err(error) => failures.push(error.to_string()),
+            }
+        }
+        let failures = failures.join("; ");
+        Err(if mismatched {
+            Refusal::Metadata(failures)
+        } else {
+            Refusal::Unavailable(failures)
+        })
+    }
+
+    /// The selection again, which must still be exactly the staged release.
+    fn reselect(
+        &self,
+        request: &CheckRequest<'_>,
+        staged: &ReleaseTag,
+    ) -> Result<Candidate, Refusal> {
+        // A different selection invalidates the stage immediately, even when the
+        // replacement's GitHub record is unavailable.
+        let (now, cohort) = self.select_tag(request)?;
+        match now {
+            Some(tag) if tag == *staged => {
+                let artifact = self.authenticate(&tag)?.ok_or_else(|| {
+                    Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
+                })?;
+                Ok(Candidate {
+                    tag,
+                    cohort,
+                    artifact,
+                })
+            }
+            Some(now) if now > *staged => Err(Refusal::Superseded {
+                staged: staged.clone(),
+                now,
+            }),
+            now => Err(Refusal::Withdrawn {
+                staged: staged.clone(),
+                now,
+            }),
+        }
+    }
+
+    fn holds(&self, dir: &Path, candidate: &Candidate) -> Result<bool, Refusal> {
+        let Ok(Some(receipt)) = read_receipt(dir) else {
+            return Ok(false);
+        };
+        if !receipt.matches(candidate) {
+            return Ok(false);
+        }
+        let Ok(file) = open_regular(&dir.join(&candidate.artifact.name)) else {
+            return Ok(false);
+        };
+        Ok(measure(&file).map_err(storage)?
+            == (
+                candidate.artifact.size,
+                candidate.artifact.sha256,
+                candidate.artifact.sha512,
+            ))
+    }
+
+    fn download(&self, candidate: &Candidate, dir: &Path) -> Result<(), Refusal> {
+        let asset = &candidate.artifact;
+        let partial = dir.join(format!("{}.partial", asset.name));
+        let mirror = self.mirror(&candidate.tag);
+        let sources = [
+            (
+                asset.github_url.as_str(),
+                Route::Origins(&self.endpoints.github_asset_origins),
+            ),
+            (asset.mirror_url.as_str(), Route::MirrorObject { mirror }),
+        ];
+        let mut failures = Vec::new();
+        let mut mismatched = false;
+        for (url, route) in sources {
+            let file = File::create_new(&partial).map_err(storage)?;
+            let mut sink = HashingWriter::new(file);
+            match self.transport.download(url, route, asset.size, &mut sink) {
+                Ok(()) => {
+                    let (file, sha256, sha512) = sink.finish();
+                    if sha256 == asset.sha256 && sha512 == asset.sha512 {
+                        file.sync_all().map_err(storage)?;
+                        drop(file);
+                        fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
+                        sync_dir(dir)?;
+                        return Ok(());
+                    }
+                    mismatched = true;
+                    failures.push(format!(
+                        "{url} sent bytes that do not match the authenticated digests"
+                    ));
+                }
+                Err(TransportError::Length(message)) => {
+                    mismatched = true;
+                    failures.push(message);
+                }
+                Err(error) => failures.push(error.to_string()),
+            }
+            fs::remove_file(&partial).map_err(storage)?;
+        }
+        let failures = failures.join("; ");
+        Err(if mismatched {
+            Refusal::Integrity(failures)
+        } else {
+            Refusal::Unavailable(failures)
+        })
+    }
+
+    /// Re-hashes the bytes on disk against the fresh candidate and verifies the publisher.
+    fn seal(
+        &self,
+        dir: &Path,
+        candidate: &Candidate,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<Sealed, Refusal> {
+        let asset = &candidate.artifact;
+        let artifact_path = dir.join(&asset.name);
+        let file = open_regular(&artifact_path)
+            .map_err(|error| Refusal::Integrity(format!("staged installer: {error}")))?;
+        // Windows: the read-only share mode already denies writers, renames and
+        // deletes. Elsewhere a shared flock keeps cooperating writers out.
+        #[cfg(not(windows))]
+        match file.try_lock_shared() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
+            Err(TryLockError::Error(error)) => return Err(storage(error)),
+        }
+        let (size, sha256, sha512) = measure(&file).map_err(storage)?;
+        if (size, sha256, sha512) != (asset.size, asset.sha256, asset.sha512) {
+            return Err(Refusal::Integrity(format!(
+                "staged {} no longer matches {}",
+                asset.name, candidate.tag
+            )));
+        }
+        let publisher = match self.policy {
+            PublisherPolicy::WindowsUnenrolled => PublisherEvidence::UnenrolledIndependentDigest,
+            policy => {
+                let scratch = dir.join(SCRATCH);
+                fs::create_dir_all(&scratch).map_err(storage)?;
+                if !fs::symlink_metadata(&scratch).map_err(storage)?.is_dir() {
+                    return Err(Refusal::Integrity(
+                        "scratch is not a staging directory".into(),
+                    ));
+                }
+                let subject = verifier
+                    .verify(&artifact_path, &scratch, &policy)
+                    .map_err(Refusal::Publisher)?;
+                let expected = match policy {
+                    PublisherPolicy::MacDeveloperId { team_id, .. } => team_id,
+                    PublisherPolicy::WindowsAuthenticode { publisher } => publisher,
+                    PublisherPolicy::WindowsUnenrolled => unreachable!(),
+                };
+                if subject != expected {
+                    return Err(Refusal::Publisher(
+                        "signer differs from the build pin".into(),
+                    ));
+                }
+                PublisherEvidence::Verified { subject }
+            }
+        };
+        Ok(Sealed {
+            tag: candidate.tag.clone(),
+            artifact_path,
+            sha256,
+            publisher,
+            file,
+        })
+    }
+}
+
+/// A verified stage before the directory lock is attached, so a refusal can
+/// still clean up while the caller holds the lock.
+struct Sealed {
+    tag: ReleaseTag,
+    artifact_path: PathBuf,
+    sha256: [u8; 32],
+    publisher: PublisherEvidence,
+    file: File,
+}
+
+impl Sealed {
+    fn holding(self, lock: StageLock) -> VerifiedStage {
+        let Self {
+            tag,
+            artifact_path,
+            sha256,
+            publisher,
+            file,
+        } = self;
+        VerifiedStage {
+            tag,
+            artifact_path,
+            sha256,
+            publisher,
+            file,
+            _lock: lock,
+        }
+    }
+}
+
+impl Target {
+    pub(crate) fn supported(self) -> Result<(), Refusal> {
+        self.feed(&ReleaseTag::parse_tag("v0.0.1").expect("static tag"))
+            .map(drop)
+    }
+}
+
+#[derive(Deserialize)]
+struct ReleaseRecord {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<RecordAsset>,
+}
+
+#[derive(Deserialize)]
+struct RecordAsset {
+    name: String,
+    size: u64,
+    state: String,
+    digest: Option<String>,
+    browser_download_url: String,
+}
+
+struct AuthenticAsset {
+    name: String,
+    size: u64,
+    sha256: [u8; 32],
+    url: String,
+}
+
+impl ReleaseRecord {
+    /// The named asset, checked for upload state, digest, size and canonical URL.
+    fn asset(
+        &self,
+        name: &str,
+        endpoints: &Endpoints,
+        limit: u64,
+    ) -> Result<Option<AuthenticAsset>, Refusal> {
+        let Some(asset) = self.assets.iter().find(|asset| asset.name == name) else {
+            return Ok(None);
+        };
+        let refuse =
+            |reason: &str| Err(Refusal::Metadata(format!("GitHub asset {name}: {reason}")));
+        if asset.state != "uploaded" {
+            return refuse("not fully uploaded");
+        }
+        if asset.size == 0 || asset.size > limit {
+            return refuse("size outside the allowed range");
+        }
+        let expected_url = format!("{}{}/{name}", endpoints.github_download, self.tag_name);
+        if asset.browser_download_url != expected_url {
+            return refuse("download URL is not the canonical release URL");
+        }
+        let Some(sha256) = asset
+            .digest
+            .as_deref()
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .and_then(parse_hex::<32>)
+        else {
+            return refuse("no SHA-256 digest");
+        };
+        Ok(Some(AuthenticAsset {
+            name: name.to_owned(),
+            size: asset.size,
+            sha256,
+            url: expected_url,
+        }))
+    }
+}
+
+struct FeedEntry {
+    size: u64,
+    sha512: [u8; 64],
+}
+
+#[derive(Default)]
+struct FeedFile {
+    url: Option<String>,
+    sha512: Option<String>,
+    size: Option<String>,
+    block_map_size: Option<String>,
+    admin: Option<String>,
+}
+
+/// Parses electron-builder's `latest*.yml` strictly: the fixed shape it writes,
+/// no other keys, no duplicates. Anything else is refused, not guessed.
+fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, Refusal> {
+    let refuse = |reason: String| Refusal::Metadata(format!("{}: {reason}", feed.metadata));
+    let text = std::str::from_utf8(bytes).map_err(|_| refuse("not UTF-8".to_owned()))?;
+    let (mut version, mut path, mut sha512, mut release_date) = (None, None, None, None);
+    let mut files: Vec<FeedFile> = Vec::new();
+    let (mut in_files, mut saw_files) = (false, false);
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains('\t') || line.contains('\r') {
+            return Err(refuse("unexpected control characters".to_owned()));
+        }
+        if let Some(item) = line.strip_prefix("  - ") {
+            if !in_files {
+                return Err(refuse("list item outside files".to_owned()));
+            }
+            files.push(FeedFile::default());
+            set_file_field(files.last_mut().expect("just pushed"), item).map_err(&refuse)?;
+            continue;
+        }
+        if let Some(field) = line.strip_prefix("    ") {
+            let Some(file) = files.last_mut().filter(|_| in_files) else {
+                return Err(refuse("indented field outside a file entry".to_owned()));
+            };
+            set_file_field(file, field).map_err(&refuse)?;
+            continue;
+        }
+        if line.starts_with(' ') {
+            return Err(refuse("unexpected indentation".to_owned()));
+        }
+        in_files = false;
+        let (key, value) = split_field(line).map_err(&refuse)?;
+        match key {
+            "version" => set_once(&mut version, value),
+            "path" => set_once(&mut path, value),
+            "sha512" => set_once(&mut sha512, value),
+            "releaseDate" => set_once(&mut release_date, value),
+            "files" if value.is_empty() && !saw_files => {
+                (in_files, saw_files) = (true, true);
+                Ok(())
+            }
+            other => Err(format!("unsupported key {other}")),
+        }
+        .map_err(&refuse)?;
+    }
+    if version.as_deref() != Some(tag.version()) {
+        return Err(refuse(format!("version is not {}", tag.version())));
+    }
+    if path.as_deref() != Some(feed.artifact.as_str()) {
+        return Err(refuse(format!("path is not {}", feed.artifact)));
+    }
+    let mut matching = None;
+    let companion = feed
+        .artifact
+        .strip_suffix(".zip")
+        .map(|base| format!("{base}.dmg"));
+    let mut names = HashSet::new();
+    for file in &files {
+        let (Some(url), Some(file_sha512), Some(size)) = (&file.url, &file.sha512, &file.size)
+        else {
+            return Err(refuse("incomplete file entry".to_owned()));
+        };
+        if !names.insert(url) || (*url != feed.artifact && companion.as_ref() != Some(url)) {
+            return Err(refuse(format!("unexpected or repeated file {url}")));
+        }
+        let size = parse_decimal(size)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| refuse(format!("invalid size for {url}")))?;
+        let digest = base64::engine::general_purpose::STANDARD
+            .decode(file_sha512)
+            .ok()
+            .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
+            .ok_or_else(|| refuse("sha512 is not a base64 SHA-512".to_owned()))?;
+        if file
+            .block_map_size
+            .as_deref()
+            .is_some_and(|value| parse_decimal(value).is_none())
+            || file
+                .admin
+                .as_deref()
+                .is_some_and(|value| value != "true" && value != "false")
+        {
+            return Err(refuse(format!("invalid optional field for {url}")));
+        }
+        if *url == feed.artifact {
+            matching = Some((file_sha512, size, digest));
+        }
+    }
+    let (file_sha512, size, digest) =
+        matching.ok_or_else(|| refuse(format!("files does not list {}", feed.artifact)))?;
+    if sha512.as_ref() != Some(file_sha512) {
+        return Err(refuse(
+            "top-level sha512 differs from the file entry".to_owned(),
+        ));
+    }
+    Ok(FeedEntry {
+        size,
+        sha512: digest,
+    })
+}
+
+fn set_file_field(file: &mut FeedFile, line: &str) -> Result<(), String> {
+    let (key, value) = split_field(line)?;
+    let slot = match key {
+        "url" => &mut file.url,
+        "sha512" => &mut file.sha512,
+        "size" => &mut file.size,
+        "blockMapSize" => &mut file.block_map_size,
+        "isAdminRightsRequired" => &mut file.admin,
+        other => return Err(format!("unsupported file key {other}")),
+    };
+    set_once(slot, value)
+}
+
+fn split_field(line: &str) -> Result<(&str, String), String> {
+    let (key, value) = line
+        .split_once(':')
+        .ok_or_else(|| format!("not a key: value line: {line}"))?;
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(format!("invalid key {key}"));
+    }
+    let value = value.trim();
+    let unquoted = match value.as_bytes() {
+        [b'\'', .., b'\''] if value.len() >= 2 => &value[1..value.len() - 1],
+        [b'"', .., b'"'] if value.len() >= 2 => &value[1..value.len() - 1],
+        _ => value,
+    };
+    if unquoted.contains(['\'', '"', '\\', '#']) {
+        return Err(format!("unsupported value for {key}"));
+    }
+    Ok((key, unquoted.to_owned()))
+}
+
+fn set_once(slot: &mut Option<String>, value: String) -> Result<(), String> {
+    if slot.replace(value).is_some() {
+        return Err("duplicate key".to_owned());
+    }
+    Ok(())
+}
+
+fn parse_decimal(value: &str) -> Option<u64> {
+    (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2
+        || !text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let mut out = [0_u8; N];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn is_cohort(value: &str) -> bool {
+    (16..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+}
+
+fn cohort_from_set_cookie(header: &str) -> Option<String> {
+    let pair = header.split(';').next()?.trim();
+    let value = pair.strip_prefix(COHORT_COOKIE)?.strip_prefix('=')?;
+    is_cohort(value).then(|| value.to_owned())
+}
+
+fn unavailable(error: TransportError) -> Refusal {
+    Refusal::Unavailable(error.to_string())
+}
+
+fn storage(error: io::Error) -> Refusal {
+    Refusal::Storage(error.to_string())
+}
+
+/// Removes the staged files when a refusal means the stage must not be used.
+fn discard_on_refusal<T>(
+    dir: &Path,
+    operation: impl FnOnce() -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let result = operation();
+    if let Err(refusal) = &result
+        && refusal.disposition() == crate::Disposition::Discarded
+    {
+        clear_stage(dir)?;
+    }
+    result
+}
+
+struct StageLock {
+    _file: File,
+}
+
+impl StageLock {
+    fn acquire(dir: &Path) -> Result<Self, Refusal> {
+        fs::create_dir_all(dir).map_err(storage)?;
+        if !fs::symlink_metadata(dir).map_err(storage)?.is_dir() {
+            return Err(Refusal::Storage(
+                "the staging path is not a directory".to_owned(),
+            ));
+        }
+        let path = dir.join(LOCK);
+        let file = match File::create_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&path).map_err(storage)?.is_file() {
+                    return Err(Refusal::Storage(
+                        "the stage lock is not a regular file".into(),
+                    ));
+                }
+                OpenOptions::new().write(true).open(path).map_err(storage)?
+            }
+            Err(error) => return Err(storage(error)),
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(Refusal::Busy),
+            Err(TryLockError::Error(error)) => Err(storage(error)),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    schema: u32,
+    tag: String,
+    artifact: String,
+    size: u64,
+    sha256: String,
+    sha512: String,
+}
+
+impl Receipt {
+    fn matches(&self, candidate: &Candidate) -> bool {
+        self.tag == candidate.tag.as_tag()
+            && self.artifact == candidate.artifact.name
+            && self.size == candidate.artifact.size
+            && self.sha256 == hex(&candidate.artifact.sha256)
+            && self.sha512
+                == base64::engine::general_purpose::STANDARD.encode(candidate.artifact.sha512)
+    }
+}
+
+fn write_receipt(dir: &Path, candidate: &Candidate) -> Result<(), Refusal> {
+    let receipt = Receipt {
+        schema: RECEIPT_SCHEMA,
+        tag: candidate.tag.as_tag().to_owned(),
+        artifact: candidate.artifact.name.clone(),
+        size: candidate.artifact.size,
+        sha256: hex(&candidate.artifact.sha256),
+        sha512: base64::engine::general_purpose::STANDARD.encode(candidate.artifact.sha512),
+    };
+    let temporary = dir.join(format!("{RECEIPT}.partial"));
+    let mut file = File::create_new(&temporary).map_err(storage)?;
+    file.write_all(
+        &serde_json::to_vec(&receipt).map_err(|error| Refusal::Storage(error.to_string()))?,
+    )
+    .and_then(|()| file.sync_all())
+    .map_err(storage)?;
+    fs::rename(&temporary, dir.join(RECEIPT)).map_err(storage)?;
+    sync_dir(dir)
+}
+
+fn read_receipt(dir: &Path) -> Result<Option<Receipt>, Refusal> {
+    let path = dir.join(RECEIPT);
+    let bytes = match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(storage(error)),
+        Ok(metadata) if !metadata.is_file() || metadata.len() > 4096 => {
+            return Err(Refusal::Integrity(
+                "the stage receipt is not a small regular file".to_owned(),
+            ));
+        }
+        Ok(_) => fs::read(&path).map_err(storage)?,
+    };
+    let receipt: Receipt = serde_json::from_slice(&bytes)
+        .map_err(|_| Refusal::Integrity("the stage receipt is unreadable".to_owned()))?;
+    if receipt.schema != RECEIPT_SCHEMA {
+        return Err(Refusal::Integrity(
+            "the stage receipt has an unknown schema".to_owned(),
+        ));
+    }
+    Ok(Some(receipt))
+}
+
+/// Removes only what the selector writes. The lock file stays with its holder.
+fn clear_stage(dir: &Path) -> Result<(), Refusal> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(storage)?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(storage)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let owned = name.starts_with(ARTIFACT_PREFIX)
+            || name == RECEIPT
+            || name == format!("{RECEIPT}.partial")
+            || name == SCRATCH;
+        if !owned {
+            continue;
+        }
+        let path = entry.path();
+        // file_type() does not follow symlinks, so a planted link is unlinked, not followed.
+        if entry.file_type().map_err(storage)?.is_dir() {
+            fs::remove_dir_all(&path).map_err(storage)?;
+        } else {
+            fs::remove_file(&path).map_err(storage)?;
+        }
+    }
+    sync_dir(dir)
+}
+
+/// Opens a staged file for reading. On Windows the handle shares read access
+/// only, so nothing can replace, rename or delete the verified bytes while it
+/// is open; the image loader and NSIS open read-only and still run.
+fn open_regular(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn measure(file: &File) -> io::Result<(u64, [u8; 32], [u8; 64])> {
+    let mut reader = file.take(MAX_ARTIFACT_BYTES + 1);
+    let mut sha256 = Sha256::new();
+    let mut sha512 = Sha512::new();
+    let mut size = 0_u64;
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        sha256.update(&buffer[..read]);
+        sha512.update(&buffer[..read]);
+    }
+    reader.into_inner().rewind()?;
+    Ok((size, sha256.finalize().into(), sha512.finalize().into()))
+}
+
+fn sync_dir(dir: &Path) -> Result<(), Refusal> {
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|directory| directory.sync_all())
+        .map_err(storage)?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+struct HashingWriter {
+    file: File,
+    sha256: Sha256,
+    sha512: Sha512,
+}
+
+impl HashingWriter {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            sha256: Sha256::new(),
+            sha512: Sha512::new(),
+        }
+    }
+
+    fn finish(self) -> (File, [u8; 32], [u8; 64]) {
+        (
+            self.file,
+            self.sha256.finalize().into(),
+            self.sha512.finalize().into(),
+        )
+    }
+}
+
+impl Write for HashingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.sha256.update(&bytes[..written]);
+        self.sha512.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed() -> Feed {
+        Feed {
+            metadata: "latest-mac.yml".to_owned(),
+            artifact: "EVB-Viewer-0.1.630-arm64.zip".to_owned(),
+        }
+    }
+
+    const MAC_FEED: &str = "version: 0.1.630
+files:
+  - url: EVB-Viewer-0.1.630-arm64.zip
+    sha512: odVPggUAU/p/woFk/5pT1VZe53eCYlllzGcPwIjaPuRpG9QVp88Rms69w8U8YBnj/EVmNOe6zXGtSBctt2KhEA==
+    size: 145615846
+  - url: EVB-Viewer-0.1.630-arm64.dmg
+    sha512: 6a95TfgAoMG9wWmkSaupvvXhz4JewVmuvr6aVdtFU63Z1TxQb42u1l6/bzvf/GCdbdiaYZWasi+RLHlGl/4Gig==
+    size: 144181189
+path: EVB-Viewer-0.1.630-arm64.zip
+sha512: odVPggUAU/p/woFk/5pT1VZe53eCYlllzGcPwIjaPuRpG9QVp88Rms69w8U8YBnj/EVmNOe6zXGtSBctt2KhEA==
+releaseDate: '2026-12-19T13:32:32.386Z'
+";
+
+    #[test]
+    fn parses_the_published_mac_feed() {
+        let tag = ReleaseTag::parse_tag("v0.1.630").unwrap();
+        let entry = parse_feed(MAC_FEED.as_bytes(), &tag, &feed()).unwrap();
+        assert_eq!(entry.size, 145_615_846);
+        assert_eq!(&entry.sha512[..4], &[0xa1, 0xd5, 0x4f, 0x82]);
+    }
+
+    #[test]
+    fn refuses_feeds_that_do_not_bind_exactly() {
+        let tag = ReleaseTag::parse_tag("v0.1.630").unwrap();
+        let other = ReleaseTag::parse_tag("v0.1.631").unwrap();
+        assert!(parse_feed(MAC_FEED.as_bytes(), &other, &feed()).is_err());
+        for (from, to) in [
+            (
+                "path: EVB-Viewer-0.1.630-arm64.zip",
+                "path: EVB-Viewer-0.1.630-x64.zip",
+            ),
+            ("releaseDate:", "stagingPercentage: 10\nreleaseDate:"),
+            ("    size: 145615846", "    size: 145615846\n    size: 1"),
+            (
+                "sha512: odVPggUAU/p/woFk/5pT1VZe53eCYlllzGcPwIjaPuRpG9QVp88Rms69w8U8YBnj/EVmNOe6zXGtSBctt2KhEA==\nreleaseDate",
+                "sha512: AAAA\nreleaseDate",
+            ),
+            (
+                "  - url: EVB-Viewer-0.1.630-arm64.dmg",
+                "  - url: EVB-Viewer-0.1.630-arm64.zip",
+            ),
+            ("version: 0.1.630", "version: 0.1.630\nversion: 0.1.630"),
+            ("files:", "files:\n\t"),
+        ] {
+            let edited = MAC_FEED.replacen(from, to, 1);
+            assert_ne!(edited, MAC_FEED, "{from}");
+            assert!(
+                parse_feed(edited.as_bytes(), &tag, &feed()).is_err(),
+                "accepted {to}"
+            );
+        }
+    }
+
+    #[test]
+    fn cohort_cookie_is_validated() {
+        assert_eq!(
+            cohort_from_set_cookie("evb_release_cohort=0f3c-11aa-22bb-33cc; Path=/; HttpOnly")
+                .as_deref(),
+            Some("0f3c-11aa-22bb-33cc")
+        );
+        assert_eq!(
+            cohort_from_set_cookie("evb_release_cohort=; Max-Age=0"),
+            None
+        );
+        assert_eq!(cohort_from_set_cookie("other=1"), None);
+        assert!(!is_cohort("a b"));
+    }
+}
