@@ -1,0 +1,4183 @@
+{
+  "ledger": {
+    "cross-source order": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:c"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:b"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:a"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:a"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:b"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:c"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "redo",
+        "result": false,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      }
+    ],
+    "forget removes only the owners of a removed id": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "forget",
+        "result": null,
+        "events": ["discard:shape"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:note"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:file"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "an undone survivor stays redoable": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:note"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "forget",
+        "result": null,
+        "events": ["discard:shape"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:note"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "a stale undo retires": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": ["undo:stale", "discard:stale"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:a"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "a stale redo retires": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:stale"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "redo",
+        "result": false,
+        "events": ["redo:stale", "discard:stale"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:a"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "one cross-source byte budget": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": ["discard:a"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:f"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "the newest stays undoable alone above budget": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": ["discard:huge"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:huger"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "metadata"
+      }
+    ],
+    "128 commands are all kept": [
+      {
+        "op": "registerMany",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "scan-cleanup",
+        "nextRedo": null
+      },
+      {
+        "op": "undoMany",
+        "result": 128,
+        "events": [
+          "undo:c127",
+          "undo:c126",
+          "undo:c125",
+          "undo:c124",
+          "undo:c123",
+          "undo:c122",
+          "undo:c121",
+          "undo:c120",
+          "undo:c119",
+          "undo:c118",
+          "undo:c117",
+          "undo:c116",
+          "undo:c115",
+          "undo:c114",
+          "undo:c113",
+          "undo:c112",
+          "undo:c111",
+          "undo:c110",
+          "undo:c109",
+          "undo:c108",
+          "undo:c107",
+          "undo:c106",
+          "undo:c105",
+          "undo:c104",
+          "undo:c103",
+          "undo:c102",
+          "undo:c101",
+          "undo:c100",
+          "undo:c99",
+          "undo:c98",
+          "undo:c97",
+          "undo:c96",
+          "undo:c95",
+          "undo:c94",
+          "undo:c93",
+          "undo:c92",
+          "undo:c91",
+          "undo:c90",
+          "undo:c89",
+          "undo:c88",
+          "undo:c87",
+          "undo:c86",
+          "undo:c85",
+          "undo:c84",
+          "undo:c83",
+          "undo:c82",
+          "undo:c81",
+          "undo:c80",
+          "undo:c79",
+          "undo:c78",
+          "undo:c77",
+          "undo:c76",
+          "undo:c75",
+          "undo:c74",
+          "undo:c73",
+          "undo:c72",
+          "undo:c71",
+          "undo:c70",
+          "undo:c69",
+          "undo:c68",
+          "undo:c67",
+          "undo:c66",
+          "undo:c65",
+          "undo:c64",
+          "undo:c63",
+          "undo:c62",
+          "undo:c61",
+          "undo:c60",
+          "undo:c59",
+          "undo:c58",
+          "undo:c57",
+          "undo:c56",
+          "undo:c55",
+          "undo:c54",
+          "undo:c53",
+          "undo:c52",
+          "undo:c51",
+          "undo:c50",
+          "undo:c49",
+          "undo:c48",
+          "undo:c47",
+          "undo:c46",
+          "undo:c45",
+          "undo:c44",
+          "undo:c43",
+          "undo:c42",
+          "undo:c41",
+          "undo:c40",
+          "undo:c39",
+          "undo:c38",
+          "undo:c37",
+          "undo:c36",
+          "undo:c35",
+          "undo:c34",
+          "undo:c33",
+          "undo:c32",
+          "undo:c31",
+          "undo:c30",
+          "undo:c29",
+          "undo:c28",
+          "undo:c27",
+          "undo:c26",
+          "undo:c25",
+          "undo:c24",
+          "undo:c23",
+          "undo:c22",
+          "undo:c21",
+          "undo:c20",
+          "undo:c19",
+          "undo:c18",
+          "undo:c17",
+          "undo:c16",
+          "undo:c15",
+          "undo:c14",
+          "undo:c13",
+          "undo:c12",
+          "undo:c11",
+          "undo:c10",
+          "undo:c9",
+          "undo:c8",
+          "undo:c7",
+          "undo:c6",
+          "undo:c5",
+          "undo:c4",
+          "undo:c3",
+          "undo:c2",
+          "undo:c1",
+          "undo:c0"
+        ],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "redoMany",
+        "result": 128,
+        "events": [
+          "redo:c0",
+          "redo:c1",
+          "redo:c2",
+          "redo:c3",
+          "redo:c4",
+          "redo:c5",
+          "redo:c6",
+          "redo:c7",
+          "redo:c8",
+          "redo:c9",
+          "redo:c10",
+          "redo:c11",
+          "redo:c12",
+          "redo:c13",
+          "redo:c14",
+          "redo:c15",
+          "redo:c16",
+          "redo:c17",
+          "redo:c18",
+          "redo:c19",
+          "redo:c20",
+          "redo:c21",
+          "redo:c22",
+          "redo:c23",
+          "redo:c24",
+          "redo:c25",
+          "redo:c26",
+          "redo:c27",
+          "redo:c28",
+          "redo:c29",
+          "redo:c30",
+          "redo:c31",
+          "redo:c32",
+          "redo:c33",
+          "redo:c34",
+          "redo:c35",
+          "redo:c36",
+          "redo:c37",
+          "redo:c38",
+          "redo:c39",
+          "redo:c40",
+          "redo:c41",
+          "redo:c42",
+          "redo:c43",
+          "redo:c44",
+          "redo:c45",
+          "redo:c46",
+          "redo:c47",
+          "redo:c48",
+          "redo:c49",
+          "redo:c50",
+          "redo:c51",
+          "redo:c52",
+          "redo:c53",
+          "redo:c54",
+          "redo:c55",
+          "redo:c56",
+          "redo:c57",
+          "redo:c58",
+          "redo:c59",
+          "redo:c60",
+          "redo:c61",
+          "redo:c62",
+          "redo:c63",
+          "redo:c64",
+          "redo:c65",
+          "redo:c66",
+          "redo:c67",
+          "redo:c68",
+          "redo:c69",
+          "redo:c70",
+          "redo:c71",
+          "redo:c72",
+          "redo:c73",
+          "redo:c74",
+          "redo:c75",
+          "redo:c76",
+          "redo:c77",
+          "redo:c78",
+          "redo:c79",
+          "redo:c80",
+          "redo:c81",
+          "redo:c82",
+          "redo:c83",
+          "redo:c84",
+          "redo:c85",
+          "redo:c86",
+          "redo:c87",
+          "redo:c88",
+          "redo:c89",
+          "redo:c90",
+          "redo:c91",
+          "redo:c92",
+          "redo:c93",
+          "redo:c94",
+          "redo:c95",
+          "redo:c96",
+          "redo:c97",
+          "redo:c98",
+          "redo:c99",
+          "redo:c100",
+          "redo:c101",
+          "redo:c102",
+          "redo:c103",
+          "redo:c104",
+          "redo:c105",
+          "redo:c106",
+          "redo:c107",
+          "redo:c108",
+          "redo:c109",
+          "redo:c110",
+          "redo:c111",
+          "redo:c112",
+          "redo:c113",
+          "redo:c114",
+          "redo:c115",
+          "redo:c116",
+          "redo:c117",
+          "redo:c118",
+          "redo:c119",
+          "redo:c120",
+          "redo:c121",
+          "redo:c122",
+          "redo:c123",
+          "redo:c124",
+          "redo:c125",
+          "redo:c126",
+          "redo:c127"
+        ],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "scan-cleanup",
+        "nextRedo": null
+      }
+    ],
+    "the 129th command retires the oldest": [
+      {
+        "op": "registerMany",
+        "result": null,
+        "events": ["discard:c0"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undoMany",
+        "result": 128,
+        "events": [
+          "undo:c128",
+          "undo:c127",
+          "undo:c126",
+          "undo:c125",
+          "undo:c124",
+          "undo:c123",
+          "undo:c122",
+          "undo:c121",
+          "undo:c120",
+          "undo:c119",
+          "undo:c118",
+          "undo:c117",
+          "undo:c116",
+          "undo:c115",
+          "undo:c114",
+          "undo:c113",
+          "undo:c112",
+          "undo:c111",
+          "undo:c110",
+          "undo:c109",
+          "undo:c108",
+          "undo:c107",
+          "undo:c106",
+          "undo:c105",
+          "undo:c104",
+          "undo:c103",
+          "undo:c102",
+          "undo:c101",
+          "undo:c100",
+          "undo:c99",
+          "undo:c98",
+          "undo:c97",
+          "undo:c96",
+          "undo:c95",
+          "undo:c94",
+          "undo:c93",
+          "undo:c92",
+          "undo:c91",
+          "undo:c90",
+          "undo:c89",
+          "undo:c88",
+          "undo:c87",
+          "undo:c86",
+          "undo:c85",
+          "undo:c84",
+          "undo:c83",
+          "undo:c82",
+          "undo:c81",
+          "undo:c80",
+          "undo:c79",
+          "undo:c78",
+          "undo:c77",
+          "undo:c76",
+          "undo:c75",
+          "undo:c74",
+          "undo:c73",
+          "undo:c72",
+          "undo:c71",
+          "undo:c70",
+          "undo:c69",
+          "undo:c68",
+          "undo:c67",
+          "undo:c66",
+          "undo:c65",
+          "undo:c64",
+          "undo:c63",
+          "undo:c62",
+          "undo:c61",
+          "undo:c60",
+          "undo:c59",
+          "undo:c58",
+          "undo:c57",
+          "undo:c56",
+          "undo:c55",
+          "undo:c54",
+          "undo:c53",
+          "undo:c52",
+          "undo:c51",
+          "undo:c50",
+          "undo:c49",
+          "undo:c48",
+          "undo:c47",
+          "undo:c46",
+          "undo:c45",
+          "undo:c44",
+          "undo:c43",
+          "undo:c42",
+          "undo:c41",
+          "undo:c40",
+          "undo:c39",
+          "undo:c38",
+          "undo:c37",
+          "undo:c36",
+          "undo:c35",
+          "undo:c34",
+          "undo:c33",
+          "undo:c32",
+          "undo:c31",
+          "undo:c30",
+          "undo:c29",
+          "undo:c28",
+          "undo:c27",
+          "undo:c26",
+          "undo:c25",
+          "undo:c24",
+          "undo:c23",
+          "undo:c22",
+          "undo:c21",
+          "undo:c20",
+          "undo:c19",
+          "undo:c18",
+          "undo:c17",
+          "undo:c16",
+          "undo:c15",
+          "undo:c14",
+          "undo:c13",
+          "undo:c12",
+          "undo:c11",
+          "undo:c10",
+          "undo:c9",
+          "undo:c8",
+          "undo:c7",
+          "undo:c6",
+          "undo:c5",
+          "undo:c4",
+          "undo:c3",
+          "undo:c2",
+          "undo:c1"
+        ],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "redoMany",
+        "result": 128,
+        "events": [
+          "redo:c1",
+          "redo:c2",
+          "redo:c3",
+          "redo:c4",
+          "redo:c5",
+          "redo:c6",
+          "redo:c7",
+          "redo:c8",
+          "redo:c9",
+          "redo:c10",
+          "redo:c11",
+          "redo:c12",
+          "redo:c13",
+          "redo:c14",
+          "redo:c15",
+          "redo:c16",
+          "redo:c17",
+          "redo:c18",
+          "redo:c19",
+          "redo:c20",
+          "redo:c21",
+          "redo:c22",
+          "redo:c23",
+          "redo:c24",
+          "redo:c25",
+          "redo:c26",
+          "redo:c27",
+          "redo:c28",
+          "redo:c29",
+          "redo:c30",
+          "redo:c31",
+          "redo:c32",
+          "redo:c33",
+          "redo:c34",
+          "redo:c35",
+          "redo:c36",
+          "redo:c37",
+          "redo:c38",
+          "redo:c39",
+          "redo:c40",
+          "redo:c41",
+          "redo:c42",
+          "redo:c43",
+          "redo:c44",
+          "redo:c45",
+          "redo:c46",
+          "redo:c47",
+          "redo:c48",
+          "redo:c49",
+          "redo:c50",
+          "redo:c51",
+          "redo:c52",
+          "redo:c53",
+          "redo:c54",
+          "redo:c55",
+          "redo:c56",
+          "redo:c57",
+          "redo:c58",
+          "redo:c59",
+          "redo:c60",
+          "redo:c61",
+          "redo:c62",
+          "redo:c63",
+          "redo:c64",
+          "redo:c65",
+          "redo:c66",
+          "redo:c67",
+          "redo:c68",
+          "redo:c69",
+          "redo:c70",
+          "redo:c71",
+          "redo:c72",
+          "redo:c73",
+          "redo:c74",
+          "redo:c75",
+          "redo:c76",
+          "redo:c77",
+          "redo:c78",
+          "redo:c79",
+          "redo:c80",
+          "redo:c81",
+          "redo:c82",
+          "redo:c83",
+          "redo:c84",
+          "redo:c85",
+          "redo:c86",
+          "redo:c87",
+          "redo:c88",
+          "redo:c89",
+          "redo:c90",
+          "redo:c91",
+          "redo:c92",
+          "redo:c93",
+          "redo:c94",
+          "redo:c95",
+          "redo:c96",
+          "redo:c97",
+          "redo:c98",
+          "redo:c99",
+          "redo:c100",
+          "redo:c101",
+          "redo:c102",
+          "redo:c103",
+          "redo:c104",
+          "redo:c105",
+          "redo:c106",
+          "redo:c107",
+          "redo:c108",
+          "redo:c109",
+          "redo:c110",
+          "redo:c111",
+          "redo:c112",
+          "redo:c113",
+          "redo:c114",
+          "redo:c115",
+          "redo:c116",
+          "redo:c117",
+          "redo:c118",
+          "redo:c119",
+          "redo:c120",
+          "redo:c121",
+          "redo:c122",
+          "redo:c123",
+          "redo:c124",
+          "redo:c125",
+          "redo:c126",
+          "redo:c127",
+          "redo:c128"
+        ],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      }
+    ],
+    "costs of exactly 32 MiB are all kept": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undoMany",
+        "result": 3,
+        "events": ["undo:c", "undo:b", "undo:a"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "one byte above 32 MiB retires the oldest": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": ["discard:a"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undoMany",
+        "result": 2,
+        "events": ["undo:c", "undo:b"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      }
+    ],
+    "default costs and the depth limit together": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "registerMany",
+        "result": null,
+        "events": ["discard:big"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undoMany",
+        "result": 128,
+        "events": [
+          "undo:d127",
+          "undo:d126",
+          "undo:d125",
+          "undo:d124",
+          "undo:d123",
+          "undo:d122",
+          "undo:d121",
+          "undo:d120",
+          "undo:d119",
+          "undo:d118",
+          "undo:d117",
+          "undo:d116",
+          "undo:d115",
+          "undo:d114",
+          "undo:d113",
+          "undo:d112",
+          "undo:d111",
+          "undo:d110",
+          "undo:d109",
+          "undo:d108",
+          "undo:d107",
+          "undo:d106",
+          "undo:d105",
+          "undo:d104",
+          "undo:d103",
+          "undo:d102",
+          "undo:d101",
+          "undo:d100",
+          "undo:d99",
+          "undo:d98",
+          "undo:d97",
+          "undo:d96",
+          "undo:d95",
+          "undo:d94",
+          "undo:d93",
+          "undo:d92",
+          "undo:d91",
+          "undo:d90",
+          "undo:d89",
+          "undo:d88",
+          "undo:d87",
+          "undo:d86",
+          "undo:d85",
+          "undo:d84",
+          "undo:d83",
+          "undo:d82",
+          "undo:d81",
+          "undo:d80",
+          "undo:d79",
+          "undo:d78",
+          "undo:d77",
+          "undo:d76",
+          "undo:d75",
+          "undo:d74",
+          "undo:d73",
+          "undo:d72",
+          "undo:d71",
+          "undo:d70",
+          "undo:d69",
+          "undo:d68",
+          "undo:d67",
+          "undo:d66",
+          "undo:d65",
+          "undo:d64",
+          "undo:d63",
+          "undo:d62",
+          "undo:d61",
+          "undo:d60",
+          "undo:d59",
+          "undo:d58",
+          "undo:d57",
+          "undo:d56",
+          "undo:d55",
+          "undo:d54",
+          "undo:d53",
+          "undo:d52",
+          "undo:d51",
+          "undo:d50",
+          "undo:d49",
+          "undo:d48",
+          "undo:d47",
+          "undo:d46",
+          "undo:d45",
+          "undo:d44",
+          "undo:d43",
+          "undo:d42",
+          "undo:d41",
+          "undo:d40",
+          "undo:d39",
+          "undo:d38",
+          "undo:d37",
+          "undo:d36",
+          "undo:d35",
+          "undo:d34",
+          "undo:d33",
+          "undo:d32",
+          "undo:d31",
+          "undo:d30",
+          "undo:d29",
+          "undo:d28",
+          "undo:d27",
+          "undo:d26",
+          "undo:d25",
+          "undo:d24",
+          "undo:d23",
+          "undo:d22",
+          "undo:d21",
+          "undo:d20",
+          "undo:d19",
+          "undo:d18",
+          "undo:d17",
+          "undo:d16",
+          "undo:d15",
+          "undo:d14",
+          "undo:d13",
+          "undo:d12",
+          "undo:d11",
+          "undo:d10",
+          "undo:d9",
+          "undo:d8",
+          "undo:d7",
+          "undo:d6",
+          "undo:d5",
+          "undo:d4",
+          "undo:d3",
+          "undo:d2",
+          "undo:d1",
+          "undo:d0"
+        ],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      }
+    ],
+    "a new command discards the redo tail once": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:c"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:b"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": ["discard:b", "discard:c"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "redo",
+        "result": false,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:d"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:d"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "reset",
+        "result": null,
+        "events": ["discard:a", "discard:d"],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "redo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      }
+    ],
+    "resetting one source rebases the cursor": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:a2"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "metadata",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:m"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "reset",
+        "result": null,
+        "events": ["discard:a1", "discard:a2"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:m"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:m"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:f"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "a command recorded during a replay is discarded": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": "pending",
+        "events": ["undo:a"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": ["discard:echo"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "settle",
+        "result": true,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:a"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      }
+    ],
+    "a forgotten pending undo skips no survivor": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": "pending",
+        "events": ["undo:shape"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "forget",
+        "result": null,
+        "events": ["discard:shape"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "settle",
+        "result": true,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:file"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "a full reset during a pending undo stays empty": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": "pending",
+        "events": ["undo:shape"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "reset",
+        "result": null,
+        "events": ["discard:file", "discard:shape"],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "settle",
+        "result": true,
+        "events": [],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "redo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:next"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "metadata"
+      }
+    ],
+    "a rejected undo stays retryable at its rebased position": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "file",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": "pending",
+        "events": ["undo:survivor"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "forget",
+        "result": null,
+        "events": ["discard:shape"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "settle",
+        "result": "rejected",
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:survivor"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "file",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:file"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      },
+      {
+        "op": "undo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "file"
+      }
+    ],
+    "a pending stale redo retires at its rebased position": [
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "register",
+        "result": null,
+        "events": [],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:meta"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:note"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": "pending",
+        "events": ["redo:note"],
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "forget",
+        "result": null,
+        "events": ["discard:shape"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": false,
+        "events": [],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "settle",
+        "result": false,
+        "events": ["discard:note"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "metadata"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "events": ["redo:meta"],
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "metadata",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "events": ["undo:meta"],
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "metadata"
+      }
+    ]
+  },
+  "store": {
+    "ED06 a persisted note deletes by its stable identity": [
+      {
+        "op": "import",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "delete",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "note:delete",
+              "operation": "delete-annotation",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            }
+          ],
+          "expected": [
+            {
+              "id": "note",
+              "deleted": true,
+              "persistedRevision": 0,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "ED06 an unsaved deletion is no ghost and comes back after another save": [
+      {
+        "op": "create",
+        "result": null,
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["draft"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "create",
+        "result": null,
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["draft", "survivor"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "delete",
+        "result": null,
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": -1,
+            "deleted": true,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["draft", "survivor"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "survivor:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "survivor:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["survivor:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "survivor:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["survivor:prepare-free-text", "survivor:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": []
+            }
+          ],
+          "expected": [
+            {
+              "id": "survivor",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": -1,
+            "deleted": true,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["draft", "survivor"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": true,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": true,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["draft"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "draft:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "draft:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["draft:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "draft:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["draft:prepare-free-text", "draft:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": ["12R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "draft",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["draft"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 3,
+            "persistedRevision": 3,
+            "deleted": true,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "draft",
+            "pdfRef": null,
+            "revision": 3,
+            "persistedRevision": 3,
+            "deleted": true,
+            "contents": "note contents"
+          },
+          {
+            "id": "survivor",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "ED06 a saved note deleted, recreated on undo and deleted again by its new reference": [
+      {
+        "op": "create",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "note:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "note:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["note:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "note:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["note:prepare-free-text", "note:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": []
+            }
+          ],
+          "expected": [
+            {
+              "id": "note",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "delete",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": "12R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "note:delete",
+              "operation": "delete-annotation",
+              "dependsOn": [],
+              "pdfRef": "12R",
+              "knownPdfRefs": null
+            }
+          ],
+          "expected": [
+            {
+              "id": "note",
+              "deleted": true,
+              "persistedRevision": 0,
+              "pdfRef": "12R"
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": "12R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "note:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "note:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["note:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "note:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["note:prepare-free-text", "note:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": []
+            }
+          ],
+          "expected": [
+            {
+              "id": "note",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": "24R",
+            "revision": 2,
+            "persistedRevision": 2,
+            "deleted": false,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": "24R",
+            "revision": 3,
+            "persistedRevision": 2,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "note:delete",
+              "operation": "delete-annotation",
+              "dependsOn": [],
+              "pdfRef": "24R",
+              "knownPdfRefs": null
+            }
+          ],
+          "expected": [
+            {
+              "id": "note",
+              "deleted": true,
+              "persistedRevision": 2,
+              "pdfRef": "24R"
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "note",
+            "pdfRef": "24R",
+            "revision": 3,
+            "persistedRevision": 2,
+            "deleted": true,
+            "contents": "note contents"
+          }
+        ],
+        "dirty": ["note"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "ED06 history keeps a saved deletion until the timeline resets": [
+      {
+        "op": "read",
+        "result": true,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "thread"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "update",
+        "result": null,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "delete",
+        "result": null,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 2,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "thread:delete",
+              "operation": "delete-annotation",
+              "dependsOn": [],
+              "pdfRef": "10 0 R",
+              "knownPdfRefs": null
+            }
+          ],
+          "expected": [
+            {
+              "id": "thread",
+              "deleted": true,
+              "persistedRevision": 0,
+              "pdfRef": "10 0 R"
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 2,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": 2,
+            "deleted": true,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "read",
+        "result": true,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": 2,
+            "deleted": true,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": null,
+            "revision": 3,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": null,
+            "revision": 4,
+            "persistedRevision": 4,
+            "deleted": true,
+            "contents": "edited thread"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "resetTimeline",
+        "result": null,
+        "entities": [],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      }
+    ],
+    "ED06 an unsaved deletion outlives its expired command until saved": [
+      {
+        "op": "read",
+        "result": true,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "thread"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "delete",
+        "result": null,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "resetTimeline",
+        "result": null,
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "thread:delete",
+              "operation": "delete-annotation",
+              "dependsOn": [],
+              "pdfRef": "10 0 R",
+              "knownPdfRefs": null
+            }
+          ],
+          "expected": [
+            {
+              "id": "thread",
+              "deleted": true,
+              "persistedRevision": 0,
+              "pdfRef": "10 0 R"
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "thread",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "thread"
+          }
+        ],
+        "dirty": ["thread"],
+        "changed": true,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "read",
+        "result": true,
+        "entities": [],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      }
+    ],
+    "ED06 create then delete before the first save writes nothing": [
+      {
+        "op": "create",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "brief"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "delete",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": -1,
+            "deleted": true,
+            "contents": "brief"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": -1,
+            "deleted": true,
+            "contents": "brief"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": true,
+            "contents": "brief"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "brief"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": true,
+        "nextUndo": "annotation",
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "resetTimeline",
+        "result": null,
+        "entities": [],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      }
+    ],
+    "ED06 an edit to a saved note writes once and undo after save writes again": [
+      {
+        "op": "read",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "before"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "update",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": "16 0 R",
+              "knownPdfRefs": ["16 0 R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": 0,
+              "pdfRef": "16 0 R"
+            }
+          ],
+          "changedObjectRefs": ["16 0 R"]
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 2,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "before"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": "16 0 R",
+              "knownPdfRefs": ["16 0 R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": 1,
+              "pdfRef": "16 0 R"
+            }
+          ],
+          "changedObjectRefs": ["16 0 R"]
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 2,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "before"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 2,
+            "persistedRevision": 2,
+            "deleted": false,
+            "contents": "before"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 3,
+            "persistedRevision": 2,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": "16 0 R",
+              "knownPdfRefs": ["16 0 R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": 2,
+              "pdfRef": "16 0 R"
+            }
+          ],
+          "changedObjectRefs": ["16 0 R"]
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 3,
+            "persistedRevision": 2,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 3,
+            "persistedRevision": 3,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "16 0 R",
+            "revision": 3,
+            "persistedRevision": 3,
+            "deleted": false,
+            "contents": "ܫܠܡܐ · שלום · café"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "ED06 undo of a saved creation deletes its object, redo recreates a transient": [
+      {
+        "op": "create",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": []
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "12R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "undo",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "12R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "new"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:delete",
+              "operation": "delete-annotation",
+              "dependsOn": [],
+              "pdfRef": "12R",
+              "knownPdfRefs": null
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": true,
+              "persistedRevision": 0,
+              "pdfRef": "12R"
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "12R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": true,
+            "contents": "new"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": true,
+            "contents": "new"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": true,
+        "nextUndo": null,
+        "nextRedo": "annotation"
+      },
+      {
+        "op": "redo",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": []
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 2,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "20R",
+            "revision": 2,
+            "persistedRevision": 2,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "20R",
+            "revision": 2,
+            "persistedRevision": 2,
+            "deleted": false,
+            "contents": "new"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "S2a a refused publication keeps the working commit dirty and Save As adds nothing": [
+      {
+        "op": "read",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "before"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "update",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": "10 0 R",
+              "knownPdfRefs": ["10 0 R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": 0,
+              "pdfRef": "10 0 R"
+            }
+          ],
+          "changedObjectRefs": ["10 0 R"]
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": [],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": [],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "S2a a stale revision never acknowledges": [
+      {
+        "op": "read",
+        "result": true,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 0,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "before"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": false,
+        "canRedo": false,
+        "nextUndo": null,
+        "nextRedo": null
+      },
+      {
+        "op": "update",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": "10 0 R",
+              "knownPdfRefs": ["10 0 R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": 0,
+              "pdfRef": "10 0 R"
+            }
+          ],
+          "changedObjectRefs": ["10 0 R"]
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": {
+          "error": "staleRevisionError"
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": {
+          "error": "staleRevisionError"
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "10 0 R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "after"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ],
+    "an edit after the frontier stays dirty for the next save": [
+      {
+        "op": "create",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "one"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": null,
+              "knownPdfRefs": []
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": -1,
+              "pdfRef": null
+            }
+          ],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 0,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "one"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "update",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": null,
+            "revision": 1,
+            "persistedRevision": -1,
+            "deleted": false,
+            "contents": "two"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "30R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "two"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [
+            {
+              "id": "n:prepare-free-text",
+              "operation": "prepare-free-text-appearance",
+              "dependsOn": [],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:contents",
+              "operation": "write-free-text-contents",
+              "dependsOn": ["n:prepare-free-text"],
+              "pdfRef": null,
+              "knownPdfRefs": null
+            },
+            {
+              "id": "n:bind",
+              "operation": "bind-identities",
+              "dependsOn": ["n:prepare-free-text", "n:contents"],
+              "pdfRef": "30R",
+              "knownPdfRefs": ["30R"]
+            }
+          ],
+          "expected": [
+            {
+              "id": "n",
+              "deleted": false,
+              "persistedRevision": 0,
+              "pdfRef": "30R"
+            }
+          ],
+          "changedObjectRefs": ["30 0 R"]
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "30R",
+            "revision": 1,
+            "persistedRevision": 0,
+            "deleted": false,
+            "contents": "two"
+          }
+        ],
+        "dirty": ["n"],
+        "changed": true,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": null,
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "31R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "two"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "ack",
+        "result": {
+          "error": "staleRevisionError"
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "31R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "two"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      },
+      {
+        "op": "save",
+        "result": {
+          "steps": [],
+          "expected": [],
+          "changedObjectRefs": []
+        },
+        "entities": [
+          {
+            "id": "n",
+            "pdfRef": "31R",
+            "revision": 1,
+            "persistedRevision": 1,
+            "deleted": false,
+            "contents": "two"
+          }
+        ],
+        "dirty": [],
+        "changed": false,
+        "canUndo": true,
+        "canRedo": false,
+        "nextUndo": "annotation",
+        "nextRedo": null
+      }
+    ]
+  }
+}

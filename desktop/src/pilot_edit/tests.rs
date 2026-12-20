@@ -40,21 +40,21 @@ fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
 #[test]
 fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     let mut edits = PilotEdit::new("source.pdf".into());
-    edits
-        .push(Command::new(
-            0,
-            Edit::FreeText {
-                text: "ܫܠܳܡܳܐ".into(),
-                rect: [10., 20., 140., 60.],
-                font_size: 12.,
-                appearance: Some(Arc::new(Appearance {
-                    digest: "current".into(),
-                    document: "pdf".into(),
-                })),
-            },
-        ))
-        .unwrap();
-    let mutation = edits.commands[0].mutation();
+    let note = entity(
+        Kind::TextBox,
+        0,
+        json!({ "text": "ܫܠܳܡܳܐ", "rect": [10., 20., 140., 60.], "fontSize": 12. }),
+    );
+    let id = note.identity.id.clone();
+    edits.appearances.insert(
+        id.clone(),
+        Arc::new(Appearance {
+            digest: "current".into(),
+            document: "pdf".into(),
+        }),
+    );
+    edits.push(note).unwrap();
+    let mutation = mutation(edits.history.annotations().get(&id).unwrap());
     assert!(!edits.discard_preview("superseded"));
     assert_eq!(edits.displays().count(), 1);
     assert!(edits.discard_preview("current"));
@@ -65,5 +65,30 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     assert!(!edits.dirty());
     assert!(edits.redo());
     assert_eq!(edits.note().unwrap().text, "ܫܠܳܡܳܐ");
-    assert_eq!(edits.commands[0].mutation(), mutation);
+    assert_eq!(
+        super::mutation(edits.history.annotations().get(&id).unwrap()),
+        mutation
+    );
+}
+
+#[test]
+fn the_pilot_keeps_one_highlight_and_one_note_live() {
+    let mut edits = PilotEdit::new("source.pdf".into());
+    let quad = [[30., 100., 110., 100., 30., 90., 110., 90.]];
+    edits.highlight(0, page(), &quad).unwrap();
+    assert_eq!(
+        edits.highlight(0, page(), &quad).unwrap_err().code,
+        "pilot-limit"
+    );
+    assert!(edits.undo());
+    edits.highlight(0, page(), &quad).unwrap();
+    assert!(!edits.redo(), "a new edit discards the redo tail");
+    assert_eq!(edits.highlight_overlay().unwrap().0, 1);
+}
+
+#[test]
+fn saved_references_become_display_deletes_after_undo() {
+    assert_eq!(compact_reference("12 0 R").as_deref(), Some("12R"));
+    assert_eq!(compact_reference("12 3 R").as_deref(), Some("12R3"));
+    assert_eq!(compact_reference("12R"), None);
 }
