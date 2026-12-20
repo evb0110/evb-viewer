@@ -620,13 +620,13 @@ fn recover_with(
         .truncate(false)
         .open(dir.join(LOCK_FILE))
         .map_err(|error| Error::io("opening the staging lock", error))?;
-    match lock.try_lock() {
-        Ok(()) => {}
+    let _lock = match crate::StageLock::try_lock(lock) {
+        Ok(lock) => lock,
         Err(fs::TryLockError::WouldBlock) => return Ok(Recovery::HelperRunning),
         Err(fs::TryLockError::Error(error)) => {
             return Err(Error::io("locking the staging directory", error));
         }
-    }
+    };
     let Some(mut journal) = Journal::load(dir)? else {
         return Ok(Recovery::Idle);
     };
@@ -835,7 +835,7 @@ pub mod fixture {
                 .truncate(false)
                 .open(staging.join(LOCK_FILE))
                 .map_err(|error| Refusal::Storage(error.to_string()))?;
-            lock.try_lock().map_err(|_| Refusal::Busy)?;
+            let lock = crate::StageLock::try_lock(lock).map_err(|_| Refusal::Busy)?;
             let version = ReleaseTag::parse_version(&handoff.version)
                 .ok_or_else(|| Refusal::Metadata("version".into()))?;
             fs::create_dir_all(staging.join(SCRATCH_DIR))

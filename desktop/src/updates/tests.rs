@@ -7,7 +7,7 @@ use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
-use evb_updater::{Arch, Os, Target};
+use evb_updater::{Arch, Os, StageLock, Target};
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -474,7 +474,10 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
     };
     let _commit = probe.store().commit_install("0.1.631").unwrap();
     let lock = File::create(probe.dir.join(LOCK_FILE)).unwrap();
-    lock.lock().unwrap();
+    // A concurrent Unix spawn can hold another descriptor until exec.
+    #[cfg(unix)]
+    let _inherited = lock.try_clone().unwrap();
+    let lock = StageLock::try_lock(lock).unwrap();
     assert!(matches!(start(), Launch::YieldToInstaller));
     assert_eq!(probe.store().legacy_marker().unwrap().startup_attempts, 0.0);
     drop(lock);
@@ -589,7 +592,7 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
     });
     let _commit = probe.store().commit_install("0.1.631").unwrap();
     let lock = File::create(dir.join(LOCK_FILE)).unwrap();
-    lock.lock().unwrap();
+    let lock = StageLock::try_lock(lock).unwrap();
     let mut journal = serde_json::json!({
         "schema":1, "target":target, "staged":dir.join("swap.app"),
         "old_version":"0.1.630","new_version":"0.1.631","phase":"launched"
@@ -638,7 +641,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     });
     let _commit = probe.store().commit_install("0.1.631").unwrap();
     let lock = File::create(probe.dir.join(LOCK_FILE)).unwrap();
-    lock.lock().unwrap();
+    let lock = StageLock::try_lock(lock).unwrap();
     fs::write(probe.dir.join(ARTIFACT), BYTES).unwrap();
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.631")),

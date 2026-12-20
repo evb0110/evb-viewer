@@ -358,11 +358,11 @@ pub fn run_handoff(
         Ok(file) => file,
         Err(error) => return rejected(format!("launcher lock: {error}")),
     };
-    match lock.try_lock() {
-        Ok(()) => {}
+    let lock = match crate::StageLock::try_lock(lock) {
+        Ok(lock) => lock,
         Err(fs::TryLockError::WouldBlock) => return Outcome::Busy,
         Err(fs::TryLockError::Error(error)) => return rejected(format!("launcher lock: {error}")),
-    }
+    };
     let launcher = Launcher {
         staging,
         platform,

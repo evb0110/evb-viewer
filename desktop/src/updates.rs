@@ -613,7 +613,7 @@ fn platform_installer() -> Result<Arc<dyn Installer>, String> {
 #[cfg(any(target_os = "macos", windows, test))]
 fn lock_held(path: &Path) -> bool {
     match std::fs::File::open(path) {
-        Ok(file) => file.try_lock().is_err(),
+        Ok(file) => evb_updater::StageLock::try_lock(file).is_err(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
