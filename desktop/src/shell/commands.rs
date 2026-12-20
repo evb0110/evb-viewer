@@ -14,6 +14,8 @@ pub enum Action {
     Menu,
     Copy,
     Edit,
+    /// Arms one drag that zooms to the dragged area (#2510).
+    ZoomToArea,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +42,11 @@ pub struct Focus {
     pub continuous: bool,
     pub fit_width: bool,
     pub fit_height: bool,
+    /// The hand tool pans instead of selecting text.
+    pub hand: bool,
+    /// Pages pair in rows (facing or facing with a single first page).
+    pub facing: bool,
+    pub zoom_area: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +77,7 @@ impl Action {
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
+            Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
         }
     }
 
@@ -115,14 +123,19 @@ impl Action {
             Reader(ContinuousScroll) => focus.continuous,
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
+            Reader(DragMode) => focus.hand,
+            Reader(ViewMode) => focus.facing,
+            ZoomToArea => focus.zoom_area,
             _ => false,
         };
         let (visible, available) = match self {
             Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
             Close => (true, true),
             Reader(
-                Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation,
+                Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation
+                | DragMode | ViewMode,
             )
+            | ZoomToArea
             | ZoomOut
             | RotateLeft
             | RotateRight => (open, !focus.composing),

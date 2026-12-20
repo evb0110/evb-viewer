@@ -6,7 +6,8 @@
 //! ported from `pdfViewportGeometry.ts` and checked against goldens recorded
 //! from it (W3, `tests/fixtures/viewport-geometry.json`).
 //!
-//! Only single-page rows exist (facing mode is M15). The browser's physical
+//! Rows hold one page, or two in the facing modes (M15, goldens in
+//! `tests/fixtures/viewport-geometry-facing.json`). The browser's physical
 //! scroll segments are not ported: scroll offsets are `f64` here, so the
 //! viewport origin of a very long document stays exact without them (W1).
 use serde::Deserialize;
@@ -155,14 +156,53 @@ pub fn step_zoom(scale: f64, direction: i8) -> f64 {
 
 /// The fit-width scale of one page in a viewport `raw_width` wide. In
 /// continuous scroll the widest page fits, so no page overflows.
-pub fn fit_width_scale(widths: &[f64], page: usize, raw_width: f64, continuous: bool) -> f64 {
-    let available = raw_width - GUTTER * 2.0;
-    let current = widths.get(page.wrapping_sub(1)).copied().unwrap_or(0.0);
-    let mut base = current;
+/// Facing rows fit their two pages and the gutter between them
+/// (`resolvePdfFitWidthDimensions`).
+pub fn fit_width_scale(
+    widths: &[f64],
+    page: usize,
+    raw_width: f64,
+    continuous: bool,
+    view_mode: ViewMode,
+) -> f64 {
+    let total = widths.len();
+    let row_width = |(start, end): (usize, usize)| -> f64 {
+        (start..=end)
+            .map(|page| widths.get(page - 1).copied().unwrap_or(0.0))
+            .filter(|width| width.is_finite() && *width > 0.0)
+            .sum()
+    };
+    let available_for = |columns: usize| raw_width - GUTTER * (columns as f64 + 1.0);
+    let current = if total == 0 {
+        (1, 1)
+    } else {
+        view_mode.row_bounds(page, total)
+    };
+    let mut available = available_for(current.1 - current.0 + 1);
+    let mut base = if total == 0 { 0.0 } else { row_width(current) };
     if continuous {
-        let widest = widths.iter().copied().fold(0.0, f64::max);
-        if widest > 0.0 && available > 0.0 && available / widest < available / base {
-            base = widest;
+        // The widest row of each shape, in the order the shapes first occur.
+        let mut shapes: Vec<(usize, f64)> = Vec::new();
+        for row in view_mode.rows(total) {
+            let columns = row.1 - row.0 + 1;
+            let width = row_width(row);
+            if width <= 0.0 {
+                continue;
+            }
+            match shapes.iter_mut().find(|(shape, _)| *shape == columns) {
+                Some((_, widest)) => *widest = widest.max(width),
+                None => shapes.push((columns, width)),
+            }
+        }
+        for (columns, width) in shapes {
+            let candidate = available_for(columns);
+            if candidate <= 0.0 {
+                continue;
+            }
+            if available <= 0.0 || candidate / width < available / base {
+                available = candidate;
+                base = width;
+            }
         }
     }
     if base > 0.0 && available > 0.0 {
@@ -295,6 +335,57 @@ pub struct Visibility {
     pub most_visible: Option<usize>,
 }
 
+/// How pages pair into rows: `single` one per row, `facing` 1–2, 3–4, …,
+/// and `facing-first-single` a lone cover, then 2–3, 4–5, … (A28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewMode {
+    #[default]
+    Single,
+    Facing,
+    FacingFirstSingle,
+}
+
+impl ViewMode {
+    /// The first and last page of the row holding `page`, as
+    /// `getPageRowBoundsForViewMode` resolves it.
+    pub fn row_bounds(self, page: usize, total: usize) -> (usize, usize) {
+        let page = page.clamp(1, total.max(1));
+        if self == Self::Single || total <= 1 {
+            return (page, page);
+        }
+        if self == Self::Facing {
+            let start = if page.is_multiple_of(2) {
+                page - 1
+            } else {
+                page
+            };
+            return (start, (start + 1).min(total));
+        }
+        if page == 1 || (page == total && total.is_multiple_of(2)) {
+            return (page, page);
+        }
+        let start = if page.is_multiple_of(2) {
+            page
+        } else {
+            page - 1
+        };
+        (start, (start + 1).min(total))
+    }
+
+    /// Every row of a `total`-page document, in order.
+    pub fn rows(self, total: usize) -> Vec<(usize, usize)> {
+        let mut rows = Vec::new();
+        let mut page = 1;
+        while page <= total {
+            let row = self.row_bounds(page, total);
+            rows.push(row);
+            page = row.1 + 1;
+        }
+        rows
+    }
+}
+
 /// Inputs of one layout: page sizes at scale 1 as turned, the zoom, and
 /// the viewport.
 #[derive(Clone, Debug, PartialEq)]
@@ -311,6 +402,7 @@ pub struct LayoutInput {
     pub viewport_height: f64,
     pub padding_inline: f64,
     pub navigation_top_inset: f64,
+    pub view_mode: ViewMode,
 }
 
 /// Page and row boxes in scroll coordinates for one layout.
@@ -364,30 +456,40 @@ impl Geometry {
             gap
         };
         let count = heights.len();
+        let bounds = input.view_mode.rows(count);
+        let row_heights: Vec<f64> = bounds
+            .iter()
+            .map(|&(start, end)| {
+                (start..=end)
+                    .map(|page| heights[page - 1])
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        let row_count = bounds.len();
         // Row tops: the sum of the row heights above plus the dividers.
         // Without snapping the TypeScript scales a prefix of base heights;
         // with snapping it sums snapped heights, or multiplies one when all
         // rows are equal.
-        let mut sums = Vec::with_capacity(count + 1);
+        let mut sums = Vec::with_capacity(row_count + 1);
         sums.push(0.0);
         match step {
             None => {
                 let mut running = 0.0;
-                for height in &heights {
+                for height in &row_heights {
                     running += height;
                     sums.push(running * scale);
                 }
             }
             Some(_) => {
-                let positive = heights.iter().copied().filter(|height| *height > 0.0);
+                let positive = row_heights.iter().copied().filter(|height| *height > 0.0);
                 let min = positive.clone().fold(f64::INFINITY, f64::min);
-                let max = heights.iter().copied().fold(0.0, f64::max);
+                let max = row_heights.iter().copied().fold(0.0, f64::max);
                 if min.is_finite() && (max - min).abs() <= 1e-9 {
                     let snapped = snap(min * scale, step);
-                    sums.extend((1..=count).map(|rows| rows as f64 * snapped));
+                    sums.extend((1..=row_count).map(|rows| rows as f64 * snapped));
                 } else {
                     let mut running = 0.0;
-                    for height in &heights {
+                    for height in &row_heights {
                         running += snap(height * scale, step);
                         sums.push(running);
                     }
@@ -396,38 +498,55 @@ impl Geometry {
         }
         let row_top = |row: usize| padding + sums[row] + row as f64 * row_gap;
         let content_height =
-            padding + padding + sums[count] + count.saturating_sub(1) as f64 * row_gap;
+            padding + padding + sums[row_count] + row_count.saturating_sub(1) as f64 * row_gap;
         let page_width = |index: usize| snap(widths[index] * scale, step);
         let page_height = |index: usize| snap(heights[index] * scale, step);
         let padding_inline = input.padding_inline.max(0.0);
+        let row_width = |&(start, end): &(usize, usize)| {
+            (start..=end).map(|page| page_width(page - 1)).sum::<f64>() + (end - start) as f64 * gap
+        };
         let widest = match step {
-            None => widths.iter().copied().fold(0.0, f64::max) * scale + 0.0 * gap,
-            Some(_) => (0..count).map(page_width).fold(0.0, f64::max),
+            // `maxRowBaseWidthByColumns`: the widest base row of each shape.
+            None => bounds
+                .iter()
+                .map(|&(start, end)| {
+                    (start..=end).map(|page| widths[page - 1]).sum::<f64>() * scale
+                        + (end - start) as f64 * gap
+                })
+                .fold(0.0, f64::max),
+            Some(_) => bounds.iter().map(row_width).fold(0.0, f64::max),
         };
         let content_width = input.viewport_width.max(widest + padding_inline * 2.0);
         let mut page_rects = Vec::with_capacity(count);
-        let mut rows = Vec::with_capacity(count);
-        for (index, height) in heights.iter().enumerate() {
-            let width = page_width(index);
-            let rect = Rect {
-                left: padding_inline.max((content_width - (0.0 + width + 0.0)) / 2.0),
-                top: 0.0 + row_top(index),
-                width,
-                height: page_height(index),
-            };
-            page_rects.push(rect);
-            let row_height = snap(height * scale, step);
+        let mut rows = Vec::with_capacity(row_count);
+        for (row_index, range) in bounds.iter().enumerate() {
+            let mut left = padding_inline.max((content_width - row_width(range)) / 2.0);
+            let top = 0.0 + row_top(row_index);
+            for index in range.0 - 1..range.1 {
+                let width = page_width(index);
+                page_rects.push(Rect {
+                    left,
+                    top,
+                    width,
+                    height: page_height(index),
+                });
+                left += width + gap;
+            }
+            let first = page_rects[range.0 - 1];
+            let last = page_rects[range.1 - 1];
+            let row_height = snap(row_heights[row_index] * scale, step);
             rows.push(Row {
-                start_page: index + 1,
-                end_page: index + 1,
+                start_page: range.0,
+                end_page: range.1,
                 rect: Rect {
-                    width: rect.left + rect.width - rect.left,
+                    left: first.left,
+                    top: first.top,
+                    width: last.left + last.width - first.left,
                     height: if row_height == 0.0 {
-                        rect.height
+                        first.height
                     } else {
                         row_height
                     },
-                    ..rect
                 },
             });
         }
@@ -944,6 +1063,7 @@ mod tests {
             viewport_height: 756.0,
             padding_inline: GUTTER,
             navigation_top_inset: 0.0,
+            view_mode: ViewMode::Single,
         })
     }
 
@@ -990,10 +1110,66 @@ mod tests {
         assert!((end.left - start.left).abs() <= 0.5, "{end:?} != {start:?}");
     }
 
+    static FACING: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/viewport-geometry-facing.json"
+        ))
+        .unwrap()
+    });
+
     #[test]
     fn layouts_and_projections_reproduce_the_typescript_goldens() {
+        let mut checked = check_layouts(&GOLDENS);
+        for case in GOLDENS["handGeometries"].as_array().unwrap() {
+            let geometry: Geometry = serde_json::from_value(case["geometry"].clone()).unwrap();
+            checked += check_queries(&geometry, case, case["name"].as_str().unwrap());
+        }
+        assert!(checked > 4_000, "only {checked} recorded answers checked");
+    }
+
+    /// A28: facing and cover-first rows, odd page counts included.
+    #[test]
+    fn facing_layouts_and_fits_reproduce_the_typescript_goldens() {
+        let checked = check_layouts(&FACING);
+        assert!(checked > 10_000, "only {checked} recorded answers checked");
+        let mut fits = 0;
+        for case in FACING["fits"].as_array().unwrap() {
+            let widths: Vec<f64> = case["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|page| number(&page["width"]))
+                .collect();
+            let mode: ViewMode = serde_json::from_value(case["viewMode"].clone()).unwrap();
+            close(
+                fit_width_scale(
+                    &widths,
+                    case["page"].as_u64().unwrap() as usize,
+                    number(&case["rawWidth"]),
+                    case["continuousScroll"].as_bool().unwrap(),
+                    mode,
+                ),
+                number(&case["fitWidth"]),
+                &case.to_string(),
+            );
+            fits += 1;
+        }
+        assert_eq!(fits, 108);
+        // Cover alignment with an odd count: 1 | 2 3 | 4 5, and facing 1 2 | 3 4 | 5.
+        assert_eq!(
+            ViewMode::FacingFirstSingle.rows(5),
+            [(1, 1), (2, 3), (4, 5)]
+        );
+        assert_eq!(ViewMode::Facing.rows(5), [(1, 2), (3, 4), (5, 5)]);
+        assert_eq!(
+            ViewMode::FacingFirstSingle.rows(4),
+            [(1, 1), (2, 3), (4, 4)]
+        );
+    }
+
+    fn check_layouts(goldens: &Value) -> usize {
         let mut checked = 0;
-        for case in GOLDENS["layouts"].as_array().unwrap() {
+        for case in goldens["layouts"].as_array().unwrap() {
             let input = &case["input"];
             let name = input["name"].as_str().unwrap();
             let viewport = &input["viewport"];
@@ -1013,6 +1189,7 @@ mod tests {
                 viewport_height: number(&viewport["height"]),
                 padding_inline: number(&viewport["paddingInline"]),
                 navigation_top_inset: number(&viewport["navigationTopInset"]),
+                view_mode: serde_json::from_value(input["viewMode"].clone()).unwrap_or_default(),
             };
             let geometry = Geometry::layout(&layout);
             let expected: Geometry = serde_json::from_value(case["geometry"].clone()).unwrap();
@@ -1057,20 +1234,28 @@ mod tests {
                     &case["geometry"]["pageRects"][index],
                     &format!("{name} page {}", index + 1),
                 );
-                let row = &case["geometry"]["rows"][index];
+            }
+            assert_eq!(geometry.rows.len(), expected.rows.len(), "{name}");
+            for (index, row) in geometry.rows.iter().enumerate() {
+                let wanted = &case["geometry"]["rows"][index];
+                assert_eq!(
+                    (row.start_page as u64, row.end_page as u64),
+                    (
+                        wanted["startPage"].as_u64().unwrap(),
+                        wanted["endPage"].as_u64().unwrap()
+                    ),
+                    "{name} row {}",
+                    index + 1
+                );
                 assert_rect(
-                    &geometry.rows[index].rect,
-                    &row["rect"],
+                    &row.rect,
+                    &wanted["rect"],
                     &format!("{name} row {}", index + 1),
                 );
             }
             checked += check_queries(&geometry, case, name);
         }
-        for case in GOLDENS["handGeometries"].as_array().unwrap() {
-            let geometry: Geometry = serde_json::from_value(case["geometry"].clone()).unwrap();
-            checked += check_queries(&geometry, case, case["name"].as_str().unwrap());
-        }
-        assert!(checked > 4_000, "only {checked} recorded answers checked");
+        checked
     }
 
     /// R01 of section 5.1: two 100×100 pages at x=0 and 120 in a 500 wide
@@ -1190,7 +1375,13 @@ mod tests {
             let continuous = case["continuousScroll"].as_bool().unwrap();
             let what = case.to_string();
             close(
-                fit_width_scale(&widths, page, number(&case["rawWidth"]), continuous),
+                fit_width_scale(
+                    &widths,
+                    page,
+                    number(&case["rawWidth"]),
+                    continuous,
+                    ViewMode::Single,
+                ),
                 number(&case["fitWidth"]),
                 &what,
             );

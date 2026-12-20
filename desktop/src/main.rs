@@ -6,7 +6,9 @@
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
-//! viewport. M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
+//! viewport. M15 adds `[--thumbnails] [--memory-mib MIB]`: the thumbnail
+//! rail until the workspace sidebar mounts it, and the section 5.5 tier of a
+//! host with that much memory. M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
 //! without a window.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
@@ -36,6 +38,7 @@ mod job_check;
 mod jobs;
 mod layout;
 mod ledger;
+mod page_labels;
 mod pilot_edit;
 #[cfg(test)]
 #[path = "../tests/pilot_edit/process.rs"]
@@ -157,6 +160,8 @@ fn main() {
         script: Vec::new(),
         pause: std::time::Duration::ZERO,
         edits: None,
+        thumbnails: false,
+        memory: None,
     };
     let mut window_size = (1000.0, 800.0);
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -167,6 +172,12 @@ fn main() {
         match arg.to_str() {
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--edits") => options.edits = value().map(PathBuf::from),
+            Some("--thumbnails") => options.thumbnails = true,
+            Some("--memory-mib") => {
+                options.memory = value()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(|mib| mib << 20)
+            }
             Some("--tile") => {
                 options.tile = value()
                     .and_then(|v| v.parse().ok())

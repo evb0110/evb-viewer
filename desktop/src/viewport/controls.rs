@@ -152,6 +152,9 @@ impl Viewer {
             continuous: self.continuous,
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
+            hand: self.hand,
+            facing: self.view_mode != crate::layout::ViewMode::Single,
+            zoom_area: self.area_armed,
         }
     }
 
@@ -214,12 +217,25 @@ impl Viewer {
         else {
             return;
         };
-        if let Some(page) = field.read(cx).page_number()
-            && (1..=self.pages().len()).contains(&page)
-        {
+        if let Some(page) = self.entry_target(field.read(cx)) {
             self.jump(page);
             self.dismiss(window, cx);
         }
+    }
+
+    /// A15: the page a typed printed label or ordinal names, if it exists.
+    pub(super) fn entry_target(&self, field: &Field) -> Option<usize> {
+        let labels = self.document.as_ref().map(|doc| &doc.labels)?;
+        labels.find(field.entry()?, self.pages().len())
+    }
+
+    /// The current page as the toolbar and the page field show it: the
+    /// printed label when the document has labels.
+    pub(super) fn page_text(&self) -> String {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.labels.label(self.page))
+            .unwrap_or_else(|| self.page.to_string())
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,10 +306,24 @@ impl Viewer {
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
             Reader(PageNavigation) => {
                 self.entry.clear();
-                let page = cx.new(|cx| Field::page(self.page, cx));
+                let text = self.page_text();
+                let page = cx.new(|cx| Field::page(text, cx));
                 self.show_panel(Panel::Page(page), window, cx);
             }
             Reader(ContinuousScroll) => self.set_continuous(!self.continuous),
+            Reader(ViewMode) => {
+                use crate::layout::ViewMode::*;
+                self.set_view_mode(match self.view_mode {
+                    Single => Facing,
+                    Facing => FacingFirstSingle,
+                    FacingFirstSingle => Single,
+                })
+            }
+            Reader(DragMode) => {
+                self.hand = !self.hand;
+                self.drag = None;
+            }
+            ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.zoom_to(
@@ -327,6 +357,7 @@ impl Viewer {
                     .map(Reader)
                     .chain([
                         ZoomOut,
+                        ZoomToArea,
                         RotateLeft,
                         RotateRight,
                         Copy,

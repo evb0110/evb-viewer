@@ -74,6 +74,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     page_sizes(run(&[pdf], &scratch, job)?.report)
 }
 
+/// The printed page-label ranges of one PDF (`readCatalog`), as reported.
+pub fn read_page_labels(pdf: &Path) -> Result<Value, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
+    let mut report = run(&[pdf], &scratch, job)?.report;
+    match report.get("pageLabelsError") {
+        Some(error) => Err(Error::new("page-labels", error)),
+        None => Ok(report["pageLabels"].take()),
+    }
+}
+
 /// The same length/mtime pair the view engine uses to fence its open handle.
 pub fn file_revision(path: &Path) -> Result<String, Error> {
     let metadata = fs::metadata(path)?;

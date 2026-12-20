@@ -111,6 +111,8 @@ struct Entry<I> {
     state: State<I>,
     lease: Lease,
     wanted: bool,
+    /// Requested ahead of need (read-ahead): never painted, never waited for.
+    ahead: bool,
     /// Last frame that painted it, for retained eviction order.
     painted: u64,
 }
@@ -146,6 +148,8 @@ pub struct Tiles<I> {
     draining: Vec<(Option<I>, Lease, u64)>,
     /// The wanted keys in priority order.
     plan: Vec<TileKey>,
+    /// Read-ahead keys, requested only after every wanted one.
+    ahead: Vec<TileKey>,
     frame: u64,
     pub counts: Counts,
 }
@@ -157,6 +161,7 @@ impl<I> Default for Tiles<I> {
             in_flight: VecDeque::new(),
             draining: Vec::new(),
             plan: Vec::new(),
+            ahead: Vec::new(),
             frame: 0,
             counts: Counts::default(),
         }
@@ -169,13 +174,42 @@ impl<I> Tiles<I> {
     /// shedding retained tiles first. Unsent reservations no longer wanted
     /// go back at once; a request in flight keeps its charge until its
     /// reply arrives.
+    #[cfg(test)]
     pub fn plan(&mut self, wanted: Vec<TileKey>, ledger: &mut Ledger) {
+        self.plan_ahead(wanted, Vec::new(), ledger);
+    }
+
+    /// `plan` with read-ahead: `ahead` are tiles just past the view, kept
+    /// and requested after the wanted ones only while the ledger still has
+    /// room for one more view on top (section 5.5: the visible path is
+    /// reserved before prefetch, and speculation never sheds).
+    pub fn plan_ahead(&mut self, wanted: Vec<TileKey>, ahead: Vec<TileKey>, ledger: &mut Ledger) {
         for entry in self.entries.values_mut() {
             entry.wanted = false;
+            entry.ahead = false;
+        }
+        for key in &ahead {
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.wanted = true;
+                entry.ahead = true;
+            }
         }
         for key in &wanted {
             if let Some(entry) = self.entries.get_mut(key) {
                 entry.wanted = true;
+                entry.ahead = false;
+            }
+        }
+        // Painted tiles only read ahead again are old views, evicted first.
+        for entry in self.entries.values_mut() {
+            if entry.ahead
+                && let State::Visible(_) = entry.state
+            {
+                let State::Visible(image) = std::mem::replace(&mut entry.state, State::Reserved)
+                else {
+                    unreachable!()
+                };
+                entry.state = State::Retained(image);
             }
         }
         let unwanted: Vec<TileKey> = self
@@ -225,6 +259,7 @@ impl<I> Tiles<I> {
                     state: State::Reserved,
                     lease,
                     wanted: true,
+                    ahead: false,
                     painted: 0,
                 },
             );
@@ -234,6 +269,27 @@ impl<I> Tiles<I> {
         // of this size, so the next navigation reserves at once.
         let headroom: u64 = self.plan.iter().map(TileKey::bytes).sum();
         self.shed(headroom, ledger);
+        for key in &ahead {
+            if self.entries.contains_key(key)
+                || ledger.cpu() + headroom + key.bytes() > ledger.share()
+            {
+                continue;
+            }
+            let Some(lease) = ledger.reserve(key.bytes()) else {
+                break;
+            };
+            self.entries.insert(
+                key.clone(),
+                Entry {
+                    state: State::Reserved,
+                    lease,
+                    wanted: true,
+                    ahead: true,
+                    painted: 0,
+                },
+            );
+        }
+        self.ahead = ahead;
     }
 
     /// Evicts retained tiles, least recently painted first, until the
@@ -241,7 +297,7 @@ impl<I> Tiles<I> {
     /// A painted image goes back only after a frame without it, so the
     /// reservations usually succeed at the next plan rather than now.
     fn shed(&mut self, needed: u64, ledger: &mut Ledger) {
-        let shortfall = (ledger.cpu() + needed).saturating_sub(ledger.policy.cpu_bytes);
+        let shortfall = (ledger.cpu() + needed).saturating_sub(ledger.share());
         let mut coming = self
             .draining
             .iter()
@@ -278,12 +334,13 @@ impl<I> Tiles<I> {
 
     /// The next request to send, if the policy allows one more in flight.
     pub fn next_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.in_flight.len() >= ledger.policy.in_flight {
+        if self.in_flight.len() >= ledger.policy().in_flight {
             return None;
         }
         let key = self
             .plan
             .iter()
+            .chain(&self.ahead)
             .find(|key| {
                 self.entries
                     .get(*key)
@@ -432,17 +489,21 @@ impl<I> Tiles<I> {
             self.retire(&key, ledger);
         }
         self.plan.clear();
+        self.ahead.clear();
     }
 
     /// Every wanted tile is painted and nothing is in flight or waiting.
     /// A wanted tile the ledger could not reserve yet is not at rest.
     pub fn at_rest(&self) -> bool {
-        self.in_flight.is_empty()
-            && self.plan.iter().all(|key| {
-                self.entries
-                    .get(key)
-                    .is_some_and(|entry| matches!(entry.state, State::Visible(_)))
-            })
+        self.in_flight.iter().all(|(key, _)| {
+            self.entries
+                .get(key)
+                .is_some_and(|entry| entry.ahead && entry.wanted)
+        }) && self.plan.iter().all(|key| {
+            self.entries
+                .get(key)
+                .is_some_and(|entry| matches!(entry.state, State::Visible(_)))
+        })
     }
 
     pub fn in_flight_len(&self) -> usize {
@@ -548,6 +609,61 @@ mod tests {
         assert!(centred.iter().all(|tile| (512..1536).contains(&tile[0])));
     }
 
+    /// M07's P02 page-entry blank: the next page's tiles are decoded after
+    /// the visible ones, so the page is painted the frame it enters. The
+    /// view rests without waiting for them, and a ledger with no room for
+    /// one more view on top reads nothing ahead (the ≤2 GiB tier).
+    #[test]
+    fn read_ahead_tiles_follow_the_visible_ones_and_never_hold_a_rest() {
+        let mut ledger = Ledger::new(Policy {
+            read_ahead: true,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let visible = key(1, 1, 1.0, 0);
+        let next = key(1, 2, 1.0, 0);
+        tiles.plan_ahead(vec![visible.clone()], vec![next.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(visible.clone()));
+        assert_eq!(tiles.next_request(1, &ledger), None, "one in flight");
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(visible.clone())
+        );
+        tiles.uploaded(&visible, 1);
+        assert_eq!(tiles.next_request(1, &ledger), Some(next.clone()));
+        tiles.painted(&visible, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(
+            tiles.at_rest(),
+            "a read-ahead request in flight holds no rest"
+        );
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(next.clone())
+        );
+        tiles.uploaded(&next, 2);
+        assert_eq!(ledger.gpu(), 1 << 20, "an unpainted tile has no GPU copy");
+        // Page 2 enters: its tile is already there and nothing is requested.
+        tiles.plan_ahead(vec![next.clone()], Vec::new(), &mut ledger);
+        assert_eq!(tiles.image(&next), Some(&2));
+        assert_eq!(tiles.next_request(2, &ledger), None);
+        tiles.painted(&next, &mut ledger);
+        assert!(tiles.at_rest());
+        assert_eq!(tiles.counts.requests, 2);
+
+        // Room for exactly the view and one more: nothing is read ahead.
+        let mut tight = Ledger::new(Policy {
+            cpu_bytes: 2 << 20,
+            gpu_bytes: 2 << 20,
+            in_flight: 1,
+            read_ahead: true,
+        });
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan_ahead(vec![visible.clone()], vec![next.clone()], &mut tight);
+        assert_eq!(tiles.next_request(1, &tight), Some(visible));
+        assert_eq!(tiles.len(), 1);
+    }
+
     #[test]
     fn a_retired_tile_releases_its_lease_after_a_frame_without_it() {
         let mut ledger = ledger();
@@ -571,6 +687,7 @@ mod tests {
             cpu_bytes: 3 << 20,
             gpu_bytes: 3 << 20,
             in_flight: 1,
+            read_ahead: false,
         });
         let mut tiles = Tiles::<u32>::default();
         tiles.plan(
