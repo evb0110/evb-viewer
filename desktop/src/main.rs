@@ -9,6 +9,8 @@
 //! viewport. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
 //! with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
 //! without a window.
+//! M10: `--reader-teardown N --log LOG FILE_A FILE_B` keeps A open while
+//! opening, painting and closing a second reader N times.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
@@ -40,6 +42,7 @@ mod job_check;
 mod jobs;
 mod layout;
 mod ledger;
+mod ocr;
 mod page_labels;
 mod pilot_edit;
 #[cfg(test)]
@@ -180,6 +183,7 @@ fn main() {
     let mut window_size = (1000.0, 800.0);
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut paths = Vec::new();
+    let mut reader_teardown = None;
     let mut next = first;
     while let Some(arg) = next {
         let mut value = || args.next().and_then(|value| value.into_string().ok());
@@ -189,6 +193,9 @@ fn main() {
             Some("--updated")
                 if cfg!(windows) && option_env!("EVB_APP_DISTRIBUTION") == Some("direct") => {}
             Some("--log") => options.log = value().map(PathBuf::from),
+            Some("--reader-teardown") => {
+                reader_teardown = Some(value().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));
+            }
             Some("--edits") => options.edits = value().map(PathBuf::from),
             Some("--memory-mib") => {
                 options.memory = value()
@@ -229,6 +236,19 @@ fn main() {
         }
         next = args.next();
     }
+    if let Some(cycles) = reader_teardown
+        && (cycles == 0
+            || options.log.is_none()
+            || paths.len() != 2
+            || paths[0] == paths[1]
+            || options.pilot
+            || options.cycles.is_some()
+            || !options.script.is_empty()
+            || options.edits.is_some())
+    {
+        eprintln!("Usage: evb-viewer-next --reader-teardown N --log LOG FILE_A FILE_B");
+        std::process::exit(2);
+    }
     // A panic unwinding out of an AppKit callback becomes a crash dialog;
     // the viewer exits instead, as the probe does.
     let default_hook = std::panic::take_hook();
@@ -236,7 +256,7 @@ fn main() {
         default_hook(info);
         std::process::exit(70);
     }));
-    if let Err(error) = application::run(options, window_size, paths) {
+    if let Err(error) = application::run(options, window_size, paths, reader_teardown) {
         eprintln!("evb-viewer-next: {error}");
         std::process::exit(1);
     }

@@ -9,7 +9,8 @@ private func errorVisible(_ image: CGImage) throws -> Bool {
   try VNImageRequestHandler(cgImage: image).perform([request])
   let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
     separator: " ")
-  return text.lowercased().contains("cannot open")
+  return text.localizedCaseInsensitiveContains("cannot open")
+    || text.localizedCaseInsensitiveContains("failed to open file")
 }
 
 // Compare the complete content area, including the toolbar. Title-bar
@@ -61,13 +62,13 @@ extension Milestone {
         let control = try Viewer(self, valid, log: name)
         defer { control.finish() }
         let first = try await control.event("rest").item
-        guard let viewport = first["viewport"] as? [Double], viewport.count == 2,
+        guard let client = first["clientSize"] as? [Double], client.count == 2,
           let scale = first["scaleFactor"] as? Double, first["page"] as? Int == 1
         else {
           throw Failure("no first page dimensions")
         }
-        width = Int((viewport[0] * scale).rounded())
-        height = Int(((viewport[1] + 40) * scale).rounded())
+        width = Int((client[0] * scale).rounded())
+        height = Int((client[1] * scale).rounded())
         try await pause(250)
         reference = try content(await control.capture(name + "-0"), width: width, height: height)
       }

@@ -1,0 +1,549 @@
+//! Annotations in the view (M17): one selected annotation, its move by pointer or arrow keys, Delete,
+//! and the paint of what the engine does not draw yet. The engine paints saved annotations and FreeText
+//! previews; every other pending annotation is painted here from its canonical geometry until a Save
+//! writes its appearance, and the slice hides the saved object it replaces (see `PilotEdit::display`).
+use super::{Document, Viewer};
+use crate::{
+    history::annotations::{Entity, Kind},
+    layout::PageBox,
+    pilot_edit::{
+        geometry::{Rect, marker_point, pdf_point},
+        kinds,
+    },
+    selection::layer::Placement,
+};
+use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px};
+use serde_json::{Value, json};
+
+/// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Carry {
+    pub id: String,
+    pub page_index: u32,
+    pub start: [f64; 2],
+    pub last: [f64; 2],
+}
+
+impl Carry {
+    fn offset(&self) -> (f64, f64) {
+        (self.last[0] - self.start[0], self.last[1] - self.start[1])
+    }
+}
+
+/// An arrow key moves the selection by a point of the page, Shift by ten.
+fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
+    let step = if shift { 10. } else { 1. };
+    let [l, b, r, t] = page.view_box;
+    let (w, h) = match page.rotation {
+        90 | 270 => (t - b, r - l),
+        _ => (r - l, t - b),
+    };
+    let (w, h) = (w * page.user_unit, h * page.user_unit);
+    match key {
+        "left" => Some((-step / w, 0.)),
+        "right" => Some((step / w, 0.)),
+        "up" => Some((0., -step / h)),
+        "down" => Some((0., step / h)),
+        _ => None,
+    }
+}
+
+impl Document {
+    /// The page and marker point under a window position.
+    fn marker_at(&self, position: Point<Pixels>) -> Option<(u32, [f64; 2])> {
+        let (number, pdf) = self.text.pdf_point(position)?;
+        let page = *self.pages.get(number - 1)?;
+        Some((number as u32 - 1, marker_point(page, pdf)))
+    }
+}
+
+impl Viewer {
+    /// The annotation under a press, which it selects. A movable one starts a carry and takes the
+    /// pointer; text markup leaves the press to text selection. Returns whether the press was taken.
+    pub(super) fn annotation_pointer(&mut self, position: Point<Pixels>) -> bool {
+        if !self.editable() || self.editor.blocked() {
+            return false;
+        }
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let Some(edits) = doc.edits.as_ref().filter(|edits| edits.ready()) else {
+            return false;
+        };
+        let Some((page_index, at)) = doc.marker_at(position) else {
+            self.editor.select(None);
+            return false;
+        };
+        // Four logical pixels at the current zoom, in fractions of the page.
+        let slop = doc
+            .text
+            .placement(page_index as usize + 1)
+            .map_or(0., |placement| {
+                4. / f64::from(f32::from(placement.bounds.size.width)).max(1.)
+            });
+        let Some(entity) = edits.entity_at(page_index, at, slop) else {
+            self.editor.select(None);
+            return false;
+        };
+        let id = entity.identity.id.clone();
+        let movable = kinds::movable(entity);
+        self.record(
+            json!({"event":"annotation-selected","kind":entity.kind,"page":page_index + 1}),
+        );
+        self.editor.select(Some(id.clone()));
+        if movable {
+            self.editor.carry = Some(Carry {
+                id,
+                page_index,
+                start: at,
+                last: at,
+            });
+        }
+        movable
+    }
+
+    /// Follows a carry with the pointer, within its page.
+    pub(super) fn carry_to(&mut self, position: Point<Pixels>) -> bool {
+        let Some(carry) = self.editor.carry.as_mut() else {
+            return false;
+        };
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let Some(page) = doc.pages.get(carry.page_index as usize).copied() else {
+            return false;
+        };
+        // Off the page the pointer still carries; the move stays on the page.
+        if let Some(pdf) = doc
+            .text
+            .pdf_point_on(carry.page_index as usize + 1, position)
+        {
+            carry.last = marker_point(page, pdf);
+        }
+        true
+    }
+
+    /// Ends a carry: the move joins the history as one command.
+    pub(super) fn drop_carry(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(carry) = self.editor.carry.take() else {
+            return false;
+        };
+        let (dx, dy) = carry.offset();
+        if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+            return true;
+        }
+        self.move_annotation(&carry.id, dx, dy, cx);
+        true
+    }
+
+    fn move_annotation(&mut self, id: &str, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
+            return;
+        };
+        match edits.move_by(id, dx, dy) {
+            Ok(true) => {
+                self.record(json!({"event":"annotation-moved"}));
+                self.commit_edits(edits, cx);
+            }
+            Ok(false) => {}
+            Err(error) => self.editor.feedback(error.message),
+        }
+    }
+
+    /// The `delete-annotation` command on the selected annotation.
+    pub(super) fn delete_annotation(&mut self, cx: &mut Context<Self>) {
+        if self.editor.blocked() {
+            return;
+        }
+        let Some(id) = self.editor.selected().map(str::to_owned) else {
+            return;
+        };
+        let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
+            return;
+        };
+        match edits.remove(&id) {
+            Ok(()) => {
+                self.editor.select(None);
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-deleted"}));
+            }
+            Err(error) => self.editor.feedback(error.message),
+        }
+        cx.notify();
+    }
+
+    /// Keys on a selected annotation: Delete or Backspace removes it, Escape releases it, arrows move it.
+    pub(super) fn annotation_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.editor.selected().map(str::to_owned) else {
+            return false;
+        };
+        let live = self
+            .document
+            .as_ref()
+            .and_then(|doc| Some((doc, doc.edits.as_ref()?.get(&id)?)))
+            .map(|(doc, entity)| {
+                (
+                    doc.pages.get(entity.page_index as usize).copied(),
+                    entity.kind,
+                )
+            });
+        let Some((page, _)) = live else {
+            self.editor.select(None);
+            return false;
+        };
+        match key {
+            "delete" | "backspace" => self.delete_annotation(cx),
+            "escape" => self.editor.select(None),
+            _ => match page.and_then(|page| nudge(page, key, shift)) {
+                Some((dx, dy)) => self.move_annotation(&id, dx, dy, cx),
+                None => return false,
+            },
+        }
+        cx.notify();
+        true
+    }
+
+    /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
+    /// it, and the selection's outline.
+    pub(super) fn paint_annotations(&self, window: &mut Window) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        let Some(edits) = &doc.edits else {
+            return;
+        };
+        let carry = self.editor.carry.as_ref();
+        for entity in edits.note_icons().chain(edits.overlays()) {
+            if carry.is_some_and(|carry| carry.id == entity.identity.id) {
+                continue;
+            }
+            paint_entity(window, doc, entity, 1.0);
+        }
+        if let Some(carry) = carry
+            && let Some(entity) = edits.get(&carry.id)
+        {
+            let (dx, dy) = carry.offset();
+            let mut moved = entity.clone();
+            if let Some(patch) = kinds::moved(entity, dx, dy) {
+                moved.fields.extend(patch);
+            }
+            paint_entity(window, doc, &moved, 0.7);
+            outline(window, doc, &moved);
+        } else if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id)) {
+            outline(window, doc, entity);
+        }
+    }
+}
+
+const SELECTION: Hsla = Hsla {
+    h: 0.58,
+    s: 0.85,
+    l: 0.45,
+    a: 1.0,
+};
+
+fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
+    let [r, g, b] = kinds::rgb(value)?;
+    let mut color: Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+    color.a = alpha;
+    Some(color)
+}
+
+struct Placed {
+    placement: Placement,
+    page: PageBox,
+}
+
+impl Placed {
+    fn of(doc: &Document, entity: &Entity) -> Option<Self> {
+        Some(Self {
+            placement: doc.text.placement(entity.page_index as usize + 1)?,
+            page: *doc.pages.get(entity.page_index as usize)?,
+        })
+    }
+
+    /// A marker point in window pixels.
+    fn window(&self, [u, v]: [f64; 2]) -> Point<Pixels> {
+        let [x, y] = pdf_point(self.page, [u, v]);
+        let [a, b, c, d, e, f] = self.placement.matrix;
+        point(
+            px((a * x + c * y + e) as f32),
+            px((b * x + d * y + f) as f32),
+        )
+    }
+
+    /// Window pixels per PDF point.
+    fn scale(&self) -> f32 {
+        let [a, b, c, d, ..] = self.placement.matrix;
+        (a * d - b * c).abs().sqrt() as f32
+    }
+
+    fn corners(&self, rect: Rect) -> [Point<Pixels>; 4] {
+        let (l, t, r, b) = (
+            rect.left,
+            rect.top,
+            rect.left + rect.width,
+            rect.top + rect.height,
+        );
+        [
+            self.window([l, t]),
+            self.window([r, t]),
+            self.window([r, b]),
+            self.window([l, b]),
+        ]
+    }
+}
+
+fn lerp(start: Point<Pixels>, end: Point<Pixels>, at: f32) -> Point<Pixels> {
+    let (x0, y0) = (f32::from(start.x), f32::from(start.y));
+    let (x1, y1) = (f32::from(end.x), f32::from(end.y));
+    point(px(x0 + (x1 - x0) * at), px(y0 + (y1 - y0) * at))
+}
+
+fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
+    let (dx, dy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, closed: bool, color: Hsla) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut path = PathBuilder::stroke(px(width.max(1.0)));
+    path.add_polygon(points, closed);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn fill(window: &mut Window, points: &[Point<Pixels>], color: Hsla) {
+    let mut path = PathBuilder::fill();
+    path.add_polygon(points, true);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn rect_field(entity: &Entity, key: &str) -> Option<Rect> {
+    serde_json::from_value(entity.fields.get(key)?.clone()).ok()
+}
+
+fn marker_points(value: Option<&Value>) -> Vec<[f64; 2]> {
+    value
+        .and_then(Value::as_array)
+        .map(|points| {
+            points
+                .iter()
+                .filter_map(|p| Some([p.get("x")?.as_f64()?, p.get("y")?.as_f64()?]))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One pending annotation in the style its writer will give it, clipped to its page.
+fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32) {
+    let Some(placed) = Placed::of(doc, entity) else {
+        return;
+    };
+    let bounds = placed.placement.bounds;
+    let opacity = entity
+        .fields
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0) as f32;
+    window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
+        Kind::TextMarkup => {
+            let lines: Vec<Rect> =
+                serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap_or_default();
+            let subtype = entity.fields["subtype"].as_str().unwrap_or("Highlight");
+            let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
+                return;
+            };
+            for line in lines {
+                let [tl, tr, br, bl] = placed.corners(line);
+                let height = distance(tl, bl);
+                let width = (height / 14.).max(1.0);
+                match subtype {
+                    "Underline" => stroke(
+                        window,
+                        &[lerp(tl, bl, 0.9), lerp(tr, br, 0.9)],
+                        width,
+                        false,
+                        ink,
+                    ),
+                    "StrikeOut" => stroke(
+                        window,
+                        &[lerp(tl, bl, 0.5), lerp(tr, br, 0.5)],
+                        width,
+                        false,
+                        ink,
+                    ),
+                    "Squiggly" => {
+                        let (low, high) = (lerp(tl, bl, 0.95), lerp(tl, bl, 0.8));
+                        let (low_end, high_end) = (lerp(tr, br, 0.95), lerp(tr, br, 0.8));
+                        let steps =
+                            (distance(tl, tr) / (height / 4.).max(2.)).ceil().max(2.) as usize;
+                        let wave: Vec<Point<Pixels>> = (0..=steps)
+                            .map(|i| {
+                                let at = i as f32 / steps as f32;
+                                if i % 2 == 1 {
+                                    lerp(high, high_end, at)
+                                } else {
+                                    lerp(low, low_end, at)
+                                }
+                            })
+                            .collect();
+                        stroke(window, &wave, width, false, ink);
+                    }
+                    _ => fill(window, &[tl, tr, br, bl], ink),
+                }
+            }
+        }
+        Kind::Note => {
+            let Some(position) = rect_field(entity, "position") else {
+                return;
+            };
+            let ink =
+                color(entity.fields.get("color"), alpha).unwrap_or(hsla(0.13, 1., 0.6, alpha));
+            let corners = placed.corners(position);
+            fill(window, &corners, ink);
+            stroke(window, &corners, 1.0, true, hsla(0., 0., 0.2, alpha));
+        }
+        Kind::TextBox | Kind::PlacedImage => {
+            // A FreeText note without its preview yet, or an image the engine will draw once saved.
+            if let Some(rect) = rect_field(entity, "rect") {
+                let edge =
+                    color(entity.fields.get("color"), alpha).unwrap_or(hsla(0., 0., 0.3, alpha));
+                stroke(window, &placed.corners(rect), 1.0, true, edge);
+            }
+        }
+        Kind::Shape => {
+            let width = entity
+                .fields
+                .get("strokeWidth")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.) as f32
+                * placed.scale();
+            let ink = color(entity.fields.get("strokeColor"), opacity * alpha).unwrap_or(hsla(
+                0.,
+                0.,
+                0.,
+                opacity * alpha,
+            ));
+            let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
+            let Some(rect) = rect_field(entity, "rect") else {
+                return;
+            };
+            match tool {
+                "rectangle" | "circle" => {
+                    let outline: Vec<Point<Pixels>> = if tool == "circle" {
+                        let (cx, cy) = (rect.left + rect.width / 2., rect.top + rect.height / 2.);
+                        (0..48)
+                            .map(|i| {
+                                let a = std::f64::consts::TAU * f64::from(i) / 48.;
+                                placed.window([
+                                    cx + rect.width / 2. * a.cos(),
+                                    cy + rect.height / 2. * a.sin(),
+                                ])
+                            })
+                            .collect()
+                    } else {
+                        placed.corners(rect).to_vec()
+                    };
+                    if let Some(fill_ink) = color(entity.fields.get("fill"), opacity * alpha) {
+                        fill(window, &outline, fill_ink);
+                    }
+                    stroke(window, &outline, width, true, ink);
+                }
+                "line" | "arrow" => {
+                    let ends = marker_points(entity.fields.get("points"));
+                    let (Some(&a), Some(&b)) = (ends.first(), ends.last()) else {
+                        return;
+                    };
+                    let (a, b) = (placed.window(a), placed.window(b));
+                    stroke(window, &[a, b], width, false, ink);
+                    let end = entity.fields.get("lineEndStyle").and_then(Value::as_str);
+                    let arrow = match end {
+                        Some(style) => style.contains("Arrow"),
+                        None => tool == "arrow",
+                    };
+                    if arrow {
+                        let (dx, dy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
+                        let length = (dx * dx + dy * dy).sqrt().max(1.);
+                        let (ux, uy) = (dx / length, dy / length);
+                        let head = (width * 4.).max(8.);
+                        let wing = |sign: f32| {
+                            point(
+                                b.x - px(head * ux - sign * head * 0.5 * uy),
+                                b.y - px(head * uy + sign * head * 0.5 * ux),
+                            )
+                        };
+                        fill(window, &[b, wing(1.), wing(-1.)], ink);
+                    }
+                }
+                _ => {
+                    let strokes: Vec<Vec<[f64; 2]>> =
+                        match entity.fields.get("strokes").and_then(Value::as_array) {
+                            Some(strokes) => {
+                                strokes.iter().map(|s| marker_points(Some(s))).collect()
+                            }
+                            None => vec![marker_points(entity.fields.get("points"))],
+                        };
+                    for line in strokes {
+                        let points: Vec<Point<Pixels>> =
+                            line.into_iter().map(|p| placed.window(p)).collect();
+                        stroke(window, &points, width, false, ink);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// The selection's frame around an annotation's bounds.
+fn outline(window: &mut Window, doc: &Document, entity: &Entity) {
+    let (Some(placed), Some(bounds)) = (Placed::of(doc, entity), kinds::bounds(entity)) else {
+        return;
+    };
+    let mut corners = placed.corners(bounds);
+    // A frame a little outside the annotation, so it never covers it.
+    let (min_x, max_x) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
+        (a.min(f32::from(p.x)), b.max(f32::from(p.x)))
+    });
+    let (min_y, max_y) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
+        (a.min(f32::from(p.y)), b.max(f32::from(p.y)))
+    });
+    corners = [
+        point(px(min_x - 3.), px(min_y - 3.)),
+        point(px(max_x + 3.), px(min_y - 3.)),
+        point(px(max_x + 3.), px(max_y + 3.)),
+        point(px(min_x - 3.), px(max_y + 3.)),
+    ];
+    let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+    path.add_polygon(&corners, true);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, SELECTION);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nudge_is_one_point_of_the_turned_page() {
+        let page = PageBox {
+            view_box: [0., 0., 200., 400.],
+            rotation: 90,
+            user_unit: 1.,
+        };
+        assert_eq!(nudge(page, "right", false), Some((1. / 400., 0.)));
+        assert_eq!(nudge(page, "down", true), Some((0., 10. / 200.)));
+        assert_eq!(nudge(page, "pageup", false), None);
+    }
+}

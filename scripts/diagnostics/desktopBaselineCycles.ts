@@ -18,11 +18,21 @@ const CYCLES = 10;
 const eventSchema = v.object({ event: v.string() });
 const ledgerSchema = v.object({ empty: v.boolean(), cpu: v.number(), gpu: v.number(), leases: v.number() });
 const cycleSchema = v.object({ cycle: v.number(), t: v.number(), ledger: ledgerSchema });
+const readerSchema = v.object({
+    frames: v.pipe(v.number(), v.integer(), v.minValue(1)),
+    ledger: v.object({
+        ...ledgerSchema.entries,
+        windows: v.number(),
+        share: v.number(),
+        pool: v.tuple([v.number(), v.number()]),
+    }),
+});
 const teardownSchema = v.object({
     phase: v.picklist(['idle', 'open', 'closed']),
     cycle: v.pipe(v.number(), v.integer(), v.minValue(0)),
     t: v.number(),
     windows: v.optional(v.number()),
+    readers: v.optional(v.array(readerSchema)),
 });
 
 interface IMarked<TMark> {
@@ -61,7 +71,7 @@ export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cy
  * `cycleGrowth` and the last close keeps at most half of the last open's
  * increase over the idle start.
  */
-export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[]) {
+export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[], reader = false) {
     const expected = [
         ['idle', 0],
         ...Array.from({ length: CYCLES }, (_, i) => [
@@ -80,6 +90,7 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
     const idle = samples[0]!.memory.bytes;
     const { growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
     const keptFraction = (bytes('closed', CYCLES) - idle) / Math.max(1, bytes('open', CYCLES) - idle);
+    const retained = reader ? checkReaders(samples) : [];
     return {
         idleBytes: idle,
         perCycle: Array.from({ length: CYCLES }, (_, i) => ({
@@ -89,8 +100,44 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
         })),
         growthPercent,
         keptFraction,
-        investigate: grew || keptFraction > 0.5,
+        ...(reader && { retainedPoolCycles: retained }),
+        investigate: grew || keptFraction > 0.5 || retained.length > 0,
     };
+}
+
+/** Keep the process measurement independent of the tile accounts. A missing
+ * paint invalidates the sample. A retained account is an investigation. */
+function checkReaders(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[]) {
+    const retained: number[] = [];
+    const idle = samples[0]?.mark.readers?.[0]?.ledger;
+    let previousFrames = 0;
+    for (const { mark } of samples) {
+        const { readers, phase, cycle } = mark;
+        const expected = phase === 'open' ? 2 : 1;
+        const first = readers?.[0];
+        if (
+            !idle ||
+            !first ||
+            !readers ||
+            readers.length !== expected ||
+            mark.windows !== expected ||
+            readers.some(({ ledger }) => ledger.empty || ledger.cpu <= 0 || ledger.gpu <= 0 || ledger.leases <= 0) ||
+            (phase === 'closed' && first.frames <= previousFrames)
+        ) {
+            throw new Error(`Missing painted reader at ${phase} ${cycle}`);
+        }
+        previousFrames = first.frames;
+        const cpu = readers.reduce((total, { ledger }) => total + ledger.cpu, 0);
+        const gpu = readers.reduce((total, { ledger }) => total + ledger.gpu, 0);
+        if (
+            readers.some(({ ledger }) => ledger.windows !== expected || ledger.pool[0] !== cpu || ledger.pool[1] !== gpu) ||
+            (phase === 'closed' &&
+                (first.ledger.share !== idle.share || cpu > idle.cpu || gpu > idle.gpu || first.ledger.leases > idle.leases))
+        ) {
+            retained.push(cycle);
+        }
+    }
+    return retained;
 }
 
 /** Never backfill a missed sample: a mark followed by more output fails the run. */
@@ -184,11 +231,13 @@ export async function measureDesktopCycles(binary: string, documentPath: string,
 }
 
 /** Section 4.2: close a second window while the first idles, ten times. */
-export async function measureDesktopTeardown(binary: string, directory: string) {
+export async function measureDesktopTeardown(binary: string, directory: string, documents?: readonly [string, string]) {
     const log = join(directory, 'teardown.jsonl');
     const samples = await sampleQuietMarks({
         binary,
-        args: ['--teardown-check', log, String(CYCLES)],
+        args: documents
+            ? ['--reader-teardown', String(CYCLES), '--log', log, '--', ...documents]
+            : ['--teardown-check', log, String(CYCLES)],
         log,
         directory,
         readMark: (event, line) => (event === 'teardown' ? v.parse(teardownSchema, line) : null),
@@ -196,7 +245,7 @@ export async function measureDesktopTeardown(binary: string, directory: string) 
         done: 'done',
         timeoutMs: 400_000,
     });
-    const result = evaluateTeardown(samples);
+    const result = evaluateTeardown(samples, documents !== undefined);
     writeFileSync(
         join(directory, 'teardown.json'),
         `${JSON.stringify({ method: memoryMethodForPlatform(), samples, complete: true, ...result }, null, 2)}\n`,

@@ -1,14 +1,16 @@
-//! M08's two creation commands on M13's semantic history. Keep this session when reopening a saved copy.
+//! The annotation edits of one document (M17) on M13's semantic history: every kind the PDF holds or an
+//! editor creates, read from the bytes once on open (`import`), changed through `create`, `update`, `remove`
+//! and `move_by`, and written by Save. Keep this session when reopening a saved copy.
 //! The field owns its draft until FreeText admission succeeds. The engine work of FreeText and Save runs on
 //! a worker, never on the UI thread; what joins the history is decided on the UI thread against the history
 //! the document holds then, so an edit in a linked view during a Save stays unsaved (M14, row 3 of section
 //! 3.6). Save publishes through the document store, and unsaved edits are kept there as drafts for a crash.
+use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
         annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
         document::{DocumentHistory, PendingSave, Settled},
-        plan::Operation,
     },
     layout::PageBox,
     store::{
@@ -32,13 +34,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-mod geometry;
+pub(crate) mod geometry;
+pub(crate) mod kinds;
+mod ocr;
+pub use ocr::Adopted;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
 
 /// The durable identity a saved annotation is found by again: its `/NM` and page.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Identity {
     name: String,
     page_index: u32,
@@ -51,46 +56,19 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 
-/// The engine's mutation for one live annotation.
-fn mutation(entity: &Entity) -> Value {
-    let name = &entity.identity.id;
-    let page_index = entity.page_index;
-    let created = entity.fields.get("createdAt");
-    let modified = entity
-        .fields
-        .get("modifiedAt")
-        .filter(|v| !v.is_null())
-        .or(created);
-    let field = |key: &str| entity.fields.get(key).cloned().unwrap_or(Value::Null);
-    match entity.kind {
-        Kind::TextMarkup => json!({
-            "source": "editor", "appAnnotationId": name, "subtype": "Highlight",
-            "contents": field("contents"), "pageIndex": page_index, "markerRect": field("bounds"), "markupGeometry": field("lines"),
-            "color": entity.fields.get("color").cloned().unwrap_or(json!("#ffdf40")),
-            "opacity": entity.fields.get("opacity").cloned().unwrap_or(json!(0.5)),
-            "author": entity.author, "createdAt": created, "modifiedAt": modified
-        }),
-        _ => json!({
-            "stableKey": name, "pageIndex": page_index, "text": field("text"), "rect": field("rect"),
-            "rotation": entity.fields.get("rotation").and_then(Value::as_u64).unwrap_or(0), "fontSize": field("fontSize"),
-            "color": recovery::rgb(entity.fields.get("color")).unwrap_or([17, 24, 39]),
-            "author": entity.author, "createdAt": created, "modifiedAt": modified
-        }),
-    }
-}
-
 fn entity(kind: Kind, page_index: u32, fields: Value) -> Entity {
     let Value::Object(mut fields) = fields else {
         unreachable!("fields are an object")
     };
     fields.insert("createdAt".into(), now().into());
     fields.insert("modifiedAt".into(), Value::Null);
+    let id = match kind {
+        Kind::Shape => format!("{}{}", kinds::SHAPE_PREFIX, unique_name()),
+        _ => unique_name(),
+    };
     Entity {
         kind,
-        identity: EntityIdentity {
-            id: unique_name(),
-            pdf_ref: None,
-        },
+        identity: EntityIdentity { id, pdf_ref: None },
         page_index,
         revision: 0,
         persisted_revision: -1,
@@ -107,6 +85,7 @@ pub struct Appearance {
     pub document: String,
 }
 
+/// A FreeText note as the accessible page reads it: one-based page, PDF rectangle.
 #[derive(Clone)]
 pub struct Note {
     pub name: String,
@@ -115,17 +94,11 @@ pub struct Note {
     pub text: String,
 }
 
+/// What the accessible page reads beside the saved notes it read from the bytes.
 #[derive(Default)]
 pub(crate) struct NoteEdits {
-    pub added: Option<Note>,
+    pub added: Vec<Note>,
     pub removed: Vec<(usize, String)>,
-}
-
-#[derive(Clone, Copy)]
-struct Target {
-    page_index: u32,
-    object_number: u32,
-    generation_number: u16,
 }
 
 /// The compact reference the view engine's edit slices name (`12R`, `12R1`).
@@ -168,6 +141,10 @@ pub struct PilotEdit {
     appearances: HashMap<String, Arc<Appearance>>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
+    /// The bytes' annotations are in the history; editing waits for them.
+    imported: bool,
+    /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
+    bytes: u64,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -189,8 +166,16 @@ pub struct SaveTicket {
     document: Arc<Slot>,
     save_as: Option<PathBuf>,
     pending: PendingSave,
-    deletes: Vec<Identity>,
+    deletes: Vec<Removal>,
     written: Vec<Entity>,
+    pages: Arc<[PageBox]>,
+}
+
+/// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
+#[derive(Clone)]
+struct Removal {
+    identity: Identity,
+    pdf_ref: Option<String>,
 }
 
 enum Outcome {
@@ -227,9 +212,8 @@ impl NoteDraft {
                 Kind::TextBox,
                 page_index,
                 json!({
-                    "text": "", "rect": rect, "fontSize": font_size,
-                    "markerRect": geometry::Rect::from_pdf(page, rect)?,
-                    "color": "#111827", "rotation": 0,
+                    "text": "", "rect": geometry::Rect::from_pdf(page, rect)?,
+                    "fontSize": font_size, "color": "#111827", "rotation": 0,
                 }),
             )),
             generation: 0,
@@ -284,7 +268,31 @@ impl PilotEdit {
             unpublished: false,
             appearances: HashMap::new(),
             generation: 0,
+            imported: false,
+            bytes: 0,
         }
+    }
+
+    /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
+    pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
+        kinds::read(path)
+    }
+
+    /// Whether the bytes' annotations have been read into the history, so editing can start.
+    pub fn ready(&self) -> bool {
+        self.imported
+    }
+
+    /// Takes the read of the bytes at byte revision `revision`: their annotations become the saved baseline
+    /// (only the working one while the working bytes hold unpublished edits). Recovered edits keep their
+    /// fields and bind to the object the read reports for their identity.
+    pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
+        self.history
+            .read(entities, self.unpublished, Some(revision.to_owned()))
+            .map_err(|error| Error::new("history", error))?;
+        self.imported = true;
+        self.generation += 1;
+        Ok(())
     }
 
     /// A document reopened from its store directory after a crash: recovery has run, and its drafts come
@@ -395,10 +403,140 @@ impl PilotEdit {
         page: PageBox,
         quads: &[[f64; 8]],
     ) -> Result<(), Error> {
-        let (bounds, lines) = geometry::markers(page, quads)?;
-        let fields = json!({ "subtype": "Highlight", "bounds": bounds, "lines": lines, "quads": quads,
-                "contents": "", "color": "#ffdf40", "opacity": 0.5 });
-        self.push(entity(Kind::TextMarkup, page_index, fields))
+        self.markup("Highlight", page_index, page, quads, "#ffdf40", 0.5)
+            .map(drop)
+    }
+
+    /// A text markup of `subtype` (Highlight, Underline, StrikeOut, Squiggly) over the selected `quads`.
+    pub fn markup(
+        &mut self,
+        subtype: &str,
+        page_index: u32,
+        page: PageBox,
+        quads: &[[f64; 8]],
+        color: &str,
+        opacity: f64,
+    ) -> Result<String, Error> {
+        if !matches!(
+            subtype,
+            "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
+        ) {
+            return Err(Error::new("markup", "Unknown text markup"));
+        }
+        let (_, lines) = geometry::markers(page, quads)?;
+        self.create(
+            Kind::TextMarkup,
+            page_index,
+            json!({ "subtype": subtype, "quadPoints": lines, "contents": "",
+                "color": color, "opacity": opacity }),
+        )
+    }
+
+    /// Creates an annotation of `kind` with its canonical `fields` and returns its identity. The entry
+    /// point of every creation tool.
+    pub fn create(&mut self, kind: Kind, page_index: u32, fields: Value) -> Result<String, Error> {
+        if !fields.is_object() {
+            return Err(Error::new("history", "Annotation fields must be an object"));
+        }
+        let entity = entity(kind, page_index, fields);
+        let id = entity.identity.id.clone();
+        self.push(entity)?;
+        Ok(id)
+    }
+
+    /// Changes fields of a live annotation as one undoable command.
+    pub fn update(&mut self, id: &str, patch: serde_json::Map<String, Value>) -> Result<(), Error> {
+        let entity = self.editable_entity(id)?;
+        if patch
+            .keys()
+            .any(|key| entity.fields.get(key) != patch.get(key))
+        {
+            self.history
+                .update(id, patch, now())
+                .map_err(|error| Error::new("history", error))?;
+            self.generation += 1;
+        }
+        Ok(())
+    }
+
+    /// Moves a live annotation by `dx`, `dy` of its page in marker space. Text markup stays with its text.
+    pub fn move_by(&mut self, id: &str, dx: f64, dy: f64) -> Result<bool, Error> {
+        let entity = self.editable_entity(id)?;
+        match kinds::moved(entity, dx, dy) {
+            Some(patch) => self.update(id, patch).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Deletes a live annotation as one undoable command.
+    pub fn remove(&mut self, id: &str) -> Result<(), Error> {
+        self.editable_entity(id)?;
+        self.history
+            .delete(id, now())
+            .map_err(|error| Error::new("history", error))?;
+        self.generation += 1;
+        Ok(())
+    }
+
+    fn editable_entity(&self, id: &str) -> Result<&Entity, Error> {
+        let entity = self
+            .history
+            .annotations()
+            .get(id)
+            .filter(|entity| !entity.deleted)
+            .ok_or_else(|| Error::new("history", "That annotation is no longer here"))?;
+        if entity.fields.get("readOnly") == Some(&Value::Bool(true)) {
+            return Err(Error::new(
+                "read-only",
+                "This label's border style can't be edited here; it keeps its original look.",
+            ));
+        }
+        Ok(entity)
+    }
+
+    /// Saved sticky notes the bytes hold unchanged. A note's writer gives it no appearance, and the view
+    /// engine draws none for it, so the view draws its icon (pdf.js does in the predecessor).
+    pub fn note_icons(&self) -> impl Iterator<Item = &Entity> {
+        self.live()
+            .filter(|entity| entity.kind == Kind::Note && !entity.is_dirty())
+    }
+
+    /// The live annotations the bytes hold.
+    pub fn saved_count(&self) -> usize {
+        self.live()
+            .filter(|entity| entity.identity.pdf_ref.is_some())
+            .count()
+    }
+
+    /// A live annotation by identity.
+    pub fn get(&self, id: &str) -> Option<&Entity> {
+        self.history
+            .annotations()
+            .get(id)
+            .filter(|entity| !entity.deleted)
+    }
+
+    /// The topmost live annotation of zero-based `page_index` at marker point `point`, within `slop` of
+    /// its bounds (a thin line or a stroke's edge is hard to hit exactly).
+    pub fn entity_at(&self, page_index: u32, point: [f64; 2], slop: f64) -> Option<&Entity> {
+        self.live()
+            .filter(|entity| entity.page_index == page_index)
+            .filter(|entity| match entity.kind {
+                Kind::TextMarkup => serde_json::from_value::<Vec<geometry::Rect>>(
+                    entity.fields["quadPoints"].clone(),
+                )
+                .is_ok_and(|lines| lines.iter().any(|line| line.contains(point))),
+                _ => kinds::bounds(entity).is_some_and(|bounds| bounds.grown(slop).contains(point)),
+            })
+            .last()
+    }
+
+    /// The pending annotations the view paints itself: every changed annotation but a FreeText note whose
+    /// engine preview shows it. The engine's slice hides what they replace.
+    pub fn overlays(&self) -> impl Iterator<Item = &Entity> {
+        self.pending().filter(|entity| {
+            entity.kind != Kind::TextBox || !self.appearances.contains_key(&entity.identity.id)
+        })
     }
 
     /// Checks a committed field value, never preedit, against the engine's font shaper; runs the engine,
@@ -419,7 +557,6 @@ impl PilotEdit {
 
     /// Adds a checked note to the history the document holds now.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
-        self.admit(&note.entity)?;
         self.appearances
             .insert(note.entity.identity.id.clone(), note.appearance);
         self.push(note.entity)
@@ -435,7 +572,6 @@ impl PilotEdit {
         font_size: f64,
         draft: &str,
     ) -> Result<Vec<u8>, Error> {
-        self.admit_kind(Kind::TextBox)?;
         let mut proposal = NoteDraft::new(page_index, page, rect, font_size)?;
         proposal.text = draft.into();
         let note = Self::prepare_note(proposal, page)?;
@@ -451,22 +587,7 @@ impl PilotEdit {
             .filter(|entity| !entity.deleted)
     }
 
-    fn admit(&self, entity: &Entity) -> Result<(), Error> {
-        self.admit_kind(entity.kind)
-    }
-
-    fn admit_kind(&self, kind: Kind) -> Result<(), Error> {
-        if self.live().any(|live| live.kind == kind) {
-            return Err(Error::new(
-                "pilot-limit",
-                "The pilot supports one highlight and one FreeText note",
-            ));
-        }
-        Ok(())
-    }
-
     fn push(&mut self, entity: Entity) -> Result<(), Error> {
-        self.admit(&entity)?;
         self.history
             .create(entity)
             .map_err(|error| Error::new("history", error))?;
@@ -483,13 +604,13 @@ impl PilotEdit {
     }
 
     pub fn undo(&mut self) -> bool {
-        let changed = self.history.undo();
+        let changed = self.step(crate::history::ledger::Direction::Undo);
         self.generation += u64::from(changed);
         changed
     }
 
     pub fn redo(&mut self) -> bool {
-        let changed = self.history.redo();
+        let changed = self.step(crate::history::ledger::Direction::Redo);
         self.generation += u64::from(changed);
         changed
     }
@@ -515,42 +636,32 @@ impl PilotEdit {
             })
     }
 
-    pub fn highlight_overlay(&self) -> Option<(usize, Vec<[f64; 8]>)> {
-        self.pending()
-            .find(|entity| entity.kind == Kind::TextMarkup)
-            .map(|entity| {
-                let quads =
-                    serde_json::from_value(entity.fields["quads"].clone()).unwrap_or_default();
-                (entity.page_index as usize + 1, quads)
-            })
-    }
-
-    pub fn note(&self) -> Option<Note> {
-        self.live()
-            .find(|entity| entity.kind == Kind::TextBox)
-            .map(|entity| Note {
-                name: entity.identity.id.clone(),
-                page: entity.page_index as usize + 1,
-                rect: serde_json::from_value(entity.fields["rect"].clone()).unwrap_or_default(),
-                text: entity.fields["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-            })
-    }
-
-    /// Saved notes are read back from the opened PDF. Only overlay the
-    /// difference between that revision and the current undo position.
-    pub fn note_edits(&self) -> NoteEdits {
-        let added = self.note().filter(|note| {
-            self.history
-                .annotations()
-                .get(&note.name)
-                .is_some_and(|entity| entity.identity.pdf_ref.is_none())
-        });
+    /// FreeText notes the history adds over the bytes, for the accessible page; saved ones it removed or
+    /// changed are read from the edits, not the bytes.
+    pub fn note_edits(&self, pages: &[PageBox]) -> NoteEdits {
+        let changed = self
+            .pending()
+            .filter(|entity| entity.identity.pdf_ref.is_some())
+            .filter_map(|entity| {
+                let reference = compact_reference(entity.identity.pdf_ref.as_deref()?)?;
+                Some((entity.page_index as usize + 1, reference))
+            });
         let removed = self
             .removed()
             .map(|(page_index, reference)| (page_index as usize + 1, reference))
+            .chain(changed)
+            .collect();
+        let added = self
+            .pending()
+            .filter(|entity| entity.kind == Kind::TextBox)
+            .filter_map(|entity| {
+                Some(Note {
+                    name: entity.identity.id.clone(),
+                    page: entity.page_index as usize + 1,
+                    rect: note_rect(entity, pages)?,
+                    text: entity.fields["text"].as_str()?.to_owned(),
+                })
+            })
             .collect();
         NoteEdits { added, removed }
     }
@@ -567,14 +678,17 @@ impl PilotEdit {
             .filter_map(|page| self.display(page).map(|slice| (page, slice)))
     }
 
-    fn pending_appearance(&self) -> Option<(&Entity, &Arc<Appearance>)> {
-        self.pending()
-            .filter(|entity| entity.kind == Kind::TextBox)
-            .find_map(|entity| Some((entity, self.appearances.get(&entity.identity.id)?)))
-    }
-
-    pub fn appearance(&self) -> Option<Arc<Appearance>> {
-        self.pending_appearance().map(|(_, pdf)| pdf.clone())
+    /// Every FreeText preview the slices name. A view interns them all, whichever page it renders.
+    pub fn appearances(&self) -> Vec<Arc<Appearance>> {
+        let mut previews: Vec<Arc<Appearance>> = Vec::new();
+        for entity in self.pending().filter(|entity| entity.kind == Kind::TextBox) {
+            if let Some(pdf) = self.appearances.get(&entity.identity.id)
+                && !previews.iter().any(|known| known.digest == pdf.digest)
+            {
+                previews.push(pdf.clone());
+            }
+        }
+        previews
     }
 
     /// The saved annotation is generated from its text, independently of
@@ -585,19 +699,47 @@ impl PilotEdit {
         self.appearances.len() != before
     }
 
+    /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
+    /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
     fn display(&self, page: u32) -> Option<Value> {
         let mut entries: Vec<Value> = self
             .removed()
             .filter(|(page_index, _)| page_index + 1 == page)
             .map(|(_, reference)| json!({"action":"delete", "id":reference}))
             .collect();
-        let mut documents = Vec::new();
-        if let Some((entity, pdf)) = self.pending_appearance()
-            && entity.page_index + 1 == page
+        let mut documents: Vec<String> = Vec::new();
+        for entity in self
+            .pending()
+            .filter(|entity| entity.page_index + 1 == page)
         {
-            documents.push(format!("sha256:{}", pdf.digest));
-            entries.push(json!({"action":"append", "id":entity.identity.id,
-                "appearanceDocument":0, "appearanceIndex":0}));
+            let saved = entity
+                .identity
+                .pdf_ref
+                .as_deref()
+                .and_then(compact_reference);
+            let preview = (entity.kind == Kind::TextBox)
+                .then(|| self.appearances.get(&entity.identity.id))
+                .flatten();
+            let Some(pdf) = preview else {
+                if let Some(reference) = saved {
+                    entries.push(json!({"action":"delete", "id":reference}));
+                }
+                continue;
+            };
+            let name = format!("sha256:{}", pdf.digest);
+            let index = documents
+                .iter()
+                .position(|known| *known == name)
+                .unwrap_or_else(|| {
+                    documents.push(name);
+                    documents.len() - 1
+                });
+            let (action, id) = match saved {
+                Some(reference) => ("replace", reference),
+                None => ("append", entity.identity.id.clone()),
+            };
+            entries.push(json!({"action":action, "id":id,
+                "appearanceDocument":index, "appearanceIndex":0}));
         }
         (!entries.is_empty()).then(|| {
             json!({"intent":"display",
@@ -616,7 +758,9 @@ impl PilotEdit {
         let mut slot = self.document.directory.lock().unwrap();
         // Check under the same lock as Save and retire. A delayed snapshot
         // cannot put consumed edits back or recreate a discarded directory.
-        if permit.strong_count() == 0 {
+        // Before the bytes' read, a recovered change has no working baseline to
+        // name its fields against: the drafts on disk stay until then.
+        if permit.strong_count() == 0 || !self.imported {
             return Ok(());
         }
         let pending = self.history.dirty() || !notes.is_empty();
@@ -664,11 +808,13 @@ impl PilotEdit {
         Ok(())
     }
 
-    /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read.
+    /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose
+    /// pages are `pages`.
     pub fn begin_save(
         &mut self,
         save_as: Option<&Path>,
         revision: &str,
+        pages: Arc<[PageBox]>,
     ) -> Result<SaveTicket, Error> {
         if !self.dirty() {
             return Err(Error::new(
@@ -688,24 +834,23 @@ impl PilotEdit {
             None => "0:0".to_owned(),
         };
         let pending = self.history.begin_save(Some(token));
-        let annotations = self.history.annotations();
-        let mut deletes = Vec::new();
-        let mut written = Vec::new();
-        for step in &pending.plan.steps {
-            let Some(entity) = annotations.get(&step.annotation_id) else {
-                continue;
-            };
-            match step.operation {
-                Operation::DeleteAnnotation => deletes.push(Identity {
-                    name: step.annotation_id.clone(),
+        // The plan holds what the working bytes lack: deletions of saved objects and every live change.
+        let (deleted, written): (Vec<Entity>, Vec<Entity>) = pending
+            .plan
+            .expected
+            .iter()
+            .cloned()
+            .partition(|entity| entity.deleted);
+        let deletes = deleted
+            .into_iter()
+            .map(|entity| Removal {
+                identity: Identity {
+                    name: entity.identity.id,
                     page_index: entity.page_index,
-                }),
-                Operation::WriteTextMarkup | Operation::WriteFreeTextContents => {
-                    written.push(entity.clone())
-                }
-                _ => {}
-            }
-        }
+                },
+                pdf_ref: entity.identity.pdf_ref,
+            })
+            .collect();
         Ok(SaveTicket {
             source: self.source.clone(),
             revision: revision.to_owned(),
@@ -714,6 +859,7 @@ impl PilotEdit {
             pending,
             deletes,
             written,
+            pages,
         })
     }
 
@@ -738,8 +884,13 @@ impl PilotEdit {
 
     /// Save As `destination` through the store, as one owner: `begin_save`, `run`, `finish_save`.
     #[cfg(test)]
-    pub fn save(&mut self, save_as: Option<&Path>, revision: &str) -> Result<Saved, Error> {
-        let ticket = self.begin_save(save_as, revision)?;
+    pub fn save(
+        &mut self,
+        save_as: Option<&Path>,
+        revision: &str,
+        pages: &[PageBox],
+    ) -> Result<Saved, Error> {
+        let ticket = self.begin_save(save_as, revision, pages.into())?;
         let done = ticket.run();
         self.finish_save(done)
     }
@@ -751,7 +902,7 @@ fn preview(note: &Entity, page: PageBox) -> Result<(Arc<Appearance>, Vec<u8>), E
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "textBoxAppearance", "payload": {
             "page": {"view": page.view_box, "rotation": page.rotation, "userUnit": page.user_unit},
-            "textBoxes": [{"textBox": mutation(note)}]
+            "textBoxes": [{"textBox": kinds::text_box(note, page)?}]
         }
     }});
     let scratch = Scratch::create()?;
@@ -783,12 +934,13 @@ impl SaveTicket {
             pending,
             deletes,
             written,
+            pages,
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
         let (outcome, result) =
             match ensure_directory(&mut slot, document.store.as_ref(), &source, &revision) {
-                Ok(document) => publish(document, save_as.as_deref(), &deletes, &written),
+                Ok(document) => publish(document, save_as.as_deref(), &deletes, &written, &pages),
                 Err(error) => (Outcome::Unwritten, Err(error)),
             };
         SaveDone {
@@ -802,8 +954,9 @@ impl SaveTicket {
 fn publish(
     document: &mut DocumentDirectory,
     save_as: Option<&Path>,
-    deletes: &[Identity],
+    deletes: &[Removal],
     written: &[Entity],
+    pages: &[PageBox],
 ) -> (Outcome, Result<Saved, Error>) {
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
@@ -823,7 +976,7 @@ fn publish(
         drop(lease);
         None
     } else {
-        match write(&input, deletes, written, lease) {
+        match write(&input, deletes, written, pages, lease) {
             Ok(output) => Some(output),
             Err(error) => return (Outcome::Unwritten, Err(error)),
         }
@@ -905,29 +1058,13 @@ fn publish(
 /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
 fn write(
     input: &Path,
-    deletes: &[Identity],
+    deletes: &[Removal],
     written: &[Entity],
+    pages: &[PageBox],
     lease: Option<store::lease::ReadLease>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let mut payload = json!({});
-    if !deletes.is_empty() {
-        let targets = resolve_targets(input, &deletes.iter().collect::<Vec<_>>())?;
-        payload["deletes"] = json!(
-            targets
-                .iter()
-                .map(|t| json!({
-                    "pageIndex": t.page_index, "objectNumber": t.object_number,
-                    "generationNumber": t.generation_number,
-                }))
-                .collect::<Vec<_>>()
-        );
-    }
-    for entity in written {
-        match entity.kind {
-            Kind::TextMarkup => payload["markup"] = json!({"hints": [mutation(entity)]}),
-            _ => payload["textBoxes"] = json!([mutation(entity)]),
-        }
-    }
+    let targets = resolve_targets(input, deletes)?;
+    let payload = kinds::payload(written, &targets, pages)?;
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
@@ -941,25 +1078,46 @@ fn write(
     if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
         return Err(Error::new("protocol", "Incomplete PDF save result"));
     }
-    // Bind against the new bytes before publication. An unresolved
-    // annotation must not advance the save frontier or lose the draft.
-    let identities: Vec<Identity> = written
-        .iter()
-        .map(|entity| Identity {
-            name: entity.identity.id.clone(),
-            page_index: entity.page_index,
-        })
-        .collect();
-    let targets = resolve_targets(&output, &identities.iter().collect::<Vec<_>>())?;
-    let bindings: Vec<Binding> = identities
-        .iter()
-        .zip(targets)
-        .map(|(id, target)| Binding {
-            annotation_id: id.name.clone(),
-            pdf_ref: format!("{} {} R", target.object_number, target.generation_number),
-        })
-        .collect();
+    let bindings = bindings(&result.report["data"], written)?;
     Ok((scratch, output, bindings))
+}
+
+/// The writer's identity report, checked before publication: every annotation it created is bound once,
+/// and nothing else. An unbound creation must not advance the save frontier or lose the draft. Saved
+/// annotations edited in place keep their object.
+fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reported {
+        annotation_id: String,
+        pdf_ref: String,
+    }
+    let reported: Vec<Reported> = match report {
+        Value::Null => Vec::new(),
+        other => serde_json::from_value(other.clone())
+            .map_err(|_| Error::new("protocol", "Malformed identity report"))?,
+    };
+    let mut bindings = Vec::new();
+    for entity in written
+        .iter()
+        .filter(|entity| entity.identity.pdf_ref.is_none())
+    {
+        let id = &entity.identity.id;
+        let mut found = reported.iter().filter(|r| r.annotation_id == *id);
+        let (Some(binding), None) = (found.next(), found.next()) else {
+            return Err(Error::new(
+                "revision",
+                "Cannot identify the saved annotations",
+            ));
+        };
+        let pdf_ref = crate::history::plan::normalize_object_ref(Some(&binding.pdf_ref))
+            .ok_or_else(|| Error::new("protocol", "Malformed identity report"))?;
+        bindings.push(Binding {
+            annotation_id: id.clone(),
+            pdf_ref,
+        });
+    }
+    Ok(bindings)
 }
 
 fn store_error(error: StoreError) -> Error {
@@ -992,10 +1150,10 @@ fn store_error(error: StoreError) -> Error {
     }
 }
 
-// Reopen by durable /NM on the actual latest copy. Object references can
-// change after a saved undo/redo. Never delete by a remembered object number.
-fn resolve_targets(source: &Path, identities: &[&Identity]) -> Result<Vec<Target>, Error> {
-    if identities.is_empty() {
+// Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the
+// object its identity is bound to, which must still be an annotation of its page there.
+fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, Error> {
+    if removals.is_empty() {
         return Ok(Vec::new());
     }
     #[derive(Deserialize)]
@@ -1016,7 +1174,6 @@ fn resolve_targets(source: &Path, identities: &[&Identity]) -> Result<Vec<Target
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;
-    let mut targets = vec![None; identities.len()];
     let mut lines = BufReader::new(File::open(index)?).lines();
     let header = lines
         .next()
@@ -1026,27 +1183,47 @@ fn resolve_targets(source: &Path, identities: &[&Identity]) -> Result<Vec<Target
     if header["format"] != "evb-pdf-annotation-name-index" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation index format"));
     }
+    let mut named = vec![None; removals.len()];
+    let mut objects = vec![None; removals.len()];
     for line in lines {
         let chunk: Chunk = serde_json::from_str(&line?).map_err(|e| Error::new("protocol", e))?;
         for entry in chunk.entries {
-            if let Some(i) = identities.iter().position(|id| {
-                entry.page_index == id.page_index && entry.name.as_ref() == Some(&id.name)
-            }) {
-                if targets[i].is_some() || entry.object_number == 0 {
-                    return Err(Error::new("revision", "Ambiguous saved annotation"));
+            let target = Target {
+                page_index: entry.page_index,
+                object_number: entry.object_number,
+                generation_number: entry.generation_number,
+            };
+            for (i, removal) in removals.iter().enumerate() {
+                if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
+                    continue;
                 }
-                targets[i] = Some(Target {
-                    page_index: entry.page_index,
-                    object_number: entry.object_number,
-                    generation_number: entry.generation_number,
-                });
+                if entry.name.as_ref() == Some(&removal.identity.name) {
+                    if named[i].is_some() {
+                        return Err(Error::new("revision", "Ambiguous saved annotation"));
+                    }
+                    named[i] = Some(target);
+                }
+                if kinds::object(removal.pdf_ref.as_deref())
+                    == Some((entry.object_number, entry.generation_number))
+                {
+                    objects[i] = Some(target);
+                }
             }
         }
     }
-    targets
+    named
         .into_iter()
+        .zip(objects)
+        .map(|(named, object)| named.or(object))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))
+}
+
+/// A FreeText note's PDF rectangle on its page.
+fn note_rect(entity: &Entity, pages: &[PageBox]) -> Option<[f64; 4]> {
+    let page = pages.get(entity.page_index as usize)?;
+    let rect: geometry::Rect = serde_json::from_value(entity.fields["rect"].clone()).ok()?;
+    rect.pdf(*page).ok()
 }
 
 fn unique_name() -> String {

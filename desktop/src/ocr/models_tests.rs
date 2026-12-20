@@ -1,0 +1,378 @@
+//! Model delivery against a loopback server: first use, interruption, damaged cache, cancellation,
+//! retry, a refused write, offline restart and atomic activation (section 11.1 item 1).
+use super::*;
+use std::{
+    io::{BufRead, BufReader},
+    net::{TcpListener, TcpStream},
+    sync::atomic::AtomicUsize,
+};
+
+/// A Tesseract-shaped file: two components, one present.
+fn traineddata(seed: u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&20i64.to_le_bytes());
+    bytes.extend_from_slice(&(-1i64).to_le_bytes());
+    bytes.extend((0..4096).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)));
+    bytes
+}
+
+fn digest(bytes: &[u8]) -> String {
+    crate::store::witness::hex(&Sha256::digest(bytes))
+}
+
+/// What the server does with the n-th GET (from 0).
+#[derive(Clone)]
+enum Reply {
+    Body(Vec<u8>),
+    Status(u16),
+    /// Sends this many bytes of the body, then stops sending without closing.
+    Stall(Vec<u8>, usize),
+    /// Sends this many bytes, then closes the connection.
+    Drop(Vec<u8>, usize),
+    /// Sends the body slowly: one chunk every 20 ms.
+    Slow(Vec<u8>),
+}
+
+struct Server {
+    url: String,
+    gets: Arc<AtomicUsize>,
+    heads: Arc<AtomicUsize>,
+}
+
+fn serve(head_status: u16, replies: Vec<Reply>) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/model.traineddata",
+        listener.local_addr().unwrap()
+    );
+    let gets = Arc::new(AtomicUsize::new(0));
+    let heads = Arc::new(AtomicUsize::new(0));
+    let (g, h) = (gets.clone(), heads.clone());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let (g, h, replies) = (g.clone(), h.clone(), replies.clone());
+            thread::spawn(move || respond(stream, head_status, &replies, &g, &h));
+        }
+    });
+    Server { url, gets, heads }
+}
+
+fn respond(
+    mut stream: TcpStream,
+    head_status: u16,
+    replies: &[Reply],
+    gets: &AtomicUsize,
+    heads: &AtomicUsize,
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let method = line.split(' ').next().unwrap_or("").to_owned();
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                break;
+            }
+        }
+        if method == "HEAD" {
+            heads.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {head_status} X\r\nContent-Length: 0\r\n\r\n"
+            );
+            continue;
+        }
+        let n = gets.fetch_add(1, Ordering::SeqCst);
+        let reply = replies[n.min(replies.len() - 1)].clone();
+        let head = |stream: &mut TcpStream, status: u16, len: usize| {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+            );
+        };
+        match reply {
+            Reply::Body(body) => {
+                head(&mut stream, 200, body.len());
+                let _ = stream.write_all(&body);
+            }
+            Reply::Status(status) => head(&mut stream, status, 0),
+            Reply::Stall(body, at) => {
+                head(&mut stream, 200, body.len());
+                let _ = stream.write_all(&body[..at]);
+                thread::sleep(Duration::from_secs(5));
+            }
+            Reply::Drop(body, at) => {
+                head(&mut stream, 200, body.len());
+                let _ = stream.write_all(&body[..at]);
+            }
+            Reply::Slow(body) => {
+                head(&mut stream, 200, body.len());
+                for chunk in body.chunks(256) {
+                    if stream.write_all(chunk).is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        return;
+    }
+}
+
+fn fast() -> Timing {
+    Timing {
+        stall: Duration::from_millis(300),
+        precheck: Duration::from_millis(300),
+        retry_delay: Duration::from_millis(120),
+    }
+}
+
+fn models(dir: &Path, url: &str, bytes: &[u8]) -> Models {
+    let pin = Pin {
+        url: url.to_owned(),
+        sha256: digest(bytes),
+        bytes: bytes.len() as u64,
+    };
+    Models::with(
+        dir.to_owned(),
+        Box::new(move |code| registry::model(code).map(|_| pin.clone())),
+        fast(),
+        3,
+    )
+}
+
+fn ensure(models: &Models, code: &str) -> (Result<(), ModelError>, Vec<Progress>) {
+    let mut heard = Vec::new();
+    let result = models.ensure(&[code], &Cancel::default(), &mut |p| heard.push(p.clone()));
+    (result, heard)
+}
+
+fn leftovers(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|name| name.contains(".download-"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn first_use_downloads_and_an_offline_restart_reads_the_verified_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(1);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    assert_eq!(store.state("eng"), State::Missing);
+    let (result, heard) = ensure(&store, "eng");
+    assert_eq!(result, Ok(()));
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert_eq!(heard.last().unwrap().received, body.len() as u64);
+    assert_eq!(store.state("eng"), State::Installed);
+    // A second run reads the verified file without the network.
+    let offline = models(dir.path(), "http://127.0.0.1:9/none", &body);
+    assert_eq!(offline.state("eng"), State::Installed);
+    assert_eq!(ensure(&offline, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn a_damaged_cache_downloads_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(2);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let mut damaged = body.clone();
+    damaged[2000] ^= 0xff;
+    fs::write(store.path("eng"), &damaged).unwrap();
+    assert_eq!(store.state("eng"), State::Missing);
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+}
+
+#[test]
+fn a_mismatched_download_never_replaces_the_previous_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let pinned = traineddata(3);
+    let wrong = traineddata(4);
+    let previous = traineddata(5);
+    let server = serve(200, vec![Reply::Body(wrong)]);
+    let store = models(dir.path(), &server.url, &pinned);
+    fs::write(store.path("eng"), &previous).unwrap();
+    let (result, _) = ensure(&store, "eng");
+    let error = result.unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.retryable),
+        ("CHECKSUM_MISMATCH", false)
+    );
+    // Final: one attempt only, and the earlier file is untouched.
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(store.path("eng")).unwrap(), previous);
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn a_transient_failure_and_an_interrupted_body_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(6);
+    let server = serve(
+        200,
+        vec![
+            Reply::Status(503),
+            Reply::Drop(body.clone(), 1000),
+            Reply::Body(body.clone()),
+        ],
+    );
+    let store = models(dir.path(), &server.url, &body);
+    let (result, heard) = ensure(&store, "eng");
+    assert_eq!(result, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 3);
+    assert!(heard.iter().any(|p| p.retrying && p.attempt == 2));
+    assert!(heard.iter().any(|p| p.retrying && p.attempt == 3));
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn a_stalled_body_times_out_after_three_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(7);
+    let server = serve(200, vec![Reply::Stall(body.clone(), 100)]);
+    let store = models(dir.path(), &server.url, &body);
+    let started = Instant::now();
+    let error = ensure(&store, "eng").0.unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.retryable),
+        ("DOWNLOAD_TIMEOUT", true)
+    );
+    assert_eq!(server.gets.load(Ordering::SeqCst), 3);
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(!store.path("eng").exists());
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn a_final_status_stops_at_the_precheck() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(8);
+    let server = serve(404, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let error = ensure(&store, "eng").0.unwrap_err();
+    assert_eq!((error.code.as_str(), error.retryable), ("HTTP_404", false));
+    assert_eq!(server.heads.load(Ordering::SeqCst), 1);
+    assert_eq!(server.gets.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_cancel_ends_the_download_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(9);
+    let server = serve(200, vec![Reply::Slow(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let cancel = Cancel::default();
+    let stopper = cancel.clone();
+    let mut started = None;
+    let result = store.ensure(&["eng"], &cancel, &mut |p| {
+        if p.received > 0 && started.is_none() {
+            started = Some(Instant::now());
+            stopper.cancel();
+        }
+    });
+    assert!(result.unwrap_err().cancelled());
+    assert!(started.unwrap().elapsed() < Duration::from_millis(500));
+    // The download thread notices within a poll and removes its partial file.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !leftovers(dir.path()).is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(leftovers(dir.path()).is_empty());
+    assert!(!store.path("eng").exists());
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn concurrent_callers_share_one_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(10);
+    let server = serve(200, vec![Reply::Slow(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let callers: Vec<_> = (0..3)
+        .map(|_| {
+            let store = store.clone();
+            thread::spawn(move || ensure(&store, "eng").0)
+        })
+        .collect();
+    for caller in callers {
+        assert_eq!(caller.join().unwrap(), Ok(()));
+    }
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn sublanguages_download_with_their_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(11);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    assert_eq!(ensure(&store, "ell").0, Ok(()));
+    assert!(store.path("ell").exists() && store.path("grc").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_write_fails_without_a_partial_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let models_dir = dir.path().join("tessdata");
+    fs::create_dir(&models_dir).unwrap();
+    fs::set_permissions(&models_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    if File::create(models_dir.join("probe")).is_ok() {
+        // A superuser writes anyway; the refusal cannot be staged here.
+        return;
+    }
+    let body = traineddata(12);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(&models_dir, &server.url, &body);
+    let error = ensure(&store, "eng").0.unwrap_err();
+    fs::set_permissions(&models_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(error.code, "DOWNLOAD_FAILED");
+    assert!(fs::read_dir(&models_dir).unwrap().next().is_none());
+}
+
+#[test]
+fn the_header_check_follows_validate_traineddata_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.traineddata");
+    let check = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        valid_traineddata(&path)
+    };
+    assert!(check(&traineddata(0)));
+    assert!(!check(&[0; 2048]), "no components");
+    let mut out_of_range = traineddata(0);
+    out_of_range[4..12].copy_from_slice(&9_999_999i64.to_le_bytes());
+    assert!(!check(&out_of_range));
+    assert!(!check(&traineddata(0)[..900]), "too small");
+}
+
+/// The real pins against evb-ocr-models: `cargo test -- --ignored pinned_models`.
+#[test]
+#[ignore = "downloads from the network"]
+fn pinned_models_download_from_evb_ocr_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Models::new(dir.path().to_owned());
+    let mut heard = 0;
+    store
+        .ensure(&["heb", "grc"], &Cancel::default(), &mut |_| heard += 1)
+        .unwrap();
+    assert!(heard > 0);
+    assert_eq!(store.state("heb"), State::Installed);
+    assert_eq!(store.state("grc"), State::Installed);
+}

@@ -10,6 +10,7 @@
  *   pnpm diag:desktop-baseline --installers --out DIR
  *   pnpm diag:desktop-baseline --app evb-viewer-next --cycles --binary PATH --out DIR
  *   pnpm diag:desktop-baseline --app evb-viewer-next --teardown --binary PATH --out DIR
+ *   pnpm diag:desktop-baseline --app evb-viewer-next --reader-teardown --binary PATH --out DIR
  *
  *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --cases P01,P02,P04 --runs 1 --warmup 0 --out DIR
  *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --paired [--renderer default|lavapipe|llvmpipe] --out DIR
@@ -589,6 +590,7 @@ async function main() {
             installers: { type: 'boolean', default: false },
             cycles: { type: 'boolean', default: false },
             teardown: { type: 'boolean', default: false },
+            'reader-teardown': { type: 'boolean', default: false },
             binary: { type: 'string' },
         },
     });
@@ -597,24 +599,23 @@ async function main() {
     }
     const outDir = resolve(values.out);
     const renderer = v.parse(v.picklist(['default', 'lavapipe', 'llvmpipe']), values.renderer ?? 'default');
-    if (values.cycles || values.teardown) {
-        if (
-            values.app !== 'evb-viewer-next' ||
-            values.paired ||
-            values.renderer ||
-            !values.binary ||
-            values.installers ||
-            (values.cycles && values.teardown)
-        ) {
-            throw new Error('Use --app evb-viewer-next --cycles|--teardown --binary PATH for G09 or the teardown check');
+    const reader = values['reader-teardown'];
+    const checks = [values.cycles, values.teardown, reader].filter(Boolean).length;
+    if (checks) {
+        if (values.app !== 'evb-viewer-next' || values.paired || values.renderer || !values.binary || values.installers || checks !== 1) {
+            throw new Error('Use --app evb-viewer-next --cycles|--teardown|--reader-teardown --binary PATH for G09 or a teardown check');
         }
         const laneDir = join(outDir, pilotLane(currentPilotLane('default')));
         mkdirSync(laneDir, { recursive: true });
-        const checkDir = join(laneDir, values.cycles ? 'G09' : 'teardown');
+        const checkDir = join(laneDir, values.cycles ? 'G09' : reader ? 'reader-teardown' : 'teardown');
         mkdirSync(checkDir); // Never overwrite an earlier attempt.
         const result = values.cycles
             ? await measureDesktopCycles(resolve(values.binary), prepareDocument(checkDir, 'P02')!, checkDir)
-            : await measureDesktopTeardown(resolve(values.binary), checkDir);
+            : await measureDesktopTeardown(
+                  resolve(values.binary),
+                  checkDir,
+                  reader ? [prepareDocument(join(checkDir, 'a'), 'P02')!, prepareDocument(join(checkDir, 'b'), 'P02')!] : undefined,
+              );
         console.log(JSON.stringify(result, null, 2));
         if (result.investigate) {
             process.exitCode = 1;

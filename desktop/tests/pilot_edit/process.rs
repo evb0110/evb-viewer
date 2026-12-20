@@ -52,7 +52,10 @@ fn saved_undo_and_redo() {
     assert_eq!(session.displays().count(), 1);
     let changed = root.join("changed.pdf");
     assert_eq!(
-        session.save(Some(&changed), "stale").unwrap_err().code,
+        session
+            .save(Some(&changed), "stale", &[page])
+            .unwrap_err()
+            .code,
         "revision"
     );
     assert!(!changed.exists());
@@ -78,11 +81,15 @@ fn saved_undo_and_redo() {
         assert!(session.dirty());
         assert_eq!(session.source(), previous);
         session
-            .save(Some(&output), &engine::file_revision(&previous).unwrap())
+            .save(
+                Some(&output),
+                &engine::file_revision(&previous).unwrap(),
+                &[page],
+            )
             .unwrap();
         assert!(!session.dirty());
-        assert!(session.appearance().is_none());
-        assert!(session.highlight_overlay().is_none());
+        assert!(session.appearances().is_empty());
+        assert_eq!(session.overlays().count(), 0);
         assert_eq!(session.displays().count(), 0);
         assert_eq!(fs::read(&source).unwrap(), original);
         assert_eq!(fs::read(&previous).unwrap(), before);
@@ -125,7 +132,11 @@ fn saved_undo_and_redo() {
     let unchanged = root.join("unchanged.pdf");
     assert_eq!(
         session
-            .save(Some(&unchanged), &engine::file_revision(&previous).unwrap())
+            .save(
+                Some(&unchanged),
+                &engine::file_revision(&previous).unwrap(),
+                &[page]
+            )
             .unwrap_err()
             .code,
         "unchanged"
@@ -136,11 +147,11 @@ fn saved_undo_and_redo() {
     let in_place = root.join("in-place.pdf");
     assert!(session.undo());
     let restored = fs::read(&previous).unwrap();
-    session.save(Some(&in_place), "unused").unwrap();
+    session.save(Some(&in_place), "unused", &[page]).unwrap();
     assert_eq!(fs::read(&previous).unwrap(), restored);
     let before = fs::read(&in_place).unwrap();
     assert!(session.redo());
-    assert_eq!(session.save(None, "unused").unwrap(), Saved::Done);
+    assert_eq!(session.save(None, "unused", &[page]).unwrap(), Saved::Done);
     let after = fs::read(&in_place).unwrap();
     assert!(after.starts_with(&before) && after.len() > before.len());
     assert!(!session.dirty());
@@ -150,13 +161,16 @@ fn saved_undo_and_redo() {
     assert!(session.undo());
     let outside = [after.as_slice(), b"% changed elsewhere\n"].concat();
     fs::write(&previous, &outside).unwrap();
-    assert_eq!(session.save(None, "unused").unwrap_err().code, "conflict");
+    assert_eq!(
+        session.save(None, "unused", &[page]).unwrap_err().code,
+        "conflict"
+    );
     assert_eq!(fs::read(&previous).unwrap(), outside);
     assert!(session.dirty());
     // S2a: the refused Save left the edit in the working revision; Save As publishes it once.
     let elsewhere = root.join("elsewhere.pdf");
     assert_eq!(
-        session.save(Some(&elsewhere), "unused").unwrap(),
+        session.save(Some(&elsewhere), "unused", &[page]).unwrap(),
         Saved::Done
     );
     assert!(!session.dirty());
@@ -255,7 +269,7 @@ fn a_held_destination_refuses_save_and_saves_after_release() {
             assert!(Instant::now() < deadline, "the holder never held the file");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let refused = session.save(None, &revision).unwrap_err();
+        let refused = session.save(None, &revision, &[page()]).unwrap_err();
         println!("{share}: {} {}", refused.code, refused.message);
         assert_eq!(fs::read(&book).unwrap(), original, "{share}");
         assert_eq!(beside(), ["Book.pdf"], "{share}");
@@ -263,10 +277,185 @@ fn a_held_destination_refuses_save_and_saves_after_release() {
         holder.kill().unwrap();
         holder.wait().unwrap();
     }
-    assert_eq!(session.save(None, &revision).unwrap(), Saved::Done);
+    assert_eq!(
+        session.save(None, &revision, &[page()]).unwrap(),
+        Saved::Done
+    );
     let saved = fs::read(&book).unwrap();
     assert!(saved.starts_with(&original) && saved.len() > original.len());
     assert_eq!(beside(), ["Book.pdf"]);
     assert!(!session.dirty());
     println!("released: saved {} bytes", saved.len());
+}
+
+/// Every annotation the engine's parse reads from `path`, recovery graphs left out.
+fn parsed(path: &std::path::Path) -> Vec<Value> {
+    let scratch = engine::Scratch::create().unwrap();
+    let job = json!({"kind": "pdf-operation", "options": {"operation": "parseAnnotationsToSink"}});
+    let reply = engine::run(&[path], &scratch, job).unwrap();
+    fs::read_to_string(reply.output.unwrap())
+        .unwrap()
+        .lines()
+        .skip(1)
+        .flat_map(|line| {
+            let chunk: Value = serde_json::from_str(line).unwrap();
+            chunk["entries"].as_array().unwrap().clone()
+        })
+        .map(|mut entry| {
+            entry.as_object_mut().unwrap().remove("recoveryData");
+            entry
+        })
+        .collect()
+}
+
+/// The form fields' widgets, foreign to the editors, and the annotations the editors read.
+fn split(entries: &[Value]) -> (usize, usize) {
+    let foreign = entries.iter().filter(|e| e["kind"] == "foreign").count();
+    (foreign, entries.len() - foreign)
+}
+
+fn named<'a>(entries: &'a [Value], name: &str) -> Vec<&'a Value> {
+    entries.iter().filter(|e| e["name"] == name).collect()
+}
+
+/// M17: one session creates every kind and saves it; a new session reads it back, moves, recolours,
+/// rewrites and deletes saved annotations in place, and deletes one of three saved inks after reopen
+/// (INK2). Each object is in the file once, edits keep their objects, the deleted ink is gone and the
+/// form field beside them is untouched.
+#[test]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with original.pdf and EVB_NEXT_STORE_DIR"]
+fn every_kind_saves_once_and_edits_in_place_after_reopen() {
+    use crate::history::annotations::Kind;
+    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let source = root.join("original.pdf");
+    let original = fs::read(&source).unwrap();
+    let page = crate::pilot_edit::recovery::pages(&source)(0).unwrap();
+    let pages = [
+        page,
+        crate::pilot_edit::recovery::pages(&source)(1).unwrap(),
+    ];
+    let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
+    session
+        .import(PilotEdit::read_annotations(&source).unwrap(), "0")
+        .unwrap();
+    let underline = session
+        .markup(
+            "Underline",
+            0,
+            page,
+            &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+            "#00aa00",
+            1.,
+        )
+        .unwrap();
+    let note = session
+        .create(
+            Kind::Note,
+            0,
+            json!({"contents": "ܫܠܡܐ · שלום · café", "color": "#ffcc00", "open": false,
+                "position": {"left": 0.8, "top": 0.1, "width": 0.1, "height": 0.1}}),
+        )
+        .unwrap();
+    let square = session
+        .create(
+            Kind::Shape,
+            0,
+            json!({"tool": "rectangle", "strokeColor": "#ff0000", "strokeWidth": 2, "fill": null,
+                "opacity": 1, "rect": {"left": 0.1, "top": 0.4, "width": 0.3, "height": 0.2}}),
+        )
+        .unwrap();
+    let inks: Vec<String> = (0..3)
+        .map(|i| {
+            let y = 0.7 + 0.08 * f64::from(i);
+            session
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({"tool": "draw", "strokeColor": "#0000ff", "strokeWidth": 3, "fill": null,
+                        "opacity": 1, "rect": {"left": 0.5, "top": y, "width": 0.4, "height": 0.02},
+                        "strokes": [[{"x": 0.5, "y": y}, {"x": 0.7, "y": y + 0.02}, {"x": 0.9, "y": y}]]}),
+                )
+                .unwrap()
+        })
+        .collect();
+    session
+        .free_text(1, pages[1], [30., 60., 170., 120.], 14., NOTE)
+        .unwrap();
+    let first = root.join("kinds-first.pdf");
+    let revision = engine::file_revision(&source).unwrap();
+    assert_eq!(
+        session.save(Some(&first), &revision, &pages).unwrap(),
+        Saved::Done
+    );
+    assert!(!session.dirty());
+    assert_eq!(fs::read(&source).unwrap(), original);
+    let saved = parsed(&first);
+    for id in [&underline, &note, &square].into_iter().chain(inks.iter()) {
+        assert_eq!(named(&saved, id).len(), 1, "{id} once");
+    }
+    assert_eq!(saved.iter().filter(|e| e["kind"] == "text-box").count(), 1);
+    assert_eq!(split(&saved), (2, 7), "{saved:#?}");
+    let object = |entries: &[Value], id: &str| named(entries, id)[0]["objectNumber"].clone();
+
+    // A fresh session on the saved file: everything reads back as saved, nothing is dirty.
+    let mut reopened = PilotEdit::new(first.clone(), Some(fixture_store()));
+    reopened
+        .import(PilotEdit::read_annotations(&first).unwrap(), "1")
+        .unwrap();
+    assert!(!reopened.dirty());
+    assert!(reopened.move_by(&square, 0.1, 0.1).unwrap());
+    let mut patch = serde_json::Map::new();
+    patch.insert("color".into(), json!("#aa0000"));
+    reopened.update(&underline, patch).unwrap();
+    let mut patch = serde_json::Map::new();
+    patch.insert("contents".into(), json!("edited after reopen"));
+    reopened.update(&note, patch).unwrap();
+    assert!(reopened.move_by(&note, -0.2, 0.).unwrap());
+    reopened.remove(&inks[1]).unwrap();
+    let second = root.join("kinds-second.pdf");
+    let revision = engine::file_revision(&first).unwrap();
+    assert_eq!(
+        reopened.save(Some(&second), &revision, &pages).unwrap(),
+        Saved::Done
+    );
+    let edited = parsed(&second);
+    assert!(
+        named(&edited, &inks[1]).is_empty(),
+        "the deleted ink is gone"
+    );
+    for id in [&underline, &note, &square, &inks[0], &inks[2]] {
+        assert_eq!(named(&edited, id).len(), 1, "{id} once");
+        assert_eq!(object(&edited, id), object(&saved, id), "{id} in place");
+    }
+    assert_eq!(split(&edited), (2, 6));
+    let square_read = named(&edited, &square)[0];
+    assert!((square_read["x"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+    assert!((square_read["y"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+    assert_eq!(named(&edited, &underline)[0]["color"], "#aa0000");
+    let note_read = named(&edited, &note)[0];
+    assert_eq!(note_read["contents"], "edited after reopen");
+    let before = named(&saved, &note)[0]["position"]["left"]
+        .as_f64()
+        .unwrap();
+    assert!((note_read["position"]["left"].as_f64().unwrap() - (before - 0.2)).abs() < 1e-3);
+    assert!(
+        fs::read(&second)
+            .unwrap()
+            .starts_with(&fs::read(&first).unwrap())
+    );
+
+    // Undo of the saved deletion writes the ink again under its identity.
+    assert!(reopened.undo());
+    let third = root.join("kinds-third.pdf");
+    let revision = engine::file_revision(&second).unwrap();
+    reopened.save(Some(&third), &revision, &pages).unwrap();
+    let restored = parsed(&third);
+    assert_eq!(named(&restored, &inks[1]).len(), 1);
+    assert_eq!(split(&restored), (2, 7));
+    println!(
+        "kinds: {} then {} then {} bytes",
+        fs::metadata(&first).unwrap().len(),
+        fs::metadata(&second).unwrap().len(),
+        fs::metadata(&third).unwrap().len()
+    );
 }

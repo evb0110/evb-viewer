@@ -2731,44 +2731,236 @@ fn render_auxiliary_gray_field(
     let out_ry = output_rect.y;
     let reg_x = region.x;
     let reg_y = region.y;
-    let field_max_x = field.width().saturating_sub(1) as f64;
-    let field_max_y = field.height().saturating_sub(1) as f64;
+    let field_w = field.width();
+    let field_h = field.height();
+    let field_stride = field.stride();
+    let field_data = field.data();
+    let field_max_x = field_w.saturating_sub(1) as f64;
+    let field_max_y = field_h.saturating_sub(1) as f64;
 
+    // 32x32-pixel `(min, max)` summary grid of `field` lets us skip zero blocks
+    // and constant-valued blocks in O(1) without touching individual pixels.
+    let tile_w = field_w.div_ceil(32);
+    let tile_h = field_h.div_ceil(32);
+    let mut tile_minmax = vec![(u8::MAX, 0u8); tile_w * tile_h];
+    for ty in 0..tile_h {
+        let y0 = ty * 32;
+        let y1 = (y0 + 32).min(field_h);
+        let tile_row = &mut tile_minmax[ty * tile_w..(ty + 1) * tile_w];
+        for y in y0..y1 {
+            let row = &field_data[y * field_stride..y * field_stride + field_w];
+            for (tx, cell) in tile_row.iter_mut().enumerate() {
+                let x0 = tx * 32;
+                let x1 = (x0 + 32).min(field_w);
+                let mut lo = cell.0;
+                let mut hi = cell.1;
+                for &v in &row[x0..x1] {
+                    if v < lo {
+                        lo = v;
+                    }
+                    if v > hi {
+                        hi = v;
+                    }
+                }
+                *cell = (lo, hi);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn sample_bilinear_index_raw(
+        data: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        x: f64,
+        y: f64,
+    ) -> u8 {
+        let left = x.floor() as usize;
+        let top = y.floor() as usize;
+        let right = left.wrapping_add(1).min(width.wrapping_sub(1));
+        let bottom = top.wrapping_add(1).min(height.wrapping_sub(1));
+        let top_off = top.wrapping_mul(stride);
+        let bot_off = bottom.wrapping_mul(stride);
+        let tl = data[top_off.wrapping_add(left)];
+        let tr = data[top_off.wrapping_add(right)];
+        let bl = data[bot_off.wrapping_add(left)];
+        let br = data[bot_off.wrapping_add(right)];
+        if ((tl ^ tr) | (tl ^ bl) | (tl ^ br)) == 0 {
+            return tl;
+        }
+        let fx = x - left as f64;
+        let fy = y - top as f64;
+        let upper = f64::from(tl) * (1.0 - fx) + f64::from(tr) * fx;
+        let lower = f64::from(bl) * (1.0 - fx) + f64::from(br) * fx;
+        (upper * (1.0 - fy) + lower * fy).round().clamp(0.0, 255.0) as u8
+    }
+
+    const BAND_ROWS: usize = 16;
     let active_data = &mut output.data_mut()[out_y0 * rendered_width..out_y1 * rendered_width];
     active_data
-        .par_chunks_mut(rendered_width)
+        .par_chunks_mut(rendered_width * BAND_ROWS)
         .enumerate()
-        .for_each(|(row_offset, row)| {
-            let py = (out_y0 + row_offset) as f64;
-            let canvas_y = match lattice {
-                None => py + out_ry,
-                Some((_, wy, _, sy)) => (py + 0.5 + wy) / sy + out_ry,
-            };
-            let row_y_x = m01 * canvas_y;
-            let row_y_y = m11 * canvas_y;
-            for (x_off, target) in row[out_x0..out_x1].iter_mut().enumerate() {
-                let px = (out_x0 + x_off) as f64;
-                let canvas_x = match lattice {
-                    None => px + out_rx,
-                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+        .for_each(|(band_idx, band)| {
+            let y_base = out_y0.wrapping_add(band_idx.wrapping_mul(BAND_ROWS));
+            for (dy, row) in band.chunks_exact_mut(rendered_width).enumerate() {
+                let py = y_base.wrapping_add(dy) as f64;
+                let canvas_y = match lattice {
+                    None => py + out_ry,
+                    Some((_, wy, _, sy)) => (py + 0.5 + wy) / sy + out_ry,
                 };
-                let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
-                let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
-                if edge_x < leaf_x
-                    || edge_x >= leaf_right
-                    || edge_y < leaf_y
-                    || edge_y >= leaf_bottom
-                {
-                    continue;
+                let row_y_x = m01 * canvas_y;
+                let row_y_y = m11 * canvas_y;
+                let map_end = |px: f64| -> (f64, f64) {
+                    let canvas_x = match lattice {
+                        None => px + out_rx,
+                        Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                    };
+                    (
+                        ((m00 * canvas_x + row_y_x) + m02) + reg_x,
+                        ((m10 * canvas_x + row_y_y) + m12) + reg_y,
+                    )
+                };
+                let active_row = &mut row[out_x0..out_x1];
+                let mut x_off = 0usize;
+                while x_off < active_row.len() {
+                    let chunk_len = (active_row.len() - x_off).min(32);
+                    let chunk = &mut active_row[x_off..x_off + chunk_len];
+                    let x_start = out_x0.wrapping_add(x_off);
+                    let x_end = x_start.wrapping_add(chunk_len.wrapping_sub(1));
+                    let (ex0, ey0) = map_end(x_start as f64);
+                    let (ex1, ey1) = map_end(x_end as f64);
+                    let (ex_min, ex_max) = if ex0 <= ex1 { (ex0, ex1) } else { (ex1, ex0) };
+                    let (ey_min, ey_max) = if ey0 <= ey1 { (ey0, ey1) } else { (ey1, ey0) };
+                    if ex_min.is_finite()
+                        && ex_max.is_finite()
+                        && ey_min.is_finite()
+                        && ey_max.is_finite()
+                    {
+                        if ex_max < leaf_x
+                            || ex_min >= leaf_right
+                            || ey_max < leaf_y
+                            || ey_min >= leaf_bottom
+                        {
+                            x_off = x_off.wrapping_add(chunk_len);
+                            continue;
+                        }
+                        let sx_lo = (ex_min - center_shift).clamp(leaf_x, max_clamped_x);
+                        let sx_hi = (ex_max - center_shift).clamp(leaf_x, max_clamped_x);
+                        let sy_lo = (ey_min - center_shift).clamp(leaf_y, max_clamped_y);
+                        let sy_hi = (ey_max - center_shift).clamp(leaf_y, max_clamped_y);
+                        let mx_lo_f = sx_lo * mask_scale_x;
+                        let mx_hi_f = sx_hi * mask_scale_x;
+                        let my_lo_f = sy_lo * mask_scale_y;
+                        let my_hi_f = sy_hi * mask_scale_y;
+                        if mx_hi_f < 0.0
+                            || my_hi_f < 0.0
+                            || mx_lo_f > field_max_x
+                            || my_lo_f > field_max_y
+                        {
+                            x_off = x_off.wrapping_add(chunk_len);
+                            continue;
+                        }
+                        let fx_lo = (mx_lo_f.max(0.0).floor() as usize).min(field_w - 1);
+                        let fx_hi =
+                            ((mx_hi_f.min(field_max_x).floor() as usize) + 1).min(field_w - 1);
+                        let fy_lo = (my_lo_f.max(0.0).floor() as usize).min(field_h - 1);
+                        let fy_hi =
+                            ((my_hi_f.min(field_max_y).floor() as usize) + 1).min(field_h - 1);
+                        let mut tile_min = u8::MAX;
+                        let mut tile_max = 0u8;
+                        for ty in (fy_lo >> 5)..=(fy_hi >> 5) {
+                            let row_off = ty * tile_w;
+                            for tx in (fx_lo >> 5)..=(fx_hi >> 5) {
+                                let (lo, hi) = tile_minmax[row_off + tx];
+                                if lo < tile_min {
+                                    tile_min = lo;
+                                }
+                                if hi > tile_max {
+                                    tile_max = hi;
+                                }
+                            }
+                        }
+                        if tile_max == 0 {
+                            x_off = x_off.wrapping_add(chunk_len);
+                            continue;
+                        }
+                        let strictly_in = ex_min >= leaf_x
+                            && ex_max < leaf_right
+                            && ey_min >= leaf_y
+                            && ey_max < leaf_bottom
+                            && mx_lo_f >= 0.0
+                            && my_lo_f >= 0.0
+                            && mx_hi_f <= field_max_x
+                            && my_hi_f <= field_max_y;
+                        if tile_min == tile_max && strictly_in {
+                            chunk.fill(tile_min);
+                            x_off = x_off.wrapping_add(chunk_len);
+                            continue;
+                        }
+                        if strictly_in
+                            && ex_min - center_shift >= leaf_x
+                            && ex_max - center_shift <= max_clamped_x
+                            && ey_min - center_shift >= leaf_y
+                            && ey_max - center_shift <= max_clamped_y
+                        {
+                            for (dx, target) in chunk.iter_mut().enumerate() {
+                                let px = x_start.wrapping_add(dx) as f64;
+                                let canvas_x = match lattice {
+                                    None => px + out_rx,
+                                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                                };
+                                let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                                let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                                let mx = (edge_x - center_shift) * mask_scale_x;
+                                let my = (edge_y - center_shift) * mask_scale_y;
+                                *target = sample_bilinear_index_raw(
+                                    field_data,
+                                    field_w,
+                                    field_h,
+                                    field_stride,
+                                    mx,
+                                    my,
+                                );
+                            }
+                            x_off = x_off.wrapping_add(chunk_len);
+                            continue;
+                        }
+                    }
+
+                    for (dx, target) in chunk.iter_mut().enumerate() {
+                        let px = x_start.wrapping_add(dx) as f64;
+                        let canvas_x = match lattice {
+                            None => px + out_rx,
+                            Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                        };
+                        let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                        let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                        if edge_x < leaf_x
+                            || edge_x >= leaf_right
+                            || edge_y < leaf_y
+                            || edge_y >= leaf_bottom
+                        {
+                            continue;
+                        }
+                        let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
+                        let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
+                        let mx = src_x * mask_scale_x;
+                        let my = src_y * mask_scale_y;
+                        if mx < 0.0 || my < 0.0 || mx > field_max_x || my > field_max_y {
+                            continue;
+                        }
+                        *target = sample_bilinear_index_raw(
+                            field_data,
+                            field_w,
+                            field_h,
+                            field_stride,
+                            mx,
+                            my,
+                        );
+                    }
+                    x_off = x_off.wrapping_add(chunk_len);
                 }
-                let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
-                let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
-                let mx = src_x * mask_scale_x;
-                let my = src_y * mask_scale_y;
-                if mx < 0.0 || my < 0.0 || mx > field_max_x || my > field_max_y {
-                    continue;
-                }
-                *target = sample_bilinear_index(field, mx, my);
             }
         });
     output
@@ -3091,6 +3283,25 @@ fn render_auxiliary_mask(
             })
             .collect()
     });
+    // Coarse 32x32-pixel mask summary (bit 0 = any black, bit 1 = any white)
+    // accelerates rotated word probes and avoids scanning empty regions.
+    let tile_h = mask.height().div_ceil(32);
+    let mask_tiles: Option<Vec<u8>> = (m10 != 0.0 && mask_wpl > 0 && tile_h > 0).then(|| {
+        let mut tiles = vec![0u8; tile_h * mask_wpl];
+        for ty in 0..tile_h {
+            let y0 = ty * 32;
+            let y1 = (y0 + 32).min(mask.height());
+            let tile_row = &mut tiles[ty * mask_wpl..(ty + 1) * mask_wpl];
+            for y in y0..y1 {
+                let row_words = &mask_words[y * mask_wpl..(y + 1) * mask_wpl];
+                for (slot, &w) in tile_row.iter_mut().zip(row_words) {
+                    let flags = u8::from(w != 0) | (u8::from(w != u32::MAX) << 1);
+                    *slot |= flags;
+                }
+            }
+        }
+        tiles
+    });
 
     let fill_row = |y: usize, row_words: &mut [u32]| {
         let py = y as f64;
@@ -3262,10 +3473,31 @@ fn render_auxiliary_mask(
                 && my_hi_raw <= max_my_i;
             let mut any_source_black = false;
             let mut all_source_black = strictly_in;
+            if let Some(ref tiles) = mask_tiles {
+                let mut coarse_flags = 0u8;
+                for ty in ((my_lo as usize) >> 5)..=((my_hi as usize) >> 5) {
+                    let trow = &tiles[ty * mask_wpl..(ty + 1) * mask_wpl];
+                    for &f in &trow[wx_lo..=wx_hi] {
+                        coarse_flags |= f;
+                    }
+                }
+                if (coarse_flags & 1) == 0 {
+                    continue;
+                }
+                if strictly_in && (coarse_flags & 2) == 0 {
+                    let count = bit_end - bit_start;
+                    *target = if count == 32 {
+                        u32::MAX
+                    } else {
+                        ((1u32 << count) - 1) << (32 - bit_end)
+                    };
+                    continue;
+                }
+            }
             'probe: for myu in my_lo as usize..=my_hi as usize {
-                let row_off = myu * mask_wpl;
+                let row_off = myu.wrapping_mul(mask_wpl);
                 for wx in wx_lo..=wx_hi {
-                    let w = mask_words[row_off + wx];
+                    let w = mask_words[row_off.wrapping_add(wx)];
                     any_source_black |= w != 0;
                     all_source_black &= w == u32::MAX;
                     if any_source_black && !all_source_black {
@@ -3286,22 +3518,43 @@ fn render_auxiliary_mask(
                 continue;
             }
 
-            if lattice.is_none()
-                && bit_start == 0
+            if bit_start == 0
                 && bit_end == 32
                 && strictly_in
-                && ex_max <= max_clamped_x
-                && ey_max <= max_clamped_y
+                && ex_min - center_shift >= leaf_x
+                && ex_max - center_shift <= max_clamped_x
+                && ey_min - center_shift >= leaf_y
+                && ey_max - center_shift <= max_clamped_y
             {
                 let mut word = 0u32;
-                for bit in 0..32 {
-                    let canvas_x = (first_x + bit) as f64 + out_rx;
-                    let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
-                    let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
-                    let mxu = round_mask_coord(edge_x * mask_scale_x) as usize;
-                    let myu = round_mask_coord(edge_y * mask_scale_y) as usize;
-                    let b = (mask_words[myu * mask_wpl + (mxu >> 5)] >> (31 - (mxu & 31))) & 1;
-                    word = (word << 1) | b;
+                match lattice {
+                    None => {
+                        for bit in 0..32usize {
+                            let canvas_x = first_x.wrapping_add(bit) as f64 + out_rx;
+                            let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                            let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                            let mxu = round_mask_coord(edge_x * mask_scale_x) as usize;
+                            let myu = round_mask_coord(edge_y * mask_scale_y) as usize;
+                            let b = (mask_words[myu.wrapping_mul(mask_wpl).wrapping_add(mxu >> 5)]
+                                >> (31 - (mxu & 31)))
+                                & 1;
+                            word = (word << 1) | b;
+                        }
+                    }
+                    Some((wx, _, sx, _)) => {
+                        for bit in 0..32usize {
+                            let canvas_x =
+                                (first_x.wrapping_add(bit) as f64 + 0.5 + wx) / sx + out_rx;
+                            let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                            let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                            let mxu = round_mask_coord((edge_x - 0.5) * mask_scale_x) as usize;
+                            let myu = round_mask_coord((edge_y - 0.5) * mask_scale_y) as usize;
+                            let b = (mask_words[myu.wrapping_mul(mask_wpl).wrapping_add(mxu >> 5)]
+                                >> (31 - (mxu & 31)))
+                                & 1;
+                            word = (word << 1) | b;
+                        }
+                    }
                 }
                 *target = word;
                 continue;
@@ -3342,14 +3595,21 @@ fn render_auxiliary_mask(
     let out_wpl = output.words_per_line();
     let dst_slice = &mut output.words_mut()[out_y0 * out_wpl..out_y1 * out_wpl];
     const PARALLEL_ACTIVE_PIXELS: usize = 65_536;
+    const BAND_ROWS: usize = 16;
     if scan_primitives::parallel::current_num_threads() > 1
         && active_rows.saturating_mul(out_x1 - out_x0) >= PARALLEL_ACTIVE_PIXELS
     {
         dst_slice
-            .par_chunks_mut(out_wpl)
+            .par_chunks_mut(out_wpl * BAND_ROWS)
             .enumerate()
-            .for_each(|(row_offset, row_words)| {
-                fill_row(out_y0 + row_offset, &mut row_words[first_word..last_word]);
+            .for_each(|(band_idx, band)| {
+                let y_base = out_y0.wrapping_add(band_idx.wrapping_mul(BAND_ROWS));
+                for (dy, row_words) in band.chunks_exact_mut(out_wpl).enumerate() {
+                    fill_row(
+                        y_base.wrapping_add(dy),
+                        &mut row_words[first_word..last_word],
+                    );
+                }
             });
     } else {
         for (row_offset, row_words) in dst_slice.chunks_mut(out_wpl).enumerate() {
@@ -5902,6 +6162,58 @@ mod auxiliary_mask_tests {
         assert_eq!(
             render_auxiliary_mask_preserve_ink(&same_res_mask, &normalized, &rotated, 117, 89),
             reference(&same_res_mask, &rotated, 117, 89),
+        );
+    }
+
+    #[test]
+    fn render_auxiliary_gray_field_is_bit_identical_to_reference_across_affine_plans() {
+        let normalized = GrayImage::new(160, 120, 240);
+        let mut field = GrayImage::new(160, 120, 0);
+        for y in 20..95 {
+            for x in 15..135 {
+                let v = if (35..75).contains(&y) && (40..105).contains(&x) {
+                    255
+                } else {
+                    ((x * 13 + y * 29) & 0xFF) as u8
+                };
+                field.set(x, y, v);
+            }
+        }
+        let reference = |plan: &ComposedRenderPlan, rw: usize, rh: usize| {
+            let (sx, sy) = auxiliary_mask_scales(field.width(), field.height(), &normalized);
+            render_gray_field(&field, rw, rh, |point| {
+                map_auxiliary_mask_point(plan, sx, sy, point)
+            })
+        };
+        let leaf = Rect::new(11.0, 9.0, 138.0, 102.0);
+        let deskew_fwd = Affine::translation(-69.0, -51.0)
+            .then(Affine::rotation_radians(0.041))
+            .then(Affine::translation(69.0, 51.0));
+        let deskew_inv = deskew_fwd.inverse().unwrap();
+        let rotated = ComposedRenderPlan::new(
+            leaf,
+            deskew_fwd,
+            deskew_inv,
+            None,
+            138,
+            102,
+            Rect::new(4.0, 3.0, 130.0, 95.0),
+        );
+        assert_eq!(
+            render_auxiliary_gray_field(&field, &normalized, &rotated, 130, 95).data(),
+            reference(&rotated, 130, 95).data(),
+        );
+        let enlarged = ComposedRenderPlan::enlarged(
+            leaf,
+            deskew_fwd,
+            deskew_inv,
+            Rect::new(4.0, 3.0, 130.0, 95.0),
+            (2.0, 2.0),
+            Rect::new(0.0, 0.0, 260.0, 190.0),
+        );
+        assert_eq!(
+            render_auxiliary_gray_field(&field, &normalized, &enlarged, 260, 190).data(),
+            reference(&enlarged, 260, 190).data(),
         );
     }
 }

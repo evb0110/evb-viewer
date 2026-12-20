@@ -165,6 +165,42 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateTeardown([...samples.slice(0, 3), ...samples.slice(4)])).toThrow('ordered');
     });
 
+    it('requires a painted second page, a fresh surviving frame and exactly the outstanding pool charges', () => {
+        const sample = (phase: 'idle' | 'open' | 'closed', cycle: number) => {
+            const windows = phase === 'open' ? 2 : 1;
+            const readers = Array.from({ length: windows }, () => ({
+                frames: 1 + 2 * cycle + Number(phase === 'closed'),
+                ledger: {
+                    empty: false,
+                    cpu: 12,
+                    gpu: 8,
+                    leases: 2,
+                    windows,
+                    share: 100 / windows,
+                    pool: [12 * windows, 8 * windows] satisfies [number, number],
+                },
+            }));
+            return {
+                mark: { phase, cycle, t: 0, windows, readers },
+                memory: { bytes: 100 * windows, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
+            };
+        };
+        const samples = [
+            sample('idle', 0),
+            ...Array.from({ length: 10 }, (_, i) => [sample('open', i + 1), sample('closed', i + 1)]).flat(),
+        ];
+        expect(evaluateTeardown(samples, true)).toMatchObject({ investigate: false, retainedPoolCycles: [] });
+        const surviving = samples[2]!.mark.readers[0]!;
+        surviving.ledger.pool[1] += 8;
+        expect(evaluateTeardown(samples, true)).toMatchObject({ investigate: true, retainedPoolCycles: [1] });
+        surviving.ledger.pool[1] -= 8;
+        surviving.frames--;
+        expect(() => evaluateTeardown(samples, true)).toThrow('Missing painted reader at closed 1');
+        surviving.frames++;
+        samples[1]!.mark.readers[1]!.ledger.gpu = 0;
+        expect(() => evaluateTeardown(samples, true)).toThrow('Missing painted reader at open 1');
+    });
+
     it.skipIf(!linux)('samples real Linux PSS only while the console control holds a quiet M05 mark', async () => {
         const directory = await createTestTemporaryDirectory('evb-cycle-');
         const binary = join(directory, 'cycle-control.cjs');

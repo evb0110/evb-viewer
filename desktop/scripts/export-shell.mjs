@@ -9,7 +9,7 @@ const output = process.argv[2];
 const packages = new URL('../../packages/', import.meta.url);
 registerHooks({
     resolve(specifier, context, nextResolve) {
-        const match = /^@(i18n-core|i18n-app)(?:\/([a-zA-Z0-9/]+))?$/.exec(specifier);
+        const match = /^@(i18n-core|i18n-app|contracts)(?:\/([a-zA-Z0-9/]+))?$/.exec(specifier);
         if (match) {
             return nextResolve(new URL(`${match[1]}/${match[2] ?? 'index'}.ts`, packages).href, context);
         }
@@ -80,5 +80,67 @@ impl Command {
         match self { ${info.join('\n')} }
     }
 }
+`,
+);
+
+// The OCR registry (M20): languages, pinned models and their digests, from the
+// one table every client reads. Names sort per locale as the picker sorts them.
+const ocr = await import('../../packages/contracts/ocrLanguages.ts');
+// The picker's name keys (`OCR_LANGUAGE_NAME_KEYS`): each code's own, the early-print
+// models their language's. The English catalog holds the canonical English names.
+const OCR_NAME_OF_MODEL = { ita_old: 'ita', lat_dictionary: 'lat' };
+const OCR_LANGUAGE_NAME_KEYS = Object.fromEntries(
+    ocr.OCR_MODEL_CODES.map((code) => {
+        const key = `ocr.languagePicker.names.${OCR_NAME_OF_MODEL[code] ?? code}`;
+        if (typeof getNestedTranslationLeaf(LOCALE_MESSAGES.en, key) !== 'string') {
+            throw new Error(`Missing OCR language name ${key}`);
+        }
+        return [code, key];
+    }),
+);
+const OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES = Object.fromEntries(
+    ocr.OCR_MODEL_CODES.map((code) => [code, getNestedTranslationLeaf(LOCALE_MESSAGES.en, OCR_LANGUAGE_NAME_KEYS[code])]),
+);
+const shortCode = (code) => {
+    try {
+        const short = Intl.getCanonicalLocales(code)[0]?.split('-')[0];
+        return short && short !== code ? short : null;
+    } catch {
+        return null;
+    }
+};
+const languageRows = ocr.AVAILABLE_OCR_LANGUAGES.map(({ code, script }) => {
+    const short = shortCode(code);
+    return `Language { code: ${JSON.stringify(code)}, script: ${JSON.stringify(script)}, name_key: ${JSON.stringify(OCR_LANGUAGE_NAME_KEYS[code])}, english: ${JSON.stringify(OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES[code])}, short: ${short ? `Some(${JSON.stringify(short)})` : 'None'} },`;
+});
+const modelRows = ocr.OCR_MODEL_CODES.map(
+    (code) =>
+        `Model { code: ${JSON.stringify(code)}, url: ${JSON.stringify(ocr.getOcrModelDownloadUrl(code))}, sha256: ${JSON.stringify(ocr.OCR_LANGUAGE_MODEL_SHA256[code])}, bytes: ${ocr.OCR_LANGUAGE_MODEL_BYTES[code]}, name_key: ${JSON.stringify(OCR_LANGUAGE_NAME_KEYS[code])} },`,
+);
+const sublanguages = Object.entries(ocr.OCR_MODEL_SUBLANGUAGES).map(
+    ([code, entries]) =>
+        `(${JSON.stringify(code)}, &[${entries
+            .filter((entry) => !entry.startsWith('~'))
+            .map((entry) => JSON.stringify(entry))
+            .join(', ')}]),`,
+);
+const nameOrder = LOCALE_DEFINITIONS.map(({ code }) => {
+    const label = (language) => getNestedTranslationLeaf(LOCALE_MESSAGES[code], OCR_LANGUAGE_NAME_KEYS[language.code]);
+    const sorted = [...ocr.AVAILABLE_OCR_LANGUAGES].sort(
+        (left, right) => label(left).localeCompare(label(right), code) || left.code.localeCompare(right.code),
+    );
+    const rank = ocr.AVAILABLE_OCR_LANGUAGES.map((language) => sorted.indexOf(language));
+    return `&[${rank.join(', ')}]`;
+});
+writeFileSync(
+    join(output, 'ocr_registry.rs'),
+    `
+pub const LANGUAGES: &[Language] = &[${languageRows.join('\n')}];
+pub const MODELS: &[Model] = &[${modelRows.join('\n')}];
+pub const SUBLANGUAGES: &[(&str, &[&str])] = &[${sublanguages.join('\n')}];
+pub const EARLY_PRINT: &[&str] = &[${ocr.EARLY_PRINT_MODEL_CODES.map((code) => JSON.stringify(code)).join(', ')}];
+pub const MAX_LANGUAGES_PER_PAGE: usize = ${ocr.OCR_MAX_LANGUAGES_PER_PAGE};
+/// For each interface language, in catalog order: each OCR language's place when sorted by its name there.
+pub const NAME_ORDER: &[&[u16]] = &[${nameOrder.join(', ')}];
 `,
 );

@@ -12,6 +12,7 @@
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
+mod annotations;
 mod controls;
 mod editor;
 mod find;
@@ -380,6 +381,7 @@ pub struct Viewer {
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
+    painted_frames: u64,
     next_document: u64,
     script: std::collections::VecDeque<Step>,
     /// A script step is pending: wait for its rest or drain.
@@ -439,6 +441,7 @@ impl Viewer {
             log,
             last_input: Instant::now(),
             rested: false,
+            painted_frames: 0,
             next_document: 0,
             script: options.script.iter().copied().collect(),
             stepping: false,
@@ -1237,6 +1240,10 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_carry(cx) {
+            cx.notify();
+            return;
+        }
         if let Some(drag) = self.drag.take() {
             if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
@@ -1285,6 +1292,9 @@ impl Viewer {
             "key",
             json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
+        if self.annotation_key(key, modifiers.shift, cx) {
+            return;
+        }
         match key {
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 if self.entry.len() < 6 {
@@ -1616,7 +1626,11 @@ impl Viewer {
             if let Err(error) = document.session.render(
                 key,
                 request,
-                document.edits.as_ref().and_then(PilotEdit::appearance),
+                document
+                    .edits
+                    .as_ref()
+                    .map(PilotEdit::appearances)
+                    .unwrap_or_default(),
             ) {
                 failed = Some(error.to_string());
             }
@@ -1715,8 +1729,16 @@ impl Viewer {
 
     /// After the canvas painted: mark painted tiles, drain retired ones,
     /// log a rest, and return the images the window may drop.
-    fn painted(&mut self, mut keys: Vec<TileKey>, cx: &mut Context<Self>) -> Vec<Arc<RenderImage>> {
+    fn painted(
+        &mut self,
+        mut keys: Vec<TileKey>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
+        if !keys.is_empty() {
+            self.painted_frames += 1;
+        }
         keys.extend(self.rail.take_painted());
         if let Some(document) = self.document.as_mut() {
             for key in &keys {
@@ -1735,11 +1757,25 @@ impl Viewer {
             self.advance_script(cx);
         }
         self.released = !dropped.is_empty();
-        self.check_rest(cx);
+        self.check_rest(window, cx);
         if self.rested {
             self.healthy();
         }
         dropped
+    }
+
+    /// For the two-window diagnostic. Count successful page draws, never
+    /// thumbnail-only frames, and wait for outstanding read-ahead too.
+    pub(crate) fn settled_paint(&self) -> Option<(u64, Value)> {
+        let document = self.document.as_ref()?;
+        (self.painted_frames > 0
+            && self.rested
+            && !self.planned.is_empty()
+            && !document.source.unavailable(self.page)
+            && document.tiles.at_rest()
+            && document.tiles.in_flight_len() == 0
+            && document.tiles.draining() == 0)
+            .then(|| (self.painted_frames, self.ledger_json()))
     }
 
     fn ledger_json(&self) -> Value {
@@ -1750,7 +1786,7 @@ impl Viewer {
             "pool": [pool.totals().0, pool.totals().1], "poolPeak": [pool.peak().0, pool.peak().1]})
     }
 
-    fn check_rest(&mut self, cx: &mut Context<Self>) {
+    fn check_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.rested || self.zoom_settles.is_some() {
             return;
         }
@@ -1807,6 +1843,7 @@ impl Viewer {
                 Some(info)
             })
             .collect();
+        let client = window.viewport_size();
         let mut line = json!({
             "event": "rest",
             "document": document.id,
@@ -1821,6 +1858,7 @@ impl Viewer {
             "thumbnails": self.rail.logged(),
             "searchMark": self.current_mark_json(),
             "scaleFactor": self.scale_factor,
+            "clientSize": [f32::from(client.width), f32::from(client.height)],
             "viewport": [self.viewport.0, self.viewport.1],
             "viewportOrigin": [self.origin.0, self.origin.1],
             "scroll": [self.scroll.left, self.scroll.top],
@@ -1977,6 +2015,7 @@ impl Render for Viewer {
         let status = self.notice(cx);
         let sidebar = self.sidebar_element(cx);
         let update = self.update_notice(cx);
+        let ocr = self.ocr_notice(cx);
         let modal = self.overlay(window, cx);
         let hint = self.area_armed.then(|| {
             div()
@@ -2043,6 +2082,8 @@ impl Render for Viewer {
                     } else if viewer.hand {
                         viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
+                    } else if viewer.annotation_pointer(event.position) {
+                        viewer.input("annotation-carry", json!({}));
                     } else if let Some(target) = (event.click_count == 1)
                         .then(|| viewer.document.as_ref()?.text.link_at(event.position))
                         .flatten()
@@ -2063,6 +2104,10 @@ impl Render for Viewer {
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if event.dragging() && viewer.carry_to(event.position) {
+                    cx.notify();
+                    return;
+                }
                 match viewer.drag {
                     Some(Drag::Pan(last)) if event.dragging() => {
                         let delta = event.position - last;
@@ -2143,7 +2188,7 @@ impl Render for Viewer {
                                         document
                                             .edits
                                             .as_ref()
-                                            .map(PilotEdit::note_edits)
+                                            .map(|edits| edits.note_edits(&document.pages))
                                             .unwrap_or_default(),
                                     )));
                                 }
@@ -2191,17 +2236,8 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if let Some(document) = &viewer.document {
-                            let overlay = document
-                                .edits
-                                .as_ref()
-                                .and_then(PilotEdit::highlight_overlay);
-                            document.text.paint(
-                                window,
-                                overlay
-                                    .as_ref()
-                                    .map(|(number, quads)| (*number, quads.as_slice())),
-                                &viewer.search_marks(),
-                            );
+                            viewer.paint_annotations(window);
+                            document.text.paint(window, &viewer.search_marks());
                             if let Source::Djvu(view) = &document.source {
                                 for (page, quads, current) in viewer.djvu_marks(view) {
                                     let color = if current { CURRENT_MARK } else { MARK };
@@ -2229,7 +2265,7 @@ impl Render for Viewer {
                         }
                         let dropped = entity.update(cx, |viewer, cx| {
                             viewer.note_paint(failures);
-                            viewer.painted(keys, cx)
+                            viewer.painted(keys, window, cx)
                         });
                         for image in dropped {
                             let _ = window.drop_image(image);
@@ -2299,6 +2335,7 @@ impl Render for Viewer {
             .child(toolbar)
             .children(status)
             .children(update)
+            .children(ocr)
             .child(
                 div()
                     .flex()

@@ -257,6 +257,7 @@ pub fn run(
     mut options: Options,
     window_size: (f32, f32),
     mut paths: Vec<PathBuf>,
+    reader_teardown: Option<u32>,
 ) -> std::io::Result<()> {
     let (mut tx, mut rx) = mpsc::channel(16);
     // The M07 pilot is a measurement child too: it never claims the user's profile.
@@ -361,6 +362,10 @@ pub fn run(
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
             });
+            if let Some(cycles) = reader_teardown {
+                crate::workspace::window::teardown::run(paths.remove(0), cycles, cx).await;
+                return;
+            }
             if !paths.is_empty() {
                 cx.update(|cx| submit(paths, cx));
             }

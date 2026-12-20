@@ -3093,95 +3093,383 @@ fn solve(mut matrix: Vec<f64>, size: usize) -> Option<Vec<f64>> {
 // bit-for-bit across all 8-bit inputs.
 const SAVGOL_R2_WEIGHTS: [i32; 5] = [-3, 12, 17, 12, -3];
 const SAVGOL_R2_DENOM: i32 = 35;
+const SAVGOL_R2_MUL: u32 = 29_960;
+const SAVGOL_R2_SHIFT: i32 = 20;
 const SAVGOL_R3_WEIGHTS: [i32; 7] = [-2, 3, 6, 7, 6, 3, -2];
 const SAVGOL_R3_DENOM: i32 = 21;
+const SAVGOL_R3_MUL: u32 = 49_933;
+const SAVGOL_R3_SHIFT: i32 = 20;
 const SAVGOL_R4_WEIGHTS: [i32; 9] = [-21, 14, 39, 54, 59, 54, 39, 14, -21];
 const SAVGOL_R4_DENOM: i32 = 231;
+const SAVGOL_R4_MUL: u32 = 72_629;
+const SAVGOL_R4_SHIFT: i32 = 24;
 
 #[inline(always)]
-fn round_div_clamp_u8<const DENOM: i32>(sum: i32) -> u8 {
-    ((sum.max(0) + DENOM / 2) / DENOM).min(255) as u8
+fn round_div_clamp_u8<const DENOM: i32, const MUL: u32, const SHIFT: i32>(sum: i32) -> u8 {
+    let cap = 255 * DENOM + DENOM / 2;
+    let clamped = sum.max(0).wrapping_add(DENOM / 2).min(cap) as u32;
+    ((clamped.wrapping_mul(MUL)) >> SHIFT).min(255) as u8
 }
 
-fn smooth_separable_savgol<const RADIUS: usize, const TAPS: usize, const DENOM: i32>(
+/// Evaluates one symmetric Savitzky-Golay pass across `len` output bytes reading
+/// from `TAPS` aligned/unaligned input slices of length `>= len`.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn savgol_taps_slice<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
+    taps: [&[u8]; TAPS],
+    weights: [i32; TAPS],
+    dst: &mut [u8],
+) {
+    use std::arch::aarch64::*;
+    let len = dst.len();
+    let simd_len = len & !15;
+    let half = DENOM / 2;
+    let cap = 255 * DENOM + half;
+    let center_w = weights[RADIUS];
+
+    if simd_len > 0 {
+        // SAFETY: `taps[k].len() >= len >= simd_len`, `dst.len() == len`, and aarch64 has NEON.
+        unsafe {
+            let zero32 = vdupq_n_s32(0);
+            let half32 = vdupq_n_s32(half);
+            let cap32 = vdupq_n_s32(cap);
+            let mul32 = vdupq_n_u32(MUL);
+            let max_u8 = vdupq_n_u32(255);
+            let cw16 = vdup_n_s16(center_w as i16);
+            let mut x = 0usize;
+            while x < simd_len {
+                let c_u8 = vld1q_u8(taps[RADIUS].as_ptr().add(x));
+                let c_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(c_u8)));
+                let c_hi = vreinterpretq_s16_u16(vmovl_high_u8(c_u8));
+                let mut a0 = vmull_s16(vget_low_s16(c_lo), cw16);
+                let mut a1 = vmull_high_s16(c_lo, vcombine_s16(cw16, cw16));
+                let mut a2 = vmull_s16(vget_low_s16(c_hi), cw16);
+                let mut a3 = vmull_high_s16(c_hi, vcombine_s16(cw16, cw16));
+                for offset in 1..=RADIUS {
+                    let w16 = vdup_n_s16(weights[RADIUS - offset] as i16);
+                    let w16q = vcombine_s16(w16, w16);
+                    let l_u8 = vld1q_u8(taps[RADIUS - offset].as_ptr().add(x));
+                    let r_u8 = vld1q_u8(taps[RADIUS + offset].as_ptr().add(x));
+                    let s_lo =
+                        vreinterpretq_s16_u16(vaddl_u8(vget_low_u8(l_u8), vget_low_u8(r_u8)));
+                    let s_hi = vreinterpretq_s16_u16(vaddl_high_u8(l_u8, r_u8));
+                    a0 = vmlal_s16(a0, vget_low_s16(s_lo), w16);
+                    a1 = vmlal_high_s16(a1, s_lo, w16q);
+                    a2 = vmlal_s16(a2, vget_low_s16(s_hi), w16);
+                    a3 = vmlal_high_s16(a3, s_hi, w16q);
+                }
+                let q0 = vminq_u32(
+                    vshrq_n_u32::<SHIFT>(vmulq_u32(
+                        vreinterpretq_u32_s32(vminq_s32(
+                            vaddq_s32(vmaxq_s32(a0, zero32), half32),
+                            cap32,
+                        )),
+                        mul32,
+                    )),
+                    max_u8,
+                );
+                let q1 = vminq_u32(
+                    vshrq_n_u32::<SHIFT>(vmulq_u32(
+                        vreinterpretq_u32_s32(vminq_s32(
+                            vaddq_s32(vmaxq_s32(a1, zero32), half32),
+                            cap32,
+                        )),
+                        mul32,
+                    )),
+                    max_u8,
+                );
+                let q2 = vminq_u32(
+                    vshrq_n_u32::<SHIFT>(vmulq_u32(
+                        vreinterpretq_u32_s32(vminq_s32(
+                            vaddq_s32(vmaxq_s32(a2, zero32), half32),
+                            cap32,
+                        )),
+                        mul32,
+                    )),
+                    max_u8,
+                );
+                let q3 = vminq_u32(
+                    vshrq_n_u32::<SHIFT>(vmulq_u32(
+                        vreinterpretq_u32_s32(vminq_s32(
+                            vaddq_s32(vmaxq_s32(a3, zero32), half32),
+                            cap32,
+                        )),
+                        mul32,
+                    )),
+                    max_u8,
+                );
+                let lo16 = vcombine_u16(vmovn_u32(q0), vmovn_u32(q1));
+                let hi16 = vcombine_u16(vmovn_u32(q2), vmovn_u32(q3));
+                vst1q_u8(
+                    dst.as_mut_ptr().add(x),
+                    vcombine_u8(vmovn_u16(lo16), vmovn_u16(hi16)),
+                );
+                x = x.wrapping_add(16);
+            }
+        }
+    }
+    for x in simd_len..len {
+        let mut sum = center_w.wrapping_mul(i32::from(taps[RADIUS][x]));
+        for offset in 1..=RADIUS {
+            let pair = i32::from(taps[RADIUS - offset][x])
+                .wrapping_add(i32::from(taps[RADIUS + offset][x]));
+            sum = sum.wrapping_add(weights[RADIUS - offset].wrapping_mul(pair));
+        }
+        dst[x] = round_div_clamp_u8::<DENOM, MUL, SHIFT>(sum);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn savgol_taps_slice_avx2<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
+    taps: [&[u8]; TAPS],
+    weights: [i32; TAPS],
+    dst: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let simd_len = len & !15;
+    let half = DENOM / 2;
+    let cap = 255 * DENOM + half;
+    let center_w = weights[RADIUS];
+
+    let zero32 = _mm256_setzero_si256();
+    let half32 = _mm256_set1_epi32(half);
+    let cap32 = _mm256_set1_epi32(cap);
+    let mul32 = _mm256_set1_epi32(MUL as i32);
+    let max_u8 = _mm256_set1_epi32(255);
+    let cw32 = _mm256_set1_epi32(center_w);
+
+    let mut x = 0usize;
+    while x < simd_len {
+        let c_lo = _mm256_cvtepu8_epi32(_mm_loadl_epi64(taps[RADIUS].as_ptr().add(x).cast()));
+        let c_hi = _mm256_cvtepu8_epi32(_mm_loadl_epi64(taps[RADIUS].as_ptr().add(x + 8).cast()));
+        let mut a0 = _mm256_mullo_epi32(c_lo, cw32);
+        let mut a1 = _mm256_mullo_epi32(c_hi, cw32);
+        for offset in 1..=RADIUS {
+            let w32 = _mm256_set1_epi32(weights[RADIUS - offset]);
+            let l_lo = _mm256_cvtepu8_epi32(_mm_loadl_epi64(
+                taps[RADIUS - offset].as_ptr().add(x).cast(),
+            ));
+            let r_lo = _mm256_cvtepu8_epi32(_mm_loadl_epi64(
+                taps[RADIUS + offset].as_ptr().add(x).cast(),
+            ));
+            let l_hi = _mm256_cvtepu8_epi32(_mm_loadl_epi64(
+                taps[RADIUS - offset].as_ptr().add(x + 8).cast(),
+            ));
+            let r_hi = _mm256_cvtepu8_epi32(_mm_loadl_epi64(
+                taps[RADIUS + offset].as_ptr().add(x + 8).cast(),
+            ));
+            a0 = _mm256_add_epi32(a0, _mm256_mullo_epi32(_mm256_add_epi32(l_lo, r_lo), w32));
+            a1 = _mm256_add_epi32(a1, _mm256_mullo_epi32(_mm256_add_epi32(l_hi, r_hi), w32));
+        }
+        let c0 = _mm256_min_epi32(
+            _mm256_add_epi32(_mm256_max_epi32(a0, zero32), half32),
+            cap32,
+        );
+        let c1 = _mm256_min_epi32(
+            _mm256_add_epi32(_mm256_max_epi32(a1, zero32), half32),
+            cap32,
+        );
+        let q0 = _mm256_min_epi32(
+            _mm256_srli_epi32::<SHIFT>(_mm256_mullo_epi32(c0, mul32)),
+            max_u8,
+        );
+        let q1 = _mm256_min_epi32(
+            _mm256_srli_epi32::<SHIFT>(_mm256_mullo_epi32(c1, mul32)),
+            max_u8,
+        );
+        let p16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packus_epi32(q0, q1));
+        let p8 = _mm_packus_epi16(
+            _mm256_castsi256_si128(p16),
+            _mm256_extracti128_si256::<1>(p16),
+        );
+        _mm_storeu_si128(dst.as_mut_ptr().add(x).cast(), p8);
+        x = x.wrapping_add(16);
+    }
+    for x in simd_len..len {
+        let mut sum = center_w.wrapping_mul(i32::from(taps[RADIUS][x]));
+        for offset in 1..=RADIUS {
+            let pair = i32::from(taps[RADIUS - offset][x])
+                .wrapping_add(i32::from(taps[RADIUS + offset][x]));
+            sum = sum.wrapping_add(weights[RADIUS - offset].wrapping_mul(pair));
+        }
+        dst[x] = round_div_clamp_u8::<DENOM, MUL, SHIFT>(sum);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn savgol_taps_slice<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
+    taps: [&[u8]; TAPS],
+    weights: [i32; TAPS],
+    dst: &mut [u8],
+) {
+    if std::arch::is_x86_feature_detected!("avx2") && dst.len() >= 16 {
+        // SAFETY: AVX2 checked dynamically above.
+        unsafe { savgol_taps_slice_avx2::<RADIUS, TAPS, DENOM, MUL, SHIFT>(taps, weights, dst) };
+        return;
+    }
+    savgol_taps_slice_scalar::<RADIUS, TAPS, DENOM, MUL, SHIFT>(taps, weights, dst);
+}
+
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+)))]
+#[inline]
+fn savgol_taps_slice<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
+    taps: [&[u8]; TAPS],
+    weights: [i32; TAPS],
+    dst: &mut [u8],
+) {
+    savgol_taps_slice_scalar::<RADIUS, TAPS, DENOM, MUL, SHIFT>(taps, weights, dst);
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[inline]
+fn savgol_taps_slice_scalar<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
+    taps: [&[u8]; TAPS],
+    weights: [i32; TAPS],
+    dst: &mut [u8],
+) {
+    let center_w = weights[RADIUS];
+    for (x, target) in dst.iter_mut().enumerate() {
+        let mut sum = center_w.wrapping_mul(i32::from(taps[RADIUS][x]));
+        for offset in 1..=RADIUS {
+            let pair = i32::from(taps[RADIUS - offset][x])
+                .wrapping_add(i32::from(taps[RADIUS + offset][x]));
+            sum = sum.wrapping_add(weights[RADIUS - offset].wrapping_mul(pair));
+        }
+        *target = round_div_clamp_u8::<DENOM, MUL, SHIFT>(sum);
+    }
+}
+
+#[inline]
+fn savgol_horizontal_row<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
+    source_row: &[u8],
+    weights: [i32; TAPS],
+    dst: &mut [u8],
+) {
+    let width = source_row.len();
+    let interior_start = RADIUS.min(width);
+    let interior_end = width.saturating_sub(RADIUS);
+    let right_start = interior_end.max(interior_start);
+
+    let convolve_clamped = |x: usize| -> u8 {
+        let mut sum = 0i32;
+        for (index, &weight) in weights.iter().enumerate() {
+            let offset = index as isize - RADIUS as isize;
+            let sx = x.saturating_add_signed(offset).min(width - 1);
+            sum = sum.wrapping_add(weight.wrapping_mul(i32::from(source_row[sx])));
+        }
+        round_div_clamp_u8::<DENOM, MUL, SHIFT>(sum)
+    };
+    for (x, target) in dst[..interior_start].iter_mut().enumerate() {
+        *target = convolve_clamped(x);
+    }
+    if interior_start < interior_end {
+        let interior_len = interior_end - interior_start;
+        let taps: [&[u8]; TAPS] =
+            std::array::from_fn(|index| &source_row[index..index + interior_len]);
+        savgol_taps_slice::<RADIUS, TAPS, DENOM, MUL, SHIFT>(
+            taps,
+            weights,
+            &mut dst[interior_start..interior_end],
+        );
+    }
+    for (offset, target) in dst[right_start..].iter_mut().enumerate() {
+        *target = convolve_clamped(right_start + offset);
+    }
+}
+
+fn smooth_separable_savgol<
+    const RADIUS: usize,
+    const TAPS: usize,
+    const DENOM: i32,
+    const MUL: u32,
+    const SHIFT: i32,
+>(
     source: &GrayImage,
     weights: [i32; TAPS],
 ) -> GrayImage {
     debug_assert_eq!(TAPS, RADIUS * 2 + 1);
     let width = source.width();
     let height = source.height();
-    let interior_start = RADIUS.min(width);
-    let interior_end = width.saturating_sub(RADIUS);
-    let right_start = interior_end.max(interior_start);
-
-    let mut horizontal = GrayImage::new(width, height, 255);
-    horizontal
-        .data_mut()
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let source_row = source.row(y);
-            let convolve_clamped = |x: usize| -> u8 {
-                let mut sum = 0i32;
-                for (index, &weight) in weights.iter().enumerate() {
-                    let offset = index as isize - RADIUS as isize;
-                    let sx = x.saturating_add_signed(offset).min(width - 1);
-                    sum += weight * i32::from(source_row[sx]);
-                }
-                round_div_clamp_u8::<DENOM>(sum)
-            };
-            for (x, target) in row[..interior_start].iter_mut().enumerate() {
-                *target = convolve_clamped(x);
-            }
-            if interior_start < interior_end {
-                for (target, window) in row[interior_start..interior_end]
-                    .iter_mut()
-                    .zip(source_row.windows(TAPS))
-                {
-                    let mut sum = weights[RADIUS] * i32::from(window[RADIUS]);
-                    for offset in 1..=RADIUS {
-                        sum += weights[RADIUS - offset]
-                            * (i32::from(window[RADIUS - offset])
-                                + i32::from(window[RADIUS + offset]));
-                    }
-                    *target = round_div_clamp_u8::<DENOM>(sum);
-                }
-            }
-            for (offset, target) in row[right_start..].iter_mut().enumerate() {
-                *target = convolve_clamped(right_start + offset);
-            }
-        });
-
     let mut output = GrayImage::new(width, height, 255);
+    // Stream horizontal + vertical passes in L2-resident 64-row bands, avoiding
+    // a full-frame intermediate `GrayImage` allocation and 1-row Rayon tasks.
+    const BAND_ROWS: usize = 64;
     output
         .data_mut()
-        .par_chunks_mut(width)
+        .par_chunks_mut(width * BAND_ROWS)
         .enumerate()
-        .for_each_init(
-            || vec![0i32; width],
-            |acc, (y, row)| {
+        .for_each_init(Vec::<u8>::new, |horiz_buf, (band_idx, band)| {
+            let y0 = band_idx * BAND_ROWS;
+            let band_h = band.len() / width;
+            let y1 = y0 + band_h;
+            let src_y0 = y0.saturating_sub(RADIUS);
+            let src_y1 = (y1 + RADIUS).min(height);
+            let needed_rows = src_y1 - src_y0;
+            let needed_bytes = needed_rows * width;
+            if horiz_buf.len() < needed_bytes {
+                horiz_buf.resize(needed_bytes, 0);
+            }
+            for sy in src_y0..src_y1 {
+                let row_idx = sy - src_y0;
+                savgol_horizontal_row::<RADIUS, TAPS, DENOM, MUL, SHIFT>(
+                    source.row(sy),
+                    weights,
+                    &mut horiz_buf[row_idx * width..(row_idx + 1) * width],
+                );
+            }
+            for (dy, out_row) in band.chunks_exact_mut(width).enumerate() {
+                let y = y0 + dy;
                 let rows: [&[u8]; TAPS] = std::array::from_fn(|index| {
                     let offset = index as isize - RADIUS as isize;
                     let sy = y.saturating_add_signed(offset).min(height - 1);
-                    horizontal.row(sy)
+                    let row_idx = sy - src_y0;
+                    &horiz_buf[row_idx * width..(row_idx + 1) * width]
                 });
-                let center_weight = weights[RADIUS];
-                for (sum, &sample) in acc.iter_mut().zip(rows[RADIUS]) {
-                    *sum = center_weight * i32::from(sample);
-                }
-                for offset in 1..=RADIUS {
-                    let weight = weights[RADIUS - offset];
-                    let top = rows[RADIUS - offset];
-                    let bottom = rows[RADIUS + offset];
-                    for ((sum, &a), &b) in acc.iter_mut().zip(top).zip(bottom) {
-                        *sum += weight * (i32::from(a) + i32::from(b));
-                    }
-                }
-                for (target, &sum) in row.iter_mut().zip(acc.iter()) {
-                    *target = round_div_clamp_u8::<DENOM>(sum);
-                }
-            },
-        );
+                savgol_taps_slice::<RADIUS, TAPS, DENOM, MUL, SHIFT>(rows, weights, out_row);
+            }
+        });
     output
 }
 
@@ -3194,9 +3482,18 @@ pub fn smooth_for_binarization(source: &GrayImage, dpi: f64) -> GrayImage {
     let radius = ((dpi / 150.0).round() as usize).clamp(1, 4);
     match radius {
         1 => source.clone(),
-        2 => smooth_separable_savgol::<2, 5, SAVGOL_R2_DENOM>(source, SAVGOL_R2_WEIGHTS),
-        3 => smooth_separable_savgol::<3, 7, SAVGOL_R3_DENOM>(source, SAVGOL_R3_WEIGHTS),
-        4 => smooth_separable_savgol::<4, 9, SAVGOL_R4_DENOM>(source, SAVGOL_R4_WEIGHTS),
+        2 => smooth_separable_savgol::<2, 5, SAVGOL_R2_DENOM, SAVGOL_R2_MUL, SAVGOL_R2_SHIFT>(
+            source,
+            SAVGOL_R2_WEIGHTS,
+        ),
+        3 => smooth_separable_savgol::<3, 7, SAVGOL_R3_DENOM, SAVGOL_R3_MUL, SAVGOL_R3_SHIFT>(
+            source,
+            SAVGOL_R3_WEIGHTS,
+        ),
+        4 => smooth_separable_savgol::<4, 9, SAVGOL_R4_DENOM, SAVGOL_R4_MUL, SAVGOL_R4_SHIFT>(
+            source,
+            SAVGOL_R4_WEIGHTS,
+        ),
         _ => unreachable!("radius is clamped to 1..=4"),
     }
 }

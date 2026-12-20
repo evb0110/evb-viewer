@@ -1,0 +1,278 @@
+//! A document's OCR: its chosen settings and its one run, which every view of the document shows
+//! and none of them owns (Electron's "The document's OCR run: views show it, none of them owns it").
+use super::{
+    chooser::Settings,
+    models::{Models, State},
+    registry,
+    run::{Handle, Outline, Phase},
+};
+use crate::shell::catalog::Strings;
+use gpui::{App, Global};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Applied {
+        outline: Outline,
+    },
+    NothingToDo {
+        outline: Outline,
+    },
+    /// The bytes the run read are no longer the document's: nothing was applied.
+    Changed,
+    Failed {
+        code: String,
+        outline: Outline,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Status {
+    #[default]
+    Idle,
+    Running(Phase),
+    /// The validated copy is being committed. A stop that reaches the store before the commit wins.
+    Applying,
+    Finished(Outcome),
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub settings: Settings,
+    pub status: Status,
+    pub handle: Option<Handle>,
+    /// A stop was asked for and the run has not ended yet.
+    pub stopping: bool,
+    /// The run's outcome has not been shown in a dialog yet.
+    pub unseen: bool,
+    /// Bumped when a run ends, so dialogs read model states again.
+    pub generation: u64,
+}
+
+impl Session {
+    pub fn active(&self) -> bool {
+        matches!(self.status, Status::Running(_) | Status::Applying)
+    }
+
+    pub fn applying(&self) -> bool {
+        self.status == Status::Applying
+    }
+
+    /// Stops a run before its result is committed; a committed result stays and says so.
+    pub fn cancel(&mut self) {
+        if let (Status::Running(_) | Status::Applying, Some(handle)) = (&self.status, &self.handle)
+        {
+            handle.cancel();
+            self.stopping = true;
+        }
+    }
+
+    /// Models whose download failed in the last run, for the picker's error state.
+    pub fn failed_models(&self) -> Vec<&'static str> {
+        match &self.status {
+            Status::Finished(Outcome::Failed { code, .. }) => code
+                .strip_prefix("model:")
+                .and_then(|rest| rest.split(':').next())
+                .and_then(registry::model)
+                .map(|model| vec![model.code])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Replaces `{name}` placeholders, as the TypeScript `t()` does.
+pub fn fill(template: &str, values: &[(&str, String)]) -> String {
+    values
+        .iter()
+        .fold(template.to_owned(), |text, (name, value)| {
+            text.replace(&format!("{{{name}}}"), value)
+        })
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1_000_000.0)
+}
+
+/// The progress line and percent of a running OCR.
+pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
+    let phase = match status {
+        Status::Running(phase) => phase,
+        Status::Applying => return (strings.text("ocr.progressStage.applying").to_owned(), None),
+        _ => return (String::new(), None),
+    };
+    match phase {
+        Phase::Preparing => (strings.text("ocr.preparing").to_owned(), None),
+        Phase::Models(None) => (strings.text("ocr.progressStage.modelPrep").to_owned(), None),
+        Phase::Models(Some(download)) => {
+            let language = registry::model(download.model).map_or_else(
+                || download.model.to_owned(),
+                |m| strings.text(m.name_key).to_owned(),
+            );
+            let retry = fill(
+                strings.text("ocr.modelDownload.retrying"),
+                &[
+                    ("language", language.clone()),
+                    ("attempt", download.attempt.to_string()),
+                    ("attempts", download.max_attempts.to_string()),
+                ],
+            );
+            if download.retrying {
+                return (retry, None);
+            }
+            let percent = (100 * download.received)
+                .checked_div(download.total)
+                .unwrap_or(0)
+                .min(100);
+            let text = fill(
+                strings.text("ocr.modelDownload.progress"),
+                &[
+                    ("language", language),
+                    ("received", megabytes(download.received)),
+                    ("total", megabytes(download.total)),
+                    ("percent", percent.to_string()),
+                ],
+            );
+            let text = if download.attempt > 1 {
+                format!("{text} · {retry}")
+            } else {
+                text
+            };
+            (text, Some(percent as f32))
+        }
+        Phase::Processing { done, total } => (
+            fill(
+                strings.text("ocr.processingPages"),
+                &[
+                    ("processed", done.to_string()),
+                    ("total", total.to_string()),
+                ],
+            ),
+            Some(if *total == 0 {
+                0.0
+            } else {
+                (*done as f32 * 100.0 / *total as f32).round()
+            }),
+        ),
+        Phase::Validating => (
+            strings.text("ocr.progressStage.indexing").to_owned(),
+            Some(100.0),
+        ),
+    }
+}
+
+/// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
+pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
+    let diagnostic = |d: &super::run::Diagnostic| {
+        d.key().map(|key| {
+            fill(
+                strings.text(key),
+                &[("page", d.page.unwrap_or(0).to_string())],
+            )
+        })
+    };
+    match outcome {
+        Outcome::Applied { outline } => {
+            let mut lines = Vec::new();
+            let kept = outline.kept_pages();
+            if kept > 0 {
+                lines.push(fill(
+                    strings.text("ocr.existingTextKept"),
+                    &[("count", kept.to_string())],
+                ));
+            }
+            let warnings: Vec<String> = outline
+                .errors
+                .iter()
+                .cloned()
+                .chain(outline.warnings(true).filter_map(diagnostic))
+                .collect();
+            let warn = !warnings.is_empty();
+            lines.extend(warnings);
+            lines.dedup();
+            let title = if warn {
+                "ocr.partialComplete"
+            } else {
+                "ocr.complete"
+            };
+            (strings.text(title).to_owned(), warn, lines)
+        }
+        Outcome::NothingToDo { outline } => {
+            // `formatOcrNoPagesToProcessDescription`.
+            let kept: Vec<_> = outline
+                .diagnostics
+                .iter()
+                .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
+                .collect();
+            let count = if kept.is_empty() {
+                0
+            } else {
+                kept.len() + outline.omitted as usize
+            };
+            let mut lines = Vec::new();
+            match (count, kept.first()) {
+                (1, Some(only)) if only.page.is_some() => lines.extend(diagnostic(only)),
+                (0, _) => {}
+                _ => lines.push(fill(
+                    strings.text("ocr.existingTextKept"),
+                    &[("count", count.to_string())],
+                )),
+            }
+            lines.extend(
+                outline
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.info && d.code != "OCR_EXISTING_TEXT_SKIPPED")
+                    .filter_map(diagnostic),
+            );
+            lines.dedup();
+            (
+                strings.text("ocr.noPagesToProcess").to_owned(),
+                false,
+                lines,
+            )
+        }
+        Outcome::Changed => (
+            strings.text("errors.ocr.changedReload").to_owned(),
+            true,
+            Vec::new(),
+        ),
+        Outcome::Failed { code, outline } => {
+            let mut lines: Vec<String> = outline.errors.clone();
+            lines.extend(outline.warnings(false).filter_map(diagnostic));
+            let title = if code.starts_with("model:") {
+                lines.push(strings.text("ocr.languagePicker.retryDownload").to_owned());
+                "errors.ocr.errorCode.modelDownloadFailed"
+            } else if code == "start" {
+                "errors.ocr.start"
+            } else {
+                "errors.ocr.createSearchablePdf"
+            };
+            lines.dedup();
+            (strings.text(title).to_owned(), true, lines)
+        }
+    }
+}
+
+/// The profile's model store, one per process.
+struct Shared(Models);
+
+impl Global for Shared {}
+
+pub fn models(cx: &mut App) -> Models {
+    if let Some(shared) = cx.try_global::<Shared>() {
+        return shared.0.clone();
+    }
+    let profile: Option<PathBuf> = crate::workspace::session::profile(cx);
+    let models = Models::new(super::models::default_dir(profile.as_deref()));
+    cx.set_global(Shared(models.clone()));
+    models
+}
+
+/// Each model's state, read off the interface thread.
+pub fn states(models: &Models) -> std::collections::HashMap<&'static str, State> {
+    registry::MODELS
+        .iter()
+        .map(|model| (model.code, models.state(model.code)))
+        .collect()
+}

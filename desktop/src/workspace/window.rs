@@ -9,6 +9,8 @@
 //!   source keeps its tab, its document and its edits, and says so.
 //!
 //! A window whose only tab moved away closes (`shouldCloseSourceWindowAfterTransfer`).
+pub(crate) mod teardown;
+
 use super::{
     actions::*,
     checkpoint::{NotReopened, PaneState, Stored, Workspace},

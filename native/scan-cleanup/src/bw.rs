@@ -236,39 +236,44 @@ impl LineStrokeBudget {
         let mut ridge_widths = vec![f64::NAN; map.components().len() + 1];
         let mut measured = map
             .components()
-            .par_iter()
+            .par_chunks(64)
             .map_init(
                 || (Vec::<u32>::new(), Vec::<u32>::new()),
-                |(distances, ridge), component| {
-                    let width = component.right - component.left + 1;
-                    let height = component.bottom - component.top + 1;
-                    if component.area < eligibility.minimum_area
-                        || !(eligibility.minimum_height..=eligibility.maximum_height)
-                            .contains(&height)
-                        || !(eligibility.minimum_width..=eligibility.maximum_width).contains(&width)
-                    {
-                        return None;
+                |(distances, ridge), chunk| {
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for component in chunk {
+                        let width = component.right - component.left + 1;
+                        let height = component.bottom - component.top + 1;
+                        if component.area < eligibility.minimum_area
+                            || !(eligibility.minimum_height..=eligibility.maximum_height)
+                                .contains(&height)
+                            || !(eligibility.minimum_width..=eligibility.maximum_width)
+                                .contains(&width)
+                        {
+                            continue;
+                        }
+                        let ridge_width_px = component_ridge_width_from_runs(
+                            runs.runs_for(component.label),
+                            component,
+                            distances,
+                            ridge,
+                        );
+                        if ridge_width_px <= 0.0 {
+                            continue;
+                        }
+                        out.push((
+                            component.label,
+                            height,
+                            StrokeBudgetComponent {
+                                center_x: sums_x[component.label as usize] as f64
+                                    / component.area as f64,
+                                center_y: sums_y[component.label as usize] as f64
+                                    / component.area as f64,
+                                ridge_width_px,
+                            },
+                        ));
                     }
-                    let ridge_width_px = component_ridge_width_from_runs(
-                        runs.runs_for(component.label),
-                        component,
-                        distances,
-                        ridge,
-                    );
-                    if ridge_width_px <= 0.0 {
-                        return None;
-                    }
-                    Some((
-                        component.label,
-                        height,
-                        StrokeBudgetComponent {
-                            center_x: sums_x[component.label as usize] as f64
-                                / component.area as f64,
-                            center_y: sums_y[component.label as usize] as f64
-                                / component.area as f64,
-                            ridge_width_px,
-                        },
-                    ))
+                    out
                 },
             )
             .flatten()
@@ -340,6 +345,7 @@ impl LineStrokeBudget {
         }
         let mut lines = Vec::new();
         let mut offenders = Vec::new();
+        let mut budget_scratch = Vec::new();
         for (mut group, center_y) in grouped.into_iter().zip(group_medians) {
             if group.len() < STROKE_BUDGET_MINIMUM_LINE_COMPONENTS {
                 continue;
@@ -356,7 +362,12 @@ impl LineStrokeBudget {
             };
             let mut line_offenders = Vec::new();
             for (label, component) in &group {
-                if let Some(local_budget) = local_stroke_budget(&line, component.center_x, dpi) {
+                if let Some(local_budget) = local_stroke_budget_with_scratch(
+                    &line,
+                    component.center_x,
+                    dpi,
+                    &mut budget_scratch,
+                ) {
                     if component.ridge_width_px > local_budget.maximum_width_px {
                         line_offenders.push(InitialStrokeBudgetOffender {
                             label: *label,
@@ -392,7 +403,18 @@ impl LineStrokeBudget {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn local_budget_at(&self, center_x: f64, center_y: f64) -> Option<LocalStrokeBudget> {
+        let mut scratch = Vec::new();
+        self.local_budget_at_with_scratch(center_x, center_y, &mut scratch)
+    }
+
+    fn local_budget_at_with_scratch(
+        &self,
+        center_x: f64,
+        center_y: f64,
+        scratch: &mut Vec<f64>,
+    ) -> Option<LocalStrokeBudget> {
         let line = self
             .lines
             .iter()
@@ -403,14 +425,15 @@ impl LineStrokeBudget {
             })
             .min_by(|left, right| left.1.total_cmp(&right.1))?
             .0;
-        local_stroke_budget(line, center_x, self.dpi)
+        local_stroke_budget_with_scratch(line, center_x, self.dpi, scratch)
     }
 }
 
-fn local_stroke_budget(
+fn local_stroke_budget_with_scratch(
     line: &StrokeBudgetLine,
     center_x: f64,
     dpi: f64,
+    widths: &mut Vec<f64>,
 ) -> Option<LocalStrokeBudget> {
     let window_px = STROKE_BUDGET_LOCAL_WINDOW_MM * dpi.max(1.0) / 25.4;
     let start = line
@@ -422,11 +445,13 @@ fn local_stroke_budget(
     if end.saturating_sub(start) < STROKE_BUDGET_MINIMUM_LOCAL_COMPONENTS {
         return None;
     }
-    let mut widths = line.components[start..end]
-        .iter()
-        .map(|component| component.ridge_width_px)
-        .collect::<Vec<_>>();
-    median_f64(&mut widths)
+    widths.clear();
+    widths.extend(
+        line.components[start..end]
+            .iter()
+            .map(|component| component.ridge_width_px),
+    );
+    median_f64(widths)
         .filter(|median_width_px| {
             median_width_px * (STROKE_BUDGET_TOLERANCE_RATIO - 1.0)
                 > RIDGE_WIDTH_QUANTIZATION_STEP_PX
@@ -470,15 +495,21 @@ fn stroke_budget_eligibility(dpi: f64) -> StrokeBudgetEligibility {
 }
 
 fn median_f64(values: &mut [f64]) -> Option<f64> {
-    if values.is_empty() {
+    let len = values.len();
+    if len == 0 {
         return None;
     }
-    values.sort_unstable_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    Some(if values.len().is_multiple_of(2) {
-        (values[middle - 1] + values[middle]) * 0.5
+    let middle = len / 2;
+    let (_, &mut upper, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
+    Some(if len.is_multiple_of(2) {
+        let lower = values[..middle]
+            .iter()
+            .copied()
+            .max_by(f64::total_cmp)
+            .unwrap_or(upper);
+        (lower + upper) * 0.5
     } else {
-        values[middle]
+        upper
     })
 }
 
@@ -529,87 +560,165 @@ fn component_ridge_width_from_runs(
     let grid = &mut distances[..len];
     let left = component.left;
     let top = component.top;
+    // Any component with `min(width, height) < 65_000` has max chamfer distance
+    // <= `65_000 * 65_536 + 143_976 < u32::MAX`, so wrapping adds cannot overflow.
+    let no_overflow = width.min(height) < 65_000;
 
     // Forward chamfer pass directly over sorted runs: every read is strictly
     // prior in raster order (either already computed or 0 for background).
     for &(ry, rx0, rx1) in component_runs {
-        let y = ry as usize - top + RIDGE_PADDING;
-        let x0 = rx0 as usize - left + RIDGE_PADDING;
-        let x1 = rx1 as usize - left + RIDGE_PADDING;
-        let (head, cur_tail) = grid.split_at_mut(y * padded_width);
+        let y = (ry as usize).wrapping_sub(top).wrapping_add(RIDGE_PADDING);
+        let x0 = (rx0 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let x1 = (rx1 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let (head, cur_tail) = grid.split_at_mut(y.wrapping_mul(padded_width));
         let cur = &mut cur_tail[..padded_width];
-        let row_m1 = &head[(y - 1) * padded_width..y * padded_width];
-        let row_m2 = &head[(y - 2) * padded_width..(y - 1) * padded_width];
-        for x in x0..x1 {
-            let d = cur[x - 1]
-                .min(row_m1[x])
-                .saturating_add(DISTANCE_L2_5_CARDINAL)
-                .min(
-                    row_m1[x - 1]
-                        .min(row_m1[x + 1])
-                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
-                )
-                .min(
-                    row_m1[x - 2]
-                        .min(row_m2[x - 1])
-                        .min(row_m2[x + 1])
-                        .min(row_m1[x + 2])
-                        .saturating_add(DISTANCE_L2_5_KNIGHT),
-                );
-            cur[x] = d;
+        let row_m1 =
+            &head[y.wrapping_sub(1).wrapping_mul(padded_width)..y.wrapping_mul(padded_width)];
+        let row_m2 = &head[y.wrapping_sub(2).wrapping_mul(padded_width)
+            ..y.wrapping_sub(1).wrapping_mul(padded_width)];
+        let mut prev = cur[x0.wrapping_sub(1)];
+        let m1_win = &row_m1[x0.wrapping_sub(2)..x1.wrapping_add(2)];
+        let m2_win = &row_m2[x0.wrapping_sub(1)..x1.wrapping_add(1)];
+        if no_overflow {
+            for ((dst, m1), m2) in cur[x0..x1]
+                .iter_mut()
+                .zip(m1_win.windows(5))
+                .zip(m2_win.windows(3))
+            {
+                let d = prev
+                    .min(m1[2])
+                    .wrapping_add(DISTANCE_L2_5_CARDINAL)
+                    .min(m1[1].min(m1[3]).wrapping_add(DISTANCE_L2_5_DIAGONAL))
+                    .min(
+                        m1[0]
+                            .min(m2[0])
+                            .min(m2[2])
+                            .min(m1[4])
+                            .wrapping_add(DISTANCE_L2_5_KNIGHT),
+                    );
+                *dst = d;
+                prev = d;
+            }
+        } else {
+            for ((dst, m1), m2) in cur[x0..x1]
+                .iter_mut()
+                .zip(m1_win.windows(5))
+                .zip(m2_win.windows(3))
+            {
+                let d = prev
+                    .min(m1[2])
+                    .saturating_add(DISTANCE_L2_5_CARDINAL)
+                    .min(m1[1].min(m1[3]).saturating_add(DISTANCE_L2_5_DIAGONAL))
+                    .min(
+                        m1[0]
+                            .min(m2[0])
+                            .min(m2[2])
+                            .min(m1[4])
+                            .saturating_add(DISTANCE_L2_5_KNIGHT),
+                    );
+                *dst = d;
+                prev = d;
+            }
         }
     }
 
     // Backward chamfer pass in exact reverse raster order over the runs.
     for &(ry, rx0, rx1) in component_runs.iter().rev() {
-        let y = ry as usize - top + RIDGE_PADDING;
-        let x0 = rx0 as usize - left + RIDGE_PADDING;
-        let x1 = rx1 as usize - left + RIDGE_PADDING;
-        let (cur_head, tail) = grid.split_at_mut((y + 1) * padded_width);
-        let cur = &mut cur_head[y * padded_width..(y + 1) * padded_width];
+        let y = (ry as usize).wrapping_sub(top).wrapping_add(RIDGE_PADDING);
+        let x0 = (rx0 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let x1 = (rx1 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let (cur_head, tail) = grid.split_at_mut(y.wrapping_add(1).wrapping_mul(padded_width));
+        let cur = &mut cur_head
+            [y.wrapping_mul(padded_width)..y.wrapping_add(1).wrapping_mul(padded_width)];
         let row_p1 = &tail[..padded_width];
-        let row_p2 = &tail[padded_width..2 * padded_width];
-        for x in (x0..x1).rev() {
-            let existing = cur[x];
-            let d = cur[x + 1]
-                .min(row_p1[x])
-                .saturating_add(DISTANCE_L2_5_CARDINAL)
-                .min(
-                    row_p1[x - 1]
-                        .min(row_p1[x + 1])
-                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
-                )
-                .min(
-                    row_p1[x - 2]
-                        .min(row_p2[x - 1])
-                        .min(row_p2[x + 1])
-                        .min(row_p1[x + 2])
-                        .saturating_add(DISTANCE_L2_5_KNIGHT),
-                );
-            cur[x] = existing.min(d);
+        let row_p2 = &tail[padded_width..padded_width.wrapping_mul(2)];
+        let mut next_val = cur[x1];
+        let p1_win = &row_p1[x0.wrapping_sub(2)..x1.wrapping_add(2)];
+        let p2_win = &row_p2[x0.wrapping_sub(1)..x1.wrapping_add(1)];
+        if no_overflow {
+            for ((dst, p1), p2) in cur[x0..x1]
+                .iter_mut()
+                .zip(p1_win.windows(5))
+                .zip(p2_win.windows(3))
+                .rev()
+            {
+                let existing = *dst;
+                let d = next_val
+                    .min(p1[2])
+                    .wrapping_add(DISTANCE_L2_5_CARDINAL)
+                    .min(p1[1].min(p1[3]).wrapping_add(DISTANCE_L2_5_DIAGONAL))
+                    .min(
+                        p1[0]
+                            .min(p2[0])
+                            .min(p2[2])
+                            .min(p1[4])
+                            .wrapping_add(DISTANCE_L2_5_KNIGHT),
+                    );
+                let out = existing.min(d);
+                *dst = out;
+                next_val = out;
+            }
+        } else {
+            for ((dst, p1), p2) in cur[x0..x1]
+                .iter_mut()
+                .zip(p1_win.windows(5))
+                .zip(p2_win.windows(3))
+                .rev()
+            {
+                let existing = *dst;
+                let d = next_val
+                    .min(p1[2])
+                    .saturating_add(DISTANCE_L2_5_CARDINAL)
+                    .min(p1[1].min(p1[3]).saturating_add(DISTANCE_L2_5_DIAGONAL))
+                    .min(
+                        p1[0]
+                            .min(p2[0])
+                            .min(p2[2])
+                            .min(p1[4])
+                            .saturating_add(DISTANCE_L2_5_KNIGHT),
+                    );
+                let out = existing.min(d);
+                *dst = out;
+                next_val = out;
+            }
         }
     }
 
-    // Extract 3x3 ridge maxima directly over the runs.
+    // Extract 3x3 ridge maxima directly over the runs using branchless neighbor max.
     ridge.clear();
     for &(ry, rx0, rx1) in component_runs {
-        let y = ry as usize - top + RIDGE_PADDING;
-        let x0 = rx0 as usize - left + RIDGE_PADDING;
-        let x1 = rx1 as usize - left + RIDGE_PADDING;
-        let prev = &grid[(y - 1) * padded_width..y * padded_width];
-        let curr = &grid[y * padded_width..(y + 1) * padded_width];
-        let next = &grid[(y + 1) * padded_width..(y + 2) * padded_width];
-        for x in x0..x1 {
-            let value = curr[x];
-            if value >= curr[x - 1]
-                && value >= curr[x + 1]
-                && value >= prev[x - 1]
-                && value >= prev[x]
-                && value >= prev[x + 1]
-                && value >= next[x - 1]
-                && value >= next[x]
-                && value >= next[x + 1]
-            {
+        let y = (ry as usize).wrapping_sub(top).wrapping_add(RIDGE_PADDING);
+        let x0 = (rx0 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let x1 = (rx1 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let prev =
+            &grid[y.wrapping_sub(1).wrapping_mul(padded_width)..y.wrapping_mul(padded_width)];
+        let curr =
+            &grid[y.wrapping_mul(padded_width)..y.wrapping_add(1).wrapping_mul(padded_width)];
+        let next = &grid[y.wrapping_add(1).wrapping_mul(padded_width)
+            ..y.wrapping_add(2).wrapping_mul(padded_width)];
+        for ((p, c), n) in prev[x0.wrapping_sub(1)..x1.wrapping_add(1)]
+            .windows(3)
+            .zip(curr[x0.wrapping_sub(1)..x1.wrapping_add(1)].windows(3))
+            .zip(next[x0.wrapping_sub(1)..x1.wrapping_add(1)].windows(3))
+        {
+            let value = c[1];
+            let max_nb = c[0]
+                .max(c[2])
+                .max(p[0].max(p[1]).max(p[2]))
+                .max(n[0].max(n[1]).max(n[2]));
+            if value >= max_nb {
                 ridge.push(value);
             }
         }
@@ -617,11 +726,15 @@ fn component_ridge_width_from_runs(
 
     // Restore scratch buffer to all-zero for the next component.
     for &(ry, rx0, rx1) in component_runs {
-        let y = ry as usize - top + RIDGE_PADDING;
-        let x0 = rx0 as usize - left + RIDGE_PADDING;
-        let x1 = rx1 as usize - left + RIDGE_PADDING;
-        let row_offset = y * padded_width;
-        grid[row_offset + x0..row_offset + x1].fill(0);
+        let y = (ry as usize).wrapping_sub(top).wrapping_add(RIDGE_PADDING);
+        let x0 = (rx0 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let x1 = (rx1 as usize)
+            .wrapping_sub(left)
+            .wrapping_add(RIDGE_PADDING);
+        let row_offset = y.wrapping_mul(padded_width);
+        grid[row_offset.wrapping_add(x0)..row_offset.wrapping_add(x1)].fill(0);
     }
 
     median_ridge_width_u32(ridge)
@@ -754,58 +867,68 @@ fn relax_chamfer_distances(
         return;
     }
     for y in rows.clone() {
-        let (head, cur_tail) = distances.split_at_mut(y * width);
+        let (head, cur_tail) = distances.split_at_mut(y.wrapping_mul(width));
         let cur = &mut cur_tail[..width];
-        let row_m1 = &head[(y - 1) * width..y * width];
-        let row_m2 = &head[(y - 2) * width..(y - 1) * width];
-        for x in col_start..col_end {
-            if cur[x] != DISTANCE_L2_5_INFINITY {
+        let row_m1 = &head[y.wrapping_sub(1).wrapping_mul(width)..y.wrapping_mul(width)];
+        let row_m2 =
+            &head[y.wrapping_sub(2).wrapping_mul(width)..y.wrapping_sub(1).wrapping_mul(width)];
+        let mut prev = cur[col_start.wrapping_sub(1)];
+        for ((dst, m1), m2) in cur[col_start..col_end]
+            .iter_mut()
+            .zip(row_m1[col_start.wrapping_sub(2)..col_end.wrapping_add(2)].windows(5))
+            .zip(row_m2[col_start.wrapping_sub(1)..col_end.wrapping_add(1)].windows(3))
+        {
+            let cur_val = *dst;
+            if cur_val != DISTANCE_L2_5_INFINITY {
+                prev = cur_val;
                 continue;
             }
-            let d = cur[x - 1]
-                .min(row_m1[x])
+            let d = prev
+                .min(m1[2])
                 .saturating_add(DISTANCE_L2_5_CARDINAL)
+                .min(m1[1].min(m1[3]).saturating_add(DISTANCE_L2_5_DIAGONAL))
                 .min(
-                    row_m1[x - 1]
-                        .min(row_m1[x + 1])
-                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
-                )
-                .min(
-                    row_m1[x - 2]
-                        .min(row_m2[x - 1])
-                        .min(row_m2[x + 1])
-                        .min(row_m1[x + 2])
+                    m1[0]
+                        .min(m2[0])
+                        .min(m2[2])
+                        .min(m1[4])
                         .saturating_add(DISTANCE_L2_5_KNIGHT),
                 );
-            cur[x] = d;
+            *dst = d;
+            prev = d;
         }
     }
     for y in rows.rev() {
-        let (cur_head, tail) = distances.split_at_mut((y + 1) * width);
-        let cur = &mut cur_head[y * width..(y + 1) * width];
+        let (cur_head, tail) = distances.split_at_mut(y.wrapping_add(1).wrapping_mul(width));
+        let cur = &mut cur_head[y.wrapping_mul(width)..y.wrapping_add(1).wrapping_mul(width)];
         let row_p1 = &tail[..width];
-        let row_p2 = &tail[width..2 * width];
-        for x in (col_start..col_end).rev() {
-            let existing = cur[x];
+        let row_p2 = &tail[width..width.wrapping_mul(2)];
+        let mut next_val = cur[col_end];
+        for ((dst, p1), p2) in cur[col_start..col_end]
+            .iter_mut()
+            .zip(row_p1[col_start.wrapping_sub(2)..col_end.wrapping_add(2)].windows(5))
+            .zip(row_p2[col_start.wrapping_sub(1)..col_end.wrapping_add(1)].windows(3))
+            .rev()
+        {
+            let existing = *dst;
             if existing == 0 {
+                next_val = 0;
                 continue;
             }
-            let d = cur[x + 1]
-                .min(row_p1[x])
+            let d = next_val
+                .min(p1[2])
                 .saturating_add(DISTANCE_L2_5_CARDINAL)
+                .min(p1[1].min(p1[3]).saturating_add(DISTANCE_L2_5_DIAGONAL))
                 .min(
-                    row_p1[x - 1]
-                        .min(row_p1[x + 1])
-                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
-                )
-                .min(
-                    row_p1[x - 2]
-                        .min(row_p2[x - 1])
-                        .min(row_p2[x + 1])
-                        .min(row_p1[x + 2])
+                    p1[0]
+                        .min(p2[0])
+                        .min(p2[2])
+                        .min(p1[4])
                         .saturating_add(DISTANCE_L2_5_KNIGHT),
                 );
-            cur[x] = existing.min(d);
+            let out = existing.min(d);
+            *dst = out;
+            next_val = out;
         }
     }
 }
@@ -1482,160 +1605,194 @@ fn cap_added_ink_to_stroke_budget(
     let mut capped_pixels = 0usize;
     let component_caps = map
         .components()
-        .par_iter()
+        .par_chunks(64)
         .map_init(
-            || (Vec::<u32>::new(), Vec::<u32>::new()),
-            |(distances, ridge), component| {
-                let label_idx = component.label as usize;
-                let center_x = sums_x[label_idx] as f64 / component.area as f64;
-                let center_y = sums_y[label_idx] as f64 / component.area as f64;
-                let local_budget = comparison_budget.local_budget_at(center_x, center_y)?;
-                let precomputed_width = ridge_widths[label_idx];
-                if !precomputed_width.is_nan() && precomputed_width <= local_budget.maximum_width_px
-                {
-                    return None;
-                }
-                let comp_runs = runs.runs_for(component.label);
-                let mut has_added = false;
-                let mut has_base = false;
-                'scan: for &(ry, rx0, rx1) in comp_runs {
-                    let y = ry as usize;
-                    for x in rx0 as usize..rx1 as usize {
-                        if base.get(x, y) {
-                            has_base = true;
+            || (Vec::<u32>::new(), Vec::<u32>::new(), Vec::<f64>::new()),
+            |(distances, ridge, widths_scratch), chunk| {
+                let mut out = Vec::new();
+                for component in chunk {
+                    let label_idx = component.label as usize;
+                    let center_x = sums_x[label_idx] as f64 / component.area as f64;
+                    let center_y = sums_y[label_idx] as f64 / component.area as f64;
+                    let Some(local_budget) = comparison_budget.local_budget_at_with_scratch(
+                        center_x,
+                        center_y,
+                        widths_scratch,
+                    ) else {
+                        continue;
+                    };
+                    let precomputed_width = ridge_widths[label_idx];
+                    if !precomputed_width.is_nan()
+                        && precomputed_width <= local_budget.maximum_width_px
+                    {
+                        continue;
+                    }
+                    let comp_runs = runs.runs_for(component.label);
+                    let mut has_added = false;
+                    let mut has_base = false;
+                    for &(ry, rx0, rx1) in comp_runs {
+                        let start = rx0 as usize;
+                        let end = rx1 as usize;
+                        let row_words = base.row_words(ry as usize);
+                        let first = start >> 5;
+                        let last = (end - 1) >> 5;
+                        let left_mask = u32::MAX >> (start & 31);
+                        let end_off = end & 31;
+                        let right_mask = if end_off == 0 {
+                            u32::MAX
                         } else {
-                            has_added = true;
+                            u32::MAX << (32 - end_off)
+                        };
+                        if first == last {
+                            let mask = left_mask & right_mask;
+                            let w = row_words[first];
+                            has_base |= (w & mask) != 0;
+                            has_added |= (!w & mask) != 0;
+                        } else {
+                            let wf = row_words[first];
+                            has_base |= (wf & left_mask) != 0;
+                            has_added |= (!wf & left_mask) != 0;
+                            for &w in &row_words[first + 1..last] {
+                                has_base |= w != 0;
+                                has_added |= w != u32::MAX;
+                            }
+                            let wl = row_words[last];
+                            has_base |= (wl & right_mask) != 0;
+                            has_added |= (!wl & right_mask) != 0;
                         }
                         if has_added && has_base {
-                            break 'scan;
+                            break;
                         }
                     }
-                }
-                if !has_added || !has_base {
-                    return None;
-                }
-                let candidate_width = if !precomputed_width.is_nan() {
-                    precomputed_width
-                } else {
-                    component_ridge_width_from_runs(comp_runs, component, distances, ridge)
-                };
-                // The cap is an offender guard, not a normalizer. A line/component
-                // already within the oracle's >1.6x tolerance is bit-for-bit untouched.
-                if candidate_width <= local_budget.maximum_width_px {
-                    return None;
-                }
-                let width = component.right - component.left + 1;
-                let height = component.bottom - component.top + 1;
-                let mut added = 0usize;
-                let mut isolated_candidate = BinaryImage::new(width, height);
-                let mut base_overlap = BinaryImage::new(width, height);
-                let mut protected_overlap = BinaryImage::new(width, height);
-                for &(ry, rx0, rx1) in comp_runs {
-                    let y = ry as usize;
-                    let local_y = y - component.top;
-                    for x in rx0 as usize..rx1 as usize {
-                        let local_x = x - component.left;
-                        isolated_candidate.set(local_x, local_y, true);
-                        if base.get(x, y) {
-                            base_overlap.set(local_x, local_y, true);
-                        } else {
-                            added += 1;
-                            if source_supported_additions.is_some_and(|mask| mask.get(x, y)) {
-                                protected_overlap.set(local_x, local_y, true);
+                    if !has_added || !has_base {
+                        continue;
+                    }
+                    let candidate_width = if !precomputed_width.is_nan() {
+                        precomputed_width
+                    } else {
+                        component_ridge_width_from_runs(comp_runs, component, distances, ridge)
+                    };
+                    // The cap is an offender guard, not a normalizer. A line/component
+                    // already within the oracle's >1.6x tolerance is bit-for-bit untouched.
+                    if candidate_width <= local_budget.maximum_width_px {
+                        continue;
+                    }
+                    let width = component.right - component.left + 1;
+                    let height = component.bottom - component.top + 1;
+                    let mut added = 0usize;
+                    let mut isolated_candidate = BinaryImage::new(width, height);
+                    let mut base_overlap = BinaryImage::new(width, height);
+                    let mut protected_overlap = BinaryImage::new(width, height);
+                    for &(ry, rx0, rx1) in comp_runs {
+                        let y = ry as usize;
+                        let local_y = y - component.top;
+                        for x in rx0 as usize..rx1 as usize {
+                            let local_x = x - component.left;
+                            isolated_candidate.set(local_x, local_y, true);
+                            if base.get(x, y) {
+                                base_overlap.set(local_x, local_y, true);
+                            } else {
+                                added += 1;
+                                if source_supported_additions.is_some_and(|mask| mask.get(x, y)) {
+                                    protected_overlap.set(local_x, local_y, true);
+                                }
                             }
                         }
                     }
-                }
-                let base_map = ComponentMap::from_binary(&base_overlap);
-                let base_width = base_map
-                    .components()
-                    .iter()
-                    .map(|base_component| {
-                        component_ridge_width(&base_overlap, &base_map, base_component.label)
-                    })
-                    .fold(0.0f64, f64::max);
-                // A merge can evade the ridge cap when two already complete glyphs have
-                // the same maximum ridge as the merged silhouette. Above tolerance,
-                // reject that bridge rather than directionally shaving both glyphs.
-                let rescue_crosses_full_weight = stage == StrokeBudgetAdditionStage::Rescue
-                    && base_map.components().len() > 1
-                    && base_width >= local_budget.median_width_px
-                    && candidate_width >= base_width;
-                let protect_source_support = stage == StrokeBudgetAdditionStage::Rescue
-                    && base_width < local_budget.median_width_px;
-                let mut capped = isolated_candidate.clone();
-                let mut removed = 0usize;
-                if base_width >= local_budget.maximum_width_px || rescue_crosses_full_weight {
-                    for y in 0..height {
-                        for x in 0..width {
-                            if capped.get(x, y)
-                                && !base_overlap.get(x, y)
-                                && !(protect_source_support && protected_overlap.get(x, y))
-                            {
-                                capped.set(x, y, false);
-                                removed += 1;
+                    let base_map = ComponentMap::from_binary(&base_overlap);
+                    let base_width = base_map
+                        .components()
+                        .iter()
+                        .map(|base_component| {
+                            component_ridge_width(&base_overlap, &base_map, base_component.label)
+                        })
+                        .fold(0.0f64, f64::max);
+                    // A merge can evade the ridge cap when two already complete glyphs have
+                    // the same maximum ridge as the merged silhouette. Above tolerance,
+                    // reject that bridge rather than directionally shaving both glyphs.
+                    let rescue_crosses_full_weight = stage == StrokeBudgetAdditionStage::Rescue
+                        && base_map.components().len() > 1
+                        && base_width >= local_budget.median_width_px
+                        && candidate_width >= base_width;
+                    let protect_source_support = stage == StrokeBudgetAdditionStage::Rescue
+                        && base_width < local_budget.median_width_px;
+                    let mut capped = isolated_candidate.clone();
+                    let mut removed = 0usize;
+                    if base_width >= local_budget.maximum_width_px || rescue_crosses_full_weight {
+                        for y in 0..height {
+                            for x in 0..width {
+                                if capped.get(x, y)
+                                    && !base_overlap.get(x, y)
+                                    && !(protect_source_support && protected_overlap.get(x, y))
+                                {
+                                    capped.set(x, y, false);
+                                    removed += 1;
+                                }
+                            }
+                        }
+                    } else {
+                        let (trimmed, reached_budget) = trim_added_ink_to_budget(
+                            &mut capped,
+                            &base_overlap,
+                            protect_source_support.then_some(&protected_overlap),
+                            local_budget.maximum_width_px,
+                        );
+                        removed = trimmed;
+                        // When ordinary additions cannot be brought within tolerance by
+                        // simple-point trimming, fall back to the base delta. The fragment
+                        // floor below rejects that fallback if it would detach debris.
+                        // Source-supported faint rescue is different: keep every protected
+                        // pixel and publish only safe pale-shell trimming.
+                        if !reached_budget && !protect_source_support {
+                            if base_width < local_budget.maximum_width_px {
+                                capped = base_overlap.clone();
+                                removed = added;
+                            } else {
+                                continue;
                             }
                         }
                     }
-                } else {
-                    let (trimmed, reached_budget) = trim_added_ink_to_budget(
-                        &mut capped,
-                        &base_overlap,
-                        protect_source_support.then_some(&protected_overlap),
-                        local_budget.maximum_width_px,
-                    );
-                    removed = trimmed;
-                    // When ordinary additions cannot be brought within tolerance by
-                    // simple-point trimming, fall back to the base delta. The fragment
-                    // floor below rejects that fallback if it would detach debris.
-                    // Source-supported faint rescue is different: keep every protected
-                    // pixel and publish only safe pale-shell trimming.
-                    if !reached_budget && !protect_source_support {
-                        if base_width < local_budget.maximum_width_px {
-                            capped = base_overlap.clone();
-                            removed = added;
-                        } else {
-                            return None;
-                        }
+                    if removed == 0 {
+                        continue;
                     }
-                }
-                if removed == 0 {
-                    return None;
-                }
-                let before_sub_floor = component_count_below_area(
-                    &isolated_candidate,
-                    comparison_budget.minimum_component_area,
-                );
-                if component_count_below_area(&capped, comparison_budget.minimum_component_area)
-                    > before_sub_floor
-                {
-                    if !rescue_crosses_full_weight || base_width >= local_budget.maximum_width_px {
-                        return None;
-                    }
-                    capped = isolated_candidate.clone();
-                    let (trimmed, reached_budget) = trim_added_ink_to_budget(
-                        &mut capped,
-                        &base_overlap,
-                        None,
-                        local_budget.maximum_width_px,
+                    let before_sub_floor = component_count_below_area(
+                        &isolated_candidate,
+                        comparison_budget.minimum_component_area,
                     );
-                    if !reached_budget
-                        || component_count_below_area(
-                            &capped,
-                            comparison_budget.minimum_component_area,
-                        ) > before_sub_floor
+                    if component_count_below_area(&capped, comparison_budget.minimum_component_area)
+                        > before_sub_floor
                     {
-                        return None;
+                        if !rescue_crosses_full_weight
+                            || base_width >= local_budget.maximum_width_px
+                        {
+                            continue;
+                        }
+                        capped = isolated_candidate.clone();
+                        let (trimmed, reached_budget) = trim_added_ink_to_budget(
+                            &mut capped,
+                            &base_overlap,
+                            None,
+                            local_budget.maximum_width_px,
+                        );
+                        if !reached_budget
+                            || component_count_below_area(
+                                &capped,
+                                comparison_budget.minimum_component_area,
+                            ) > before_sub_floor
+                        {
+                            continue;
+                        }
+                        removed = trimmed;
                     }
-                    removed = trimmed;
+                    out.push((
+                        component,
+                        isolated_candidate,
+                        capped,
+                        removed,
+                        rescue_crosses_full_weight,
+                    ));
                 }
-                Some((
-                    component,
-                    isolated_candidate,
-                    capped,
-                    removed,
-                    rescue_crosses_full_weight,
-                ))
+                out
             },
         )
         .flatten()

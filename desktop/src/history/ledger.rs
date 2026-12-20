@@ -146,6 +146,11 @@ impl<C> Ledger<C> {
         discarded
     }
 
+    /// Every command the timeline holds, oldest first.
+    pub fn commands(&self) -> impl Iterator<Item = &C> {
+        self.entries.iter().map(|entry| &entry.command)
+    }
+
     pub fn can_undo(&self) -> bool {
         self.applied > 0
     }

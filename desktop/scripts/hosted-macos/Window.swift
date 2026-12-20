@@ -25,6 +25,14 @@ final class Viewer {
     log = name.map { driver.output.appendingPathComponent($0 + ".jsonl") }
     child.executableURL = driver.executable
     child.currentDirectoryURL = driver.inputs
+    // Termination between first-frame trials simulates an unclean exit. A fresh
+    // home keeps an unlogged launch from restoring the preceding trial's tabs.
+    let home = driver.inputs.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+    var environment = ProcessInfo.processInfo.environment
+    environment["HOME"] = home.path
+    environment["EVB_NEXT_STORE_DIR"] = home.appendingPathComponent("document-store").path
+    child.environment = environment
     child.arguments = (log.map { ["--log", $0.path] } ?? []) + options + [file.path]
     child.standardOutput = FileHandle.nullDevice
     child.standardError = FileHandle.standardError

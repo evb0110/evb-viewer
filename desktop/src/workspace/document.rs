@@ -16,6 +16,9 @@ use crate::{
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
 
+#[path = "document_ocr.rs"]
+mod ocr;
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
@@ -39,6 +42,10 @@ pub struct SharedDocument {
     notes: NoteDrafts,
     drafts: Drafts,
     persist: bool,
+    /// The read of the bytes' annotations is running.
+    importing: bool,
+    /// The document's OCR settings and run (M20).
+    pub ocr: crate::ocr::session::Session,
 }
 
 #[derive(Default)]
@@ -74,7 +81,61 @@ impl SharedDocument {
             notes: NoteDrafts::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
+            importing: false,
+            ocr: Default::default(),
         }
+    }
+
+    /// Reads the annotations of the bytes the views show into the history, once, on a worker. Edits and
+    /// draft writes wait until it succeeds; after a failed read the document stays read-only, and the
+    /// drafts a crash left stay as they are.
+    pub fn import(&mut self, cx: &mut Context<Self>) {
+        if self.importing || self.edits.as_ref().is_none_or(PilotEdit::ready) {
+            return;
+        }
+        self.importing = true;
+        let path = self.view_path();
+        let generation = self.generation;
+        let task = cx
+            .background_executor()
+            .spawn(async move { PilotEdit::read_annotations(&path) });
+        cx.spawn(async move |this, cx| {
+            let read = task.await;
+            let _ = this.update(cx, |document, cx| {
+                document.importing = false;
+                // A Save changed the bytes meanwhile: read the new ones.
+                if document.generation != generation {
+                    document.import(cx);
+                    return;
+                }
+                let revision = document.revision.clone();
+                let Some(edits) = document.edits.as_mut() else {
+                    return;
+                };
+                let entities = match read {
+                    Ok(entities) => entities,
+                    Err(error) => {
+                        session::log(
+                            serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
+                            cx,
+                        );
+                        return;
+                    }
+                };
+                let count = entities.len();
+                if let Err(error) = edits.import(entities, &revision) {
+                    session::log(
+                        serde_json::json!({"event": "annotations-refused", "code": error.code}),
+                        cx,
+                    );
+                    return;
+                }
+                session::log(serde_json::json!({"event": "annotations-read", "count": count}), cx);
+                document.persist_drafts(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Whether `grant` names this document: the same file, or its destination after a Save As or a
@@ -140,7 +201,11 @@ impl SharedDocument {
     /// discarded the changes, so no later start offers them again.
     pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.views = self.views.saturating_sub(1);
-        if self.views > 0 || self.saving {
+        if self.views == 0 {
+            self.ocr.cancel();
+        }
+        // An OCR result being committed settles like a Save: its directory stays for the next start.
+        if self.views > 0 || self.saving || self.ocr.applying() {
             return;
         }
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
@@ -163,6 +228,11 @@ impl SharedDocument {
     pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
+        // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
+        if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
+            self.working = edits.working().map(std::sync::Arc::new);
+            self.generation += 1;
+        }
         self.edits = Some(edits);
         self.persist_drafts(cx);
         cx.notify();
@@ -247,12 +317,19 @@ impl SharedDocument {
         &mut self,
         save_as: Option<&Path>,
         revision: &str,
+        pages: std::sync::Arc<[crate::layout::PageBox]>,
         cx: &mut Context<Self>,
     ) -> Option<Result<SaveTicket, Error>> {
         if self.saving {
             return None;
         }
-        let ticket = self.edits.as_mut()?.begin_save(save_as, revision);
+        if self.ocr.applying() {
+            return Some(Err(Error::new(
+                "busy",
+                "OCR is applying its result. Save again in a moment.",
+            )));
+        }
+        let ticket = self.edits.as_mut()?.begin_save(save_as, revision, pages);
         self.saving = ticket.is_ok();
         if self.saving {
             self.drafts = Drafts::default();

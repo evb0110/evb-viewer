@@ -289,6 +289,11 @@ pub fn log(line: Value, cx: &App) {
     }
 }
 
+/// The profile this session claimed; none for a diagnostic run.
+pub fn profile(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Session>()?.profile.clone()
+}
+
 pub fn logging(cx: &App) -> bool {
     cx.global::<Session>().log.is_some()
 }
