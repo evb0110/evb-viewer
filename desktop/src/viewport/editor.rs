@@ -372,8 +372,12 @@ impl Viewer {
                             viewer.next_document += 1;
                             viewer.opened(viewer.next_document, Ok(opened), cx);
                             viewer.page = page;
-                        if let Some(doc) = &mut viewer.document {
+                            if let Some(doc) = &mut viewer.document {
                                 doc.working = Some(lease);
+                                // The view reads the store's bytes; the document keeps its own name.
+                                if let Some(name) = edits.source().file_name() {
+                                    doc.name = name.to_string_lossy().into_owned();
+                                }
                             }
                         }
                         if let Some(doc) = &mut viewer.document {
