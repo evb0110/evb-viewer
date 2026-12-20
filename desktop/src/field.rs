@@ -113,6 +113,10 @@ pub fn install(cx: &mut App) {
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        // GPUI routes Control chords straight to the keymap, bypassing
+        // AppKit's moveToBeginningOfLine: and moveToEndOfLine: commands.
+        KeyBinding::new("ctrl-a", Home, context),
+        KeyBinding::new("ctrl-e", End, context),
         KeyBinding::new("cmd-left", Home, context),
         KeyBinding::new("cmd-right", End, context),
         KeyBinding::new("cmd-shift-left", SelectHome, context),

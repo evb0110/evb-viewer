@@ -61,14 +61,28 @@ extension Viewer {
     try require(result == .success, "press \(label): \(result.rawValue)")
   }
 
-  private func plainKey(_ key: Int, shift: Bool = false) throws {
+  private func sendKey(_ key: Int, flags: CGEventFlags = []) throws {
     try require(child.isRunning && attribute(app, "AXFrontmost") as? Bool == true, "key target")
     for down in [true, false] {
       guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down)
       else { throw Failure("key creation") }
-      event.flags = shift ? [.maskShift] : []
+      event.flags = flags
       event.postToPid(pid)
     }
+  }
+
+  private func checkCaret(_ value: String, at location: Int) async throws {
+    _ = try await ready("collapsed caret at \(location) in \(value)") {
+      guard let input = focusedTextInput(self.app), attribute(input, "AXValue") as? String == value,
+        let raw = attribute(input, "AXSelectedTextRange"), CFGetTypeID(raw) == AXValueGetTypeID()
+      else { return nil as Bool? }
+      var range = CFRange()
+      guard AXValueGetValue(raw as! AXValue, .cfRange, &range),
+        range.location == location && range.length == 0
+      else { return nil }
+      return true
+    }
+    print("AX caret \(location), length 0 in \(value)")
   }
 
   private func pressButton(_ title: String) async throws {
@@ -98,27 +112,38 @@ extension Viewer {
         attribute(node, "AXRole") as? String == "AXTextField"
       }
     }
-    for _ in 0..<3 { try plainKey(kVK_DownArrow) }
+    for _ in 0..<3 { try sendKey(kVK_DownArrow) }
     _ = try await ready("focused prefix") { field(self.app) == "" ? true : nil }
-    try plainKey(kVK_ANSI_A, shift: true)
+    try sendKey(kVK_ANSI_A, flags: .maskShift)
     for key in [kVK_ANSI_C, kVK_ANSI_C, kVK_ANSI_E, kVK_ANSI_P, kVK_ANSI_T, kVK_ANSI_E,
                 kVK_ANSI_D, kVK_ANSI_Minus] {
-      try plainKey(key)
+      try sendKey(key)
     }
-    _ = try await ready("prefix with collapsed caret") { field(self.app) == "Accepted-" ? true : nil }
+    try await checkCaret("Accepted-", at: 9)
+    try sendKey(kVK_ANSI_A, flags: .maskControl)
+    try await checkCaret("Accepted-", at: 0)
+    try sendKey(kVK_ANSI_E, flags: .maskControl)
+    try await checkCaret("Accepted-", at: 9)
     try await pressMenu(titles.selectAll) { bar in
       bar.menu(titles.edit).flatMap { bar.item(titles.selectAll, under: $0) }
     }
-    try plainKey(kVK_ANSI_L, shift: true)
+    try sendKey(kVK_ANSI_L, flags: .maskShift)
     for key in [kVK_ANSI_A, kVK_ANSI_T, kVK_ANSI_E, kVK_ANSI_Minus] {
       try await pause(5)
-      try plainKey(key)
+      try sendKey(key)
     }
-    _ = try await ready("replacement prefix") { field(self.app) == "Late-" ? true : nil }
+    try await checkCaret("Late-", at: 5)
     _ = try await capture("menu-prefix")
-    try plainKey(kVK_Escape)
-    _ = try await ready("retired prefix") { focusedTextInput(self.app) == nil ? true : nil }
-    print("PASS E168 AppKit Select All, Accepted- replaced by Late- in the focused prefix")
+    let start = try records().count
+    try sendKey(kVK_Return)
+    try sendKey(kVK_Return)
+    _ = try await ready("applied prefix") {
+      try self.records().dropFirst(start).first {
+        $0["event"] as? String == "rest" && $0["label"] as? String == "Late-1"
+      }
+    }
+    _ = try await capture("menu-applied")
+    print("PASS E168 Control+A/E, AppKit Select All, Accepted- replaced by Late-, page Late-1")
   }
 
   private func hasLanguage(_ titles: Titles) -> Bool {
@@ -147,14 +172,14 @@ extension Viewer {
     }
     try await pressMenu(first.settings) { $0.item(first.settings) }
     for (index, labels) in (titles + [first]).enumerated() {
-      if index > 0 { try plainKey(kVK_RightArrow) }
+      if index > 0 { try sendKey(kVK_RightArrow) }
       _ = try await ready("Settings and menus \(labels.code)") {
         self.hasLanguage(labels) && MenuBar(self.app)?.matches(labels, entry) == true ? true : nil
       }
       print("Verified \(labels.language), \(labels.file), \(labels.view), \(labels.window), \(labels.recent)")
     }
     _ = try await capture("menu-settings")
-    try plainKey(kVK_Escape)
+    try sendKey(kVK_Escape)
     _ = try await ready("dismissed Settings") { self.hasLanguage(first) ? nil : true }
     let start = try records().count
     try await pressMenu(first.close) { bar in
