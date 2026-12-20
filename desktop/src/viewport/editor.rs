@@ -371,26 +371,38 @@ impl Viewer {
         self.editor.busy = true;
         self.editor.feedback("Saving");
         let save_as = target.is_some();
+        // The session comes back either way: a refused publication can still have settled the edits
+        // into the working revision (S2a), and the next Save must start from there.
         let work = cx.background_executor().spawn(async move {
-            let saved = edits.save(target.as_deref(), &revision)?;
-            let destination = edits.source();
-            let opened = Opened::open(destination, None).map_err(|error| {
-                Error::new(
-                    "reopen",
-                    format!("The file was saved but could not reopen. Your edits are still open. {error}"),
-                )
-            })?;
-            Ok((edits, opened, saved))
+            let result = edits.save(target.as_deref(), &revision).and_then(|saved| {
+                let opened = Opened::open(edits.source(), None).map_err(|error| {
+                    Error::new(
+                        "reopen",
+                        format!("The file was saved but could not reopen. Your edits are still open. {error}"),
+                    )
+                })?;
+                Ok((opened, saved))
+            });
+            (edits, result)
         });
         cx.spawn(async move |this, cx| {
-            let result: Result<_, Error> = work.await;
+            let (edits, result) = work.await;
             let _ = this.update(cx, |viewer, cx| {
                 if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
                     return;
                 }
                 viewer.editor.busy = false;
+                let result = match result {
+                    Ok(done) => Ok((edits, done)),
+                    Err(error) => {
+                        if let Some(doc) = &mut viewer.document {
+                            doc.set_edits(edits);
+                        }
+                        Err(error)
+                    }
+                };
                 match result {
-                    Ok((edits, opened, saved)) => {
+                    Ok((edits, (opened, saved))) => {
                         let page = viewer.page;
                         viewer.close(cx);
                         viewer.next_document += 1;
