@@ -56,7 +56,6 @@
                 @close-tab="handleCloseTab"
                 @new-tab="handleNewTab"
                 @reorder-tab="handleReorderTab"
-                @move-tab-direction="handleMoveTabDirection"
                 @tab-context-command="handleTabContextCommand"
                 @update-tab-start-section="handleUpdateTabStartSection"
                 @save-tab-settings-presentation="(tabId, settings) => emit('save-tab-settings-presentation', tabId, settings)"
@@ -182,7 +181,6 @@ const emit = defineEmits<{
     'close-tab': [paneId: string, tabId: string];
     'new-tab': [paneId: string];
     'reorder-tab': [paneId: string, fromIndex: number, toIndex: number];
-    'move-tab-direction': [paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null];
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
     'save-tab-settings-presentation': [tabId: string, settings: ISettingsPresentation];
@@ -211,10 +209,6 @@ function handleNewTab(paneId: string) {
 
 function handleReorderTab(paneId: string, fromIndex: number, toIndex: number) {
     emit('reorder-tab', paneId, fromIndex, toIndex);
-}
-
-function handleMoveTabDirection(paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null) {
-    emit('move-tab-direction', paneId, tabId, direction, targetIndex);
 }
 
 function handleTabContextCommand(paneId: string, tabId: string, command: TTabContextCommand) {

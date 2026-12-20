@@ -50,11 +50,3 @@ export interface IEditorLayoutSplitNode {
 }
 
 export type TEditorLayoutNode = IEditorLayoutLeafNode | IEditorLayoutSplitNode;
-
-export interface IEditorPaneRect {
-    paneId: TPaneId;
-    x: number;
-    y: number;
-    widthPx: number;
-    heightPx: number;
-}

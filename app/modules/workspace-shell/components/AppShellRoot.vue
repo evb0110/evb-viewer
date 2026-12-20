@@ -1,7 +1,7 @@
 <template>
     <div
         class="app-shell-root"
-        :class="{ 'is-zen-mode': isFullscreen, 'is-single-pane': panes.length === 1 && !assistantPanelOpen }"
+        :class="{ 'is-zen-mode': isFullscreen }"
     >
         <WindowMenuButton v-if="mounted && integratedTitleBar && hostSnapshot.platform !== 'darwin' && !isFullscreen" />
         <!-- Keep the menu mount stable across document and pane changes. A
@@ -158,7 +158,6 @@
                 @close-tab="handleCloseTab"
                 @new-tab="createTabInPane"
                 @reorder-tab="moveTabWithinPane"
-                @move-tab-direction="handleTabMoveDirection"
                 @tab-context-command="handleTabContextCommand"
                 @update-tab-start-section="setTabStartSection"
                 @save-tab-settings-presentation="saveTabSettingsPresentation"
@@ -169,6 +168,7 @@
                 @update-layout-resizing="isEditorDividerResizing = $event"
             />
             <AgentAssistantPanel
+                class="workspace-assistant"
                 v-if="assistantPanelEnabled && assistantPanelOpen && !isFullscreen"
                 :active-tab-id="activeTabId"
                 :chat-scope="assistantChatScope"
@@ -314,7 +314,7 @@ import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/Wor
 import ToolbarAppMenu from '@app/components/toolbar/ToolbarAppMenu.vue';
 import ToolbarOverflowMenu from '@app/components/toolbar/ToolbarOverflowMenu.vue';
 import { useReaderToolbarSurface } from '@app/composables/useReaderToolbarSurface';
-import { useAppShellDirectionalTabs } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
+import { paneActionKey, useAppShellDirectionalTabs } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
 import { useAppShellLifecycle } from '@app/modules/workspace-shell/composables/useAppShellLifecycle';
 import { useAppShellTabLifecycle } from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
 import { createWorkspaceLayoutChange } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
@@ -395,7 +395,6 @@ const {
     splitPane,
     closePane,
     setSplitRatio,
-    findDirectionalPane,
     moveTabToPane,
 } = editorPanesManager;
 ensureAtLeastOneTab();
@@ -1202,16 +1201,19 @@ const {
     tabContextAvailabilityByPane,
     splitEditorEmpty,
     handleTabContextCommand,
-    handleTabMoveDirection,
+    performPaneAction,
     cleanup: cleanupDirectionalTabs,
 } = useAppShellDirectionalTabs({
+    handleOpenInNewTab,
+    toggleMaximizedPane,
+    stagedTabIds,
     activePaneId,
     panes,
     tabs,
     documentSessionsByTabId,
     isTabTransitionBusy,
     getPaneById,
-    findDirectionalPane,
+    getPaneByTabId,
     splitPane,
     moveTabToPane,
     createTab,
@@ -1226,6 +1228,8 @@ const {
     moveTabToWindow,
     handleCloseTab,
 });
+
+provide(paneActionKey, performPaneAction);
 
 useMenuSync({
     activeDocumentView,

@@ -1,12 +1,13 @@
 //! A multiline text field on GPUI's input handler (section 8.2). Layout and
 //! caret geometry come from `text_layout`; GPUI shapes each directional run.
+mod accessibility;
 use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
 use gpui::{
-    A11ySubtreeBuilder, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Role, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
 };
 use std::{borrow::Cow, ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -112,6 +113,10 @@ pub fn install(cx: &mut App) {
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        // GPUI routes Control chords straight to the keymap, bypassing
+        // AppKit's moveToBeginningOfLine: and moveToEndOfLine: commands.
+        KeyBinding::new("ctrl-a", Home, context),
+        KeyBinding::new("ctrl-e", End, context),
         KeyBinding::new("cmd-left", Home, context),
         KeyBinding::new("cmd-right", End, context),
         KeyBinding::new("cmd-shift-left", SelectHome, context),
@@ -132,11 +137,18 @@ fn family_for(character: char) -> &'static str {
     }
 }
 
-#[derive(Clone)]
 struct Snapshot {
     text: String,
     anchor: usize,
     head: usize,
+    affinity: Affinity,
+}
+
+/// A preedit is provisional. It owns the original text and selection until
+/// the input method either accepts the replacement or cancels it.
+struct Composition {
+    before: Snapshot,
+    marked: Range<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +157,7 @@ enum Mode {
     Page,
     /// A single-line query: the sidebar's search (M14).
     Search,
+    Prefix,
     Draft,
     Pending,
     Composer,
@@ -162,10 +175,7 @@ pub struct Field {
     head: usize,
     affinity: Affinity,
     goal_x: Option<f32>,
-    marked: Option<Range<usize>>,
-    /// The state before the composition in progress, so that a whole
-    /// composition is one undo step and a cancel restores it.
-    composing_from: Option<Snapshot>,
+    composition: Option<Composition>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     typing: bool,
@@ -179,7 +189,7 @@ pub struct Field {
     selecting: bool,
     logged: Option<String>,
     logged_layout: Option<String>,
-    /// The accessible name a review paragraph carries.
+    /// The accessible name of an annotation or a review paragraph.
     label: Option<String>,
 }
 
@@ -194,7 +204,7 @@ impl Field {
 
     /// The committed text, none while a composition is open.
     pub fn entry(&self) -> Option<&str> {
-        if self.marked.is_some() {
+        if self.composition.is_some() {
             return None;
         }
         Some(&self.text)
@@ -204,13 +214,10 @@ impl Field {
         Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width)
     }
 
-    pub fn note(cx: &mut Context<Self>) -> Self {
-        Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0)
-    }
-
-    /// A note draft that comes back with its text after a crash or a tab move.
-    pub fn note_with(text: &str, cx: &mut Context<Self>) -> Self {
-        let mut field = Self::note(cx);
+    /// The draft may already have text after an edit, a crash or a tab move.
+    pub fn note(text: &str, label: String, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0);
+        field.label = Some(label);
         field.text = text.to_owned();
         field.head = field.text.len();
         field.anchor = field.head;
@@ -231,6 +238,13 @@ impl Field {
             label: Some(label),
             width: 220.,
             ..Self::search("", cx)
+        }
+    }
+
+    pub fn prefix(label: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            mode: Mode::Prefix,
+            ..Self::range(label, cx)
         }
     }
 
@@ -265,8 +279,7 @@ impl Field {
             head: 0,
             affinity: Affinity::Downstream,
             goal_x: None,
-            marked: None,
-            composing_from: None,
+            composition: None,
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
@@ -290,7 +303,7 @@ impl Field {
     /// Hand one immutable draft to the worker. The engine decides whether
     /// the PDF appearance supports its glyphs, independently of UI fallback.
     pub fn begin_commit(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        if self.mode != Mode::Draft || self.marked.is_some() || self.text.trim().is_empty() {
+        if self.mode != Mode::Draft || self.composition.is_some() || self.text.trim().is_empty() {
             return None;
         }
         self.mode = Mode::Pending;
@@ -316,8 +329,15 @@ impl Field {
         if self.text.is_empty() || self.mode == Mode::Pending {
             return;
         }
-        *self = Self::new(self.focus_handle.clone(), self.mode, self.width);
+        self.reset();
         cx.notify();
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            label: self.label.take(),
+            ..Self::new(self.focus_handle.clone(), self.mode, self.width)
+        };
     }
 
     /// Discard the transaction, including composition and both undo stacks.
@@ -326,7 +346,7 @@ impl Field {
         if self.mode != Mode::Draft {
             return false;
         }
-        *self = Self::new(self.focus_handle.clone(), Mode::Draft, self.width);
+        self.reset();
         cx.notify();
         true
     }
@@ -334,10 +354,7 @@ impl Field {
     /// Escape applies to the innermost transaction first. Some platforms
     /// consume it in the IME before GPUI dispatches an action.
     fn cancel_note(&mut self, _: &CancelNote, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(before) = self.composing_from.take() {
-            self.undo.pop();
-            self.restore(before, window, cx);
-        } else {
+        if !self.cancel_composition(window, cx) {
             cx.propagate();
         }
     }
@@ -360,6 +377,7 @@ impl Field {
             text: self.text.clone(),
             anchor: self.anchor,
             head: self.head,
+            affinity: self.affinity,
         }
     }
 
@@ -367,13 +385,21 @@ impl Field {
         self.text = snapshot.text;
         self.anchor = snapshot.anchor;
         self.head = snapshot.head;
-        self.affinity = Affinity::Downstream;
-        self.marked = None;
-        self.composing_from = None;
+        self.affinity = snapshot.affinity;
+        self.composition = None;
         self.goal_x = None;
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();
         cx.notify();
+    }
+
+    fn accepts_replacement(&self, range: &Range<usize>, value: &str) -> bool {
+        self.mode != Mode::Prefix
+            || (!value.contains(['\n', '\r'])
+                && self.text[..range.start].chars().count()
+                    + value.chars().count()
+                    + self.text[range.end..].chars().count()
+                    <= 64)
     }
 
     /// Replaces `range` with `new_text` and records one undo step, merging
@@ -385,13 +411,23 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = range.is_empty() && !new_text.is_empty() && !new_text.contains('\n');
-        if !(typed && self.typing) && self.composing_from.is_none() {
-            self.undo.push(self.snapshot());
+        if !self.accepts_replacement(&range, new_text) {
+            self.cancel_composition(window, cx);
+            return;
+        }
+        let typed = self.composition.is_none()
+            && range.is_empty()
+            && !new_text.is_empty()
+            && !new_text.contains('\n');
+        if self.composition.is_none() {
+            if !(typed && self.typing) {
+                self.undo.push(self.snapshot());
+            }
+            self.redo.clear();
         }
         self.typing = typed;
-        self.redo.clear();
         self.text.replace_range(range.clone(), new_text);
+        self.commit_composition();
         let caret = range.start + new_text.len();
         self.anchor = caret;
         self.head = caret;
@@ -602,6 +638,9 @@ impl Field {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_composition(window, cx) {
+            return;
+        }
         if let Some(snapshot) = self.undo.pop() {
             self.redo.push(self.snapshot());
             self.typing = false;
@@ -613,6 +652,9 @@ impl Field {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_composition(window, cx) {
+            return;
+        }
         if let Some(snapshot) = self.redo.pop() {
             self.undo.push(self.snapshot());
             self.typing = false;
@@ -709,7 +751,7 @@ impl Field {
             &self.text,
             self.width,
             self.direction,
-            self.marked.as_ref(),
+            self.marked(),
         )
     }
 
@@ -784,7 +826,7 @@ impl Field {
             self.head,
             self.affinity,
             rects.join(" "),
-            self.marked.as_ref().map(|m| self.range_utf16(m)),
+            self.marked().map(|m| self.range_utf16(m)),
             self.width,
             self.direction,
             lines.join(", "),
@@ -844,15 +886,17 @@ impl EntityInputHandler for Field {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|range| self.range_utf16(range))
+        self.marked().map(|range| self.range_utf16(range))
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == Mode::Probe {
-            log::info!(target: "probe", "ime unmark marked={:?}", self.marked.as_ref().map(|m| self.range_utf16(m)));
+            log::info!(target: "probe", "ime unmark marked={:?}", self.marked().map(|m| self.range_utf16(m)));
         }
-        self.marked = None;
-        self.finish_composition(window, cx);
+        self.commit_composition();
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
     }
 
     fn replace_text_in_range(
@@ -868,14 +912,18 @@ impl EntityInputHandler for Field {
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
+            .or(self.marked().cloned())
             .unwrap_or(self.selection());
         if self.mode == Mode::Probe {
-            log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.marked.is_some());
+            log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.composition.is_some());
         }
-        self.marked = None;
+        // GPUI on Wayland clears a cancelled preedit by deleting the
+        // marked range. An ordinary committed deletion still goes to edit.
+        if text.is_empty() && self.marked() == Some(&range) {
+            self.cancel_composition(window, cx);
+            return;
+        }
         self.edit(range, text, window, cx);
-        self.finish_composition(window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -892,19 +940,28 @@ impl EntityInputHandler for Field {
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
+            .or(self.marked().cloned())
             .unwrap_or(self.selection());
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime mark range_utf16={range_utf16:?} replaced={range:?} text={new_text:?} selected_utf16={new_selected:?}");
         }
-        if self.composing_from.is_none() {
-            self.undo.push(self.snapshot());
-            self.composing_from = Some(self.snapshot());
+        // XIM sends an empty preedit on cancellation. Deleting it in
+        // place would also delete the committed selection it replaced.
+        if new_text.is_empty() || !self.accepts_replacement(&range, new_text) {
+            self.cancel_composition(window, cx);
+            return;
         }
-        self.redo.clear();
+        let marked = range.start..range.start + new_text.len();
+        if let Some(composition) = &mut self.composition {
+            composition.marked = marked;
+        } else {
+            self.composition = Some(Composition {
+                before: self.snapshot(),
+                marked,
+            });
+        }
         self.typing = false;
         self.text.replace_range(range.clone(), new_text);
-        self.marked = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         let start_utf16 = self.utf16(range.start);
         let inserted = new_text.encode_utf16().count();
         let selected = new_selected
@@ -917,9 +974,6 @@ impl EntityInputHandler for Field {
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();
         cx.notify();
-        if self.marked.is_none() {
-            self.finish_composition(window, cx);
-        }
     }
 
     fn bounds_for_range(
@@ -982,25 +1036,31 @@ impl EntityInputHandler for Field {
 }
 
 impl Field {
-    /// Ends a composition: a cancel leaves the text as it was before it, and
-    /// a commit leaves one undo step.
-    fn finish_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
-            return;
+    fn marked(&self) -> Option<&Range<usize>> {
+        self.composition.as_ref().map(|c| &c.marked)
+    }
+
+    fn cancel_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(composition) = self.composition.take() else {
+            return false;
+        };
+        self.restore(composition.before, window, cx);
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime cancelled text_unchanged=true");
         }
-        if let Some(before) = self.composing_from.take() {
-            if before.text == self.text {
-                self.undo.pop();
-                if self.mode == Mode::Probe {
-                    log::info!(target: "probe", "ime cancelled text_unchanged=true");
-                }
-            } else if self.mode == Mode::Probe {
+        true
+    }
+
+    fn commit_composition(&mut self) {
+        if let Some(Composition { before, .. }) = self.composition.take()
+            && before.text != self.text
+        {
+            if self.mode == Mode::Probe {
                 log::info!(target: "probe", "ime finished inserted={}", self.text.len() as isize - before.text.len() as isize);
             }
+            self.undo.push(before);
+            self.redo.clear();
         }
-        window.notify_text_input_changed(&self.focus_handle);
-        window.invalidate_character_coordinates();
-        cx.notify();
     }
 }
 
@@ -1020,8 +1080,13 @@ impl Render for Field {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
             Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
-            Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
-            Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
+            Mode::Prefix => (
+                "label-prefix",
+                "pageNumbering.prefix",
+                "TextField SearchQuery",
+            ),
+            Mode::Draft => ("note-field", "", "TextField Note"),
+            Mode::Pending => ("note-field", "", "PendingNote"),
             Mode::Paragraph => ("paragraph-field", "", CONTEXT),
             Mode::Composer => ("assistant-input", "assistant.documentPlaceholder", CONTEXT),
         };
@@ -1035,17 +1100,23 @@ impl Render for Field {
         } else {
             label
         };
+        let access = window
+            .is_a11y_active()
+            .then(|| Rc::new(accessibility::Text::default()));
         div()
             .id(id)
-            .role(if matches!(self.mode, Mode::Page | Mode::Search) {
-                Role::TextInput
-            } else {
-                Role::MultilineTextInput
-            })
+            .role(
+                if matches!(self.mode, Mode::Page | Mode::Search | Mode::Prefix) {
+                    Role::TextInput
+                } else {
+                    Role::MultilineTextInput
+                },
+            )
             .aria_label(SharedString::from(label.to_owned()))
             .aria_value(SharedString::from(self.text.clone()))
             .key_context(context)
             .track_focus(&self.focus_handle)
+            .when_some(access.clone(), |input, access| access.attach(input, cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::cancel_note))
             .on_action(cx.listener(Self::backspace))
@@ -1082,9 +1153,8 @@ impl Render for Field {
             .bg(rgb(0xffffff))
             .child(FieldElement {
                 field: cx.entity(),
-                text: None,
+                access,
                 first_line: 0,
-                scale: 1.0,
             })
     }
 }
@@ -1305,8 +1375,7 @@ fn line_y(line: usize, first: usize) -> f32 {
 struct FieldElement {
     first_line: usize,
     field: Entity<Field>,
-    text: Option<String>,
-    scale: f32,
+    access: Option<Rc<accessibility::Text>>,
 }
 
 impl Element for FieldElement {
@@ -1315,54 +1384,6 @@ impl Element for FieldElement {
 
     fn id(&self) -> Option<ElementId> {
         Some("field-text".into())
-    }
-
-    fn a11y_role(&self) -> Option<Role> {
-        Some(Role::GenericContainer)
-    }
-
-    /// One text run per laid-out line, so platform text interfaces (AT-SPI
-    /// Text in particular) can read the field. The focused node is the
-    /// field's div, which GPUI 0.3.0 gives no way to carry a text selection.
-    fn a11y_synthetic_children(
-        &mut self,
-        layout: &mut Self::PrepaintState,
-        builder: &mut A11ySubtreeBuilder,
-    ) {
-        let Some(text) = self.text.take() else { return };
-        let origin = builder.parent_node().bounds();
-        let scale = self.scale;
-        for (index, line) in layout.lines.iter().enumerate() {
-            let next = layout.lines.get(index + 1).map(|next| next.range.start);
-            let end = match next {
-                Some(start) if start > line.range.end => line.range.end + 1,
-                _ => line.range.end,
-            };
-            let value = &text[line.range.start..end];
-            let mut node = accesskit::Node::new(Role::TextRun);
-            node.set_value(value);
-            node.set_character_lengths(
-                value
-                    .graphemes(true)
-                    .map(|g| g.len() as u8)
-                    .collect::<Vec<u8>>(),
-            );
-            node.set_text_direction(if line.rtl {
-                accesskit::TextDirection::RightToLeft
-            } else {
-                accesskit::TextDirection::LeftToRight
-            });
-            if let Some(origin) = origin {
-                let top = origin.y0 + f64::from(line_y(index, self.first_line) * scale);
-                node.set_bounds(accesskit::Rect {
-                    x0: origin.x0,
-                    y0: top,
-                    x1: origin.x1,
-                    y1: top + f64::from(LINE_HEIGHT * scale),
-                });
-            }
-            builder.push_child(builder.synthetic_node_id(index), node);
-        }
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -1379,7 +1400,10 @@ impl Element for FieldElement {
         let width = self.field.read(cx).width;
         let mut style = Style::default();
         style.size.width = px(width).into();
-        let lines = if matches!(self.field.read(cx).mode, Mode::Page | Mode::Search) {
+        let lines = if matches!(
+            self.field.read(cx).mode,
+            Mode::Page | Mode::Search | Mode::Prefix
+        ) {
             1
         } else {
             VISIBLE_LINES
@@ -1392,16 +1416,23 @@ impl Element for FieldElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
         let field = self.field.read(cx);
-        self.text = Some(field.text.clone());
-        self.scale = window.scale_factor();
         let layout = field.layout(window);
         self.first_line = field.first_visible(&layout);
+        if let Some(access) = &self.access {
+            access.prepare(
+                field,
+                &layout,
+                bounds,
+                self.first_line,
+                window.scale_factor(),
+            );
+        }
         Rc::new(layout)
     }
 
@@ -1528,7 +1559,7 @@ mod tests {
     fn note_admission_and_cancellation_are_transaction_boundaries(cx: &mut TestAppContext) {
         cx.update(install);
         let (host, cx) = cx.add_window_view(|window, cx| {
-            let field = cx.new(Field::note);
+            let field = cx.new(|cx| Field::note("", "Text".into(), cx));
             window.focus(&field.focus_handle(cx), cx);
             NoteHost {
                 field,
@@ -1598,7 +1629,7 @@ mod tests {
 
     #[gpui::test]
     fn note_scroll_keeps_platform_and_pointer_coordinates_together(cx: &mut TestAppContext) {
-        let (field, cx) = cx.add_window_view(|_, cx| Field::note(cx));
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
         let content = "1\n2\n3\n4\n5\n6";
         cx.update(|window, cx| {
             field.update(cx, |field, cx| {
@@ -1668,6 +1699,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn preedit_cancellation_restores_replaced_text_and_preserves_redo(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_text("apple", window, cx);
+                field.anchor = 5;
+                field.head = 3;
+                field.replace_text_in_range(None, "s", window, cx);
+                field.undo(&Undo, window, cx);
+            })
+        });
+        for cancel in ["empty preedit", "delete marked text", "undo"] {
+            compose(&field, cx, &[("に", 1), ("日本語", 3)]);
+            assert_eq!(text(&field, cx), "app日本語");
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    match cancel {
+                        "empty preedit" => {
+                            field.replace_and_mark_text_in_range(None, "", None, window, cx)
+                        }
+                        "delete marked text" => {
+                            field.replace_text_in_range(Some(3..6), "", window, cx)
+                        }
+                        _ => field.undo(&Undo, window, cx),
+                    }
+                    assert_eq!(field.entry(), Some("apple"));
+                    assert_eq!((field.anchor, field.head), (5, 3));
+                })
+            });
+        }
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.redo(&Redo, window, cx);
+                assert_eq!(field.entry(), Some("apps"));
+                field.replace_text_in_range(Some(0..1), "", window, cx);
+                assert_eq!(field.entry(), Some("pps"));
+            })
+        });
+    }
+
+    #[gpui::test]
     fn japanese_composition_commits_once_and_cancels_once(cx: &mut TestAppContext) {
         let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
         cx.update(|window, cx| field.update(cx, |field, cx| field.set_text("ab", window, cx)));
@@ -1693,7 +1765,7 @@ mod tests {
         assert_eq!(text(&field, cx), "a日本語b");
         let state = cx.update(|_, cx| {
             let field = field.read(cx);
-            (field.marked.clone(), field.selection(), field.undo.len())
+            (field.marked().cloned(), field.selection(), field.undo.len())
         });
         assert_eq!(
             state,

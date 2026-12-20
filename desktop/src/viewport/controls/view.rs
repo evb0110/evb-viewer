@@ -2,7 +2,11 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
-use crate::shell::{commands::Focus, icons, theme::Theme};
+use crate::shell::{
+    commands::Focus,
+    icons,
+    theme::{KeyboardControl, Theme},
+};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
@@ -81,7 +85,10 @@ impl Viewer {
             .px_1()
             .text_color(theme.primary)
             .when(state.selected, |item| item.bg(theme.selected))
-            .when(!state.enabled, |item| item.opacity(0.45));
+            .when(!state.enabled, |item| {
+                item.opacity(0.45)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
         if action == Action::Reader(Command::PageNavigation) {
             let count = self.pages().len();
             let page = if self.entry.is_empty() {
@@ -129,6 +136,7 @@ impl Viewer {
         }
         if state.enabled {
             button = button
+                .keyboard_control(theme)
                 .cursor_pointer()
                 .hover(move |s| s.bg(theme.selected))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -213,8 +221,13 @@ impl Viewer {
                         .text_center()
                         .rounded_md()
                         .child(self.zoom_label())
+                        .when(!state.enabled, |item| {
+                            item.opacity(0.45)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        })
                         .when(state.enabled, |button| {
                             button
+                                .keyboard_control(theme)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(theme.selected))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -281,7 +294,7 @@ impl Viewer {
                     pane_width.write(cx, bar.size.width);
                 }
             })
-            .child(bar)
+            .child(bar.id("reader-toolbar").role(Role::Toolbar))
             .children(self.edit_header(focus, cx))
             .into_any_element()
     }
@@ -395,6 +408,7 @@ impl Viewer {
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(cancel.clone())
                     .flex_none()
                     .cursor_pointer()
@@ -520,6 +534,7 @@ impl Viewer {
                 div()
                     .id("retry-render")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(text(cx, "common.retry"))
                     .cursor_pointer()
                     .text_color(theme.primary)
@@ -532,6 +547,7 @@ impl Viewer {
                 div()
                     .id("retry-open")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(text(cx, "common.retry"))
                     .cursor_pointer()
                     .text_color(theme.primary)
@@ -551,6 +567,7 @@ impl Viewer {
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(dismiss.clone())
                     .cursor_pointer()
                     .child(dismiss)
@@ -591,6 +608,8 @@ impl Viewer {
                 div()
                     .id("show-updates")
                     .role(Role::Button)
+                    .aria_label(text(cx, "settings.updates"))
+                    .keyboard_control(theme)
                     .cursor_pointer()
                     .child(text(cx, "settings.updates"))
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -605,6 +624,7 @@ impl Viewer {
                 div()
                     .id("dismiss-update")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .cursor_pointer()
                     .aria_label(text(cx, "common.dismiss"))
                     .child("×")
@@ -642,6 +662,7 @@ impl Viewer {
                 div()
                     .id("clear-history")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(clear.clone())
                     .text_sm()
                     .text_color(theme.primary)
@@ -665,6 +686,7 @@ impl Viewer {
             let row = div()
                 .id(("recent-file", index))
                 .role(Role::Button)
+                .keyboard_control(theme)
                 .aria_label(format!("{name}  ·  {location}"))
                 .aria_description(tip.clone())
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
@@ -762,6 +784,7 @@ impl Viewer {
                                 div()
                                     .id("open-document")
                                     .role(Role::Button)
+                                    .keyboard_control(theme)
                                     .aria_label(label.clone())
                                     .flex()
                                     .items_center()
@@ -898,7 +921,7 @@ impl Viewer {
         };
         let title = text(cx, title);
         let mut panel = div()
-            .id("reader-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(title.clone())
             .flex()
@@ -1045,12 +1068,13 @@ impl Viewer {
             _ => {
                 let mut list = div()
                     .id("commands")
+                    .role(Role::Group)
                     .flex()
                     .flex_col()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&dialog.scroll)
-                    .track_focus(&self.controls.modal);
+                    .track_focus(&dialog.focus);
                 for (index, (label, value)) in rows.into_iter().enumerate() {
                     let selected = index == dialog.selected;
                     let disabled = matches!(dialog.panel, Panel::Updates)
@@ -1073,10 +1097,12 @@ impl Viewer {
                         .aria_label(SharedString::from(format!("{label} {value}")))
                         .aria_selected(selected)
                         .when(disabled, |s| {
-                            s.opacity(0.45).aria_description(text(
-                                cx,
-                                "scanCleanup.settingsBadges.values.disabled",
-                            ))
+                            s.opacity(0.45)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                                .aria_description(text(
+                                    cx,
+                                    "scanCleanup.settingsBadges.values.disabled",
+                                ))
                         })
                         .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
                         .flex()
@@ -1105,6 +1131,19 @@ impl Viewer {
                             s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                                 viewer.activate_row(index, 1, window, cx)
                             }))
+                        })
+                        .when(!disabled && window.is_a11y_active(), |s| {
+                            // GPUI's default Click hits the centre of the row,
+                            // which may be outside this scrollable dialog.
+                            let focus = dialog.focus.clone();
+                            let activate = cx.listener(move |viewer, _: &(), window, cx| {
+                                if focus.is_focused(window) {
+                                    viewer.activate_row(index, 1, window, cx);
+                                }
+                            });
+                            s.on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                                activate(&(), window, cx)
+                            })
                         });
                     list = list.child(row);
                 }

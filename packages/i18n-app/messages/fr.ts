@@ -938,6 +938,11 @@ export default {
     },
     tabs: {
         moving: 'Déplacement de l’onglet…',
+        splitView: 'Diviser la vue',
+        anotherView: 'Autre vue de ce PDF',
+        moveOpenTab: 'Déplacer un onglet ouvert',
+        joinPanes: 'Réunir tous les volets',
+        paneActionFailed: 'Impossible de modifier la disposition des volets.',
         tabListLabel: 'Onglets de documents',
         newTab: 'Nouvel onglet',
         unsavedChanges: 'Modifications non enregistrées',

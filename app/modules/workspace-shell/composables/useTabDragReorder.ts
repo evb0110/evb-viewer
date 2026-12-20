@@ -1,3 +1,4 @@
+import type { TPaneDirection } from '@contracts/editorPanes';
 import type { Ref } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import { getEventCurrentTarget } from '@app/utils/getEventCurrentTarget';
@@ -8,36 +9,47 @@ interface ISlot {
     centerX: number;
 }
 
-interface IRectSnapshot {
-    left: number;
-    right: number;
-}
-
-interface ITabSlotSnapshot extends ISlot {
-    element: HTMLElement;
-}
-
 interface ITabListSnapshot {
-    tabList: HTMLElement;
-    rect: IRectSnapshot;
-    tabs: ITabSlotSnapshot[];
+    paneId: string;
+    rect: DOMRect;
+    tabs: { element: HTMLElement; centerX: number }[];
+    content: HTMLElement;
+    bounds: DOMRect;
 }
 
-interface IOutsideMoveTarget {
-    insertionIndex: number | null;
-    tabElements: HTMLElement[];
+interface ITabDrop {
+    paneId: string;
+    direction?: TPaneDirection;
+    index?: number;
+}
+
+// The nearest outer quarter previews a split. The center never changes
+// the layout, even if the pointer crossed an edge on its way there.
+function edgeAt(rect: DOMRect, x: number, y: number): TPaneDirection | null {
+    const dx = (x - rect.left) / rect.width;
+    const dy = (y - rect.top) / rect.height;
+    const distance = Math.min(dx, dy, 1 - dx, 1 - dy);
+    if (distance < 0 || distance > 0.25) {
+        return null;
+    }
+    if (distance === dx) {
+        return 'left';
+    }
+    if (distance === dy) {
+        return 'up';
+    }
+    return distance === 1 - dx ? 'right' : 'down';
 }
 
 const THRESHOLD = 5;
 const CLICK_SUPPRESS_MS = 300;
-const OUTSIDE_MOVE_THRESHOLD = 16;
 const DRAG_PREVIEW_Z_INDEX = '2147483647';
 
 export const useTabDragReorder = (
     containerRef: Ref<HTMLElement | null>,
     onReorder: (fromIndex: number, toIndex: number) => void,
     onDragStart?: (index: number) => void,
-    onMoveToDirection?: (fromIndex: number, direction: 'left' | 'right', targetIndex: number | null) => void,
+    onDrop?: (tabId: string, target: ITabDrop) => void,
 ) => {
     const isDragging = ref(false);
     const dragIndex = ref(-1);
@@ -45,6 +57,8 @@ export const useTabDragReorder = (
     let slots: ISlot[] = [];
     let targetIndex = -1;
     let pointerStartX = 0;
+    let pointerStartY = 0;
+    let marker: HTMLElement | null = null;
     let tabElements: HTMLElement[] = [];
     const activePointerTarget = shallowRef<HTMLElement | null>(null);
     let lastDragEndTime = 0;
@@ -53,24 +67,15 @@ export const useTabDragReorder = (
     let draggedSourceVisibility = '';
     let externalShiftElements: HTMLElement[] = [];
     let externalShiftDistance = 0;
-    let sourceTabList: HTMLElement | null = null;
-    let sourceTabListRect: IRectSnapshot | null = null;
+    let sourceRect: DOMRect | null = null;
     let tabListSnapshots: ITabListSnapshot[] = [];
-
-    function toRectSnapshot(rect: Pick<DOMRect, 'left' | 'right'>) {
-        return {
-            left: rect.left,
-            right: rect.right,
-        };
-    }
 
     function captureSlots() {
         const el = containerRef.value;
         if (!el) {
             tabElements = [];
             slots = [];
-            sourceTabList = null;
-            sourceTabListRect = null;
+            sourceRect = null;
             tabListSnapshots = [];
             return;
         }
@@ -83,24 +88,30 @@ export const useTabDragReorder = (
                 centerX: rect.left + rect.width / 2,
             };
         });
-        sourceTabList = getSourceTabList();
-        sourceTabListRect = sourceTabList ? toRectSnapshot(sourceTabList.getBoundingClientRect()) : null;
-        tabListSnapshots = Array.from(document.querySelectorAll<HTMLElement>('[data-tab-list]')).map((tabList) => {
-            const rect = tabList.getBoundingClientRect();
-            return {
-                tabList,
-                rect: toRectSnapshot(rect),
-                tabs: Array.from(tabList.querySelectorAll<HTMLElement>('[data-tab-id]')).map((tab) => {
-                    const tabRect = tab.getBoundingClientRect();
-                    return {
-                        element: tab,
-                        left: tabRect.left,
-                        width: tabRect.width,
-                        centerX: tabRect.left + tabRect.width / 2,
-                    };
-                }),
-            };
-        });
+        sourceRect = el.getBoundingClientRect();
+        const host = el.closest('.editor-panes-host');
+        tabListSnapshots = Array.from(host?.querySelectorAll<HTMLElement>('[data-editor-pane-slot] > [data-editor-pane-id]') ?? []).flatMap(
+            (pane) => {
+                const paneId = pane.dataset.editorPaneId;
+                const bar = pane.querySelector<HTMLElement>('.tab-bar');
+                const content = pane.querySelector<HTMLElement>('.editor-pane-content');
+                if (!paneId || !bar || !content || !bar.offsetWidth) {
+                    return [];
+                }
+                return [
+                    {
+                        paneId,
+                        rect: bar.getBoundingClientRect(),
+                        content,
+                        bounds: content.getBoundingClientRect(),
+                        tabs: Array.from(bar.querySelectorAll<HTMLElement>('[data-tab-id]'), (element) => {
+                            const rect = element.getBoundingClientRect();
+                            return { element, centerX: rect.left + rect.width / 2 };
+                        }),
+                    },
+                ];
+            },
+        );
     }
 
     function isBetween(i: number, from: number, to: number) {
@@ -182,57 +193,40 @@ export const useTabDragReorder = (
         externalShiftDistance = 0;
     }
 
-    function getSourceTabList() {
-        return containerRef.value?.querySelector<HTMLElement>('[data-tab-list]') ?? containerRef.value;
+    function clearMarker() {
+        if (marker) {
+            delete marker.dataset.splitPreview;
+            marker = null;
+        }
     }
 
-    function resolveInsertionIndex(snapshot: ITabListSnapshot, pointerX: number) {
-        for (let i = 0; i < snapshot.tabs.length; i++) {
-            const tab = snapshot.tabs[i];
-            if (tab && pointerX < tab.centerX) {
-                return i;
+    function targetAt(x: number, y: number): ITabDrop | null {
+        clearMarker();
+        for (const snapshot of tabListSnapshots) {
+            const { rect, bounds, paneId, tabs, content } = snapshot;
+            if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+                const before = tabs.findIndex((tab) => x < tab.centerX);
+                const index = before < 0 ? tabs.length : before;
+                applyExternalShifts(
+                    tabs.slice(index).map((tab) => tab.element),
+                    slots[dragIndex.value]?.width ?? 0,
+                );
+                return { paneId, index };
+            }
+            if (bounds.width && bounds.height) {
+                const direction = edgeAt(bounds, x, y);
+                if (direction) {
+                    marker = content;
+                    marker.dataset.splitPreview = direction;
+                    return { paneId, direction };
+                }
             }
         }
-        return snapshot.tabs.length;
+        return null;
     }
 
-    function resolveOutsideMoveTarget(direction: 'left' | 'right', pointerX: number): IOutsideMoveTarget {
-        const sourceList = sourceTabList;
-        const sourceRect = sourceTabListRect;
-        if (!sourceList || !sourceRect) {
-            return {
-                insertionIndex: null,
-                tabElements: [],
-            };
-        }
-
-        const candidateLists = tabListSnapshots
-            .filter((snapshot) => snapshot.tabList !== sourceList)
-            .filter((candidate) =>
-                direction === 'right' ? candidate.rect.left >= sourceRect.right - 1 : candidate.rect.right <= sourceRect.left + 1,
-            );
-
-        const containingList = candidateLists.find((candidate) => pointerX >= candidate.rect.left && pointerX <= candidate.rect.right);
-        const nearestList =
-            containingList ??
-            [...candidateLists].sort((a, b) => {
-                const aDistance = direction === 'right' ? Math.abs(a.rect.left - pointerX) : Math.abs(a.rect.right - pointerX);
-                const bDistance = direction === 'right' ? Math.abs(b.rect.left - pointerX) : Math.abs(b.rect.right - pointerX);
-                return aDistance - bDistance;
-            })[0] ??
-            null;
-
-        if (!nearestList) {
-            return {
-                insertionIndex: null,
-                tabElements: [],
-            };
-        }
-
-        return {
-            insertionIndex: resolveInsertionIndex(nearestList, pointerX),
-            tabElements: nearestList.tabs.map((tab) => tab.element),
-        };
+    function withinSource(x: number, y: number) {
+        return sourceRect && x >= sourceRect.left && x <= sourceRect.right && y >= sourceRect.top && y <= sourceRect.bottom;
     }
 
     function areSameElements(left: HTMLElement[], right: HTMLElement[]) {
@@ -252,23 +246,6 @@ export const useTabDragReorder = (
             el.style.transform = `translateX(${shiftDistance}px)`;
             el.style.transition = 'transform 200ms ease';
         }
-    }
-
-    function applyExternalTargetShifts(pointerX: number) {
-        const moveDirection = resolveOutsideMoveDirection(pointerX, isDragging.value);
-        const dragSlot = slots[dragIndex.value];
-        if (!moveDirection || !dragSlot) {
-            clearExternalShifts();
-            return;
-        }
-
-        const target = resolveOutsideMoveTarget(moveDirection, pointerX);
-        if (target.insertionIndex === null) {
-            clearExternalShifts();
-            return;
-        }
-
-        applyExternalShifts(target.tabElements.slice(target.insertionIndex), dragSlot.width);
     }
 
     function restoreDraggedSourceVisibility() {
@@ -313,7 +290,7 @@ export const useTabDragReorder = (
         dragPreviewEl = preview;
     }
 
-    function updateDragPreview(deltaX: number) {
+    function updateDragPreview(deltaX: number, deltaY: number) {
         const draggedEl = tabElements[dragIndex.value];
         if (!draggedEl) {
             return false;
@@ -328,7 +305,7 @@ export const useTabDragReorder = (
             return false;
         }
 
-        dragPreviewEl.style.transform = `translate3d(${deltaX}px, 0, 0)`;
+        dragPreviewEl.style.transform = `translate3d(${deltaX}px, ${deltaY}px, 0)`;
         return true;
     }
 
@@ -340,9 +317,10 @@ export const useTabDragReorder = (
 
     function onPointerMove(e: PointerEvent) {
         const deltaX = e.clientX - pointerStartX;
+        const deltaY = e.clientY - pointerStartY;
 
         if (!isDragging.value) {
-            if (Math.abs(deltaX) < THRESHOLD) {
+            if (Math.hypot(deltaX, deltaY) < THRESHOLD) {
                 return;
             }
             isDragging.value = true;
@@ -351,16 +329,28 @@ export const useTabDragReorder = (
         }
 
         const draggedEl = tabElements[dragIndex.value];
-        if (draggedEl && !updateDragPreview(deltaX)) {
+        if (draggedEl && !updateDragPreview(deltaX, deltaY)) {
             draggedEl.style.transform = `translateX(${deltaX}px)`;
         }
 
+        if (!withinSource(e.clientX, e.clientY)) {
+            if (targetIndex !== dragIndex.value) {
+                clearAllTransforms();
+            }
+            const target = targetAt(e.clientX, e.clientY);
+            if (target?.index === undefined) {
+                clearExternalShifts();
+            }
+            targetIndex = dragIndex.value;
+            return;
+        }
+        clearMarker();
+        clearExternalShifts();
         const newTarget = calcTargetIndex(deltaX);
         if (newTarget !== targetIndex) {
             targetIndex = newTarget;
             applyShifts();
         }
-        applyExternalTargetShifts(e.clientX);
     }
 
     function clearAllTransforms() {
@@ -375,23 +365,6 @@ export const useTabDragReorder = (
         activePointerTarget.value = null;
     }
 
-    function resolveOutsideMoveDirection(pointerX: number | null, wasDragging: boolean) {
-        const containerRect = containerRef.value?.getBoundingClientRect() ?? null;
-        if (!wasDragging || pointerX === null || !containerRect) {
-            return null;
-        }
-
-        if (pointerX < containerRect.left - OUTSIDE_MOVE_THRESHOLD) {
-            return 'left';
-        }
-
-        if (pointerX > containerRect.right + OUTSIDE_MOVE_THRESHOLD) {
-            return 'right';
-        }
-
-        return null;
-    }
-
     function resetDragState() {
         clearAllTransforms();
         clearDragPreview();
@@ -401,61 +374,28 @@ export const useTabDragReorder = (
         document.body.style.cursor = '';
         tabElements = [];
         slots = [];
-        sourceTabList = null;
-        sourceTabListRect = null;
+        clearMarker();
+        sourceRect = null;
         tabListSnapshots = [];
         detachListeners();
     }
 
-    function completeMoveToDirection(
-        wasDragging: boolean,
-        from: number,
-        moveDirection: 'left' | 'right' | null,
-        targetInsertionIndex: number | null,
-    ) {
-        if (wasDragging && moveDirection && from >= 0) {
-            lastDragEndTime = Date.now();
-            onMoveToDirection?.(from, moveDirection, targetInsertionIndex);
-            return true;
-        }
-
-        return false;
-    }
-
-    function completeReorder(wasDragging: boolean, from: number, to: number) {
-        if (wasDragging && from !== to && from >= 0 && to >= 0) {
-            lastDragEndTime = Date.now();
-            onReorder(from, to);
-        }
-    }
-
-    function finishDrag(pointerX: number | null) {
-        const wasDragging = isDragging.value;
+    function finishDrag(event?: PointerEvent) {
         const from = dragIndex.value;
         const to = targetIndex;
-        const moveDirection = resolveOutsideMoveDirection(pointerX, wasDragging);
-        const targetInsertionIndex =
-            moveDirection && pointerX !== null ? resolveOutsideMoveTarget(moveDirection, pointerX).insertionIndex : null;
-
+        const tabId = tabElements[from]?.dataset.tabId;
+        const dragging = isDragging.value;
+        const reorder = dragging && event && withinSource(event.clientX, event.clientY);
+        const drop = dragging && event && !reorder ? targetAt(event.clientX, event.clientY) : null;
+        if (dragging) {
+            lastDragEndTime = Date.now();
+        }
         resetDragState();
-
-        if (!completeMoveToDirection(wasDragging, from, moveDirection, targetInsertionIndex)) {
-            completeReorder(wasDragging, from, to);
+        if (drop && tabId) {
+            onDrop?.(tabId, drop);
+        } else if (reorder && from !== to) {
+            onReorder(from, to);
         }
-    }
-
-    function onPointerUp(event: PointerEvent) {
-        if (isDragging.value) {
-            lastDragEndTime = Date.now();
-        }
-        finishDrag(event.clientX);
-    }
-
-    function onLostCapture(event: PointerEvent) {
-        if (isDragging.value) {
-            lastDragEndTime = Date.now();
-        }
-        finishDrag(event.clientX);
     }
 
     function onPointerDown(e: PointerEvent, index: number) {
@@ -470,6 +410,7 @@ export const useTabDragReorder = (
         el.setPointerCapture(e.pointerId);
 
         pointerStartX = e.clientX;
+        pointerStartY = e.clientY;
         dragIndex.value = index;
         targetIndex = index;
 
@@ -479,18 +420,28 @@ export const useTabDragReorder = (
     }
 
     useEventListener(activePointerTarget, 'pointermove', onPointerMove);
-    useEventListener(activePointerTarget, 'pointerup', onPointerUp);
-    useEventListener(activePointerTarget, 'lostpointercapture', onLostCapture);
+    useEventListener(activePointerTarget, 'pointerup', (event: PointerEvent) => finishDrag(event));
+    useEventListener(activePointerTarget, 'lostpointercapture', () => finishDrag());
+    useEventListener(activePointerTarget, 'pointercancel', () => finishDrag());
+    useEventListener(
+        () => activePointerTarget.value?.ownerDocument,
+        'keydown',
+        (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && isDragging.value) {
+                event.preventDefault();
+                finishDrag();
+            }
+        },
+    );
 
     function shouldSuppressClick() {
         return Date.now() - lastDragEndTime < CLICK_SUPPRESS_MS;
     }
 
-    onUnmounted(() => {
-        clearAllTransforms();
-        clearDragPreview();
-        detachListeners();
-        document.body.style.cursor = '';
+    onScopeDispose(() => {
+        if (activePointerTarget.value) {
+            resetDragState();
+        }
     });
 
     return {

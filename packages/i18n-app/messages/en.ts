@@ -369,6 +369,11 @@ export default {
     },
     tabs: {
         moving: 'Moving tab…',
+        splitView: 'Split view',
+        anotherView: 'Another view of this PDF',
+        moveOpenTab: 'Move an open tab',
+        joinPanes: 'Join all panes',
+        paneActionFailed: 'Could not change the pane layout.',
         tabListLabel: 'Document tabs',
         newTab: 'New Tab',
         unsavedChanges: 'Unsaved changes',

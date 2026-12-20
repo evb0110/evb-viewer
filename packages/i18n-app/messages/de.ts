@@ -945,6 +945,11 @@ export default {
     },
     tabs: {
         moving: 'Tab wird verschoben…',
+        splitView: 'Ansicht teilen',
+        anotherView: 'Weitere Ansicht dieser PDF',
+        moveOpenTab: 'Offenen Tab verschieben',
+        joinPanes: 'Alle Bereiche vereinen',
+        paneActionFailed: 'Die Aufteilung konnte nicht geändert werden.',
         tabListLabel: 'Dokumentregisterkarten',
         newTab: 'Neuer Tab',
         unsavedChanges: 'Ungespeicherte Änderungen',

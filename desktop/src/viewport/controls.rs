@@ -71,6 +71,9 @@ enum Panel {
 
 struct Dialog {
     panel: Panel,
+    /// Keeps the panel and its accessible descendants stable until dismissal.
+    /// Orca retires their identities at that point, even if the same menu opens again.
+    focus: FocusHandle,
     previous: FocusHandle,
     selected: usize,
     scroll: gpui::ScrollHandle,
@@ -79,8 +82,8 @@ struct Dialog {
     deferred: Option<bool>,
 }
 
+#[derive(Default)]
 pub(super) struct Controls {
-    modal: FocusHandle,
     dialog: Option<Dialog>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
@@ -98,22 +101,10 @@ impl Controls {
         // Typed text belongs to the dialog's field.
         matches!(
             self.dialog.as_ref().map(|d| &d.panel),
-            Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_))
+            Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_) | Panel::Numbering(_))
         )
     }
 
-    pub(super) fn new(cx: &App) -> Self {
-        Self {
-            modal: cx.focus_handle(),
-            dialog: None,
-            picker: false,
-            error: None,
-            closing: None,
-        }
-    }
-}
-
-impl Controls {
     /// The open command menu's rows by name, for the diagnostic log.
     pub(super) fn choices(&self) -> Vec<&'static str> {
         match self.dialog.as_ref().map(|dialog| &dialog.panel) {
@@ -192,6 +183,13 @@ impl Viewer {
             && !self.converting()
     }
 
+    fn saved_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
+        match self.shared() {
+            Some(shared) => shared.read(cx).saved_path(),
+            None => Some(&self.document.as_ref()?.grant.path),
+        }
+    }
+
     fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
@@ -201,6 +199,7 @@ impl Viewer {
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
             has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
+            has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
             dirty: edits.is_some_and(PilotEdit::dirty),
@@ -302,17 +301,44 @@ impl Viewer {
         );
     }
 
+    pub(crate) fn tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use Action::*;
+        let focus = self.focus_state(window, cx);
+        let actions: Vec<_> = [CopyPath, SplitRight, SplitDown, MoveTabToNewWindow, Close]
+            .into_iter()
+            .filter(|action| action.state(focus).enabled)
+            .collect();
+        if !actions.is_empty() {
+            self.show_panel(
+                Panel::Commands {
+                    actions,
+                    target: focus.document,
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        // Replacing a dialog (for example, Recents with Clear Recent) must
+        // return to the original control, not the newly retired dialog.
+        let previous = self
+            .controls
+            .dialog
+            .take()
+            .map(|dialog| dialog.previous)
+            .or_else(|| window.focused(cx))
+            .unwrap_or_else(|| self.focus.clone());
+        let modal = cx.focus_handle();
         let focus = match &panel {
             Panel::Page(field) => field.focus_handle(cx),
-            Panel::Ocr(dialog) => dialog
-                .focus(cx)
-                .unwrap_or_else(|| self.controls.modal.clone()),
-            _ => self.controls.modal.clone(),
+            Panel::Ocr(dialog) => dialog.focus(cx).unwrap_or_else(|| modal.clone()),
+            _ => modal.clone(),
         };
         self.controls.dialog = Some(Dialog {
             panel,
+            focus: modal,
             previous,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
@@ -556,6 +582,26 @@ impl Viewer {
                     }
                 }
             }
+            CopyPath => {
+                // GPUI's write has no result. Confirm the clipboard contains the requested path.
+                let copied = self
+                    .saved_path(cx)
+                    .and_then(|path| path.to_str())
+                    .map(str::to_owned)
+                    .is_some_and(|path| {
+                        if crate::store::drill::fault() == Some("clipboard-write") {
+                            return false;
+                        }
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                        cx.read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .as_ref()
+                            == Some(&path)
+                    });
+                if !copied {
+                    self.controls.error = Some(("assistant.copyFailed", None));
+                }
+            }
             Reader(NavigateBack) => self.navigate(crate::workspace::navigation::Step::Back, cx),
             Reader(NavigateForward) => {
                 self.navigate(crate::workspace::navigation::Step::Forward, cx)
@@ -600,7 +646,7 @@ impl Viewer {
                     let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
                     let total = self.pages().len() as u32;
                     let dialog =
-                        numbering::NumberingDialog::new(&selected, self.page, total, labels);
+                        numbering::NumberingDialog::new(&selected, self.page, total, labels, cx);
                     self.show_panel(Panel::Numbering(dialog), window, cx);
                 }
             }
@@ -639,6 +685,7 @@ impl Viewer {
                         SetOpeningPage,
                         ResetOpeningPage,
                         Copy,
+                        CopyPath,
                         SelectAll,
                         Find,
                         Highlight,
@@ -690,9 +737,7 @@ impl Viewer {
         dialog.selected = index;
         match &dialog.panel {
             Panel::Settings if index == LABELS.len() - 1 && update::supported(cx) => {
-                dialog.panel = Panel::Updates;
-                dialog.selected = 0;
-                dialog.scroll = Default::default();
+                return self.show_panel(Panel::Updates, window, cx);
             }
             Panel::Settings if index >= LABELS.len() - 1 => self.dismiss(window, cx),
             Panel::Settings if LABELS[index] == "settings.agentMcpSetupGuide" => {
@@ -718,9 +763,7 @@ impl Viewer {
                     self.dismiss(window, cx);
                     session::open_recent(path, cx);
                 } else if index == entries.len() {
-                    dialog.panel = Panel::ClearRecent;
-                    dialog.selected = 0;
-                    dialog.scroll = Default::default();
+                    return self.show_panel(Panel::ClearRecent, window, cx);
                 }
             }
             Panel::ClearRecent => {
@@ -795,7 +838,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn shell_key(
+    pub(crate) fn shell_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
