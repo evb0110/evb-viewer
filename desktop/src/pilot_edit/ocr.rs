@@ -79,12 +79,7 @@ impl PilotEdit {
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
-        let document = ensure_directory(
-            &mut slot,
-            self.document.store.as_ref(),
-            &self.source,
-            revision,
-        )?;
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
         if state.current.as_ref().map(|current| current.id) != basis.expected {
             return Err(changed());

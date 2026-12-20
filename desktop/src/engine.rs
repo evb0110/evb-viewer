@@ -116,7 +116,15 @@ pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
 
 /// The same length/mtime pair the view engine uses to fence its open handle.
 pub fn file_revision(path: &Path) -> Result<String, Error> {
-    let metadata = fs::metadata(path)?;
+    revision_of(&fs::metadata(path)?)
+}
+
+/// `file_revision` of the file an open handle reads, wherever its name now is.
+pub fn handle_revision(file: &fs::File) -> Result<String, Error> {
+    revision_of(&file.metadata()?)
+}
+
+fn revision_of(metadata: &fs::Metadata) -> Result<String, Error> {
     let modified = metadata
         .modified()?
         .duration_since(UNIX_EPOCH)

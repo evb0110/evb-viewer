@@ -141,6 +141,9 @@ pub enum Saved {
 struct Slot {
     store: Option<Store>,
     directory: Mutex<Option<DocumentDirectory>>,
+    /// The file as it opened, held open: when its name leaves the folder before the first edit, the
+    /// directory is made from these bytes and the edits stay savable (with Save As).
+    opened: Option<File>,
 }
 
 #[derive(Clone)]
@@ -312,36 +315,64 @@ pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
 
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
-    store: Option<&Store>,
+    document: &Slot,
     source: &Path,
     revision: &str,
 ) -> Result<&'a mut DocumentDirectory, Error> {
     if slot.is_none() {
-        if engine::file_revision(source)? != revision {
-            return Err(Error::new(
-                "revision",
-                "The source changed. Your edits are still open.",
-            ));
-        }
-        let store =
-            store.ok_or_else(|| Error::new("store", "No document store for this session"))?;
+        let changed = || Error::new("revision", "The source changed. Your edits are still open.");
+        let store = document
+            .store
+            .as_ref()
+            .ok_or_else(|| Error::new("store", "No document store for this session"))?;
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".into());
-        *slot = Some(
+        let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+        let created = if moved {
+            // The file was moved or deleted after it opened: its bytes are still the open handle's. The
+            // edits go on a copy of them with no destination, so Save asks for Save As.
+            let opened = document
+                .opened
+                .as_ref()
+                .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
+                .ok_or_else(changed)?;
+            let mut copy = |out: &mut File| {
+                use std::io::{Seek, SeekFrom};
+                let mut reader = opened;
+                reader.seek(SeekFrom::Start(0))?;
+                std::io::copy(&mut reader, out).map(drop)
+            };
+            DocumentDirectory::create(
+                store,
+                Name::File(&name),
+                None,
+                Init::Source {
+                    source: Source::Writer(&mut copy),
+                    imported: false,
+                    open_only: true,
+                    destination: None,
+                },
+            )
+        } else {
+            if engine::file_revision(source)? != revision {
+                return Err(changed());
+            }
             DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
-                .map_err(store_error)?,
-        );
+        };
+        *slot = Some(created.map_err(store_error)?);
     }
     Ok(slot.as_mut().unwrap())
 }
 
 impl PilotEdit {
     pub fn new(source: PathBuf, store: Option<Store>) -> Self {
+        let opened = File::open(&source).ok();
         Self {
             source,
             document: Arc::new(Slot {
+                opened,
                 store,
                 directory: Mutex::new(None),
             }),
@@ -1031,12 +1062,7 @@ impl PilotEdit {
         if slot.is_none() && !pending {
             return Ok(());
         }
-        let document = ensure_directory(
-            &mut slot,
-            self.document.store.as_ref(),
-            &self.source,
-            revision,
-        )?;
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         if document.snapshot().drafts.is_none() && !pending {
             return Ok(());
         }
@@ -1212,19 +1238,18 @@ impl SaveTicket {
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
-        let (outcome, result) =
-            match ensure_directory(&mut slot, document.store.as_ref(), &source, &revision) {
-                Ok(document) => publish(
-                    document,
-                    save_as.as_deref(),
-                    &deletes,
-                    &written,
-                    &metadata,
-                    &pages,
-                    repair,
-                ),
-                Err(error) => (Outcome::Unwritten, Err(error)),
-            };
+        let (outcome, result) = match ensure_directory(&mut slot, &document, &source, &revision) {
+            Ok(document) => publish(
+                document,
+                save_as.as_deref(),
+                &deletes,
+                &written,
+                &metadata,
+                &pages,
+                repair,
+            ),
+            Err(error) => (Outcome::Unwritten, Err(error)),
+        };
         SaveDone {
             pending,
             outcome,
@@ -1256,11 +1281,41 @@ fn publish(
         }
     };
     // After a refused publication the working revision already holds every edit: publish it as it is.
+    let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         None
     } else {
         match write(&input, deletes, written, metadata, pages, None) {
             Ok(output) => Some(output),
+            // Bytes that open but take no appended revision (a terminal startxref past where a strict
+            // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
+            // file it cannot read does. A signed or unknown original is not rewritten in place.
+            Err(error) if error.code == "corrupt-xref" => {
+                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
+                    if let Some(destination) = &state.destination
+                        && let Err(error) = document.protect_signed_original(Path::new(destination))
+                    {
+                        return (Outcome::Unwritten, Err(store_error(error)));
+                    }
+                    return (
+                        Outcome::Unwritten,
+                        Err(Error::new(
+                            "save-as",
+                            "Choose a new file name to save a copy.",
+                        )),
+                    );
+                }
+                let repaired = match protected::repaired_copy(&input, Some(pages.len())) {
+                    Ok(repaired) => repaired,
+                    Err(error) => return (Outcome::Unwritten, Err(error)),
+                };
+                let written = write(&repaired.1, deletes, written, metadata, pages, None);
+                rebuilt = Some(repaired);
+                match written {
+                    Ok(output) => Some(output),
+                    Err(error) => return (Outcome::Unwritten, Err(error)),
+                }
+            }
             Err(error) => return (Outcome::Unwritten, Err(error)),
         }
     };
@@ -1270,7 +1325,7 @@ fn publish(
     };
     // Repair PDF and Save rebuilds what would publish, the edits included; the rebuild keeps object
     // numbers, so the bindings stand. A copy that fails validation writes nothing.
-    let (repaired, output) = if repair {
+    let (repaired, output) = if repair && rebuilt.is_none() {
         match protected::repaired_copy(output.as_deref().unwrap_or(&input), Some(pages.len())) {
             Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
             Err(error) => return (Outcome::Unwritten, Err(error)),
@@ -1292,7 +1347,7 @@ fn publish(
         }),
         save_as,
     });
-    drop((scratch, repaired));
+    drop((scratch, repaired, rebuilt));
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;
     let unsaved = |bindings: Vec<Binding>| {
