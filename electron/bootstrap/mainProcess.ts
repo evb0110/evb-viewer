@@ -317,8 +317,7 @@ if (process.platform === 'darwin' && config.automation.noFocus) {
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const devDockIconPath = join(__dirname, '..', 'resources', 'icon.png');
-const aboutIconPath = app.isPackaged ? join(process.resourcesPath, 'icon.png') : devDockIconPath;
+const appIconPath = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..', 'resources'), 'icon.png');
 const DEV_DOCK_BADGE_TEXT = 'DEV';
 
 let defaultViewerPromptShown = false;
@@ -810,7 +809,7 @@ function readLaunchPerformanceMode(value: unknown) {
 
 void runInitSequence({
     app,
-    aboutIconPath,
+    appIconPath,
     allowMultipleAutomationSessions,
     allowOpenPaths,
     attachHostEnvironmentToWindow,
@@ -845,7 +844,6 @@ void runInitSequence({
     createAdditionalWindow: () => createAppWindow(),
     createWindow,
     devDockBadgeText: DEV_DOCK_BADGE_TEXT,
-    devDockIconPath,
     externalOpenManager,
     focusMainWindow,
     getMainWindow: getRegisteredMainWindow,

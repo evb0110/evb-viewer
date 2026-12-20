@@ -71,7 +71,7 @@ interface IStartupExternalOpenClaimTracker {
 
 export interface IRunInitSequenceOptions {
     app: App;
-    aboutIconPath: string;
+    appIconPath: string;
     allowMultipleAutomationSessions: boolean;
     allowOpenPaths(paths: string[], webContents: WebContents): void;
     attachHostEnvironmentToWindow(window: BrowserWindow): void;
@@ -83,7 +83,6 @@ export interface IRunInitSequenceOptions {
     createWindow(options?: { showStartupPlaceholder?: boolean; waitForInitialRendererReady?: boolean }): Promise<BrowserWindow>;
     createAdditionalWindow?: () => Promise<BrowserWindow>;
     devDockBadgeText: string;
-    devDockIconPath: string;
     externalOpenManager: IExternalOpenManager;
     focusMainWindow(): void;
     getMainWindow(): BrowserWindow | null;
@@ -257,26 +256,31 @@ async function bootProtocol(options: IRunInitSequenceOptions) {
     options.setupAppProtocolHandler();
 }
 
-async function bootDevDockIcon(options: IRunInitSequenceOptions) {
-    const { app, devDockBadgeText, devDockIconPath, logger } = options;
+export async function bootDockIcon(options: Pick<IRunInitSequenceOptions, 'app' | 'appIconPath' | 'devDockBadgeText' | 'logger'>) {
+    const { app, devDockBadgeText, appIconPath, logger } = options;
 
-    if (config.automation.noFocus && process.platform === 'darwin') {
+    if (!config.isMac) {
+        return;
+    }
+    if (config.automation.noFocus) {
         try {
             app.dock?.hide();
         } catch (error) {
             logger.warn('Failed to hide dock before window creation in automation mode', { errorMessage: getErrorMessage(error) });
         }
         app.hide();
-    }
-
-    if (process.platform !== 'darwin' || app.isPackaged || config.automation.noFocus) {
         return;
     }
 
     try {
+        if (app.isPackaged) {
+            // The Dock can retain the previous version's tile even after a restart.
+            app.dock?.setIcon(appIconPath);
+            return;
+        }
         const { createDevDockIcon } = await import('@electron/bootstrap/createDevDockIcon');
-        const devDockIcon = createDevDockIcon(devDockIconPath);
-        app.dock?.setIcon(devDockIcon ?? devDockIconPath);
+        const devDockIcon = createDevDockIcon(appIconPath);
+        app.dock?.setIcon(devDockIcon ?? appIconPath);
         app.dock?.setBadge(devDockBadgeText);
     } catch (error) {
         logger.warn('Failed to set dock icon', { errorMessage: getErrorMessage(error) });
@@ -290,7 +294,7 @@ function bootAboutPanel(options: IRunInitSequenceOptions) {
         applicationVersion: appVersion,
         ...(appVersion.startsWith('0.') ? { version: 'Beta' } : {}),
         copyright: 'Copyright \u00A9 2026 Eugene Barsky',
-        iconPath: options.aboutIconPath,
+        iconPath: options.appIconPath,
         authors: ['Eugene Barsky'],
     });
 }
@@ -756,7 +760,7 @@ export async function runInitSequence(options: IRunInitSequenceOptions) {
         );
     });
     await options.initializeResourceRuntime();
-    await bootDevDockIcon(options);
+    await bootDockIcon(options);
     bootAboutPanel(options);
     const schedulePostRendererReadyMaintenance = createPostRendererReadyMaintenanceRunner(options);
     bootIpc(options, startupExternalOpenClaims, schedulePostRendererReadyMaintenance);

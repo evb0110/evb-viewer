@@ -1,6 +1,8 @@
 //! One owner for desktop activation, from process startup through the last
 //! window. The OS can send URLs before GPUI's launch callback. A batch keeps
 //! invocation order among ready items and skips past slow probes after 1.5 s.
+#[cfg(target_os = "macos")]
+mod dock;
 pub mod grant;
 mod instance;
 pub(crate) mod update;
@@ -312,6 +314,8 @@ pub fn run(
         let _ = reopen.try_send(Activation::Reopen);
     });
     app.run(move |cx| {
+        #[cfg(target_os = "macos")]
+        dock::refresh();
         field::install(cx);
         cx.set_global(settings);
         if let Some(updates) = updates {
