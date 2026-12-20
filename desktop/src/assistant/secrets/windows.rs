@@ -3,7 +3,10 @@
 use super::{Credentials, Failure};
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 use windows_sys::Win32::{
-    Foundation::{ERROR_CANCELLED, ERROR_NO_SUCH_LOGON_SESSION, ERROR_NOT_FOUND, GetLastError},
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_NO_SUCH_LOGON_SESSION, ERROR_NOT_FOUND,
+        GetLastError,
+    },
     Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
         CredReadW, CredWriteW,
