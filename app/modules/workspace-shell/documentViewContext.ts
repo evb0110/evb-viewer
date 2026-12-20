@@ -1,4 +1,7 @@
 import type { InjectionKey, Ref } from 'vue';
+import { isWhiteboardDocument } from '@pdf-core/whiteboard';
+import { whiteboardViewCommandsKey } from '@app/composables/useWhiteboardCommands';
+import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
 import { pdfDocumentSessionSlotKey } from '@app/modules/pdf-viewer/public/documentSession';
 import { usePageContextMenu } from '@app/modules/pdf-viewer/public/viewerState';
 import { pdfDocumentAnnotationsKey } from '@app/modules/pdf-viewer/public/annotations';
@@ -210,10 +213,14 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     // This view's annotation context menu and annotation tool: one per view,
     // like its page context menu and selection.
     const annotationContextMenu = useAnnotationContextMenu();
+    const isWhiteboard = computed(() => isWhiteboardDocument({ originalPath: originalPath.value, fileName: file.fileName.value }));
+    // Pen tablet mode and whiteboards keep every tool, the note tool too,
+    // which otherwise returns to selection so the open note takes the next click.
+    const keepEveryToolActive = computed(() => penTabletMode.enabled.value || isWhiteboard.value);
     // On phones Done leaves creation mode. A completed stroke must not remove
     // the only visible Undo and Style controls or change the desktop preference.
     const keepAnnotationToolActive = computed(
-        () => isCompactViewport.value || penTabletMode.enabled.value || annotations.annotationKeepActive.value,
+        () => isCompactViewport.value || keepEveryToolActive.value || annotations.annotationKeepActive.value,
     );
     const annotationToolState = useViewAnnotationTool({
         pdfViewerRef,
@@ -221,13 +228,22 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
         annotationKeepActive: keepAnnotationToolActive,
-        // Pen tablet mode also keeps the note tool, which otherwise returns
-        // to selection so the open note can take the next click.
-        keepEveryToolActive: penTabletMode.enabled,
+        keepEveryToolActive,
         isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
     });
     const { annotationTool, handleAnnotationToolChange } = annotationToolState;
+    // A whiteboard opens ready to draw. Its sidebar stays as it was: in a
+    // narrow pane it would cover the board.
+    watch(
+        isWhiteboard,
+        (whiteboard) => {
+            if (whiteboard && annotationTool.value === 'none') {
+                void handleAnnotationToolChange('draw');
+            }
+        },
+        { immediate: true },
+    );
     // Hiding this view's bookmarks ends the document's bookmark editing.
     watch(
         () => view.showSidebar.value && view.sidebarTab.value === 'bookmarks',
@@ -745,6 +761,14 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     // and its annotation store.
     provide(pdfDocumentSessionSlotKey, document.pdfDocumentSessionSlot);
     provide(pdfDocumentAnnotationsKey, document.pdfDocumentAnnotations);
+    provide(whiteboardViewCommandsKey, {
+        isWhiteboard,
+        addPage: async () => {
+            const page = await getDocumentWindowCapability().createWhiteboardPage();
+            await pageOps.handlePageFileDrop({ afterPage: totalPages.value, filePaths: [page] });
+            navigation.handleGoToPage(totalPages.value);
+        },
+    });
     return viewContext;
 };
 export type TDocumentViewContext = ReturnType<typeof createDocumentViewContext>;

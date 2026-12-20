@@ -85,6 +85,8 @@ export interface ITabsMenuBindingDeps {
     /** The View menu's Maximize Pane: the active pane alone, or every pane again. */
     toggleMaximizedPane: () => void;
     togglePenTabletMode: () => void;
+    /** A blank whiteboard beside the document being read. */
+    openNewWhiteboard: () => Promise<unknown>;
 }
 
 type TCleanup = () => void;
@@ -276,6 +278,9 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
         }),
         documentMenu?.onMenuTogglePenTabletMode?.(() => {
             runMenuAction('toggle-pen-tablet-mode', () => deps.togglePenTabletMode());
+        }),
+        documentMenu?.onMenuNewWhiteboard?.(() => {
+            runMenuAction('new-whiteboard', () => deps.openNewWhiteboard());
         }),
         api.updates?.onMenuCheckForUpdates?.(() => {
             runMenuAction('check-for-updates', () => deps.checkForUpdates());

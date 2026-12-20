@@ -811,6 +811,12 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 type: 'checkbox',
                 checked: state.penTabletMode,
             },
+            createWindowMenuAction({
+                label: te('menu.newWhiteboard'),
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuNewWhiteboard,
+                accelerator: 'CmdOrCtrl+Shift+B',
+                id: 'new-whiteboard',
+            }),
             { type: 'separator' },
             { role: 'toggleDevTools' },
         ],

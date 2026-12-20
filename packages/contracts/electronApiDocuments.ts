@@ -603,6 +603,7 @@ export interface IDocumentsMenuCapability {
     onMenuToggleAssistant: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuToggleMaximizePane: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuTogglePenTabletMode: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuNewWhiteboard: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuFind: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuUndo: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuRedo: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
@@ -822,6 +823,10 @@ export interface IDocumentsFileCapability {
     setWindowTitle: (title: string) => Promise<void>;
     openExport: (path: TDocumentRef) => Promise<boolean>;
     showItemInFolder: (path: TDocumentRef) => Promise<boolean>;
+    /** Creates a blank whiteboard PDF this window may open, and returns it. */
+    createWhiteboard: () => Promise<TDocumentRef>;
+    /** A one-page blank PDF this window may insert into a whiteboard. */
+    createWhiteboardPage: () => Promise<TDocumentRef>;
     onDocumentRevisionChanged: (callback: (event: IDocumentRevisionChangedEvent) => void) => TMenuEventUnsubscribe;
 
     recentFiles: {
@@ -961,4 +966,7 @@ export interface IDocumentsPdfCapability extends IDocumentsPdfValidationCapabili
 
 export interface IDocumentsRecentFilesCapability extends Pick<IDocumentsFileCapability, 'recentFiles'> {}
 
-export interface IDocumentsWindowCapability extends Pick<IDocumentsFileCapability, 'setWindowTitle' | 'showItemInFolder' | 'openExport'> {}
+export interface IDocumentsWindowCapability extends Pick<
+    IDocumentsFileCapability,
+    'setWindowTitle' | 'showItemInFolder' | 'openExport' | 'createWhiteboard' | 'createWhiteboardPage'
+> {}
