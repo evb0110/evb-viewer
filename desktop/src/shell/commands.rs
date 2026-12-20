@@ -43,6 +43,16 @@ pub enum Action {
     Edit,
     /// Arms one drag that zooms to the dragged area (#2510).
     ZoomToArea,
+    // Page operations (M18) on the page list's selection, else the current page.
+    RotatePagesClockwise,
+    RotatePagesCounterclockwise,
+    DeletePages,
+    ExtractPages,
+    InsertPagesBefore,
+    InsertPagesAfter,
+    /// Moves the selected pages one place up or down (the page list's keyboard move).
+    MovePagesUp,
+    MovePagesDown,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     NextTab,
@@ -168,6 +178,14 @@ impl Action {
             ),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
+            Self::RotatePagesClockwise => ("rotate-pages-cw", "pageOps.rotateCw", ""),
+            Self::RotatePagesCounterclockwise => ("rotate-pages-ccw", "pageOps.rotateCcw", ""),
+            Self::DeletePages => ("delete-pages", "pageOps.deletePages", ""),
+            Self::ExtractPages => ("extract-pages", "pageOps.extractPages", ""),
+            Self::InsertPagesBefore => ("insert-pages-before", "pageOps.insertBefore", ""),
+            Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", ""),
+            Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", ""),
+            Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", ""),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::NextTab => ("next-tab", "menu.newTab", ""),
             Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
@@ -279,6 +297,16 @@ impl Action {
             Reader(Undo) => (focus.pdf, editing && focus.undo),
             Reader(Redo) => (focus.pdf, editing && focus.redo),
             Reader(Save | SaveAs) => (focus.pdf, editing && focus.dirty && !focus.saving),
+            // M18: a page operation joins the history and waits for a Save, OCR or another one.
+            Reader(Crop)
+            | RotatePagesClockwise
+            | RotatePagesCounterclockwise
+            | DeletePages
+            | InsertPagesBefore
+            | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
+            ExtractPages => (focus.pdf, editing),
+            // The page list's Alt+Up and Alt+Down; the menu leaves them out.
+            MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
             Reader(NavigateBack) => (open, focus.back && !focus.composing),
             Reader(NavigateForward) => (open, focus.forward && !focus.composing),
             Reader(ToggleSidebar) => (open, true),

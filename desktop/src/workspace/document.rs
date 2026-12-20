@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "document_ocr.rs"]
 mod ocr;
+#[path = "document_pages.rs"]
+mod pages;
 
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
@@ -50,6 +52,10 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
+    /// A page operation runs (M18): editing, Save and OCR wait.
+    pub paging: bool,
+    /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
+    moves: Vec<(u64, std::sync::Arc<crate::history::pages::PageMap>)>,
 }
 
 #[derive(Default)]
@@ -89,6 +95,8 @@ impl SharedDocument {
             ocr: Default::default(),
             review: Default::default(),
             correcting: false,
+            paging: false,
+            moves: Vec::new(),
         }
     }
 
@@ -211,7 +219,7 @@ impl SharedDocument {
             self.ocr.cancel();
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
-        if self.views > 0 || self.saving || self.ocr.applying() || self.correcting {
+        if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
             return;
         }
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
@@ -232,12 +240,22 @@ impl SharedDocument {
 
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
+        // Editing waits while a page operation runs; its result replaces the live state.
+        if self.paging {
+            session::log(
+                serde_json::json!({"event": "edit-held", "reason": "page-operation"}),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
             self.working = edits.working().map(std::sync::Arc::new);
             self.generation += 1;
+            self.moved(edits.moved());
         }
         self.edits = Some(edits);
         self.persist_drafts(cx);
@@ -276,7 +294,7 @@ impl SharedDocument {
         };
         // A save writes a frozen revision. Only its settlement knows the
         // working revision the next set of drafts belongs to.
-        if !self.persist || self.saving {
+        if !self.persist || self.saving || self.paging {
             return;
         }
         // Even a return to the previous text needs a follow-up when an
@@ -337,7 +355,7 @@ impl SharedDocument {
         if self.saving {
             return None;
         }
-        if self.ocr.applying() || self.correcting {
+        if self.ocr.applying() || self.correcting || self.paging {
             return Some(Err(Error::new(
                 "busy",
                 "OCR is applying its result. Save again in a moment.",

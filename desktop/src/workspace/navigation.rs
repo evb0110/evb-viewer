@@ -86,6 +86,18 @@ impl History {
         }
     }
 
+    /// The pages moved (M18): every entry follows its page through `place`, one-based to one-based.
+    pub fn follow(&mut self, place: &dyn Fn(usize) -> usize) {
+        for anchor in self
+            .back
+            .iter_mut()
+            .chain(self.forward.iter_mut())
+            .chain(self.rest.iter_mut())
+        {
+            anchor.page = place(anchor.page);
+        }
+    }
+
     /// This history for `key`, or an empty one when it belonged to another document.
     fn resolve(&mut self, key: u64) {
         if self.key != Some(key) {

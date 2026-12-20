@@ -7,6 +7,7 @@
 pub mod annotations;
 pub mod document;
 pub mod ledger;
+pub mod pages;
 pub mod plan;
 pub mod semantic;
 #[cfg(test)]

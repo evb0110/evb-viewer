@@ -8,20 +8,27 @@
 //! Down, Home and End go to another page as a click does, the rail follows
 //! the page, and the current thumbnail is the focused rail's active
 //! descendant with its page number and the page count.
-use super::{Placed, Viewer};
+//!
+//! Page operations (M18) act on the rail's selection: the platform's primary modifier toggles a page,
+//! Shift takes a range, a drag moves the selection (or the page dragged) to the slot it is dropped in,
+//! Delete removes the targets and Alt+Up or Alt+Down moves them one place.
+use super::{Placed, Viewer, pages::Selection};
 use crate::{
     layout::pixel_grid,
     shell::{settings::Settings, theme::Theme},
     tiles::{self, TileKey},
 };
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, KeyDownEvent, MouseButton, Pixels, Point, Role,
-    ScrollEvent, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    AnyElement, Bounds, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Window, canvas, div, fill,
+    point, prelude::*, px, rgb, size,
 };
 
 /// Margin around and between thumbnails, logical pixels.
 const MARGIN: f32 = 10.0;
 const GAP: f32 = 12.0;
+/// How far a press moves before it is a drag, logical pixels.
+const DRAG_START: f32 = 6.0;
 
 #[derive(Clone)]
 struct Item {
@@ -40,6 +47,16 @@ pub(super) struct Rail {
     items: Vec<Item>,
     wanted: Vec<TileKey>,
     painted: Vec<TileKey>,
+    /// The pages page operations act on (M18).
+    pub(super) selection: Selection,
+    /// Every thumbnail's top and height in rail content pixels, for a drop.
+    tops: Vec<(f64, f64)>,
+    /// A press on a thumbnail: its page and where it started, window logical.
+    press: Option<(usize, Point<Pixels>)>,
+    /// A drag in progress: the zero-based slot it would drop into.
+    dropping: Option<u32>,
+    /// The press that ended a drag also ends in a click: that click does nothing.
+    dragged: bool,
 }
 
 impl Rail {
@@ -74,6 +91,14 @@ impl Rail {
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// The slot before which a drop at rail content height `y` lands, zero-based.
+    fn slot_at(&self, y: f64) -> u32 {
+        self.tops
+            .iter()
+            .position(|(top, height)| y < top + height / 2.0)
+            .unwrap_or(self.tops.len()) as u32
+    }
 }
 
 impl Viewer {
@@ -95,6 +120,10 @@ impl Viewer {
                 })
                 .collect()
         };
+        self.rail.tops = tops
+            .iter()
+            .map(|(top, height, _)| (*top, *height))
+            .collect();
         let content = tops
             .last()
             .map_or(0.0, |(top, height, _)| top + height + f64::from(MARGIN));
@@ -169,9 +198,25 @@ impl Viewer {
         changed
     }
 
-    fn rail_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn rail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shell::commands::{Action, Origin};
         let count = self.pages().len();
-        if count == 0 || event.keystroke.modifiers.modified() {
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let target = self.document.as_ref().map(|doc| doc.id);
+        // M18: the page list's own page operations.
+        let action = match key {
+            "up" if m.alt && !m.control && !m.platform && !m.shift => Some(Action::MovePagesUp),
+            "down" if m.alt && !m.control && !m.platform && !m.shift => Some(Action::MovePagesDown),
+            "delete" if !m.modified() => Some(Action::DeletePages),
+            _ => None,
+        };
+        if let Some(action) = action {
+            self.dispatch(action, Origin::Keyboard, target, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if count == 0 || m.modified() {
             return;
         }
         let page = self.page;
@@ -197,6 +242,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let page_word = active.strings.text("annotations.page").to_owned();
+        let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
         // One accessible, clickable item per thumbnail of the last layout.
         let items: Vec<_> = self
@@ -227,13 +273,32 @@ impl Viewer {
                     .w(item.bounds.size.width)
                     .h(item.bounds.size.height)
                     .cursor_pointer()
+                    .aria_description(if self.rail.selection.pages.contains(&page) {
+                        selected_word.clone()
+                    } else {
+                        String::new()
+                    })
                     // The rail takes the keys after a click.
                     .on_mouse_down(MouseButton::Left, {
                         let focus = focus.clone();
-                        move |_, window, cx| window.focus(&focus, cx)
+                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                            window.focus(&focus, cx);
+                            viewer.rail.press = Some((page, event.position));
+                            viewer.rail.dragged = false;
+                        })
                     })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        viewer.sidebar_jump(page, cx)
+                    .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                        if std::mem::take(&mut viewer.rail.dragged) {
+                            return;
+                        }
+                        let modifiers = event.modifiers();
+                        viewer.rail.selection.click(page, modifiers);
+                        // The selection shows: the next settled frame is a new rest.
+                        viewer.rested = false;
+                        if !(modifiers.shift || modifiers.control || modifiers.platform) {
+                            viewer.sidebar_jump(page, cx)
+                        }
+                        cx.notify();
                     }))
             })
             .collect();
@@ -255,6 +320,47 @@ impl Viewer {
                     viewer.rail.scroll -= f32::from(delta.y);
                     cx.notify();
                 }))
+                .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                    let Some((_, start)) = viewer.rail.press else {
+                        return;
+                    };
+                    if !event.dragging() {
+                        viewer.rail.press = None;
+                        viewer.rail.dropping = None;
+                        return;
+                    }
+                    let moved = event.position - start;
+                    if viewer.rail.dropping.is_none()
+                        && f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START
+                    {
+                        return;
+                    }
+                    let y = f64::from(f32::from(event.position.y - viewer.rail.origin.y))
+                        + f64::from(viewer.rail.scroll);
+                    viewer.rail.dropping = Some(viewer.rail.slot_at(y));
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                        let press = viewer.rail.press.take();
+                        let Some(slot) = viewer.rail.dropping.take() else {
+                            return;
+                        };
+                        viewer.rail.dragged = true;
+                        let Some((page, _)) = press else {
+                            return;
+                        };
+                        // A drag of a selected page moves the selection, any other only itself.
+                        let pages: Vec<u32> = if viewer.rail.selection.pages.contains(&page) {
+                            viewer.page_targets()
+                        } else {
+                            vec![page as u32 - 1]
+                        };
+                        viewer.drop_pages(pages, slot, cx);
+                        cx.notify();
+                    }),
+                )
                 .child(
                     canvas(
                         {
@@ -275,7 +381,15 @@ impl Viewer {
                             let Some(document) = &viewer.document else {
                                 return;
                             };
+                            let dropping = viewer.rail.dropping;
                             for item in &viewer.rail.items {
+                                if viewer.rail.selection.pages.contains(&item.page) {
+                                    let ring = Bounds::new(
+                                        item.bounds.origin - point(px(5.0), px(5.0)),
+                                        item.bounds.size + size(px(10.0), px(10.0)),
+                                    );
+                                    window.paint_quad(fill(ring, theme.selected));
+                                }
                                 if item.page == viewer.page {
                                     let ring = Bounds::new(
                                         item.bounds.origin - point(px(3.0), px(3.0)),
@@ -298,6 +412,26 @@ impl Viewer {
                                         .is_ok()
                                 {
                                     painted.push(key.clone());
+                                }
+                                // The slot a drop lands in: a bar above its page, or below the last.
+                                let bar = |y: Pixels| {
+                                    Bounds::new(
+                                        point(item.bounds.origin.x, y - px(2.0)),
+                                        size(item.bounds.size.width, px(4.0)),
+                                    )
+                                };
+                                if dropping == Some(item.page as u32 - 1) {
+                                    window.paint_quad(fill(
+                                        bar(item.bounds.origin.y - px(GAP / 2.0)),
+                                        theme.primary,
+                                    ));
+                                } else if dropping == Some(item.page as u32)
+                                    && item.page == viewer.rail.tops.len()
+                                {
+                                    window.paint_quad(fill(
+                                        bar(item.bounds.bottom() + px(GAP / 2.0)),
+                                        theme.primary,
+                                    ));
                                 }
                             }
                             entity.update(cx, |viewer, _| viewer.rail.painted = painted);

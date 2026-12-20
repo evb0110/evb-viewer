@@ -237,7 +237,7 @@ fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
 }
 
 impl Viewer {
-    fn found(&self) -> Option<&Found> {
+    pub(super) fn found(&self) -> Option<&Found> {
         self.tab.sidebar.as_ref()?.found.as_ref()
     }
 
