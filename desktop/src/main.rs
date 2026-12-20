@@ -12,13 +12,15 @@
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
 //! job supervisor's lifecycle checks against the real engine. M12: `store`
-//! is the document store of D14; the save path wires it in, and until then
-//! only its own checks call it.
+//! is the document store of D14. M13: `history` is the document's semantic
+//! history and Save frontier; the editor's Save publishes through the store.
 mod djvu;
 mod djvu_check;
 mod engine;
 pub mod field;
-#[allow(dead_code)]
+// The goldens drive the whole model; the editor calls the pilot's subset until
+// the annotation tools (M17) and page operations (M18) arrive.
+#[cfg_attr(not(test), allow(dead_code))]
 mod history;
 mod job_check;
 // The windows start submitting jobs with M20 to M22; `--job-check` drives
@@ -36,7 +38,8 @@ mod probe;
 mod profile_inspect;
 pub mod selection;
 mod session;
-#[allow(dead_code)]
+// Save calls the store; reopening and recovery (M14) call the rest. Tests use all of it.
+#[cfg_attr(not(test), allow(dead_code))]
 mod store;
 mod text_layout;
 mod tiles;

@@ -15,7 +15,7 @@ mod editor;
 use crate::{
     djvu,
     engine::{self, Error, Reply},
-    field,
+    field, history,
     layout::{
         self, Anchor, Geometry, LayoutInput, PageBox, Scroll, fit_height_scale, fit_width_scale,
         page_transform, pixel_grid, read_edge_hold, step_zoom,
@@ -982,7 +982,18 @@ impl Viewer {
             json!({"key": key, "secondary": secondary, "shift": modifiers.shift}),
         );
         let centre = self.centre();
+        let step = history::document::shortcut(
+            &history::document::Keystroke {
+                key,
+                control: modifiers.control,
+                platform: modifiers.platform,
+                alt: modifiers.alt,
+                shift: modifiers.shift,
+            },
+            false,
+        );
         match (secondary, key) {
+            _ if step.is_some() => self.history(step == Some(history::ledger::Direction::Redo), cx),
             (true, "c") if !modifiers.alt && !modifiers.shift => {
                 if let Some(document) = &self.document {
                     let text = document.text.copy_text();
@@ -999,8 +1010,6 @@ impl Viewer {
             (true, "s") => self.save_copy(cx),
             (true, "h") if modifiers.shift => self.highlight(cx),
             (true, "n") if modifiers.shift => self.place_note(cx),
-            (true, "z") => self.history(modifiers.shift, cx),
-            (true, "y") => self.history(true, cx),
             (true, "=" | "+") => {
                 let next = step_zoom(self.scale(self.viewport), 1);
                 self.zoom_to(Zoom::Manual(next), centre);
@@ -1866,12 +1875,15 @@ impl Render for Viewer {
                             keys.extend(key);
                         }
                         if let Some(document) = &entity.read(cx).document {
+                            let overlay = document
+                                .edits
+                                .as_ref()
+                                .and_then(PilotEdit::highlight_overlay);
                             document.text.paint(
                                 window,
-                                document
-                                    .edits
+                                overlay
                                     .as_ref()
-                                    .and_then(PilotEdit::highlight_overlay),
+                                    .map(|(number, quads)| (*number, quads.as_slice())),
                             );
                         }
                         let dropped = entity.update(cx, |viewer, cx| viewer.painted(keys, cx));

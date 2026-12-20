@@ -6,7 +6,7 @@
 //! run in one canonical order whatever the backend. Page operations, metadata and OCR join the plan with
 //! M18 and M20.
 
-use super::annotations::{Binding, Entity, Frontier, Kind};
+use super::annotations::{Binding, Entity, Kind};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
 
@@ -44,9 +44,6 @@ pub struct Step {
 
 #[derive(Debug)]
 pub struct Plan {
-    pub source_revision: Option<String>,
-    pub source_epoch: u64,
-    pub baseline_hash: String,
     pub steps: Vec<Step>,
     /// What the read-back must find, as the store held it at the frontier.
     pub expected: Vec<Entity>,
@@ -86,7 +83,14 @@ fn fields_of(kind: Kind) -> &'static [&'static str] {
             "createdAt",
             "modifiedAt",
         ],
-        Kind::PlacedImage => &["rect", "rotation", "image", "author", "createdAt", "modifiedAt"],
+        Kind::PlacedImage => &[
+            "rect",
+            "rotation",
+            "image",
+            "author",
+            "createdAt",
+            "modifiedAt",
+        ],
         Kind::Shape => &[
             "tool",
             "pdfSubtype",
@@ -122,7 +126,10 @@ fn allowed_fields(entity: &Entity) -> Map<String, Value> {
 }
 
 fn digits(bytes: &[u8], at: usize) -> usize {
-    bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count()
+    bytes[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count()
 }
 
 fn spaces(text: &str, at: usize) -> usize {
@@ -139,7 +146,11 @@ fn number(text: &str) -> Option<u64> {
     if trimmed.len() > 16 {
         return None;
     }
-    let value = if trimmed.is_empty() { 0 } else { trimmed.parse().ok()? };
+    let value = if trimmed.is_empty() {
+        0
+    } else {
+        trimmed.parse().ok()?
+    };
     (value <= MAX_SAFE).then_some(value)
 }
 
@@ -147,8 +158,9 @@ fn number(text: &str) -> Option<u64> {
 fn find_ref(text: &str) -> Option<(&str, &str)> {
     let bytes = text.as_bytes();
     let starts = || {
-        (0..bytes.len())
-            .filter(|&at| bytes[at].is_ascii_digit() && (at == 0 || !bytes[at - 1].is_ascii_digit()))
+        (0..bytes.len()).filter(|&at| {
+            bytes[at].is_ascii_digit() && (at == 0 || !bytes[at - 1].is_ascii_digit())
+        })
     };
     for start in starts() {
         let object_end = start + digits(bytes, start);
@@ -213,8 +225,12 @@ fn keeps_deletion(entity: &Entity) -> bool {
         || (entity.kind == Kind::Shape && entity.materialized)
 }
 
-pub fn build(frontier: &Frontier, dirty: &[&Entity], entities: &[&Entity]) -> Plan {
-    let serializable: Vec<&Entity> = dirty.iter().copied().filter(|e| keeps_deletion(e)).collect();
+pub fn build(dirty: &[&Entity], entities: &[&Entity]) -> Plan {
+    let serializable: Vec<&Entity> = dirty
+        .iter()
+        .copied()
+        .filter(|e| keeps_deletion(e))
+        .collect();
     let known_refs: Vec<Value> = entities
         .iter()
         .filter_map(|entity| entity.identity.pdf_ref.clone())
@@ -330,9 +346,6 @@ pub fn build(frontier: &Frontier, dirty: &[&Entity], entities: &[&Entity]) -> Pl
         }
     }
     Plan {
-        source_revision: frontier.token.clone(),
-        source_epoch: frontier.epoch,
-        baseline_hash: frontier.baseline_hash.clone(),
         steps,
         expected,
         changed_object_refs: refs,
@@ -406,7 +419,10 @@ pub fn normalize_bindings(value: Option<&Value>, scope: Scope) -> Result<Vec<Bin
                 !object.is_empty()
                     && !generation.is_empty()
                     && !object.starts_with('0')
-                    && object.bytes().chain(generation.bytes()).all(|b| b.is_ascii_digit())
+                    && object
+                        .bytes()
+                        .chain(generation.bytes())
+                        .all(|b| b.is_ascii_digit())
             })
             .ok_or_else(|| format!("{label}[{index}].pdfRef must use the canonical N G R form"))?;
         if number(canonical.0).is_none() || number(canonical.1).is_none() {

@@ -2,6 +2,7 @@
 //! Only the real engine decides if a FreeText appearance can be saved.
 use super::{Document, Error, Opened, PageBox, PilotEdit, TOOLBAR, Viewer};
 use crate::field::Field;
+use crate::pilot_edit::Saved;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
     PromptLevel, Role, SharedString, Window, div, prelude::*, px, rgb,
@@ -319,12 +320,12 @@ impl Viewer {
             return;
         }
         let (id, revision) = (doc.id, doc.revision.clone());
-        let directory = edits
-            .source()
+        let source = edits.source();
+        let directory = source
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let destination = cx.prompt_for_new_path(directory, Some(&copy_name(edits.source())));
+        let destination = cx.prompt_for_new_path(directory, Some(&copy_name(&source)));
         self.editor.busy = true;
         self.editor.feedback("Choose a new file name");
         let executor = cx.background_executor().clone();
@@ -333,10 +334,10 @@ impl Viewer {
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let result = match choice {
                 Ok(Some(path)) => executor.spawn(async move {
-                    edits.save_copy(&path, &revision)?;
+                    let saved = edits.save_copy(&path, &revision)?;
                     let opened = Opened::open(path, None).map_err(|error| Error::new("reopen",
                         format!("The copy was saved but could not reopen. Your edits are still open. {error}")))?;
-                    Ok(Some((edits, opened)))
+                    Ok(Some((edits, opened, saved)))
                 }).await,
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
@@ -345,7 +346,7 @@ impl Viewer {
                 if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) { return; }
                 viewer.editor.busy = false;
                 match result {
-                    Ok(Some((edits, opened))) => {
+                    Ok(Some((edits, opened, saved))) => {
                         let page = viewer.page;
                         viewer.close(cx);
                         viewer.next_document += 1;
@@ -354,8 +355,16 @@ impl Viewer {
                             doc.set_edits(edits);
                             viewer.page = page;
                         }
-                        viewer.editor.feedback("Saved copy reopened");
-                        viewer.record(json!({"event":"saved-copy","page":page}));
+                        viewer.editor.feedback(match &saved {
+                            Saved::Done => "Saved copy reopened".to_owned(),
+                            Saved::KeptOriginal(kept) => format!(
+                                "Saved copy reopened. Another program changed the file meanwhile; its version was kept as {}",
+                                kept.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                            Saved::Unacknowledged => "Saved copy reopened. Recording the save failed; it is checked again on the next start.".to_owned(),
+                        });
+                        viewer.record(json!({"event":"saved-copy","page":page,
+                            "kept": matches!(saved, Saved::KeptOriginal(_))}));
                     }
                     Ok(None) => viewer.editor.feedback("Save cancelled"),
                     Err(error) => {

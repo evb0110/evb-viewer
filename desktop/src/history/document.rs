@@ -11,11 +11,12 @@ use super::plan::{self, Plan};
 use serde_json::{Map, Value};
 
 /// One ledger entry. File checkpoints and metadata inverses join with M18.
+#[derive(Clone)]
 pub enum Command {
     Annotation(AnnotationCommand),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DocumentHistory {
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
@@ -48,14 +49,6 @@ pub enum Settled<'a> {
 impl DocumentHistory {
     pub fn annotations(&self) -> &AnnotationStore {
         &self.annotations
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.ledger.can_undo()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        self.ledger.can_redo()
     }
 
     #[cfg(test)]
@@ -165,7 +158,7 @@ impl DocumentHistory {
         let frontier = self.annotations.begin_save(revision);
         let dirty = self.annotations.dirty_entities();
         let entities: Vec<&Entity> = self.annotations.list().collect();
-        let plan = plan::build(&frontier, &dirty, &entities);
+        let plan = plan::build(&dirty, &entities);
         PendingSave { frontier, plan }
     }
 

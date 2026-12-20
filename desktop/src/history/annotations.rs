@@ -164,8 +164,6 @@ pub struct AnnotationCommand {
 pub struct Frontier {
     key: u64,
     pub token: Option<String>,
-    pub epoch: u64,
-    pub baseline_hash: String,
     revisions: Vec<(String, i64)>,
 }
 
@@ -203,7 +201,9 @@ impl std::fmt::Display for Error {
                 f,
                 "staleRevisionError: document revision changed or annotation save frontier lost its authority"
             ),
-            Self::UnexpectedBinding(id) => write!(f, "Unexpected persisted annotation identity {id}"),
+            Self::UnexpectedBinding(id) => {
+                write!(f, "Unexpected persisted annotation identity {id}")
+            }
             Self::ConflictingBinding(id) => {
                 write!(f, "Conflicting persisted annotation identity for {id}")
             }
@@ -219,7 +219,7 @@ struct PersistenceIdentity {
     pdf_ref: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct AnnotationStore {
     /// Store order: replacing an entity keeps its place, removing and adding it again moves it last.
     order: Vec<String>,
@@ -232,7 +232,6 @@ pub struct AnnotationStore {
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
     removed: HashMap<String, PersistenceIdentity>,
     retained: HashMap<String, u32>,
-    epoch: u64,
     read_whole_document: bool,
     read_revision: Option<String>,
 }
@@ -379,11 +378,6 @@ impl AnnotationStore {
         self.entities.get(id)
     }
 
-    /// The byte revision the last read named.
-    pub fn read_revision(&self) -> Option<&str> {
-        self.read_revision.as_deref()
-    }
-
     /// The entities whose revision the working bytes do not hold.
     pub fn dirty_entities(&self) -> Vec<&Entity> {
         self.list().filter(|entity| entity.is_dirty()).collect()
@@ -461,7 +455,6 @@ impl AnnotationStore {
                 self.adopt_current_as_saved();
             }
         }
-        self.epoch += 1;
     }
 
     /// While nothing differs from the saved file, makes it hold every tombstone and forget what the store
@@ -618,7 +611,6 @@ impl AnnotationStore {
             })
             .collect();
         self.replace(applied);
-        self.epoch += 1;
     }
 
     /// Puts the persistence identity of record on each replayed snapshot: history holds clones taken
@@ -651,7 +643,8 @@ impl AnnotationStore {
             // Undo of a creation a save materialized: a persisted deletion, so the next save removes it.
             return live
                 .filter(|live| {
-                    !live.deleted && (live.persisted_revision >= 0 || live.identity.pdf_ref.is_some())
+                    !live.deleted
+                        && (live.persisted_revision >= 0 || live.identity.pdf_ref.is_some())
                 })
                 .map(|live| Entity {
                     deleted: true,
@@ -705,13 +698,10 @@ impl AnnotationStore {
                 }
             }
         }
-        if self.prune_unretained_saved_deletions() {
-            self.epoch += 1;
-        }
+        self.prune_unretained_saved_deletions();
     }
 
-    fn prune_unretained_saved_deletions(&mut self) -> bool {
-        let mut pruned = false;
+    fn prune_unretained_saved_deletions(&mut self) {
         for id in self.tombstones() {
             if self.entities[&id].is_dirty() || self.retained.contains_key(&id) {
                 continue;
@@ -720,30 +710,15 @@ impl AnnotationStore {
             self.saved.remove(&id);
             self.working.remove(&id);
             self.removed.remove(&id);
-            pruned = true;
         }
-        pruned
     }
 
     /// Freezes what this Save writes, against the byte revision `token` names.
     pub fn begin_save(&mut self, token: Option<String>) -> Frontier {
         let entities: Vec<&Entity> = self.list().collect();
-        let baseline: Vec<Value> = entities
-            .iter()
-            .map(|entity| {
-                serde_json::json!([
-                    entity.id(),
-                    entity.revision,
-                    entity.deleted,
-                    entity.page_index
-                ])
-            })
-            .collect();
         let frontier = Frontier {
             key: self.next_frontier,
             token,
-            epoch: self.epoch,
-            baseline_hash: serde_json::to_string(&baseline).unwrap(),
             revisions: entities
                 .iter()
                 .map(|entity| (entity.id().to_owned(), entity.revision))
@@ -821,7 +796,6 @@ impl AnnotationStore {
                 after: Some(after),
             });
         }
-        let changed = !updates.is_empty();
         self.replace(updates);
         for (id, entry) in &saved {
             self.working.insert(id.clone(), entry.clone());
@@ -835,9 +809,6 @@ impl AnnotationStore {
             self.removed.remove(id);
         }
         self.prune_unretained_saved_deletions();
-        if changed {
-            self.epoch += 1;
-        }
         Ok(())
     }
 
@@ -1043,7 +1014,6 @@ impl AnnotationStore {
         }
         self.read_whole_document = true;
         self.read_revision = read_revision;
-        self.epoch += 1;
         Ok(forgotten)
     }
 }

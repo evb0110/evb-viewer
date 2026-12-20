@@ -68,7 +68,11 @@ fn run_ledger(steps: &[Value]) -> Vec<Value> {
     let discard = |events: &mut Vec<String>, discarded: Vec<Named>| {
         events.extend(discarded.into_iter().map(|c| format!("discard:{}", c.name)));
     };
-    let register = |ledger: &mut Ledger<Named>, events: &mut Vec<String>, name: String, source_name: &str, step: &Value| {
+    let register = |ledger: &mut Ledger<Named>,
+                    events: &mut Vec<String>,
+                    name: String,
+                    source_name: &str,
+                    step: &Value| {
         let queue = |key: &str| {
             RefCell::new(
                 step[key]
@@ -205,7 +209,10 @@ fn run_ledger(steps: &[Value]) -> Vec<Value> {
         observation.insert("result".into(), result);
         observation.insert(
             "events".into(),
-            std::mem::take(&mut events).into_iter().map(Value::from).collect(),
+            std::mem::take(&mut events)
+                .into_iter()
+                .map(Value::from)
+                .collect(),
         );
         trace.push(Value::Object(observation));
     }
@@ -302,9 +309,7 @@ fn run_store(steps: &[Value]) -> Vec<Value> {
     let mut history = DocumentHistory::default();
     let mut saves: HashMap<String, PendingSave> = HashMap::new();
     let mut trace = Vec::new();
-    let error = |error: super::annotations::Error| {
-        json!({ "error": error.to_string().split(':').next().unwrap() })
-    };
+    let error = |error: super::annotations::Error| json!({ "error": error.to_string().split(':').next().unwrap() });
     for step in steps {
         let op = step["op"].as_str().unwrap();
         let id = step["id"].as_str().unwrap_or_default();
@@ -441,7 +446,10 @@ fn a27_undo_and_a19_redo_leave_a_focused_input_its_own_history() {
 }
 
 fn saved_note(contents: &str) -> Entity {
-    note(&json!({ "id": "n", "pdfRef": "16 0 R", "contents": contents }), true)
+    note(
+        &json!({ "id": "n", "pdfRef": "16 0 R", "contents": contents }),
+        true,
+    )
 }
 
 fn contents(history: &DocumentHistory) -> Value {
@@ -451,7 +459,9 @@ fn contents(history: &DocumentHistory) -> Value {
 #[test]
 fn a27_undo_after_save_reverses_the_saved_edit_and_needs_a_new_write() {
     let mut history = DocumentHistory::default();
-    history.read(vec![saved_note("before")], false, None).unwrap();
+    history
+        .read(vec![saved_note("before")], false, None)
+        .unwrap();
     let mut patch = Map::new();
     patch.insert("contents".into(), "after".into());
     history.update("n", patch, 1).unwrap();
@@ -500,7 +510,10 @@ fn a19_linked_views_replay_one_semantic_edit_once() {
     assert_eq!(contents(&history.borrow()), "three");
     assert!(!left.borrow_mut().redo());
     let revision = history.borrow().annotations().get("n").unwrap().revision;
-    assert_eq!(revision, 6, "two edits, two undos and two redos: six revisions");
+    assert_eq!(
+        revision, 6,
+        "two edits, two undos and two redos: six revisions"
+    );
 }
 
 #[test]

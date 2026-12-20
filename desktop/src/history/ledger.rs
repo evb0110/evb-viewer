@@ -59,6 +59,7 @@ impl<C> Registration<C> {
     }
 }
 
+#[derive(Clone)]
 struct Entry<C> {
     key: u64,
     source: Source,
@@ -91,6 +92,7 @@ pub enum Outcome {
     Failed,
 }
 
+#[derive(Clone)]
 pub struct Ledger<C> {
     entries: Vec<Entry<C>>,
     /// The number of applied entries: the next Undo replays `entries[applied - 1]`.
@@ -187,13 +189,10 @@ impl<C> Ledger<C> {
         ))
     }
 
-    /// The command a ticket runs, while it is still in the timeline.
-    pub fn command(&self, ticket: &Ticket) -> Option<&C> {
-        self.position(ticket).map(|index| &self.entries[index].command)
-    }
-
     fn position(&self, ticket: &Ticket) -> Option<usize> {
-        self.entries.iter().position(|entry| entry.key == ticket.key)
+        self.entries
+            .iter()
+            .position(|entry| entry.key == ticket.key)
     }
 
     /// Settles an inverse. Returns whether it moved the timeline (the TypeScript result, with a failure

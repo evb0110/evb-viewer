@@ -1,5 +1,6 @@
 //! Run with the pilot modules and the real evb-engine next to this test
-//! executable. Point PILOT_EDIT_DIR at a fresh directory for readback.py.
+//! executable. Point PILOT_EDIT_DIR at a fresh directory for readback.py, and
+//! EVB_NEXT_STORE_DIR at a fresh absolute document-store folder.
 use crate::{engine, layout::PageBox, pilot_edit::PilotEdit};
 use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf};
