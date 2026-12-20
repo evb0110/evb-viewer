@@ -1940,6 +1940,12 @@ impl Viewer {
         if self.planned.is_empty() {
             return;
         }
+        if let Some(document) = &mut self.document {
+            document.tiles.retire_other_scales(&mut self.ledger);
+        }
+        let Some(document) = &self.document else {
+            return;
+        };
         // A first tile can be white margin. Dismiss the marker after the
         // visible plan has painted, at the same boundary as update readiness.
         if matches!(self.status, Status::Presenting) {
@@ -2489,10 +2495,14 @@ impl Render for Viewer {
                             viewer.note_paint(failures);
                             viewer.painted(keys, window, cx)
                         });
+                        let had_dropped = !dropped.is_empty();
                         for image in dropped {
                             let _ = window.drop_image(image);
                         }
                         let busy = entity.read(cx).busy();
+                        if had_dropped && !busy {
+                            tiles::trim_allocator();
+                        }
                         if busy {
                             window.request_animation_frame();
                         }
