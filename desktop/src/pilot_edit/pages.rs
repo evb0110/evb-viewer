@@ -264,6 +264,47 @@ impl Removal {
     }
 }
 
+/// A read-only operation freezes the same edit plan as Extract. Applying it creates a private
+/// PDF and never advances the save frontier or adopts a working revision.
+pub struct OutputEdits {
+    deletes: Vec<Removal>,
+    written: Vec<Entity>,
+    metadata: serde_json::Map<String, Value>,
+    pages: Arc<[PageBox]>,
+}
+
+impl PilotEdit {
+    pub fn output_edits(&self, pages: Arc<[PageBox]>) -> OutputEdits {
+        let (deleted, written): (Vec<_>, _) = self
+            .history
+            .pending_plan()
+            .expected
+            .into_iter()
+            .partition(|entity| entity.deleted);
+        OutputEdits {
+            deletes: deleted.into_iter().map(Removal::of).collect(),
+            written,
+            metadata: self
+                .history
+                .metadata()
+                .pending(pages.len() as u32, &self.untitled),
+            pages,
+        }
+    }
+}
+
+impl OutputEdits {
+    pub fn apply(&self, input: &Path) -> Result<(Option<Scratch>, PathBuf), Error> {
+        with_edits(
+            input,
+            &self.deletes,
+            &self.written,
+            &self.metadata,
+            &self.pages,
+        )
+    }
+}
+
 /// The current bytes with every unsaved edit in them, read where `input` is: `input` itself when there
 /// is none. The private copy lives in the returned scratch.
 fn with_edits(
@@ -463,10 +504,7 @@ pub struct ExtractTicket {
     source: PathBuf,
     document: Arc<Slot>,
     count: u32,
-    deletes: Vec<Removal>,
-    written: Vec<Entity>,
-    metadata: serde_json::Map<String, Value>,
-    view_pages: Arc<[PageBox]>,
+    edits: OutputEdits,
 }
 
 /// The name Extract proposes: `name (1-3,5).pdf`, after `formatPageRange`.
@@ -521,22 +559,13 @@ impl PilotEdit {
                 "Choose another name: the extracted pages cannot replace this document.",
             ));
         }
-        let plan = self.history.pending_plan();
-        let (deleted, written): (Vec<Entity>, Vec<Entity>) =
-            plan.expected.into_iter().partition(|entity| entity.deleted);
         Ok(ExtractTicket {
             count: view_pages.len() as u32,
             pages,
             destination,
             source: self.source.clone(),
             document: self.document.clone(),
-            deletes: deleted.into_iter().map(Removal::of).collect(),
-            written,
-            metadata: self
-                .history
-                .metadata()
-                .pending(view_pages.len() as u32, &self.untitled),
-            view_pages,
+            edits: self.output_edits(view_pages),
         })
     }
 }
@@ -561,13 +590,7 @@ impl ExtractTicket {
             }
         };
         let (input, _lease) = lease.unwrap_or_else(|| (self.source.clone(), None));
-        let (_edited, base) = with_edits(
-            &input,
-            &self.deletes,
-            &self.written,
-            &self.metadata,
-            &self.view_pages,
-        )?;
+        let (_edited, base) = self.edits.apply(&input)?;
         if page_count(&base)? != self.count {
             return Err(Error::new(
                 "revision",

@@ -1376,6 +1376,12 @@ export default {
         systemDialogHint:
             'La impresora, el tamaño del papel, las copias, el dúplex, los márgenes y el destino se configuran en el cuadro de diálogo del sistema.',
         preparing: 'Preparando la impresión...',
+        waitingForSystem: 'Esperando al servicio de impresión…',
+        submitted: 'Trabajo de impresión enviado.',
+        unconfirmed: 'El servicio de impresión no ha confirmado la recepción del trabajo. Comprueba la cola antes de volver a intentarlo.',
+        cancelled: 'Impresión cancelada.',
+        noService: 'No hay un cuadro de diálogo de impresión ni una impresora disponible.',
+        denied: 'Se ha denegado el acceso al servicio de impresión.',
         fileNamePage: 'página {page}',
         fileNamePages: 'páginas {pages}',
         fileNamePageSelection: 'páginas {count}-seleccionadas_{first}-a-{last}_id-{fingerprint}',

@@ -14,6 +14,7 @@
 pub(crate) mod agent;
 mod annotations;
 mod bookmarks;
+mod capture;
 mod comments;
 mod controls;
 mod editor;
@@ -254,7 +255,16 @@ impl Opened {
         } else {
             let (djvu, pages, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
-                let (view, pages) = Djvu::new(opened.document)?;
+                let (mut view, pages) = Djvu::new(opened.document)?;
+                view.components = opened
+                    .grants
+                    .into_iter()
+                    .map(|component| {
+                        let fact = crate::store::witness::path_fact(&component.path)?
+                            .ok_or_else(|| Error::new("component", "Missing DjVu component"))?;
+                        Ok((component, fact))
+                    })
+                    .collect::<Result<_, Error>>()?;
                 (Some(view), pages, opened.session)
             } else {
                 let sizes = engine::read_page_sizes(&path)?;
@@ -417,11 +427,12 @@ pub struct Viewer {
     drag: Option<Drag>,
     /// Zoom to Area is armed for the next drag.
     area_armed: bool,
+    capture: capture::Capture,
     rail: thumbnails::Rail,
     /// The text review beside the pages (A25).
     review: review::Review,
-    /// A DOCX export of this view's document (A05).
-    docx: export::Export,
+    /// The active export of this view and its result.
+    export: export::Export,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
     /// G08: whether the pages on screen came to rest, and why not.
@@ -480,11 +491,22 @@ impl Viewer {
             hand: false,
             drag: None,
             area_armed: false,
+            capture: Default::default(),
             rail: thumbnails::Rail::default(),
             review: Default::default(),
-            docx: Default::default(),
+            export: Default::default(),
         };
         viewer.tab.id = tab_id;
+        cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
+            viewer.cancel_capture(cx)
+        })
+        .detach();
+        cx.observe_window_activation(window, |viewer, window, cx| {
+            if !window.is_window_active() {
+                viewer.cancel_capture(cx);
+            }
+        })
+        .detach();
         // Another window's share shrank or grew: let every window replan.
         cx.on_release(|viewer: &mut Self, cx| {
             let line = json!({"event": "window-released", "ledger": viewer.ledger_json()});
@@ -901,6 +923,7 @@ impl Viewer {
     }
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.export = Default::default();
         self.editor = editor::Editor::default();
         self.detach(discarded, cx);
         self.close_session(cx);
@@ -908,6 +931,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
                 self.next_document += 1;
@@ -1295,7 +1319,13 @@ impl Viewer {
         .detach();
     }
 
-    fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture.active() {
+            if let Some(area) = self.capture.drag_to(event.position) {
+                self.capture_area(area, window, cx);
+            }
+            return;
+        }
         if self.sketch_end(cx) || self.stroke_end(cx) || self.drop_carry(cx) {
             cx.notify();
             return;
@@ -1745,7 +1775,7 @@ impl Viewer {
                     point(start.x.min(end.x), start.y.min(end.y)),
                     point(start.x.max(end.x), start.y.max(end.y)),
                 )),
-                _ => None,
+                _ => self.capture.area(),
             },
             ..Frame::default()
         };
@@ -2104,11 +2134,21 @@ impl Render for Viewer {
         if self.ledger.set_hidden(false) {
             cx.refresh_windows();
         }
+        if self.converting() {
+            return div()
+                .id("viewer")
+                .size_full()
+                .on_key_down(cx.listener(Self::on_key))
+                .child(self.conversion_dialog(cx));
+        }
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);
         let pages = settings.strings.text("sidebar.pages").to_owned();
-        let hint_text = settings.strings.text("zoom.zoomToAreaHint").to_owned();
+        let hint_text = self.capture.hint(&settings.strings).or_else(|| {
+            self.area_armed
+                .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
+        });
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
         let opening = self.opening_indicator(cx);
@@ -2120,12 +2160,13 @@ impl Render for Viewer {
         let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
         let ocr = self.ocr_notice(cx);
-        let docx = self.docx_notice(cx);
+        let export = self.export_notice(cx);
         let modal = self.overlay(window, cx);
-        let hint = self.area_armed.then(|| {
+        let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
                 .role(Role::Status)
+                .aria_label(hint_text.clone())
                 .absolute()
                 .top(px(TOOLBAR + 8.0))
                 .left_0()
@@ -2165,6 +2206,12 @@ impl Render for Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    if viewer.capture.active() {
+                        window.focus(&viewer.focus, cx);
+                        viewer.capture.down(event.position);
+                        cx.notify();
+                        return;
+                    }
                     if viewer.note_pointer(event.position, window, cx) {
                         // The reader's focusable ancestor receives this mouse-down
                         // next. Let the newly opened field keep keyboard focus.
@@ -2218,6 +2265,12 @@ impl Render for Viewer {
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if viewer.capture.active() {
+                    if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if event.dragging()
                     && (viewer.sketch_to(event.position)
                         || viewer.stroke_to(event.position)
@@ -2266,18 +2319,25 @@ impl Render for Viewer {
                 })
             })
             .when(
-                self.area_armed || matches!(self.drag, Some(Drag::Area(..))),
+                self.capture.active()
+                    || self.area_armed
+                    || matches!(self.drag, Some(Drag::Area(..))),
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
             .bg(theme.canvas)
-            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.on_wheel(event, cx)))
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+                if !viewer.capture.active() {
+                    viewer.on_wheel(event, cx);
+                }
+            }))
             // GPUI's `on_pinch` drops a pinch after a key press until the
             // pointer moves, and trackpad fingers need not move it.
             .capture_pinch(cx.listener(|viewer, event: &PinchEvent, window, cx| {
-                if viewer
-                    .page_hitbox
-                    .as_ref()
-                    .is_some_and(|page| page.is_hovered_at(event.position, window))
+                if !viewer.capture.active()
+                    && viewer
+                        .page_hitbox
+                        .as_ref()
+                        .is_some_and(|page| page.is_hovered_at(event.position, window))
                 {
                     viewer.on_pinch(event, cx);
                 }
@@ -2463,7 +2523,7 @@ impl Render for Viewer {
             .children(status)
             .children(update)
             .children(ocr)
-            .children(docx)
+            .children(export)
             .child(
                 div()
                     .flex()

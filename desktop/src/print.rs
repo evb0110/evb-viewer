@@ -10,7 +10,10 @@
 //! chosen printer, such as Microsoft Print to PDF).
 use crate::engine::{self, Error, Scratch};
 use serde_json::json;
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--save-to PDF]";
 
@@ -18,6 +21,11 @@ struct Request {
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    // None only for --print, whose documented fallback is the default queue.
+    dialog_parent: Option<String>,
+    #[cfg(windows)]
+    expected_sheets: Option<u32>,
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -62,6 +70,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         file: args.next()?.into(),
         printer: None,
         save_to: None,
+        #[cfg(target_os = "linux")]
+        dialog_parent: None,
+        #[cfg(windows)]
+        expected_sheets: None,
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -83,14 +95,61 @@ fn print(request: &Request) -> Result<serde_json::Value, Error> {
     let prepared = engine::run(&[&request.file], &scratch, job)?;
     // Pages that need no appearance leave the source to print as it is.
     let path = prepared.output.unwrap_or_else(|| request.file.clone());
+    let delivered = handoff(&path, request, &scratch)?;
+    Ok(json!({ "prepared": path != request.file, "delivered": delivered }))
+}
+
+fn handoff(path: &Path, request: &Request, scratch: &Scratch) -> Result<serde_json::Value, Error> {
     let title = request
         .file
         .file_name()
         .map_or_else(|| "document.pdf".into(), |name| name.to_string_lossy());
     // The scratch, and with it the prepared copy, lives until the consumer
     // has taken the job.
-    let delivered = platform::deliver(&path, &title, request, &scratch)?;
-    Ok(json!({ "prepared": path != request.file, "delivered": delivered }))
+    platform::deliver(path, &title, request, scratch)
+}
+
+/// A viewer has already applied the selected pages, appearances and imposed layout.
+/// Running the CLI preparation again would lose the distinction between pages and sheets.
+pub(crate) fn deliver_prepared(
+    path: &Path,
+    title: PathBuf,
+    printer: Option<String>,
+    #[cfg(windows)] sheets: u32,
+    #[cfg(target_os = "linux")] parent: String,
+) -> Result<serde_json::Value, Error> {
+    let request = Request {
+        file: title,
+        printer,
+        save_to: None,
+        #[cfg(target_os = "linux")]
+        dialog_parent: Some(parent),
+        #[cfg(windows)]
+        expected_sheets: Some(sheets),
+    };
+    handoff(path, &request, &Scratch::create()?)
+}
+
+/// Give the portal the X11 toplevel that initiated Print. An unparented dialog
+/// can open behind the reader. Wayland requires an exported xdg-foreign token,
+/// which GPUI does not expose, so use the portal's optional parent there.
+#[cfg(target_os = "linux")]
+pub(crate) fn dialog_parent(window: &gpui::Window) -> String {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xcb(id)) => format!("x11:{:x}", id.window),
+        Ok(RawWindowHandle::Xlib(id)) => format!("x11:{:x}", id.window),
+        _ => String::new(),
+    }
+}
+
+/// An empty list means the system dialog handles printer selection. On a portal-less
+/// Linux desktop the user must choose a queue explicitly before sending anything.
+pub(crate) fn queues() -> Result<Vec<String>, Error> {
+    #[cfg(target_os = "linux")]
+    return platform::queues();
+    #[cfg(not(target_os = "linux"))]
+    Ok(Vec::new())
 }
 
 #[cfg(target_os = "macos")]
@@ -153,13 +212,68 @@ mod platform {
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its
         // dialog has been shown, every outcome is the user's or the portal's.
-        let Ok((connection, portal)) = block_on(reach()) else {
+        let Some((connection, portal)) = available_portal()? else {
+            if request.dialog_parent.is_some() {
+                return Err(Error::new(
+                    "no-service",
+                    "The print service is no longer available",
+                ));
+            }
             let mut delivered = cups(path, title, None)?;
             delivered["portal"] = "unavailable".into();
             return Ok(delivered);
         };
-        let confirmed = block_on(print(&connection, &portal, path, title))?;
+        let parent = request.dialog_parent.as_deref().unwrap_or_default();
+        let confirmed = block_on(print(&connection, &portal, path, title, parent))?;
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
+    }
+
+    pub(super) fn queues() -> Result<Vec<String>, Error> {
+        if available_portal()?.is_some() {
+            return Ok(Vec::new());
+        }
+        let list = Command::new("lpstat")
+            .env("LC_ALL", "C")
+            .arg("-a")
+            .output()
+            .map_err(|e| Error::new("no-service", e))?;
+        let queues: Vec<_> = String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let queue = words.next()?;
+                (words.next() == Some("accepting")).then(|| queue.to_owned())
+            })
+            .collect();
+        if !list.status.success() || queues.is_empty() {
+            return Err(Error::new(
+                "no-service",
+                "No available print dialog or accepting print queue",
+            ));
+        }
+        Ok(queues)
+    }
+
+    fn portal_error(error: zbus::Error) -> Error {
+        let denied = match &error {
+            zbus::Error::MethodError(name, ..) => matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.AccessDenied"
+                    | "org.freedesktop.portal.Error.NotAllowed"
+            ),
+            zbus::Error::FDO(inner) => matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_)),
+            _ => false,
+        };
+        Error::new(if denied { "denied" } else { "portal" }, error)
+    }
+
+    // A refusal must never turn into a submission through a different route.
+    fn available_portal() -> Result<Option<(Connection, Proxy<'static>)>, Error> {
+        match block_on(reach()).map_err(portal_error) {
+            Ok(portal) => Ok(Some(portal)),
+            Err(error) if error.code == "denied" => Err(error),
+            Err(_) => Ok(None),
+        }
     }
 
     async fn reach() -> zbus::Result<(Connection, Proxy<'static>)> {
@@ -175,57 +289,80 @@ mod platform {
         Ok((connection, portal))
     }
 
-    /// PreparePrint shows the dialog and returns a token, and Print spools the
-    /// file with the settings behind it. Only the token is read: ashpd's typed
-    /// reply needs every optional setting to be present, which no backend sends.
-    /// Returns whether the portal confirmed the spool: the KDE backend answers
-    /// a successful `lpr` with "other" (its `PrintPortal::Print` inverts the
-    /// exit status), so that answer means handed over, outcome not reported.
+    // GTK 1.15.3 closes fd 0 on teardown of PreparePrint, even on Cancel.
+    // A later token-based Print can then lose its input and still return success.
+    // Its single-call dialog owns the file from the start. KDE, on the other
+    // hand, can silently reuse the last printer without a token. Require the
+    // two-step dialog whenever the backend is ambiguous or hidden from us.
+    async fn gtk_dialog(connection: &Connection) -> bool {
+        let Ok(bus) = zbus::fdo::DBusProxy::new(connection).await else {
+            return false;
+        };
+        let Ok(names) = bus.list_names().await else {
+            return false;
+        };
+        let mut backends = names.iter().filter_map(|name| {
+            name.as_str()
+                .strip_prefix("org.freedesktop.impl.portal.desktop.")
+        });
+        backends.next() == Some("gtk") && backends.next().is_none()
+    }
+
+    /// Only the token is read: ashpd's typed reply needs every optional
+    /// setting to be present, which no backend sends.
     async fn print(
         connection: &Connection,
         portal: &Proxy<'_>,
         path: &Path,
         title: &str,
+        parent: &str,
     ) -> Result<bool, Error> {
         let file = File::open(path)?;
-        let empty = HashMap::<&str, zvariant::Value>::new();
         let options = |handle: &'static str| {
             HashMap::<&str, zvariant::Value>::from([
                 ("handle_token", handle.into()),
                 ("modal", true.into()),
+                ("supported_output_file_formats", vec!["pdf"].into()),
             ])
         };
-        let (code, prepared) = call(
-            connection,
-            portal,
-            "PreparePrint",
-            "evb_prepare_print",
-            &("", title, &empty, &empty, options("evb_prepare_print")),
-        )
-        .await?;
-        match code {
-            0 => {}
-            1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
-            _ => return Err(Error::new("portal", "the print dialog failed")),
+        let mut print_options = options("evb_print");
+        let single = gtk_dialog(connection).await;
+        if !single {
+            let empty = HashMap::<&str, zvariant::Value>::new();
+            let (code, prepared) = call(
+                connection,
+                portal,
+                "PreparePrint",
+                "evb_prepare_print",
+                &(parent, title, &empty, &empty, options("evb_prepare_print")),
+            )
+            .await?;
+            match code {
+                0 => {}
+                1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
+                _ => return Err(Error::new("portal", "the print dialog failed")),
+            }
+            let token = prepared
+                .get("token")
+                .and_then(|token| u32::try_from(token).ok())
+                .ok_or_else(|| Error::new("portal", "the print dialog returned no token"))?;
+            print_options.insert("token", token.into());
         }
-        let token = prepared
-            .get("token")
-            .and_then(|token| u32::try_from(token).ok())
-            .ok_or_else(|| Error::new("portal", "the print dialog returned no token"))?;
-        let mut options = options("evb_print");
-        options.insert("token", token.into());
         let fd = Fd::from(file.as_fd());
         let (code, _) = call(
             connection,
             portal,
             "Print",
             "evb_print",
-            &("", title, fd, options),
+            &(parent, title, fd, print_options),
         )
         .await?;
         match code {
             0 => Ok(true),
             1 => Err(Error::new("cancelled", "the print job was cancelled")),
+            _ if single => Err(Error::new("portal", "the print dialog failed")),
+            // KDE answers a successful lpr with "other" (inverted exit
+            // status). The spool outcome is unknown. Never submit again.
             _ => Ok(false),
         }
     }
@@ -241,7 +378,6 @@ mod platform {
         handle: &str,
         body: &(impl serde::Serialize + zvariant::DynamicType),
     ) -> Result<(u32, HashMap<String, OwnedValue>), Error> {
-        let failed = |error: zbus::Error| Error::new("portal", error);
         let sender = connection
             .unique_name()
             .ok_or_else(|| Error::new("portal", "no bus name"))?
@@ -253,18 +389,21 @@ mod platform {
             .interface("org.freedesktop.portal.Request")
             .and_then(|rule| rule.member("Response"))
             .and_then(|rule| rule.path(request))
-            .map_err(failed)?
+            .map_err(portal_error)?
             .build();
         let mut responses = MessageStream::for_match_rule(rule, connection, Some(1))
             .await
-            .map_err(failed)?;
-        portal.call_method(method, body).await.map_err(failed)?;
+            .map_err(portal_error)?;
+        portal
+            .call_method(method, body)
+            .await
+            .map_err(portal_error)?;
         let response = responses
             .next()
             .await
             .ok_or_else(|| Error::new("portal", "the portal closed the request"))?
-            .map_err(failed)?;
-        response.body().deserialize().map_err(failed)
+            .map_err(portal_error)?;
+        response.body().deserialize().map_err(portal_error)
     }
 
     fn cups(path: &Path, title: &str, queue: Option<&str>) -> Result<Value, Error> {
@@ -355,14 +494,27 @@ mod platform {
         let mut file = File::open(&stream)?;
         let length = file.metadata()?.len();
         // The engine reply is a trust boundary (W2): parts tile the stream.
-        let mut end = 0;
+        let mut end = 0u64;
         for part in &raster.files {
             if part.offset != end || part.length == 0 {
                 return Err(Error::new("protocol", "print raster parts do not tile"));
             }
-            end += part.length;
+            end = end
+                .checked_add(part.length)
+                .ok_or_else(|| Error::new("protocol", "print raster size overflow"))?;
         }
-        if end != length || raster.files.len() != raster.page_sizes.len() {
+        if end != length
+            || raster.files.is_empty()
+            || raster.files.len() != raster.page_sizes.len()
+            || request
+                .expected_sheets
+                .is_some_and(|sheets| raster.files.len() != sheets as usize)
+            || raster.page_sizes.iter().any(|s| {
+                ![s.width_pts, s.height_pts]
+                    .iter()
+                    .all(|v| v.is_finite() && *v > 0.)
+            })
+        {
             return Err(Error::new("protocol", "print raster report disagrees"));
         }
 
@@ -381,10 +533,13 @@ mod platform {
             return Err(Error::new("printer", std::io::Error::last_os_error()));
         }
         for (part, size) in raster.files.iter().zip(&raster.page_sizes) {
-            let mut png = vec![0; part.length as usize];
-            file.seek(SeekFrom::Start(part.offset))?;
-            file.read_exact(&mut png)?;
-            if let Err(error) = printer.page(&png, size) {
+            let mut draw = || {
+                let mut png = vec![0; part.length as usize];
+                file.seek(SeekFrom::Start(part.offset))?;
+                file.read_exact(&mut png)?;
+                printer.page(&png, size)
+            };
+            if let Err(error) = draw() {
                 unsafe { AbortDoc(printer.0) };
                 return Err(error);
             }
@@ -477,7 +632,7 @@ mod platform {
                     DIB_RGB_COLORS,
                     SRCCOPY,
                 );
-                if drawn == 0 || EndPage(self.0) <= 0 {
+                if drawn == 0 || drawn == -1 || EndPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
             }

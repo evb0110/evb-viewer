@@ -61,7 +61,10 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# GPUI 0.3 reads images but only advertises text on X11 and Wayland.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 # The versions GPUI's Linux platform already links, for the print portal.
+raw-window-handle = "0.6"
 futures-lite = "2"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 

@@ -343,6 +343,70 @@ impl Supervisor {
     pub fn running(&self) -> usize {
         self.shared.lock().running
     }
+
+    /// Runs one job to its end on the calling thread: its output and report, or why not (`None`
+    /// when it was stopped). `stop` cancels it whenever it is asked, before or during the run.
+    pub fn run(
+        &self,
+        spec: Spec,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        let (tx, rx) = mpsc::channel();
+        let id = self.submit(spec, tx).map_err(Some)?;
+        {
+            let mut slot = stop.lock();
+            slot.1 = Some((self.clone(), id));
+            if slot.0 {
+                self.cancel(id);
+            }
+        }
+        let result = loop {
+            let Ok(update) = rx.recv() else {
+                break Err(None);
+            };
+            match update.report {
+                Report::Started { .. } => {}
+                Report::Progress { completed, total } => progress(completed, total),
+                Report::Completed { output, report } => break Ok((output, report)),
+                Report::Failed { error, .. } => break Err(Some(error)),
+                Report::Cancelled => break Err(None),
+            }
+        };
+        stop.lock().1 = None;
+        self.forget(id);
+        result
+    }
+}
+
+/// A caller's stop for the jobs it runs with `Supervisor::run`, one at a time. Once asked, it
+/// cancels the job running now and every later one. Clones share it.
+#[derive(Clone, Default)]
+pub struct Stop {
+    slot: Arc<Mutex<StopSlot>>,
+}
+
+/// Whether a stop was asked for, and the job running now.
+type StopSlot = (bool, Option<(Supervisor, JobId)>);
+
+impl Stop {
+    fn lock(&self) -> MutexGuard<'_, StopSlot> {
+        self.slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub fn stop(&self) {
+        let mut slot = self.lock();
+        slot.0 = true;
+        if let Some((supervisor, id)) = &slot.1 {
+            supervisor.cancel(*id);
+        }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.lock().0
+    }
 }
 
 impl Shared {

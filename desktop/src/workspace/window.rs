@@ -439,6 +439,11 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
+        self.notices.extend(notices);
+        cx.notify();
+    }
+
     fn notice(&mut self, key: &'static str, file: &str, cx: &mut Context<Self>) {
         let text = cx
             .global::<Settings>()

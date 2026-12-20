@@ -1387,6 +1387,13 @@ export default {
         }),
         systemDialogHint: 'Drucker, Papiergröße, Kopien, Duplex, Ränder und Ziel werden im Systemdialog festgelegt.',
         preparing: 'Druck wird vorbereitet...',
+        waitingForSystem: 'Warten auf den Druckdienst…',
+        submitted: 'Druckauftrag übermittelt.',
+        unconfirmed:
+            'Der Druckdienst hat die Annahme des Auftrags nicht bestätigt. Prüfen Sie vor einem erneuten Versuch die Warteschlange.',
+        cancelled: 'Drucken abgebrochen.',
+        noService: 'Kein Druckdialog und kein verfügbarer Drucker gefunden.',
+        denied: 'Zugriff auf den Druckdienst verweigert.',
         fileNamePage: 'Seite {page}',
         fileNamePages: 'Seiten {pages}',
         fileNamePageSelection: 'Seiten {count}-ausgewählt_{first}-bis-{last}_id-{fingerprint}',

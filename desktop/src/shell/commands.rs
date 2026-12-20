@@ -48,6 +48,9 @@ pub enum Action {
     RotatePagesCounterclockwise,
     DeletePages,
     ExtractPages,
+    ExportImages,
+    ExportTiff,
+    ConvertDjvu,
     InsertPagesBefore,
     InsertPagesAfter,
     /// Moves the selected pages one place up or down (the page list's keyboard move).
@@ -120,7 +123,7 @@ pub struct Focus {
     pub saving: bool,
     /// The text review is open (A25).
     pub review: bool,
-    /// A DOCX export of the document runs (A05).
+    /// One export or print job is running in this view.
     pub exporting: bool,
     /// The page the document opens on, zero-based, `None` for the default; `None` outside when the
     /// catalog could not read it (M18).
@@ -193,6 +196,9 @@ impl Action {
             Self::RotatePagesClockwise => ("rotate-pages-cw", "pageOps.rotateCw", ""),
             Self::RotatePagesCounterclockwise => ("rotate-pages-ccw", "pageOps.rotateCcw", ""),
             Self::DeletePages => ("delete-pages", "pageOps.deletePages", ""),
+            Self::ExportImages => ("export-images", "menu.exportImages", "ph:image"),
+            Self::ExportTiff => ("export-multi-page-tiff", "menu.exportMultiPageTiff", ""),
+            Self::ConvertDjvu => ("convert-djvu", "menu.convertToPdf", ""),
             Self::ExtractPages => ("extract-pages", "pageOps.extractPages", ""),
             Self::InsertPagesBefore => ("insert-pages-before", "pageOps.insertBefore", ""),
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", ""),
@@ -238,6 +244,7 @@ impl Action {
             Action::PreviousTab => return "Ctrl+Shift+Tab".into(),
             Action::Quit => "Q",
             Reader(OpenFile) => "O",
+            Reader(Print) => "P",
             Reader(PageNavigation) => "G",
             Action::PreviousPage => return "PageUp".into(),
             Action::NextPage => return "PageDown".into(),
@@ -338,7 +345,15 @@ impl Action {
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
             Reader(ToggleTextReview) => (focus.pdf, !focus.composing || focus.review),
+            Reader(CaptureRegion) => (
+                focus.pdf,
+                !focus.composing && !focus.saving && !focus.exporting,
+            ),
             Reader(ExportDocx) => (focus.pdf, !focus.composing && !focus.exporting),
+            Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
+                open && (self != ConvertDjvu || !focus.pdf),
+                !focus.composing && !focus.exporting && !focus.saving,
+            ),
             NewTab | Quit => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
@@ -401,6 +416,7 @@ impl Action {
             (false, false, "f11") if !m.modified() => Reader(Fullscreen),
             (false, false, "f10") if !m.modified() => Menu,
             (true, false, "o") => Reader(OpenFile),
+            (true, false, "p") => Reader(Print),
             (true, false, "g") => Reader(PageNavigation),
             (true, false, ",") => Reader(Settings),
             (true, false, "s") => Reader(Save),

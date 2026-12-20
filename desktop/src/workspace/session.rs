@@ -592,6 +592,16 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
 /// Opens the start-up windows: the claimed session, then the first activation into the window in
 /// front. Without a profile (diagnostic runs) only `initial` opens.
 pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx: &mut AsyncApp) {
+    let store = cx.update(|cx| cx.global::<Session>().store.clone());
+    let recovery = cx
+        .background_executor()
+        .spawn(async move {
+            store.map_or_else(
+                || Ok(Vec::new()),
+                |store| crate::output::recover(store.root()),
+            )
+        })
+        .await;
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
@@ -658,6 +668,26 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             let _ = done.await;
         }
         _ => {}
+    }
+    if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
+        cx.update(|cx| {
+            if let Some(handle) = front(cx) {
+                let _ = handle.update(cx, |workspace, _, cx| {
+                    let strings = &cx
+                        .global::<crate::shell::settings::Settings>()
+                        .active
+                        .strings;
+                    let notices = match recovery {
+                        Ok(kept) => kept.iter().map(|file| file.notice(strings)).collect(),
+                        Err(error) => {
+                            eprintln!("evb-viewer-next: export recovery: {error}");
+                            vec![strings.text("errors.export.restoredOnNextStart").to_owned()]
+                        }
+                    };
+                    workspace.add_notices(notices, cx);
+                });
+            }
+        });
     }
 }
 
