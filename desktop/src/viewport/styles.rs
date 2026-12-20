@@ -384,6 +384,7 @@ impl Viewer {
                 .bottom_2()
                 .left_0()
                 .right_0()
+                .px_2()
                 .flex()
                 .justify_center()
                 .child(
@@ -395,6 +396,10 @@ impl Viewer {
                         })
                         .id("style-strip")
                         .flex()
+                        .max_w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .justify_center()
                         .items_center()
                         .gap_1()
                         .px_2()
