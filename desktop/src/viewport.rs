@@ -437,13 +437,12 @@ impl Viewer {
             .global::<crate::workspace::session::Session>()
             .viewer_log
             .clone();
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
             editor: editor::Editor::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
-            focus,
+            // The workspace focuses the selected tab. A new view can also open behind it.
+            focus: cx.focus_handle(),
             options: options.clone(),
             ledger: Self::join_pool(&options, cx),
             document: None,

@@ -881,8 +881,10 @@ impl Viewer {
                     && let Some(shared) = self.shared().cloned()
                 {
                     let pages = (act == Act::CleanUpPage).then(|| vec![page]);
-                    let started =
-                        shared.update(cx, |document, cx| document.start_scan_run(pages, cx));
+                    let source = cx.weak_entity();
+                    let started = shared.update(cx, |document, cx| {
+                        document.start_scan_run(pages, source, cx)
+                    });
                     self.record(json!({"event": "scan-run", "page": (act == Act::CleanUpPage).then_some(page),
                         "refused": started.err()}));
                     self.scan.refused = started.err();
@@ -2039,16 +2041,30 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// Hands a finished cleanup's output to the window, once: it opens in a new tab in front.
+    /// Hand the finished cleanup to one window, even with several views of the source.
     pub(super) fn scan_take_output(&mut self, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let Some(output) = shared.update(cx, |document, _| document.scan.output.take()) else {
+        // Linked views observe the same completion. The initiating view gets first claim.
+        // If it closed or left this document, another view keeps the result in the background.
+        let here = cx.weak_entity();
+        let Some(output) = shared.update(cx, |document, cx| {
+            document.scan.output.take_if(|pending| {
+                pending.source == here
+                    || pending
+                        .source
+                        .upgrade()
+                        .is_none_or(|source| source.read(cx).shared() != Some(&shared))
+            })
+        }) else {
             return;
         };
-        self.record(json!({"event": "scan-output", "name": output.read(cx).name()}));
-        cx.emit(super::TabEvent::OpenDocument(output));
+        self.record(json!({"event": "scan-output", "name": output.document.read(cx).name()}));
+        cx.emit(super::TabEvent::ScanOutput {
+            document: output.document,
+            requested_here: output.source == here,
+        });
     }
 
     /// The summary a cleanup's output shows until the reader dismisses it.

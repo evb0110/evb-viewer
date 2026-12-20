@@ -8,7 +8,7 @@ use crate::{
     scan::{
         job::{self, Basis},
         output, preferences,
-        review::{Ended, RunEnd},
+        review::{Ended, PendingOutput, RunEnd},
     },
 };
 use futures::StreamExt;
@@ -42,6 +42,7 @@ impl SharedDocument {
     pub fn start_scan_run(
         &mut self,
         pages: Option<Vec<u32>>,
+        source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.scan.run.is_some() {
@@ -113,7 +114,7 @@ impl SharedDocument {
                             cx.notify();
                         }
                     }
-                    Ran::Done(result) => document.end_scan_run(serial, *result, cx),
+                    Ran::Done(result) => document.end_scan_run(serial, *result, source.clone(), cx),
                 });
                 if ended {
                     return;
@@ -129,6 +130,7 @@ impl SharedDocument {
         &mut self,
         serial: u64,
         result: Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>,
+        source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) {
         let outcome = match &result {
@@ -160,7 +162,7 @@ impl SharedDocument {
         if let Some((made, name)) = made {
             let document = super::recovered(name, made, Default::default(), cx);
             document.update(cx, |document, _| document.scan.made = summary);
-            self.scan.output = Some(document);
+            self.scan.output = Some(PendingOutput { source, document });
         }
         cx.notify();
     }

@@ -635,6 +635,21 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
+            TabEvent::ScanOutput {
+                document,
+                requested_here,
+            } => {
+                let seed = Seed::of(TabSeed {
+                    tab_id: Some(self.model.insert_scan_output(tab, *requested_here)),
+                    shared: Some(document.clone()),
+                    ..TabSeed::default()
+                });
+                let id = self.add(seed, true, window, cx);
+                if self.model.active_tab() == Some(&id) {
+                    self.focus_active(window, cx);
+                }
+                cx.notify();
+            }
             TabEvent::OpenDocument(document) => self.open_shared(document.clone(), window, cx),
         }
     }

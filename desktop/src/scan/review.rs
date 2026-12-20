@@ -57,6 +57,12 @@ pub enum RunEnd {
     Failed(&'static str),
 }
 
+/// The initiating view has first claim. Keep it weak so closing a view can still stop a run.
+pub struct PendingOutput {
+    pub source: gpui::WeakEntity<crate::viewport::Viewer>,
+    pub document: gpui::Entity<crate::workspace::document::SharedDocument>,
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
@@ -71,7 +77,7 @@ pub struct Review {
     pub run: Option<Running>,
     pub ran: Option<RunEnd>,
     /// A finished cleanup's output, until a view of this document hands it to its window.
-    pub output: Option<gpui::Entity<crate::workspace::document::SharedDocument>>,
+    pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
     pub made: Option<Summary>,
     /// The saved choices were read (or there is no profile to read them from).
