@@ -36,6 +36,7 @@ describe('private release rehearsal', () => {
             timeout: 30000,
         });
         expect(result.stdout).toContain('Verified five private installer routes');
+        expect(result.stdout).toContain('Verified native Nightly bindings and rejected substitution');
     }, 35000);
 
     it('refuses local builds through the hosted drill entry point', async () => {
@@ -44,7 +45,7 @@ describe('private release rehearsal', () => {
                 env: { ...process.env, GITHUB_REF_PROTECTED: 'false' },
                 timeout: 10000,
             }),
-        ).rejects.toThrow(/requires the hosted Nightly rehearsal/u);
+        ).rejects.toThrow(/requires the exact protected Nightly checkout on a hosted runner/u);
     }, 15000);
 
     it('serves the Landing handlers and feeds for both channels and rejects inactive, withdrawn and corrupt releases', async ({

@@ -543,7 +543,7 @@ describe('release policy', () => {
         const signing = gateStep('Validate signing credentials');
         expect(signing.if).toBe("${{ steps.published.outputs.public != 'true' }}");
         const mirror = gateStep('Validate mirror credentials');
-        expect(mirror.if).toBeUndefined();
+        expect(mirror.if).toBe("${{ steps.resolve.outputs.desktop != 'rehearsal' }}");
 
         const mirrorOnly = {
             MIRROR_S3_ENDPOINT: 'https://example.invalid',
@@ -582,7 +582,7 @@ describe('release policy', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{
             on: { workflow_dispatch: { inputs: { native_drill: unknown } } };
-            jobs: { gate: IJob; package: IJob; package_native: IJob; finalize: IJob };
+            jobs: { gate: IJob; package: IJob; package_native: IJob; prepare_shared: IJob; desktop_packages: IJob; finalize: IJob };
         }>(parseYaml(source));
         expect(workflow.on.workflow_dispatch.inputs.native_drill).toMatchObject({ type: 'boolean', default: false });
         const { gate, package_native: native, package: shipping, finalize } = workflow.jobs;
@@ -590,16 +590,39 @@ describe('release policy', () => {
         expect(native.environment).toEqual('nightly');
         expect(native.needs).toEqual(['gate']);
         expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
-        expect(native.outputs).toBeUndefined();
-        expect(native.steps.some((step) => step.uses?.includes('upload-artifact'))).toBe(false);
+        const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
-        expect(native.steps.at(-1)?.run).toContain('scripts/release/rehearsal/nativeDrill.ts');
+        expect(native.steps.some((step) => step.run?.includes('scripts/release/rehearsal/nativeDrill.ts'))).toBe(true);
+        const uploads = native.steps.filter((step) => step.uses?.includes('upload-artifact'));
+        expect(uploads).toHaveLength(1);
+        expect(uploads[0]?.if).toBe(
+            "${{ needs.gate.outputs.desktop == 'native' && needs.gate.outputs.drill == 'false' && !inputs.native_drill && !inputs.dry_run }}",
+        );
+        expect(uploads[0]?.with?.path).toBe('native-nightly-assets/');
+        expect(native.if).toContain("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+        expect(native.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
+        expect(native.if).toContain("needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run");
+        expect(native.if).toContain("needs.gate.outputs.desktop == 'native' && !inputs.native_drill && !inputs.dry_run");
+        expect(shipping.if).toContain("needs.gate.outputs.desktop == 'electron'");
+        for (const job of [shared, selected, finalize]) {
+            expect(job.if).toContain("needs.gate.outputs.desktop != 'rehearsal'");
+        }
+        for (const name of ['Select Android packaging', 'Validate mirror credentials']) {
+            expect(gate.steps.find((step) => step.name === name)?.if).toContain("steps.resolve.outputs.desktop != 'rehearsal'");
+        }
+        expect(finalize.if).toContain('!inputs.native_drill');
+        expect(finalize.needs).toContain('desktop_packages');
         expect(finalize.needs).not.toContain('package_native');
-        expect(native.if).toBe(
-            "${{ inputs.native_drill && inputs.dry_run && needs.gate.outputs.drill == 'true' && needs.gate.outputs.channel == 'nightly' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == needs.gate.outputs.target_sha }}",
+        expect(finalize.needs).not.toContain('package');
+        expect(finalize.steps.find((step) => step.name === 'Download package matrix')?.with?.['artifact-ids']).toBe(
+            '${{ needs.desktop_packages.outputs.ids }},${{ needs.package_android.outputs.artifact_id }}',
+        );
+        expect(finalize.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.run).toContain(
+            'await verifyNativeMatrix',
         );
         const resolve = gate.steps.find((step) => step.name === 'Resolve and validate tag');
         expect(resolve?.env?.NATIVE_DRILL).toBe('${{ inputs.native_drill }}');
+        expect(resolve?.env?.NIGHTLY_DESKTOP).toBe('electron');
         const root = mkdtempSync(join(tmpdir(), 'native-gate-'));
         onTestFinished(() => rmSync(root, { recursive: true, force: true }));
         const output = join(root, 'output');
@@ -626,6 +649,8 @@ describe('release policy', () => {
                         GITHUB_OUTPUT: output,
                         RUN_ID: '42',
                         NATIVE_DRILL: 'true',
+                        NIGHTLY_DESKTOP: 'electron',
+                        NIGHTLY_READY: 'true',
                         EVB_RELEASE_CHANNEL: 'nightly',
                         DRY_RUN: 'true',
                         INPUT_TAG: '',
@@ -636,6 +661,20 @@ describe('release policy', () => {
                 },
             );
         expect(run({}).stdout).toContain('tag=v0.0.0-nightly.drill.42');
+        expect(run({}).stdout).toContain('desktop=rehearsal');
+        const live = {
+            NATIVE_DRILL: 'false',
+            DRY_RUN: 'false',
+            INPUT_CANDIDATE_SHA: '1'.repeat(40),
+            INPUT_VERSION: '0.1.632-nightly.20261220.1',
+        };
+        expect(run(live).stdout).toContain('desktop=electron');
+        expect(run({ ...live, NIGHTLY_DESKTOP: 'native' }).stdout).toContain('desktop=native');
+        expect(run({ ...live, NIGHTLY_DESKTOP: 'unknown' }).status).toBe(1);
+        expect(run({ NATIVE_DRILL: 'false', NIGHTLY_DESKTOP: 'native', EVB_RELEASE_CHANNEL: 'stable' }).stdout).toContain(
+            'desktop=electron',
+        );
+        expect(run({ NATIVE_DRILL: 'false', NIGHTLY_DESKTOP: 'native' }).stdout).toContain('desktop=electron');
         for (const patch of [
             { EVB_RELEASE_CHANNEL: 'stable' },
             { DRY_RUN: 'false' },
@@ -647,6 +686,31 @@ describe('release policy', () => {
             expect(run(patch).status).toBe(1);
         }
         expect(run({ EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false' }).stdout).toContain('tag=v0.0.0-drill.42');
+
+        const ids = { mac_arm64: '10', win_x64: '11', win_arm64: '12', linux_x64: '13', linux_arm64: '14' };
+        const select = (desktop: string, electron: string, nativeResult: string, nativeIds = ids) => {
+            writeFileSync(output, '');
+            const result = spawnSync('bash', ['-c', selected.steps[0]?.run ?? ''], {
+                encoding: 'utf8',
+                env: {
+                    PATH: process.env.PATH ?? '',
+                    GITHUB_OUTPUT: output,
+                    DESKTOP: desktop,
+                    ELECTRON_RESULT: electron,
+                    NATIVE_RESULT: nativeResult,
+                    ELECTRON_IDS: JSON.stringify({ ...ids, mac_arm64: '3' }),
+                    NATIVE_IDS: JSON.stringify(nativeIds),
+                },
+            });
+            return result.status === 0 ? readFileSync(output, 'utf8').trim() : 'failed';
+        };
+        expect(select('electron', 'success', 'skipped')).toBe('ids=3,11,12,13,14');
+        expect(select('native', 'skipped', 'success')).toBe('ids=10,11,12,13,14');
+        expect(select('native', 'skipped', 'success', { ...ids, win_x64: '12' })).toBe('failed');
+        expect(select('native', 'skipped', 'success', { ...ids, linux_x64: '' })).toBe('failed');
+        expect(select('native', 'success', 'skipped')).toBe('failed');
+        expect(select('electron', 'success', 'success')).toBe('failed');
+        expect(select('rehearsal', 'skipped', 'success')).toBe('failed');
     });
 
     it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
@@ -929,14 +993,14 @@ describe('release policy', () => {
         expect(promoteIdx).toBeGreaterThan(androidProbeIdx);
         expect(activateIdx).toBeGreaterThan(promoteIdx);
         expect(finalizeSteps[verdictStartIdx]?.if).toBe(
-            "${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
+            "${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
         );
         expect(finalizeSteps[verdictStartIdx]?.run).toContain('wait-for-exact-sha-ci.mjs');
         expect(finalizeSteps[checksumsIdx]?.run).toContain('release-checksums.mjs generate artifacts --verify');
         expect(finalizeSteps[mirrorStartIdx]?.run).toContain('--stage');
         expect(finalizeSteps[activateIdx]?.run).toContain('--activate-only --transaction');
         expect(finalizeSteps[createTagIdx]?.if).toBe(
-            "${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}",
+            "${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}",
         );
         expect(finalizeSteps[createTagIdx]?.run).toContain('repos/${GITHUB_REPOSITORY}/git/refs');
 
@@ -1085,7 +1149,7 @@ describe('release policy', () => {
             'artifact-ids': '${{ needs.prepare_shared.outputs.artifact_id }}',
             'github-token': '${{ github.token }}',
         });
-        expect(finalize?.needs).toEqual(['gate', 'package', 'prepare_shared', 'package_android']);
+        expect(finalize?.needs).toEqual(['gate', 'desktop_packages', 'prepare_shared', 'package_android']);
         expect(finalize?.steps[1]?.name).toBe('Require selected Android package before any publication');
         expect(finalize?.steps[1]?.if).toContain("needs.package_android.result != 'success'");
         expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({

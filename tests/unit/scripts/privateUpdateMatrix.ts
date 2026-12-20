@@ -1,8 +1,10 @@
 // A separate Node process owns the loopback CA and Landing runtime globals.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { stageNativeLeg, verifyNativeMatrix } from '../../../scripts/release/nativeArtifacts';
 import { hostRelease, installerFiles, verifyHostRelease, type INativeTarget } from '../../../scripts/release/rehearsal/nativeMatrix';
 import { startPrivateUpdateFeed, syntheticDesktopRelease } from '../../../scripts/release/rehearsal/privateUpdateFeed';
 
@@ -55,3 +57,37 @@ try {
 } finally {
     await feed.close();
 }
+
+// Model the artifact transfer performed by the public workflow without
+// uploading anything. The distribution must contain only the signed set.
+const version = '0.1.632-nightly.20261220.2';
+const commit = '4'.repeat(40);
+const source = join(root, 'source');
+const artifacts = join(root, 'artifacts');
+const receipts = join(root, 'receipts');
+await Promise.all([source, artifacts, receipts].map((path) => mkdir(path)));
+for (const asset of syntheticDesktopRelease('v' + version).assets) {
+    await writeFile(join(source, asset.name), asset.source);
+}
+for (const target of targets) {
+    const dir = join(root, target.platform + '-' + target.arch);
+    await stageNativeLeg(target, { identity: 'nightly', version, commit }, source, dir);
+    for (const name of await readdir(dir)) {
+        await copyFile(join(dir, name), join(name.startsWith('native-build-binding-') ? receipts : artifacts, name));
+    }
+}
+assert.equal((await readdir(artifacts)).length, 9);
+assert.equal((await readdir(receipts)).length, 5);
+await verifyNativeMatrix(commit, version, artifacts, receipts);
+execFileSync(process.execPath, ['scripts/release/assert-final-release-assets.mjs', artifacts, version, 'true'], {
+    env: { ...process.env, EVB_RELEASE_CHANNEL: 'nightly', EVB_RELEASE_REQUIRE_ANDROID: 'false' },
+});
+await assert.rejects(verifyNativeMatrix('3'.repeat(40), version, artifacts, receipts), /Mismatched/u);
+await assert.rejects(verifyNativeMatrix(commit, '0.0.1-nightly.20261220.2', artifacts, receipts), /Invalid native/u);
+await assert.rejects(
+    stageNativeLeg(targets[0], { identity: 'rehearsal', version, commit }, source, join(root, 'invalid')),
+    /Invalid native/u,
+);
+await copyFile(join(artifacts, 'latest-win-arm64.yml'), join(artifacts, 'latest-win-x64.yml'));
+await assert.rejects(verifyNativeMatrix(commit, version, artifacts, receipts), /Mismatched/u);
+console.log('Verified native Nightly bindings and rejected substitution');
