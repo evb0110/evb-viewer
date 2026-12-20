@@ -14,7 +14,6 @@ use crate::domain::source_geometry::{
     encode_ribbon, quantize_left, quantize_right, quantize_row, rasterize_ribbons,
     ribbon_columns_at, Knot, OwnershipRibbon, MAX_OWNERSHIP_RIBBONS, MAX_RIBBON_KNOTS,
 };
-use crate::edge_artifacts::padded_bilevel_sheet_bounds_and_bars;
 use scan_primitives::{
     morphology::{close, reconstruct_binary},
     BinaryImage, ComponentMap, GrayImage, RgbImage,
@@ -67,30 +66,6 @@ const DEFAULT_X_HEIGHT_MM: f64 = 2.0;
 /// The shortest piece of a dash chain, absolutely and in x-heights.
 const MIN_DASH_MM: f64 = 4.0;
 const DASH_X_HEIGHTS: f64 = 2.5;
-/// Outer-edge punch-hole and fused comb-binding corridor limits.
-const OUTER_PUNCH_CORRIDOR_MM: f64 = 13.0;
-const OUTER_FUSED_BAND_MAX_MM: f64 = 15.0;
-const PUNCH_MIN_WIDTH_MM: f64 = 1.8;
-const PUNCH_MAX_WIDTH_MM: f64 = 10.0;
-const PUNCH_MIN_HEIGHT_MM: f64 = 2.5;
-const PUNCH_MAX_HEIGHT_MM: f64 = 14.0;
-const PUNCH_MIN_PITCH_MM: f64 = 5.0;
-const PUNCH_MAX_PITCH_MM: f64 = 45.0;
-const PUNCH_MIN_COUNT: usize = 4;
-const PUNCH_ALIGN_TOLERANCE_MM: f64 = 2.5;
-const PUNCH_INBOARD_CLEARANCE_MM: f64 = 2.0;
-const PUNCH_TEXTUAL_REACH_MM: f64 = 4.0;
-const FUSED_BAND_MIN_SPAN_FRACTION: f64 = 0.55;
-const FUSED_BAND_MIN_P90_MM: f64 = 2.5;
-const FUSED_BAND_MIN_MODULATION_MM: f64 = 1.5;
-const FUSED_BAND_EDGE_ATTACH_MM: f64 = 5.5;
-const FUSED_BAND_MAX_GAP_MM: f64 = 12.0;
-const FUSED_BAND_INBOARD_CLEARANCE_MM: f64 = 2.5;
-const PADDED_EDGE_MIN_SPAN_FRACTION: f64 = 0.06;
-/// Maximum vertical white gap bridged inside one ribbon for explicitly chained
-/// outer dash/punch tracks. `fit_knots` still verifies every bridged row
-/// against authored and chromatic ink.
-const MAX_CHAINED_RIBBON_GAP_MM: f64 = 65.0;
 
 /// Paper luminance from the 90th percentile of fixed tiles, interpolated
 /// between tile centres.
@@ -574,21 +549,11 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let scale = Scale {
         px_per_mm: search.dpi.max(1.0) / 25.4,
     };
-    let padded_bilevel = padded_bilevel_sheet_bounds_and_bars(search.raw, search.dpi);
-    let padded_sheet_bounds = padded_bilevel
-        .as_ref()
-        .map(|&(_, left, right)| (left, right));
-    let corridors = corridors(search, &scale, padded_sheet_bounds);
+    let corridors = corridors(search, &scale);
     if corridors.is_empty() {
         return VerticalOwnership::default();
     }
-    // When a padded bilevel horizontal scanner platen bar is positively
-    // detected, peel it out before connected-component labelling so it does
-    // not weld separate outer edges or punch holes into one U-shaped object.
-    let detached_ink = padded_bilevel
-        .as_ref()
-        .map(|(bars, _, _)| search.ink.ink.subtract(bars));
-    let components = ComponentMap::from_binary(detached_ink.as_ref().unwrap_or(&search.ink.ink));
+    let components = ComponentMap::from_binary(&search.ink.ink);
     let mut tracks = Vec::new();
     for &(start, end, kind) in &corridors {
         tracks.extend(link_tracks(search, &scale, start, end, kind));
@@ -597,39 +562,16 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .x_height_px
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or_else(|| scale.mm(DEFAULT_X_HEIGHT_MM));
-    let color_model = search
-        .color
-        .map(|color| PaperColorModel::estimate(search.raw, color));
     let tracks = chain_collinear(tracks, &scale, height, x_height);
     let mut accepted: Vec<OwnedTrack> = tracks
         .into_iter()
-        .filter_map(|track| {
-            qualify(
-                search,
-                &scale,
-                &components,
-                track,
-                x_height,
-                padded_sheet_bounds,
-            )
-        })
+        .filter_map(|track| qualify(search, &scale, &components, track, x_height))
         .collect();
-    accepted.extend(detect_outer_punch_holes(
-        search,
-        color_model.as_ref(),
-        &scale,
-        &components,
-        x_height,
-    ));
-    accepted.extend(detect_fused_outer_binding_bands(
-        search,
-        color_model.as_ref(),
-        &scale,
-        &components,
-        x_height,
-    ));
     accepted.sort_by(|a, b| b.priority.total_cmp(&a.priority));
     deduplicate(&mut accepted, &scale);
+    let color_model = search
+        .color
+        .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut track_support = Vec::new();
     for track in &accepted {
@@ -646,12 +588,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             x_height,
         );
         track_support.extend(unambiguous);
-        let max_ribbon_gap_mm = if track.bridge_chained_gaps {
-            MAX_CHAINED_RIBBON_GAP_MM
-        } else {
-            MAX_GAP_MM
-        };
-        let mut pending = split_ribbons(&rows, &scale, max_ribbon_gap_mm);
+        let mut pending = split_ribbons(&rows, &scale);
         // A ribbon whose decoded envelope would touch authored ink splits
         // there and abstains over that row's neighbourhood.
         let pad = x_height.ceil() as usize;
@@ -677,8 +614,8 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
                         .filter(|entry| entry.0 > row + pad)
                         .map(|&(y, left, right)| (y, Some((left, right))))
                         .collect();
-                    pending.extend(split_ribbons(&above, &scale, max_ribbon_gap_mm));
-                    pending.extend(split_ribbons(&below, &scale, max_ribbon_gap_mm));
+                    pending.extend(split_ribbons(&above, &scale));
+                    pending.extend(split_ribbons(&below, &scale));
                 }
                 Err(_) => {}
             }
@@ -694,11 +631,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     }
 }
 
-fn corridors(
-    search: &TrackSearch<'_>,
-    scale: &Scale,
-    padded_sheet_bounds: Option<(usize, usize)>,
-) -> Vec<(usize, usize, TrackKind)> {
+fn corridors(search: &TrackSearch<'_>, scale: &Scale) -> Vec<(usize, usize, TrackKind)> {
     let width = search.raw.width();
     let half = scale
         .mm(BINDING_CORRIDOR_MM)
@@ -725,24 +658,9 @@ fn corridors(
     let outer = scale.px(OUTER_CORRIDOR_MM).min(width / 4);
     if search.outer_sides[0] {
         merged.push((0, outer, TrackKind::OuterLeft));
-        if let Some((sheet_left, _)) = padded_sheet_bounds.filter(|&(left, _)| left >= 2) {
-            let start = sheet_left.saturating_sub(2);
-            let end = (sheet_left + outer).min(width / 4);
-            if start < end {
-                merged.push((start, end, TrackKind::OuterLeft));
-            }
-        }
     }
     if search.outer_sides[1] {
         merged.push((width - outer, width, TrackKind::OuterRight));
-        if let Some((_, sheet_right)) = padded_sheet_bounds.filter(|&(_, right)| right + 2 < width)
-        {
-            let start = (sheet_right + 1).saturating_sub(outer).max(width * 3 / 4);
-            let end = (sheet_right + 3).min(width);
-            if start < end {
-                merged.push((start, end, TrackKind::OuterRight));
-            }
-        }
     }
     merged
 }
@@ -972,12 +890,6 @@ struct OwnedTrack {
     /// Flare rows traced from the trunk toward a physical edge.
     flare: Vec<RowRun>,
     priority: f64,
-    /// True for verified outer punch-hole columns and fused comb-binding bands
-    /// whose hole/tooth widths are already vetted inboard-clean and non-textual.
-    preserve_widths: bool,
-    /// True when collinear multi-segment gaps may bridge within one ribbon
-    /// (still verified pixel-by-pixel by `fit_knots`).
-    bridge_chained_gaps: bool,
 }
 
 fn clear_strip(ink: &BinaryImage, y: usize, from: isize, to: isize) -> bool {
@@ -1009,46 +921,15 @@ fn qualify(
     components: &ComponentMap,
     track: Track,
     x_height: f64,
-    padded_sheet_bounds: Option<(usize, usize)>,
 ) -> Option<OwnedTrack> {
     let (width, height) = (search.raw.width(), search.raw.height());
     let ink = &search.ink.bundled;
     let span = track.combined_span() as f64;
-    let sheet = sheet_vertical_bounds(search.raw);
-    let contact = scale.px(CONTACT_MM);
-    let on_proved_padded_edge = padded_sheet_bounds.is_some_and(|(sheet_left, sheet_right)| {
-        let edge_tol = scale.mm(2.5);
-        let thin_limit = scale.mm(1.5).max(3.0);
-        let mut widths: Vec<usize> = track.runs.iter().map(|run| run.width()).collect();
-        widths.sort_unstable();
-        let med_width = widths[widths.len() / 2] as f64;
-        if med_width > thin_limit {
-            return false;
-        }
-        let anchored = track.top() <= sheet.0 + contact || track.bottom() + contact >= sheet.1;
-        if !anchored {
-            return false;
-        }
-        let mut centers: Vec<f64> = track.runs.iter().map(|run| run.center()).collect();
-        centers.sort_by(f64::total_cmp);
-        let med_x = centers[centers.len() / 2];
-        match track.kind {
-            TrackKind::OuterLeft => (med_x - sheet_left as f64).abs() <= edge_tol,
-            TrackKind::OuterRight => (med_x - sheet_right as f64).abs() <= edge_tol,
-            TrackKind::Binding => false,
-        }
-    });
     let minimum_span = match track.kind {
         TrackKind::Binding => scale
             .mm(BINDING_MIN_SPAN_MM)
             .max(BINDING_MIN_SPAN_FRACTION * height as f64),
-        TrackKind::OuterLeft | TrackKind::OuterRight => {
-            if on_proved_padded_edge {
-                PADDED_EDGE_MIN_SPAN_FRACTION * height as f64
-            } else {
-                OUTER_MIN_SPAN_FRACTION * height as f64
-            }
-        }
+        TrackKind::OuterLeft | TrackKind::OuterRight => OUTER_MIN_SPAN_FRACTION * height as f64,
     };
     // Dimensions and supported rows first; structure checks are dearer.
     if span < minimum_span || track.hit_share() < MIN_HIT_SHARE {
@@ -1108,6 +989,7 @@ fn qualify(
     if has_endpoint_branch(search, scale, &track) || has_junction_rule(search, scale, &track) {
         return None;
     }
+    let sheet = sheet_vertical_bounds(search.raw);
     let (mut top_flare, mut top_contact) = trace_flare(search, scale, &track, true, sheet);
     let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &track, false, sheet);
     if !top_contact {
@@ -1122,6 +1004,7 @@ fn qualify(
             bottom_contact = true;
         }
     }
+    let contact = scale.px(CONTACT_MM);
     let touches_head = top_contact || track.top() <= sheet.0 + contact;
     let touches_tail = bottom_contact || track.bottom() + contact >= sheet.1;
     let corroborated = match track.kind {
@@ -1149,783 +1032,11 @@ fn qualify(
         } else {
             1.0
         };
-    let bridge_chained_gaps =
-        track.segments.len() >= 2 && (track.kind != TrackKind::Binding || search.seam_supported);
     Some(OwnedTrack {
         track,
         flare,
         priority,
-        preserve_widths: false,
-        bridge_chained_gaps,
     })
-}
-
-/// Detects periodic outer-edge comb-binding / spiral-binding punch-hole
-/// columns on `OuterLeft` and `OuterRight`.
-///
-/// Each hole must be a solid, dark, inboard-clean, non-textual, non-chromatic
-/// block inside the outer binding corridor; at least four uniform-die holes
-/// aligned along one vertical axis with a consistent binding pitch and spanning
-/// at least a quarter of the page height are required.
-fn detect_outer_punch_holes(
-    search: &TrackSearch<'_>,
-    color_model: Option<&PaperColorModel>,
-    scale: &Scale,
-    components: &ComponentMap,
-    x_height: f64,
-) -> Vec<OwnedTrack> {
-    let (width, height) = (search.raw.width(), search.raw.height());
-    let ink = &search.ink.ink;
-    let corridor = scale.px(OUTER_PUNCH_CORRIDOR_MM).min(width / 10);
-    if corridor < 4 || height < 32 {
-        return Vec::new();
-    }
-    let min_w = scale.mm(PUNCH_MIN_WIDTH_MM).max(3.0);
-    let max_w = scale.mm(PUNCH_MAX_WIDTH_MM).min(corridor as f64);
-    let min_h = scale.mm(PUNCH_MIN_HEIGHT_MM).max(4.0);
-    let max_h = scale.mm(PUNCH_MAX_HEIGHT_MM);
-    let min_pitch = scale.mm(PUNCH_MIN_PITCH_MM);
-    let max_pitch = scale.mm(PUNCH_MAX_PITCH_MM);
-    let align_tol = scale.mm(PUNCH_ALIGN_TOLERANCE_MM);
-    let inboard_clear = scale.px(PUNCH_INBOARD_CLEARANCE_MM) as isize;
-    let textual_reach = scale
-        .px(PUNCH_TEXTUAL_REACH_MM)
-        .max((3.0 * x_height).ceil() as usize);
-    let glyph_floor = (x_height * 0.3).max(2.0);
-    let min_span = OUTER_MIN_SPAN_FRACTION * height as f64;
-    let mut results = Vec::new();
-
-    for (side_idx, kind) in [
-        (0usize, TrackKind::OuterLeft),
-        (1usize, TrackKind::OuterRight),
-    ] {
-        if !search.outer_sides[side_idx] {
-            continue;
-        }
-        let is_left = kind == TrackKind::OuterLeft;
-        let mut candidates: Vec<&scan_primitives::Component> = components
-            .components()
-            .iter()
-            .filter(|component| {
-                let comp_w = component.right + 1 - component.left;
-                let comp_h = component.bottom + 1 - component.top;
-                let in_corridor = if is_left {
-                    component.right < corridor
-                } else {
-                    component.left + corridor >= width
-                };
-                if !in_corridor {
-                    return false;
-                }
-                let wf = comp_w as f64;
-                let hf = comp_h as f64;
-                if wf < min_w || wf > max_w || hf < min_h || hf > max_h || hf < wf * 0.65 {
-                    return false;
-                }
-                // Solid punch slots fill most of their bounding box; hollow
-                // letters and open digits do not.
-                if component.area.saturating_mul(100)
-                    < comp_w.saturating_mul(comp_h).saturating_mul(65)
-                {
-                    return false;
-                }
-                if let Some(manual) = search.manual_protected {
-                    let hit_manual = (component.top..=component.bottom).any(|y| {
-                        (component.left..=component.right).any(|x| {
-                            components.label_at(x, y) == component.label && manual.get(x, y)
-                        })
-                    });
-                    if hit_manual {
-                        return false;
-                    }
-                }
-                if let (Some(color), Some(model)) = (search.color, color_model) {
-                    let chromatic = (component.top..=component.bottom).any(|y| {
-                        (component.left..=component.right).any(|x| {
-                            components.label_at(x, y) == component.label
-                                && model.is_chromatic(color.get(x, y))
-                        })
-                    });
-                    if chromatic {
-                        return false;
-                    }
-                }
-                // Outboard must hold no detached interior ink; inboard must
-                // have a clean margin separating the slot from page content.
-                let mut inboard_ok = 0usize;
-                let mut outboard_ok = 0usize;
-                for y in component.top..=component.bottom {
-                    if is_left {
-                        inboard_ok += usize::from(clear_strip(
-                            ink,
-                            y,
-                            component.right as isize + 2,
-                            component.right as isize + 2 + inboard_clear,
-                        ));
-                        outboard_ok += usize::from(outboard_clean(ink, y, 0, component.left));
-                    } else {
-                        inboard_ok += usize::from(clear_strip(
-                            ink,
-                            y,
-                            component.left as isize - 1 - inboard_clear,
-                            component.left as isize - 1,
-                        ));
-                        outboard_ok +=
-                            usize::from(outboard_clean(ink, y, component.right + 1, width));
-                    }
-                }
-                inboard_ok.saturating_mul(100) >= comp_h.saturating_mul(85)
-                    && outboard_ok.saturating_mul(100) >= comp_h.saturating_mul(85)
-            })
-            .collect();
-        if candidates.len() < PUNCH_MIN_COUNT {
-            continue;
-        }
-        // Reject any candidate sitting on a textual row beside nearby
-        // non-candidate glyph-scale marks (protects marginal verse/line numbers).
-        // Ultra-thin vertical paper-tear slivers immediately next to a punch
-        // slot (`w <= 0.8 mm`, aspect >= 3.5) do not constitute text.
-        let mut cand_labels: Vec<u32> = candidates.iter().map(|c| c.label).collect();
-        cand_labels.sort_unstable();
-        let max_sliver_w = scale.mm(0.8).max(2.0);
-        let sliver_gap = scale.px(2.0);
-        candidates.retain(|component| {
-            !components.components().iter().any(|other| {
-                if other.label == component.label
-                    || cand_labels.binary_search(&other.label).is_ok()
-                    || other.bottom < component.top
-                    || other.top > component.bottom
-                {
-                    return false;
-                }
-                let ow = (other.right + 1 - other.left) as f64;
-                let oh = (other.bottom + 1 - other.top) as f64;
-                let glyph_sized = oh >= glyph_floor || ow >= glyph_floor;
-                if !glyph_sized {
-                    return false;
-                }
-                let near_inboard = if is_left {
-                    other.left > component.right && other.left <= component.right + textual_reach
-                } else {
-                    other.right < component.left && other.right + textual_reach >= component.left
-                };
-                if !near_inboard {
-                    return false;
-                }
-                let dist = if is_left {
-                    other.left.saturating_sub(component.right)
-                } else {
-                    component.left.saturating_sub(other.right)
-                };
-                let is_tear_sliver = ow <= max_sliver_w && oh >= ow * 3.5 && dist <= sliver_gap;
-                !is_tear_sliver
-            })
-        });
-        if candidates.len() < PUNCH_MIN_COUNT {
-            continue;
-        }
-        candidates.sort_by_key(|c| (c.top, c.left));
-
-        // Find the largest collinear vertical group (up to MAX_SLOPE tilt).
-        let center_of = |c: &scan_primitives::Component| {
-            (
-                (c.left + c.right) as f64 * 0.5,
-                (c.top + c.bottom) as f64 * 0.5,
-            )
-        };
-        let mut best_group: Vec<usize> = Vec::new();
-        for i in 0..candidates.len() {
-            let (x0, y0) = center_of(candidates[i]);
-            for j in (i + 1)..candidates.len() {
-                let (x1, y1) = center_of(candidates[j]);
-                let dy = y1 - y0;
-                if dy < min_pitch {
-                    continue;
-                }
-                let slope = (x1 - x0) / dy;
-                if slope.abs() > MAX_SLOPE {
-                    continue;
-                }
-                let group: Vec<usize> = (0..candidates.len())
-                    .filter(|&k| {
-                        let (xk, yk) = center_of(candidates[k]);
-                        let expected_x = x0 + slope * (yk - y0);
-                        (xk - expected_x).abs() <= align_tol
-                    })
-                    .collect();
-                if group.len() > best_group.len() {
-                    best_group = group;
-                }
-            }
-        }
-        if best_group.len() < PUNCH_MIN_COUNT {
-            continue;
-        }
-        let mut group: Vec<&scan_primitives::Component> =
-            best_group.into_iter().map(|idx| candidates[idx]).collect();
-        group.sort_by_key(|c| c.top);
-        // Uniform punch-die dimensions: keep inliers matching the group's median
-        // slot width and height.
-        let mut ws: Vec<usize> = group.iter().map(|c| c.right + 1 - c.left).collect();
-        let mut hs: Vec<usize> = group.iter().map(|c| c.bottom + 1 - c.top).collect();
-        ws.sort_unstable();
-        hs.sort_unstable();
-        let med_w = ws[ws.len() / 2] as f64;
-        let med_h = hs[hs.len() / 2] as f64;
-        group.retain(|c| {
-            let cw = (c.right + 1 - c.left) as f64;
-            let ch = (c.bottom + 1 - c.top) as f64;
-            (0.50 * med_w..=1.65 * med_w).contains(&cw)
-                && (0.60 * med_h..=1.50 * med_h).contains(&ch)
-        });
-        if group.len() < PUNCH_MIN_COUNT {
-            continue;
-        }
-        let full_span = (group.last().unwrap().bottom + 1 - group[0].top) as f64;
-        if full_span < min_span {
-            continue;
-        }
-        // Verify periodic binding pitch across consecutive holes (tolerating
-        // 1..=4 missing slots, e.g. a gap near the foot of a comb binding).
-        let mut spacings: Vec<f64> = group
-            .windows(2)
-            .map(|pair| center_of(pair[1]).1 - center_of(pair[0]).1)
-            .filter(|&dy| dy >= min_pitch * 0.7)
-            .collect();
-        if spacings.len() < PUNCH_MIN_COUNT - 1 {
-            continue;
-        }
-        let mut sorted_spacings = spacings.clone();
-        sorted_spacings.sort_by(f64::total_cmp);
-        let lower_len = (sorted_spacings.len() * 3 / 5).max(1);
-        let pitch = sorted_spacings[lower_len / 2];
-        if !(min_pitch..=max_pitch).contains(&pitch) {
-            continue;
-        }
-        let periodic_hits = spacings
-            .drain(..)
-            .filter(|&dy| (1..=4).any(|mult| (dy - pitch * mult as f64).abs() <= 0.28 * pitch))
-            .count();
-        if periodic_hits.saturating_mul(100) < (group.len() - 1).saturating_mul(60) {
-            continue;
-        }
-
-        // Collect per-row runs for every hole in the verified column, plus any
-        // fused punch-hole runs sitting strictly along the verified column axis
-        // (e.g. 2-3 adjacent punch slots connected by a tear).
-        let mut runs: Vec<RowRun> = Vec::new();
-        let mut segments: Vec<(usize, usize)> = Vec::with_capacity(group.len());
-        let mut covered = vec![false; height];
-        for component in &group {
-            segments.push((component.top, component.bottom));
-            for (y, covered_slot) in covered
-                .iter_mut()
-                .enumerate()
-                .take(component.bottom + 1)
-                .skip(component.top)
-            {
-                let mut row_left = None;
-                let mut row_right = 0usize;
-                for x in component.left..=component.right {
-                    if components.label_at(x, y) == component.label {
-                        row_left.get_or_insert(x);
-                        row_right = x;
-                    }
-                }
-                if let Some(left) = row_left {
-                    *covered_slot = true;
-                    runs.push(RowRun {
-                        y,
-                        left,
-                        right: row_right,
-                    });
-                }
-            }
-        }
-        let (first_x, first_y) = center_of(group[0]);
-        let (last_x, last_y) = center_of(group[group.len() - 1]);
-        let col_slope = if last_y > first_y {
-            ((last_x - first_x) / (last_y - first_y)).clamp(-MAX_SLOPE, MAX_SLOPE)
-        } else {
-            0.0
-        };
-        let axis_pad = (med_w * 0.85 + scale.mm(1.5)).max(4.0);
-        let mut extra_runs: Vec<RowRun> = Vec::new();
-        for (y, &is_covered) in covered.iter().enumerate().take(height) {
-            if is_covered {
-                continue;
-            }
-            let expected_x = first_x + col_slope * (y as f64 - first_y);
-            let lo = (expected_x - axis_pad).floor().max(0.0) as usize;
-            let hi = ((expected_x + axis_pad).ceil() as usize).min(width - 1);
-            let corr_ok = if is_left {
-                hi < corridor
-            } else {
-                lo + corridor >= width
-            };
-            if !corr_ok {
-                continue;
-            }
-            let mut row_left = None;
-            let mut row_right = 0usize;
-            for x in lo..=hi {
-                if ink.get(x, y) {
-                    row_left.get_or_insert(x);
-                    row_right = x;
-                }
-            }
-            let Some(l) = row_left else {
-                continue;
-            };
-            // Ensure the run does not bleed outside the verified column window
-            // (e.g. into a horizontal bar or text).
-            if (l > 0 && l == lo && ink.get(l - 1, y))
-                || (row_right == hi && row_right + 1 < width && ink.get(row_right + 1, y))
-            {
-                continue;
-            }
-            extra_runs.push(RowRun {
-                y,
-                left: l,
-                right: row_right,
-            });
-        }
-        let mut slice_start = 0usize;
-        for idx in 1..=extra_runs.len() {
-            let split_here =
-                idx == extra_runs.len() || extra_runs[idx].y > extra_runs[idx - 1].y + 3;
-            if !split_here {
-                continue;
-            }
-            let slice = &extra_runs[slice_start..idx];
-            slice_start = idx;
-            let slice_top = slice[0].y;
-            let slice_bot = slice[slice.len() - 1].y;
-            if ((slice_bot + 1 - slice_top) as f64) < min_h {
-                continue;
-            }
-            let manual_hit = search.manual_protected.is_some_and(|manual| {
-                slice
-                    .iter()
-                    .any(|r| (r.left..=r.right).any(|x| manual.get(x, r.y)))
-            });
-            let chromatic_hit = search.color.zip(color_model).is_some_and(|(color, model)| {
-                slice
-                    .iter()
-                    .any(|r| (r.left..=r.right).any(|x| model.is_chromatic(color.get(x, r.y))))
-            });
-            if manual_hit || chromatic_hit {
-                continue;
-            }
-            let mut in_ok = 0usize;
-            let mut out_ok = 0usize;
-            for r in slice {
-                if is_left {
-                    in_ok += usize::from(clear_strip(
-                        ink,
-                        r.y,
-                        r.right as isize + 2,
-                        r.right as isize + 2 + inboard_clear,
-                    ));
-                    out_ok += usize::from(outboard_clean(ink, r.y, 0, r.left));
-                } else {
-                    in_ok += usize::from(clear_strip(
-                        ink,
-                        r.y,
-                        r.left as isize - 1 - inboard_clear,
-                        r.left as isize - 1,
-                    ));
-                    out_ok += usize::from(outboard_clean(ink, r.y, r.right + 1, width));
-                }
-            }
-            if in_ok.saturating_mul(100) >= slice.len().saturating_mul(85)
-                && out_ok.saturating_mul(100) >= slice.len().saturating_mul(85)
-            {
-                segments.push((slice_top, slice_bot));
-                runs.extend_from_slice(slice);
-            }
-        }
-        runs.sort_by_key(|run| run.y);
-        runs.dedup_by_key(|run| run.y);
-        segments.sort_by_key(|&(top, _)| top);
-        if runs.len() < 8 {
-            continue;
-        }
-        // Absorb any raster-edge-touching bed shadow strictly outboard of the
-        // verified punch column (already proved non-authored by `outboard_clean`).
-        for run in &mut runs {
-            if is_left {
-                if run.left > 0 && ink.get(0, run.y) {
-                    run.left = 0;
-                }
-            } else if run.right + 1 < width && ink.get(width - 1, run.y) {
-                run.right = width - 1;
-            }
-        }
-        let track_span = (runs.last().unwrap().y + 1 - runs[0].y) as f64;
-        let track = Track {
-            kind,
-            runs,
-            segments,
-        };
-        let tone_rows = toned_rows(search, scale, &track);
-        if tone_rows.len() as f64 >= track.runs.len() as f64 * TONED_TRACK_SHARE {
-            continue;
-        }
-        if paired_border(search, components, &track, scale) {
-            continue;
-        }
-        results.push(OwnedTrack {
-            track,
-            flare: Vec::new(),
-            priority: track_span.max(full_span) * 1.5,
-            preserve_widths: true,
-            bridge_chained_gaps: true,
-        });
-    }
-    results
-}
-
-/// Detects an outer-edge solid binding band whose comb-binding teeth fused
-/// along the outer binding corridor into a continuous jagged strip (up to
-/// `OUTER_FUSED_BAND_MAX_MM`).
-///
-/// Requires outer-corridor attachment, outboard cleanliness, significant
-/// comb/jagged width modulation (`p90 >= 2.5 mm`, `p90 - p10 >= 1.5 mm`,
-/// `p90 >= 1.6 * p10` — immediately rejecting uniform-width authored frames
-/// such as `06-arabic-edge-frame`), sustained inboard white margin with no
-/// adjacent text, and absence of inward-extending frame rules or tone.
-fn detect_fused_outer_binding_bands(
-    search: &TrackSearch<'_>,
-    color_model: Option<&PaperColorModel>,
-    scale: &Scale,
-    components: &ComponentMap,
-    x_height: f64,
-) -> Vec<OwnedTrack> {
-    let (width, height) = (search.raw.width(), search.raw.height());
-    let ink = &search.ink.bundled;
-    let raw_ink = &search.ink.ink;
-    let max_reach = scale.px(OUTER_FUSED_BAND_MAX_MM).min(width / 12);
-    let edge_attach = scale.px(FUSED_BAND_EDGE_ATTACH_MM).min(max_reach / 2);
-    let min_span = (FUSED_BAND_MIN_SPAN_FRACTION * height as f64).round() as usize;
-    let max_gap = scale.px(FUSED_BAND_MAX_GAP_MM);
-    let inboard_clear = scale.px(FUSED_BAND_INBOARD_CLEARANCE_MM) as isize;
-    let textual_reach = scale
-        .px(PUNCH_TEXTUAL_REACH_MM)
-        .max((2.5 * x_height).ceil() as usize);
-    let glyph_floor = (x_height * 0.3).max(2.0);
-    let min_p90_width = scale.mm(FUSED_BAND_MIN_P90_MM);
-    let min_modulation = scale.mm(FUSED_BAND_MIN_MODULATION_MM);
-    let hole_bridge = scale
-        .px(3.5)
-        .max((inboard_clear as usize).saturating_add(1));
-    let max_sliver_w = scale.mm(0.8).max(2.0);
-    let branch_reach = scale.px(BRANCH_MM);
-    let mut results = Vec::new();
-
-    for (side_idx, kind) in [
-        (0usize, TrackKind::OuterLeft),
-        (1usize, TrackKind::OuterRight),
-    ] {
-        if !search.outer_sides[side_idx] {
-            continue;
-        }
-        let is_left = kind == TrackKind::OuterLeft;
-        // Collect per-row runs starting within `edge_attach` of the outer edge
-        // and ending strictly inside `max_reach`. Skip a 1-2 px border hairline
-        // at the raster boundary when the main comb band starts just behind it,
-        // and bridge hollow punch-hole cutouts strictly narrower than
-        // `inboard_clear` inside `max_reach`.
-        let mut all_runs: Vec<RowRun> = Vec::new();
-        for y in 0..height {
-            let run = if is_left {
-                let mut candidates: Vec<(usize, usize)> = Vec::new();
-                let mut x = 0usize;
-                while x <= edge_attach.min(width - 1) {
-                    if !ink.get(x, y) {
-                        x += 1;
-                        continue;
-                    }
-                    let start = x;
-                    while x + 1 < width && ink.get(x + 1, y) {
-                        x += 1;
-                    }
-                    let end = x;
-                    if end < max_reach {
-                        candidates.push((start, end));
-                    }
-                    x += 1;
-                }
-                let picked = if candidates.len() >= 2
-                    && candidates[0].0 <= 1
-                    && candidates[0].1 - candidates[0].0 <= 1
-                {
-                    candidates[1..]
-                        .iter()
-                        .copied()
-                        .max_by_key(|&(s, e)| e + 1 - s)
-                } else {
-                    candidates.first().copied()
-                };
-                picked.and_then(|(start, mut end)| {
-                    // Bridge internal white punch cutouts / ragged-edge gaps
-                    // narrower than `inboard_clear` as long as ink stays
-                    // strictly inside `max_reach`. If ink reaches `max_reach`
-                    // (e.g. a horizontal bar or text), drop this row.
-                    loop {
-                        let scan_hi = (end + hole_bridge).min(width - 1);
-                        let next_start = (end + 1..=scan_hi).find(|&nx| ink.get(nx, y));
-                        let Some(ns) = next_start else { break };
-                        let mut ne = ns;
-                        while ne + 1 < width && ink.get(ne + 1, y) {
-                            ne += 1;
-                        }
-                        if ne >= max_reach {
-                            return None;
-                        }
-                        end = ne;
-                    }
-                    (end < max_reach && end + 1 - start >= 2).then_some(RowRun {
-                        y,
-                        left: start,
-                        right: end,
-                    })
-                })
-            } else {
-                let min_attach = width.saturating_sub(edge_attach + 1);
-                let limit = width.saturating_sub(max_reach);
-                let mut candidates: Vec<(usize, usize)> = Vec::new();
-                let mut x = width - 1;
-                loop {
-                    if ink.get(x, y) {
-                        let end = x;
-                        while x > 0 && ink.get(x - 1, y) {
-                            x -= 1;
-                        }
-                        let start = x;
-                        if start >= limit {
-                            candidates.push((start, end));
-                        }
-                    }
-                    if x <= min_attach || x == 0 {
-                        break;
-                    }
-                    x -= 1;
-                }
-                let picked = if candidates.len() >= 2
-                    && candidates[0].1 + 2 >= width
-                    && candidates[0].1 - candidates[0].0 <= 1
-                {
-                    candidates[1..]
-                        .iter()
-                        .copied()
-                        .max_by_key(|&(s, e)| e + 1 - s)
-                } else {
-                    candidates.first().copied()
-                };
-                picked.and_then(|(mut start, end)| {
-                    loop {
-                        let scan_lo = start.saturating_sub(hole_bridge);
-                        let next_end = (scan_lo..start).rev().find(|&nx| ink.get(nx, y));
-                        let Some(ne) = next_end else { break };
-                        let mut ns = ne;
-                        while ns > 0 && ink.get(ns - 1, y) {
-                            ns -= 1;
-                        }
-                        if ns < limit {
-                            return None;
-                        }
-                        start = ns;
-                    }
-                    (start >= limit && end + 1 - start >= 2).then_some(RowRun {
-                        y,
-                        left: start,
-                        right: end,
-                    })
-                })
-            };
-            if let Some(run) = run {
-                all_runs.push(run);
-            }
-        }
-        if all_runs.len() < min_span {
-            continue;
-        }
-        // Keep the longest vertically continuous group (bridging gaps <= max_gap).
-        let mut best_slice: &[RowRun] = &[];
-        let mut start = 0usize;
-        for idx in 1..=all_runs.len() {
-            let break_here =
-                idx == all_runs.len() || all_runs[idx].y > all_runs[idx - 1].y + max_gap;
-            if break_here {
-                let slice = &all_runs[start..idx];
-                if slice.len() > best_slice.len() {
-                    best_slice = slice;
-                }
-                start = idx;
-            }
-        }
-        if best_slice.len() < min_span {
-            continue;
-        }
-        let span = best_slice.last().unwrap().y + 1 - best_slice[0].y;
-        if span < min_span || best_slice.len().saturating_mul(100) < span.saturating_mul(70) {
-            continue;
-        }
-        // Require significant comb/jagged width modulation (uniform frame walls
-        // have near-zero modulation and `p90 / p10 ~ 1.0`).
-        let mut widths: Vec<usize> = best_slice.iter().map(|run| run.width()).collect();
-        widths.sort_unstable();
-        let p10 = widths[widths.len() / 10] as f64;
-        let p90 = widths[(widths.len() * 9) / 10] as f64;
-        if p90 < min_p90_width || p90 - p10 < min_modulation || p90 < p10 * 1.6 {
-            continue;
-        }
-        // Require sustained clean inboard margin and outboard cleanliness.
-        let mut inboard_ok = 0usize;
-        let mut outboard_ok = 0usize;
-        for run in best_slice {
-            if is_left {
-                inboard_ok += usize::from(clear_strip(
-                    raw_ink,
-                    run.y,
-                    run.right as isize + 2,
-                    run.right as isize + 2 + inboard_clear,
-                ));
-                outboard_ok += usize::from(outboard_clean(raw_ink, run.y, 0, run.left));
-            } else {
-                inboard_ok += usize::from(clear_strip(
-                    raw_ink,
-                    run.y,
-                    run.left as isize - 1 - inboard_clear,
-                    run.left as isize - 1,
-                ));
-                outboard_ok += usize::from(outboard_clean(raw_ink, run.y, run.right + 1, width));
-            }
-        }
-        if inboard_ok.saturating_mul(100) < best_slice.len().saturating_mul(90)
-            || outboard_ok.saturating_mul(100) < best_slice.len().saturating_mul(85)
-        {
-            continue;
-        }
-        // Reject manual-protected or chromatic bands.
-        if let Some(manual) = search.manual_protected {
-            let protected_rows = best_slice
-                .iter()
-                .filter(|run| (run.left..=run.right).any(|x| manual.get(x, run.y)))
-                .count();
-            if protected_rows.saturating_mul(20) >= best_slice.len() {
-                continue;
-            }
-        }
-        if let (Some(color), Some(model)) = (search.color, color_model) {
-            let chromatic_rows = best_slice
-                .iter()
-                .filter(|run| {
-                    (run.left..=run.right).any(|x| model.is_chromatic(color.get(x, run.y)))
-                })
-                .count();
-            if chromatic_rows.saturating_mul(20) >= best_slice.len() {
-                continue;
-            }
-        }
-        // Reject if an authored horizontal rule extends inboard past the
-        // binding strip outside the top/bottom 5% scanner-bar zone.
-        let edge_bar_zone = (height / 20).max(8);
-        let has_inboard_frame_rule = best_slice.iter().any(|run| {
-            if run.y < edge_bar_zone || run.y + edge_bar_zone >= height {
-                return false;
-            }
-            let Some(raw_run) = run_at(raw_ink, run.y, (run.left + run.right) / 2) else {
-                return false;
-            };
-            if is_left {
-                raw_run.right >= max_reach + branch_reach
-            } else {
-                raw_run.left + max_reach + branch_reach < width
-            }
-        });
-        if has_inboard_frame_rule {
-            continue;
-        }
-        // Reject if non-sliver glyph-scale marks sit immediately inboard of the
-        // band (e.g. a paragraph touching an edge shadow). Ultra-thin vertical
-        // paper-tear slivers right off the comb edge do not veto the binding.
-        let mut band_labels: Vec<u32> = Vec::new();
-        let mut row_edge = vec![None::<usize>; height];
-        for run in best_slice {
-            row_edge[run.y] = Some(if is_left { run.right } else { run.left });
-            for x in run.left..=run.right {
-                let label = components.label_at(x, run.y);
-                if label != 0 {
-                    band_labels.push(label);
-                }
-            }
-        }
-        band_labels.sort_unstable();
-        band_labels.dedup();
-        let inboard_glyphs: Vec<&scan_primitives::Component> = components
-            .components()
-            .iter()
-            .filter(|other| {
-                if band_labels.binary_search(&other.label).is_ok() {
-                    return false;
-                }
-                let ow = (other.right + 1 - other.left) as f64;
-                let oh = (other.bottom + 1 - other.top) as f64;
-                if oh < glyph_floor && ow < glyph_floor {
-                    return false;
-                }
-                if ow <= max_sliver_w && oh >= ow * 3.5 {
-                    return false;
-                }
-                (other.top..=other.bottom).any(|y| {
-                    row_edge[y].is_some_and(|edge| {
-                        if is_left {
-                            other.left > edge && other.left <= edge + textual_reach
-                        } else {
-                            other.right < edge && other.right + textual_reach >= edge
-                        }
-                    })
-                })
-            })
-            .collect();
-        if inboard_glyphs.len() >= 3 {
-            continue;
-        }
-        let mut runs = best_slice.to_vec();
-        for run in &mut runs {
-            if is_left {
-                if run.left > 0 && raw_ink.get(0, run.y) {
-                    run.left = 0;
-                }
-            } else if run.right + 1 < width && raw_ink.get(width - 1, run.y) {
-                run.right = width - 1;
-            }
-        }
-        let top = runs[0].y;
-        let bottom = runs.last().unwrap().y;
-        let track = Track {
-            kind,
-            runs,
-            segments: vec![(top, bottom)],
-        };
-        let tone_rows = toned_rows(search, scale, &track);
-        if tone_rows.len() as f64 >= track.runs.len() as f64 * TONED_TRACK_SHARE {
-            continue;
-        }
-        if paired_border(search, components, &track, scale) {
-            continue;
-        }
-        results.push(OwnedTrack {
-            track,
-            flare: Vec::new(),
-            priority: span as f64 * 1.5,
-            preserve_widths: true,
-            bridge_chained_gaps: true,
-        });
-    }
-    results
 }
 
 /// The share of a track's rows carried by glyph-scale components that sit on
@@ -2453,29 +1564,15 @@ fn deduplicate(accepted: &mut Vec<OwnedTrack>, scale: &Scale) {
         let duplicate = kept.iter().any(|owner| {
             let overlap_top = owner.track.top().max(candidate.track.top());
             let overlap_bottom = owner.track.bottom().min(candidate.track.bottom());
-            if overlap_bottom <= overlap_top
-                || ((overlap_bottom - overlap_top) as f64) < candidate.track.span() as f64 * 0.5
-            {
-                return false;
-            }
-            let middle = (overlap_top + overlap_bottom) / 2;
-            if (fitted_center(&owner.track, middle, scale)
-                - fitted_center(&candidate.track, middle, scale))
-            .abs()
-                <= tolerance
-            {
-                return true;
-            }
-            // A verified outer punch-hole column or fused comb-binding band
-            // subsumes narrower partial outer tracks inside its horizontal span.
-            if owner.preserve_widths && owner.track.kind == candidate.track.kind {
-                let owner_left = owner.track.runs.iter().map(|r| r.left).min().unwrap_or(0);
-                let owner_right = owner.track.runs.iter().map(|r| r.right).max().unwrap_or(0);
-                let cand_center = fitted_center(&candidate.track, middle, scale);
-                return cand_center >= owner_left as f64 - tolerance
-                    && cand_center <= owner_right as f64 + tolerance;
-            }
-            false
+            overlap_bottom > overlap_top
+                && (overlap_bottom - overlap_top) as f64 >= candidate.track.span() as f64 * 0.5
+                && {
+                    let middle = (overlap_top + overlap_bottom) / 2;
+                    (fitted_center(&owner.track, middle, scale)
+                        - fitted_center(&candidate.track, middle, scale))
+                    .abs()
+                        <= tolerance
+                }
         });
         if !duplicate {
             kept.push(candidate);
@@ -2607,7 +1704,7 @@ fn protect_rows(
             if label == 0 || is_track_label[label as usize] {
                 continue;
             }
-            if x == run.left || owned.preserve_widths {
+            if x == run.left {
                 is_track_label[label as usize] = true;
             } else {
                 candidate_labels.push(label);
@@ -2627,6 +1724,7 @@ fn protect_rows(
             is_track_label[label as usize] = true;
         }
     }
+    let is_track = |label: u32| is_track_label[label as usize];
     let mut protected = vec![false; height];
     let mut joined = vec![false; height];
     // Ambiguous rows abstain a glyph's reach either way; beside a disjoint
@@ -2833,9 +1931,7 @@ fn protect_rows(
         }
         first.is_some_and(|start| last + 1 - start > typical + joined_excess)
     };
-    let mut widened: Vec<usize> = if owned.preserve_widths {
-        Vec::new()
-    } else if track_is_tonal {
+    let mut widened: Vec<usize> = if track_is_tonal {
         owned
             .track
             .runs
@@ -2859,31 +1955,28 @@ fn protect_rows(
             .map(|run| run.y)
             .collect()
     };
-    if !owned.preserve_widths {
-        for pair in owned.track.runs.windows(2) {
-            for y in pair[0].y + 1..pair[1].y {
-                if wedge.contains(&y) {
-                    continue;
-                }
-                let fraction = (y - pair[0].y) as f64 / (pair[1].y - pair[0].y) as f64;
-                let centre = pair[0].center() + (pair[1].center() - pair[0].center()) * fraction;
-                let column = centre.round().max(0.0) as usize;
-                let mut gap_runs =
-                    (column.saturating_sub(1)..=column + 1).filter_map(|x| run_at(ink, y, x));
-                let (el, er) = inner_envelope_at(y).unwrap_or((
-                    pair[0].left as f64 + (pair[1].left as f64 - pair[0].left as f64) * fraction,
-                    pair[0].right as f64 + (pair[1].right as f64 - pair[0].right as f64) * fraction,
-                ));
-                let widened_gap = if track_is_tonal {
-                    gap_runs.any(|run| tonal_dark_protrusion(y, run, el, er))
-                } else {
-                    gap_runs.any(|run| {
-                        run.width() > typical + joined_excess && seed_span_exceeds(y, run)
-                    })
-                };
-                if widened_gap {
-                    widened.push(y);
-                }
+    for pair in owned.track.runs.windows(2) {
+        for y in pair[0].y + 1..pair[1].y {
+            if wedge.contains(&y) {
+                continue;
+            }
+            let fraction = (y - pair[0].y) as f64 / (pair[1].y - pair[0].y) as f64;
+            let centre = pair[0].center() + (pair[1].center() - pair[0].center()) * fraction;
+            let column = centre.round().max(0.0) as usize;
+            let mut gap_runs =
+                (column.saturating_sub(1)..=column + 1).filter_map(|x| run_at(ink, y, x));
+            let (el, er) = inner_envelope_at(y).unwrap_or((
+                pair[0].left as f64 + (pair[1].left as f64 - pair[0].left as f64) * fraction,
+                pair[0].right as f64 + (pair[1].right as f64 - pair[0].right as f64) * fraction,
+            ));
+            let widened_gap = if track_is_tonal {
+                gap_runs.any(|run| tonal_dark_protrusion(y, run, el, er))
+            } else {
+                gap_runs
+                    .any(|run| run.width() > typical + joined_excess && seed_span_exceeds(y, run))
+            };
+            if widened_gap {
+                widened.push(y);
             }
         }
     }
@@ -2911,59 +2004,6 @@ fn protect_rows(
     let track_left = runs.iter().map(|run| run.left).min().unwrap_or(0);
     let track_right = runs.iter().map(|run| run.right).max().unwrap_or(0);
     let (track_top, track_bottom) = (runs[0].y, runs[runs.len() - 1].y);
-    // Components sitting wholly inside the trunk's interpolated envelope across
-    // a bridged gap (e.g. a 1-px vertical tear fiber between two punch holes)
-    // with no textual neighbour are part of the track, not authored text.
-    if owned.bridge_chained_gaps {
-        let burr_w = scale.mm(1.2).max(4.0);
-        let burr_h = scale.mm(1.5).max(5.0);
-        let burr_pad = scale.mm(1.0).max(3.0);
-        for component in components.components() {
-            if is_track_label[component.label as usize]
-                || component.top < track_top
-                || component.bottom > track_bottom
-                || component.right < track_left.saturating_sub(halo)
-                || component.left > track_right + halo
-            {
-                continue;
-            }
-            if enclosed_in_envelope(component) {
-                is_track_label[component.label as usize] = true;
-                continue;
-            }
-            if owned.preserve_widths {
-                let cw = (component.right + 1 - component.left) as f64;
-                let ch = (component.bottom + 1 - component.top) as f64;
-                let near_envelope = cw <= burr_w
-                    && ch <= burr_h
-                    && (component.top..=component.bottom).all(|y| {
-                        envelope_at(y).is_some_and(|(el, er)| {
-                            (component.left as f64) >= el - burr_pad
-                                && (component.right as f64) <= er + burr_pad
-                        })
-                    });
-                if near_envelope {
-                    let has_text_peer = components.components().iter().any(|other| {
-                        other.label != component.label
-                            && !is_track_label[other.label as usize]
-                            && glyph_scale_check(other)
-                            && other.bottom >= component.top
-                            && other.top <= component.bottom
-                            && other.right + textual_reach >= component.left
-                            && other.left <= component.right + textual_reach
-                            && envelope_at((other.top + other.bottom) / 2).is_none_or(|(el, er)| {
-                                (other.left as f64) < el - burr_pad
-                                    || (other.right as f64) > er + burr_pad
-                            })
-                    });
-                    if !has_text_peer {
-                        is_track_label[component.label as usize] = true;
-                    }
-                }
-            }
-        }
-    }
-    let is_track = |label: u32| is_track_label[label as usize];
     let reach = halo + neighbourhood;
     let nearby: Vec<&scan_primitives::Component> = components
         .components()
@@ -2977,88 +2017,30 @@ fn protect_rows(
         })
         .collect();
     let mut authored = vec![false; components.components().len() + 1];
-    // Precompute the actual per-row X corridor within `halo` of any track run
-    // so large L-shaped or U-shaped components (such as an outer scanner edge
-    // joined to a horizontal platen bar) are checked by their actual pixels
-    // rather than their page-spanning bounding box.
-    let width = raw.width();
-    let mut halo_band: Vec<Option<(usize, usize)>> = vec![None; height];
-    for run in &runs {
-        let lo_x = run.left.saturating_sub(halo);
-        let hi_x = (run.right + halo).min(width - 1);
-        let lo_y = run.y.saturating_sub(halo);
-        let hi_y = (run.y + halo).min(height - 1);
-        for slot in &mut halo_band[lo_y..=hi_y] {
-            *slot = Some(match *slot {
-                Some((l, r)) => (l.min(lo_x), r.max(hi_x)),
-                None => (lo_x, hi_x),
-            });
-        }
-    }
-    let compact_limit = (4.0 * x_height).ceil().max(16.0) as usize;
-    let component_has_pixel_in_box =
-        |comp: &scan_primitives::Component, x0: usize, y0: usize, x1: usize, y1: usize| {
-            let lx = comp.left.max(x0);
-            let rx = comp.right.min(x1);
-            let ty = comp.top.max(y0);
-            let by = comp.bottom.min(y1);
-            lx <= rx
-                && ty <= by
-                && (ty..=by).any(|y| (lx..=rx).any(|x| components.label_at(x, y) == comp.label))
-        };
     for component in &nearby {
-        let mut near_rows: Vec<usize> = Vec::new();
-        for (cy, &band) in halo_band
-            .iter()
-            .enumerate()
-            .take(component.bottom + 1)
-            .skip(component.top)
-        {
-            let Some((x_lo, x_hi)) = band else {
-                continue;
-            };
-            let lx = component.left.max(x_lo);
-            let rx = component.right.min(x_hi);
-            if lx <= rx && (lx..=rx).any(|x| components.label_at(x, cy) == component.label) {
-                near_rows.push(cy);
-            }
-        }
-        if near_rows.is_empty() {
+        let near = runs.iter().any(|run| {
+            run.y + halo >= component.top
+                && run.y <= component.bottom + halo
+                && component.right + halo >= run.left
+                && component.left <= run.right + halo
+        });
+        if !near {
             continue;
         }
         // An isolated speck is not authored; punctuation, an accent or a
         // diacritic sits within a glyph's reach of a textual row.
         let is_authored = glyph_sized(component)
             || nearby.iter().any(|other| {
-                if other.label == component.label
-                    || !glyph_sized(other)
-                    || other.bottom + neighbourhood < component.top
-                    || other.top > component.bottom + neighbourhood
-                    || other.right + neighbourhood < component.left
-                    || other.left > component.right + neighbourhood
-                {
-                    return false;
-                }
-                let other_compact = other.bottom + 1 - other.top <= compact_limit
-                    && other.right + 1 - other.left <= compact_limit;
-                other_compact
-                    || component_has_pixel_in_box(
-                        other,
-                        component.left.saturating_sub(neighbourhood),
-                        component.top.saturating_sub(neighbourhood),
-                        (component.right + neighbourhood).min(width - 1),
-                        (component.bottom + neighbourhood).min(height - 1),
-                    )
+                other.label != component.label
+                    && glyph_sized(other)
+                    && other.bottom + neighbourhood >= component.top
+                    && other.top <= component.bottom + neighbourhood
+                    && other.right + neighbourhood >= component.left
+                    && other.left <= component.right + neighbourhood
             });
         if is_authored {
             authored[component.label as usize] = true;
-            if component.bottom + 1 - component.top <= compact_limit {
-                protect(component.top, component.bottom, halo_pad);
-            } else {
-                for (top, bottom) in row_groups(&near_rows, halo) {
-                    protect(top, bottom, halo + halo_pad);
-                }
-            }
+            protect(component.top, component.bottom, halo_pad);
         }
     }
     // Authored ink anywhere the bridged envelope could reach.
@@ -3210,12 +2192,8 @@ fn edge_wedge_rows(
 }
 
 /// Splits owned rows into ribbons at protected rows and long gaps.
-fn split_ribbons(
-    rows: &[RowInterval],
-    scale: &Scale,
-    max_gap_mm: f64,
-) -> Vec<Vec<(usize, usize, usize)>> {
-    let max_gap = scale.px(max_gap_mm);
+fn split_ribbons(rows: &[RowInterval], scale: &Scale) -> Vec<Vec<(usize, usize, usize)>> {
+    let max_gap = scale.px(MAX_GAP_MM);
     let minimum = scale.px(MIN_RIBBON_PIECE_MM);
     let mut ribbons: Vec<Vec<(usize, usize, usize)>> = Vec::new();
     let mut current: Vec<(usize, usize, usize)> = Vec::new();

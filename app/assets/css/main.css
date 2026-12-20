@@ -338,10 +338,11 @@
 
     /* One row of the window's toolbar, whichever bar fills it. Its tallest
        content is the reader's page and zoom groups: a control with a hairline
-       border on each side. Add the row's padding and its top and bottom
-       borders. Scan cleanup has no such group, so this row height is what
+       border on each side. Add the row's padding and its bottom
+       border. Scan cleanup has no such group, so this row height is what
        keeps its bar as tall as the reader's when tabs switch. */
-    --app-toolbar-row-height: calc(var(--app-toolbar-control-size) + 4 * var(--app-hairline-height) + 2 * var(--app-space-3xl));
+    --app-toolbar-padding-block: var(--app-space-sm);
+    --app-toolbar-row-height: calc(var(--app-toolbar-control-size) + 3 * var(--app-hairline-height) + 2 * var(--app-toolbar-padding-block));
     --app-toolbar-icon-size: 1.125rem;
     --app-toolbar-control-padding-x: 0.625rem;
     --app-toolbar-button-radius: var(--app-control-radius);
@@ -359,7 +360,7 @@
     --app-toolbar-overflow-menu-min-width: 14rem;
     --app-toolbar-group-gap: 0.125rem;
     --app-toolbar-section-gap: 0.5rem;
-    --app-tabbar-height: 2.375rem;
+    --app-tabbar-height: 2.25rem;
     --app-tab-close-size: 1.25rem;
     --app-tab-new-width: 3rem;
     --app-tab-new-block-inset: 0.125rem;
@@ -631,7 +632,7 @@
     --app-status-bar-divider: var(--app-border);
     --app-status-folder-hover-bg: var(--app-chrome-hover);
     --app-status-folder-hover-border: transparent;
-    --app-document-viewer-bg: #e7e5df;
+    --app-document-viewer-bg: #f3f2ef;
     --app-document-page-bg: #ffffff;
     --app-document-thumbnails-background: var(--app-sidebar-bg);
     --app-document-page-shadow-blur: 4px;
@@ -1453,7 +1454,7 @@ body {
 /* Native caption buttons stay fixed in device-independent pixels as the
    reader UI scales. Reserve them outside the scrolling tab list. */
 html[data-integrated-title-bar] {
-    --app-tabbar-height: max(38px, 2.375rem);
+    --app-tabbar-height: max(36px, 2.25rem);
     --app-caption-start: env(titlebar-area-x, 0px);
     --app-caption-end: max(0px, calc(100vw - var(--app-caption-start) - env(titlebar-area-width, calc(100vw - 144px))));
     --app-window-menu-size: var(--app-tabbar-height);
@@ -1502,9 +1503,9 @@ html:not([data-shell-layout='compact']) .app-shell-root.is-single-pane {
     flex: 0 0 auto;
     gap: var(--app-space-sm);
     min-height: var(--app-toolbar-row-height);
-    padding-block: var(--app-space-3xl);
+    padding-block: var(--app-toolbar-padding-block);
     padding-inline: var(--toolbar-padding-inline-start, var(--app-space-7xl)) var(--toolbar-padding-inline-end, var(--app-space-7xl));
-    border-block: var(--app-hairline-height) solid var(--app-toolbar-border);
+    border-block-end: var(--app-hairline-height) solid var(--app-toolbar-border);
     background: var(--app-toolbar-bg);
     white-space: nowrap;
     overflow: hidden;
@@ -1563,7 +1564,6 @@ html:not([data-shell-layout='compact']) .app-shell-root.is-single-pane {
     display: flex;
     align-items: stretch;
     min-height: var(--app-tabbar-height);
-    border-bottom: var(--app-hairline-height) solid var(--app-border);
     background: var(--app-tabbar-bg);
     overflow: hidden;
 }

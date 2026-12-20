@@ -27,11 +27,16 @@ use std::{
 };
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct DocumentTab {
+    pub tab: String,
+    /// Shared by linked views, stable across edits and a move to another window.
+    pub document: Option<u64>,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Key {
     pub instance: String,
-    pub tab: String,
-    /// The shared document the conversation belongs to.
-    pub document: Option<u64>,
+    pub owner: DocumentTab,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,7 +206,7 @@ impl Chats {
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
-                    key.tab,
+                    key.owner.tab,
                     crate::store::fsio::random_hex(8)
                 ),
                 generation: 0,
@@ -334,12 +339,12 @@ impl Chats {
         }
     }
 
-    /// Discards every conversation of a tab whose document is no longer `document`.
-    pub fn retain_documents(&mut self, live: &dyn Fn(&str, Option<u64>) -> bool) {
+    /// Retire every provider instance when its document tab goes away.
+    pub fn retain_documents(&mut self, live: &dyn Fn(&DocumentTab) -> bool) {
         let gone: Vec<Key> = self
             .conversations
             .keys()
-            .filter(|k| !live(&k.tab, k.document))
+            .filter(|k| !live(&k.owner))
             .cloned()
             .collect();
         for key in gone {

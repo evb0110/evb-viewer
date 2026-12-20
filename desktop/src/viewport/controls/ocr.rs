@@ -55,6 +55,7 @@ enum Act {
     Stop,
     Hide,
     Acknowledge,
+    ExportDocx,
 }
 
 impl Act {
@@ -271,6 +272,12 @@ impl Viewer {
                     t("common.close"),
                     String::new(),
                     true,
+                ));
+                items.push(row(
+                    Act::ExportDocx,
+                    t("ocr.exportDocx"),
+                    String::new(),
+                    !self.exporting(),
                 ));
                 (t("ocr.runTitle"), items)
             }
@@ -667,6 +674,10 @@ impl Viewer {
                     });
                 }
                 self.dismiss(window, cx);
+            }
+            Act::ExportDocx => {
+                self.dismiss(window, cx);
+                self.export_docx(cx);
             }
             Act::Close | Act::Hide => self.dismiss(window, cx),
         }

@@ -156,6 +156,7 @@ impl Viewer {
             redo: edits.is_some_and(PilotEdit::can_redo),
             composing: self.editor.composing() || self.review_typing(window, cx),
             review: self.review_open(),
+            exporting: self.exporting(),
             busy: self.editor.busy()
                 || self.controls.picker
                 || matches!(self.status, Status::Opening),
@@ -429,6 +430,7 @@ impl Viewer {
             Reader(ToggleSidebar) => self.toggle_sidebar(window, cx),
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
+            Reader(ExportDocx) => self.export_docx(cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
             | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
@@ -629,6 +631,11 @@ impl Viewer {
             }
             if application::pending(cx) != 0 {
                 application::cancel(cx);
+                return true;
+            }
+            // Escape stops a DOCX export, as the toolbar's Cancel DOCX export does (A05).
+            if self.exporting() {
+                self.cancel_docx(cx);
                 return true;
             }
         }

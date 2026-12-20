@@ -129,6 +129,7 @@ pub fn view_of(
             open_error: state.failed,
             current_page: state.current_page,
             total_pages: state.page_count,
+            page_labels: state.page_labels,
             instance: state.instance,
             revision: state.revision,
         });

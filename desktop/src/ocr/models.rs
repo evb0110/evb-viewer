@@ -60,7 +60,7 @@ pub fn combine(states: impl IntoIterator<Item = State>) -> State {
         .unwrap_or(State::Installed)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
     pub model: &'static str,
     pub received: u64,
@@ -130,7 +130,10 @@ type PinOf = dyn Fn(&str) -> Option<Pin> + Send + Sync;
 struct Task {
     waiters: usize,
     abort: Arc<AtomicBool>,
-    progress: Option<Progress>,
+    /// Every state the download passed through, in order: byte counts of one attempt coalesce into
+    /// its last entry, each attempt and each retry keeps its own, so no waiter misses a retry however
+    /// late it looks.
+    progress: Vec<Progress>,
     result: Option<Result<(), ModelError>>,
 }
 
@@ -258,7 +261,7 @@ impl Models {
         let task = Arc::new(Mutex::new(Task {
             waiters: 1,
             abort: Arc::new(AtomicBool::new(false)),
-            progress: None,
+            progress: Vec::new(),
             result: None,
         }));
         inner.tasks.insert(code, task.clone());
@@ -289,7 +292,8 @@ impl Models {
         cancel: &Cancel,
         progress: &mut dyn FnMut(&Progress),
     ) -> Result<(), ModelError> {
-        let mut heard: HashMap<&str, Progress> = HashMap::new();
+        // Per model: how many states were heard, and the last one as heard (it may grow in place).
+        let mut heard: HashMap<&str, (usize, Progress)> = HashMap::new();
         loop {
             let mut pending = false;
             for (code, task) in joined {
@@ -299,12 +303,18 @@ impl Models {
                     Some(Ok(())) => {}
                     None => pending = true,
                 }
-                if let Some(now) = &task.progress
-                    && heard.get(code) != Some(now)
-                {
-                    heard.insert(code, now.clone());
-                    progress(now);
+                let states = &task.progress;
+                // A caller that joins a running download starts from its current state.
+                let (seen, last) = heard
+                    .entry(code)
+                    .or_insert_with(|| (states.len(), Progress::default()));
+                for state in states.iter().skip(seen.saturating_sub(1)) {
+                    if state != last {
+                        progress(state);
+                        *last = state.clone();
+                    }
                 }
+                *seen = states.len();
             }
             if !pending {
                 return Ok(());
@@ -526,7 +536,19 @@ impl Shared {
             return Ok(());
         }
         self.precheck(code, pin, abort)?;
-        let publish = |progress: Progress| lock(task).progress = Some(progress);
+        let publish = |progress: Progress| {
+            let mut task = lock(task);
+            match task.progress.last_mut() {
+                Some(last)
+                    if last.attempt == progress.attempt && !last.retrying && !progress.retrying =>
+                {
+                    *last = progress
+                }
+                _ => task.progress.push(progress),
+            }
+            drop(task);
+            self.changed.notify_all();
+        };
         for attempt in 1..=MAX_ATTEMPTS {
             let progress = Progress {
                 model: code,

@@ -16,6 +16,7 @@ pub struct AgentTab {
     pub saving: bool,
     pub current_page: Option<u64>,
     pub page_count: Option<u64>,
+    pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's key: a replaced document has another.
     pub instance: Option<u64>,
     /// Changes with every edit, undo, Save or reopen of the document.
@@ -42,6 +43,7 @@ impl Viewer {
             saving: shared.is_some_and(|s| s.saving),
             current_page: document.map(|_| self.page as u64),
             page_count: document.map(|_| self.pages().len() as u64),
+            page_labels: document.map(|d| d.labels.clone()),
             instance: shared.map(|s| s.key),
             revision: document.map(|d| format!("{}#{generation}", d.revision)),
             read: document
