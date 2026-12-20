@@ -201,7 +201,10 @@ impl DocumentHistory {
                 self.annotations
                     .mark_persisted(&save.frontier, bindings, token.as_deref(), true)
             }
-            Settled::Unwritten => Ok(()),
+            Settled::Unwritten => {
+                self.annotations.abandon(save.frontier);
+                Ok(())
+            }
         }
     }
 }
