@@ -196,3 +196,70 @@ fn refused_drafts_leave_history_and_redo_intact() {
         .unwrap();
     assert!(!session.redo());
 }
+
+/// The NTFS case through the app's Save: another process holds the destination open without delete
+/// sharing (read, then read-write). Save fails, the file keeps its bytes, nothing stays beside it, and the
+/// edit stays unsaved. Once the holder lets go, the next Save publishes the edit once.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with original.pdf and EVB_NEXT_STORE_DIR"]
+fn a_held_destination_refuses_save_and_saves_after_release() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let book = root.join("held").join("Book.pdf");
+    fs::create_dir_all(book.parent().unwrap()).unwrap();
+    fs::copy(root.join("original.pdf"), &book).unwrap();
+    let original = fs::read(&book).unwrap();
+    let revision = engine::file_revision(&book).unwrap();
+    let beside = || {
+        let mut names: Vec<_> = fs::read_dir(book.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let mut session = PilotEdit::new(book.clone());
+    session
+        .highlight(0, page(), &[[30., 100., 110., 100., 30., 90., 110., 90.]])
+        .unwrap();
+    let markers = root.join("markers");
+    fs::create_dir_all(&markers).unwrap();
+    for share in ["read", "read-write"] {
+        let marker = markers.join(share);
+        let mut holder = Command::new(env::current_exe().unwrap())
+            .args([
+                "store::tests::hold_child",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("EVB_STORE_HOLD_FILE", &book)
+            .env("EVB_STORE_HOLD_SHARE", share)
+            .env("EVB_STORE_HOLD_MARKER", &marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !marker.exists() {
+            assert!(holder.try_wait().unwrap().is_none(), "the holder exited");
+            assert!(Instant::now() < deadline, "the holder never held the file");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let refused = session.save(None, &revision).unwrap_err();
+        println!("{share}: {} {}", refused.code, refused.message);
+        assert_eq!(fs::read(&book).unwrap(), original, "{share}");
+        assert_eq!(beside(), ["Book.pdf"], "{share}");
+        assert!(session.dirty(), "{share}");
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+    }
+    assert_eq!(session.save(None, &revision).unwrap(), Saved::Done);
+    let saved = fs::read(&book).unwrap();
+    assert!(saved.starts_with(&original) && saved.len() > original.len());
+    assert_eq!(beside(), ["Book.pdf"]);
+    assert!(!session.dirty());
+    println!("released: saved {} bytes", saved.len());
+}
