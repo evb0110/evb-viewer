@@ -1,0 +1,216 @@
+{
+  "query": {
+    "kind": "text",
+    "pageNumber": 1,
+    "options": {
+      "includeMarkedContent": true,
+      "disableNormalization": true,
+      "textBox": "view",
+      "omitUnmappedText": true,
+      "includeCharMetrics": true
+    }
+  },
+  "syriac": {
+    "kind": "text",
+    "content": {
+      "items": [
+        {
+          "str": "ܫܠܡܐ",
+          "dir": "rtl",
+          "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 700.0],
+          "width": 40.0,
+          "height": 20.0,
+          "fontName": "f_5_0",
+          "hasEOL": true
+        },
+        {
+          "str": "ܫܠܵܡܵܐ",
+          "dir": "rtl",
+          "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 650.0],
+          "width": 40.0,
+          "height": 20.0,
+          "fontName": "f_5_0",
+          "hasEOL": false
+        }
+      ],
+      "styles": {
+        "f_5_0": {
+          "fontFamily": "sans-serif",
+          "ascent": 0.8,
+          "descent": -0.2,
+          "vertical": false,
+          "charWidths": { "ܐ": 500, "ܠ": 500, "ܡ": 500, "ܫ": 500, "ܵ": 0 }
+        }
+      },
+      "lang": null
+    }
+  },
+  "ligature": {
+    "kind": "text",
+    "content": {
+      "items": [
+        {
+          "str": "oﬃce",
+          "dir": "ltr",
+          "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 700.0],
+          "width": 50.0,
+          "height": 20.0,
+          "fontName": "f_5_0",
+          "hasEOL": false
+        }
+      ],
+      "styles": {
+        "f_5_0": {
+          "fontFamily": "sans-serif",
+          "ascent": 0.8,
+          "descent": -0.2,
+          "vertical": false,
+          "charWidths": { "c": 500, "e": 500, "o": 500, "ﬃ": 1000 }
+        }
+      },
+      "lang": null
+    }
+  },
+  "plain": {
+    "kind": "text",
+    "content": {
+      "items": [
+        {
+          "str": "office",
+          "dir": "ltr",
+          "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 700.0],
+          "width": 55.0,
+          "height": 20.0,
+          "fontName": "f_5_0",
+          "hasEOL": false
+        }
+      ],
+      "styles": {
+        "f_5_0": {
+          "fontFamily": "sans-serif",
+          "ascent": 0.8,
+          "descent": -0.2,
+          "vertical": false,
+          "charWidths": { "c": 500, "e": 500, "f": 500, "i": 250, "o": 500 }
+        }
+      },
+      "lang": null
+    }
+  },
+  "emoji": {
+    "kind": "text",
+    "content": {
+      "items": [
+        {
+          "str": "A😀",
+          "dir": "ltr",
+          "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 700.0],
+          "width": 30.0,
+          "height": 20.0,
+          "fontName": "f_5_0",
+          "hasEOL": false
+        }
+      ],
+      "styles": {
+        "f_5_0": { "fontFamily": "sans-serif", "ascent": 0.8, "descent": -0.2, "vertical": false, "charWidths": { "A": 500, "😀": 1000 } }
+      },
+      "lang": null
+    }
+  },
+  "mixed": {
+    "kind": "text",
+    "content": {
+      "items": [
+        {
+          "str": "123 עולם abc",
+          "dir": "rtl",
+          "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 700.0],
+          "width": 112.0,
+          "height": 20.0,
+          "fontName": "f_5_0",
+          "hasEOL": false,
+          "spaceWidth": 6.0
+        }
+      ],
+      "styles": {
+        "f_5_0": {
+          "fontFamily": "sans-serif",
+          "ascent": 0.8,
+          "descent": -0.2,
+          "vertical": false,
+          "charWidths": { " ": 300, "1": 500, "2": 500, "3": 500, "a": 500, "b": 500, "c": 500, "ו": 500, "ל": 500, "ם": 500, "ע": 500 }
+        }
+      },
+      "lang": null
+    }
+  },
+  "vertical": {
+    "kind": "text",
+    "content": {
+      "items": [
+        {
+          "str": "日本語文",
+          "dir": "ttb",
+          "transform": [20.0, 0.0, 0.0, 20.0, 200.0, 700.0],
+          "width": 20.0,
+          "height": 80.0,
+          "fontName": "f_5_0",
+          "hasEOL": false
+        }
+      ],
+      "styles": { "f_5_0": { "fontFamily": "sans-serif", "ascent": 0.8, "descent": -0.2, "vertical": true } },
+      "lang": null
+    }
+  },
+  "empty": {
+    "kind": "text",
+    "content": {
+      "items": [],
+      "styles": {},
+      "lang": null
+    }
+  },
+  "search": [
+    {
+      "page": "syriac",
+      "options": { "query": "ܫܠܡܐ" },
+      "hits": [
+        { "pageMatchIndex": 0, "startOffset": 0, "endOffset": 4 },
+        { "pageMatchIndex": 1, "startOffset": 5, "endOffset": 11 }
+      ]
+    },
+    { "page": "syriac", "options": { "query": "ܫܠܵܡܵܐ" }, "hits": [{ "pageMatchIndex": 0, "startOffset": 5, "endOffset": 11 }] },
+    { "page": "ligature", "options": { "query": "office" }, "hits": [{ "pageMatchIndex": 0, "startOffset": 0, "endOffset": 4 }] },
+    { "page": "ligature", "options": { "query": "ffi" }, "hits": [{ "pageMatchIndex": 0, "startOffset": 1, "endOffset": 2 }] },
+    {
+      "page": "ligature",
+      "options": { "query": "f", "resultOffset": 0, "limit": 1 },
+      "hits": [{ "pageMatchIndex": 0, "startOffset": 1, "endOffset": 2 }]
+    },
+    {
+      "page": "ligature",
+      "options": { "query": "f", "resultOffset": 1, "limit": 1 },
+      "hits": [{ "pageMatchIndex": 1, "startOffset": 1, "endOffset": 2 }]
+    },
+    {
+      "page": "ligature",
+      "options": { "query": "f", "resultOffset": "last", "limit": 1 },
+      "hits": [{ "pageMatchIndex": 1, "startOffset": 1, "endOffset": 2 }]
+    },
+    {
+      "page": "plain",
+      "options": { "query": "f", "resultOffset": 0, "limit": 1 },
+      "hits": [{ "pageMatchIndex": 0, "startOffset": 1, "endOffset": 2 }]
+    },
+    {
+      "page": "plain",
+      "options": { "query": "f", "resultOffset": 1, "limit": 1 },
+      "hits": [{ "pageMatchIndex": 1, "startOffset": 2, "endOffset": 3 }]
+    },
+    {
+      "page": "plain",
+      "options": { "query": "f", "resultOffset": "last", "limit": 1 },
+      "hits": [{ "pageMatchIndex": 1, "startOffset": 2, "endOffset": 3 }]
+    }
+  ]
+}

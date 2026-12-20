@@ -74,6 +74,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     page_sizes(run(&[pdf], &scratch, job)?.report)
 }
 
+/// The same length/mtime pair the view engine uses to fence its open handle.
+pub fn file_revision(path: &Path) -> Result<String, Error> {
+    let metadata = fs::metadata(path)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| Error::new("revision", error))?
+        .as_nanos();
+    Ok(format!("{}-{modified}", metadata.len()))
+}
+
 /// A finished durable job: its report, and its output file, which lives in
 /// the caller's scratch until the caller drops it.
 pub struct Outcome {
@@ -379,6 +390,10 @@ pub enum Request {
         generation: u64,
         task: Value,
     },
+    Intern {
+        digest: String,
+        document: String,
+    },
     Release,
     Close,
 }
@@ -387,6 +402,7 @@ pub enum Request {
 #[derive(Debug)]
 pub enum Reply {
     Opened,
+    Interned(String),
     /// A DjVu document opened, with its page count and upright page sizes.
     DjvuOpened(DjvuDocument),
     Tile(Tile),
@@ -473,6 +489,9 @@ enum WireReply {
     Opened {
         djvu: Option<DjvuDocument>,
     },
+    Interned {
+        digest: String,
+    },
     Tile {
         generation: u64,
         width: u32,
@@ -556,6 +575,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
         })?;
     Ok(match reply {
         WireReply::Opened { djvu: None } => Reply::Opened,
+        WireReply::Interned { digest } => Reply::Interned(digest),
         WireReply::Opened {
             djvu: Some(document),
         } => {
@@ -838,6 +858,16 @@ mod tests {
             r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"bytes":{bytes}}}"#
         );
         frame(&header, payload)
+    }
+
+    #[test]
+    fn appearance_acks_carry_only_the_digest() {
+        let bytes = frame(r#"{"type":"interned","digest":"abc","bytes":0}"#, &[]);
+        assert!(
+            matches!(read_reply(&mut bytes.as_slice()), Ok(Reply::Interned(digest)) if digest == "abc")
+        );
+        let extra = frame(r#"{"type":"interned","digest":"abc","bytes":1}"#, &[0]);
+        assert!(read_reply(&mut extra.as_slice()).is_err());
     }
 
     #[test]

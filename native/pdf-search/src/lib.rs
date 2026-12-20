@@ -831,19 +831,150 @@ fn search_cluster_len(text: &str) -> usize {
     text.len() - rest.trim_start_matches(is_combining_mark).len()
 }
 
+/// Single-character Arabic letters that decompose to base + hamza/madda mark.
+#[inline]
+fn arabic_decomposing_base(character: char) -> Option<char> {
+    match character {
+        '\u{622}' | '\u{623}' | '\u{625}' => Some('\u{627}'),
+        '\u{624}' => Some('\u{648}'),
+        '\u{626}' => Some('\u{64a}'),
+        '\u{6c0}' => Some('\u{6d5}'),
+        '\u{6c2}' => Some('\u{6c1}'),
+        '\u{6d3}' => Some('\u{6d2}'),
+        _ => None,
+    }
+}
+
+/// Fast combining-mark predicate, verified against `is_combining_mark` for all Unicode scalars.
+#[inline]
+fn is_combining_mark_fast(character: char) -> bool {
+    if character < '\u{300}' || is_stable_starter(character) {
+        return false;
+    }
+    if matches!(
+        character,
+        '\u{300}'..='\u{36f}'
+            | '\u{591}'..='\u{5bd}'
+            | '\u{5bf}'
+            | '\u{5c1}'
+            | '\u{5c2}'
+            | '\u{5c4}'
+            | '\u{5c5}'
+            | '\u{5c7}'
+            | '\u{64b}'..='\u{65f}'
+            | '\u{670}'
+            | '\u{730}'..='\u{74a}'
+    ) {
+        return true;
+    }
+    is_combining_mark(character)
+}
+
+/// Whether a single combining mark is dropped unconditionally when attached to `base`
+/// under `folds` (and decomposes only to dropped marks).
+#[inline]
+fn is_fast_dropped_mark(mark: char, base_is_greek: bool, folds: MarkScripts) -> bool {
+    match mark {
+        '\u{591}'..='\u{5bd}'
+        | '\u{5bf}'
+        | '\u{5c1}'
+        | '\u{5c2}'
+        | '\u{5c4}'
+        | '\u{5c5}'
+        | '\u{5c7}' => folds.contains(MarkScripts::HEBREW),
+        '\u{64b}'..='\u{65f}' | '\u{670}' => folds.contains(MarkScripts::ARABIC),
+        '\u{730}'..='\u{74a}' => folds.contains(MarkScripts::SYRIAC),
+        '\u{300}'..='\u{345}' if base_is_greek => folds.contains(MarkScripts::GREEK),
+        _ => false,
+    }
+}
+
+/// Single-mark Semitic points/vowels that are NFC_QC=Yes (never compose with a preceding starter)
+/// and are not ligatures.
+#[inline]
+fn is_simple_nfc_semitic_mark(mark: char) -> bool {
+    matches!(
+        mark,
+        '\u{591}'..='\u{5bd}'
+            | '\u{5bf}'
+            | '\u{5c1}'
+            | '\u{5c2}'
+            | '\u{5c4}'
+            | '\u{5c5}'
+            | '\u{5c7}'
+            | '\u{64b}'..='\u{652}'
+            | '\u{656}'..='\u{65f}'
+            | '\u{670}'
+            | '\u{730}'..='\u{74a}'
+    )
+}
+
+/// Lookup tables for single-scalar Greek mark folding (`0370..=03FF` and `1F00..=1FFF`),
+/// built once via `push_search_cluster` so they stay bit-identical to the general normalizer.
+/// `Some(c)` means the scalar folds to the single character `c` (possibly itself);
+/// `None` defers to `push_search_cluster` (e.g. multi-scalar expansions).
+struct GreekFoldTables {
+    basic: [Option<char>; 144],    // U+0370..=U+03FF
+    extended: [Option<char>; 256], // U+1F00..=U+1FFF
+}
+
+fn greek_fold_tables() -> &'static GreekFoldTables {
+    static TABLES: OnceLock<GreekFoldTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut basic = [None; 144];
+        let mut extended = [None; 256];
+        let mut out = String::new();
+        let mut scratch = String::new();
+        let mut buf = [0u8; 4];
+        let mut compute = |code: u32| -> Option<char> {
+            let ch = char::from_u32(code)?;
+            out.clear();
+            push_search_cluster(
+                &mut out,
+                ch.encode_utf8(&mut buf),
+                MarkScripts::GREEK,
+                &mut scratch,
+            );
+            let mut chars = out.chars();
+            let first = chars.next()?;
+            chars.next().is_none().then_some(first)
+        };
+        for (i, slot) in basic.iter_mut().enumerate() {
+            *slot = compute(0x0370 + i as u32);
+        }
+        for (i, slot) in extended.iter_mut().enumerate() {
+            *slot = compute(0x1f00 + i as u32);
+        }
+        GreekFoldTables { basic, extended }
+    })
+}
+
+#[inline]
+fn greek_single_fold(character: char) -> Option<char> {
+    let code = u32::from(character);
+    if (0x0370..=0x03ff).contains(&code) {
+        greek_fold_tables().basic[(code - 0x0370) as usize]
+    } else if (0x1f00..=0x1fff).contains(&code) {
+        greek_fold_tables().extended[(code - 0x1f00) as usize]
+    } else {
+        None
+    }
+}
+
 /// Whether `character` may be or carry a mark `fold_search_marks` drops.
+#[inline]
 fn may_fold_search_mark(character: char, folds: MarkScripts) -> bool {
     match character {
         // Arabic letters that decompose to a hamza or madda above or below.
         '\u{622}'..='\u{626}' | '\u{6c0}' | '\u{6c2}' | '\u{6d3}' => {
             folds.contains(MarkScripts::ARABIC)
         }
+        _ if is_stable_starter(character) => false,
         _ => match search_mark_script(character, None) {
             Some(script) => folds.contains(script),
             None => {
                 folds.contains(MarkScripts::GREEK)
-                    && !is_stable_starter(character)
-                    && (is_combining_mark(character)
+                    && (is_combining_mark_fast(character)
                         || is_nfd_quick(std::iter::once(character)) != IsNormalized::Yes)
             }
         },
@@ -875,49 +1006,257 @@ struct NormalizedText {
     spans: Vec<NormalizedSpan>,
 }
 
+/// Decodes the non-ASCII UTF-8 scalar at `pos` (`bytes[pos] >= 0x80`).
+/// Fast-paths 2-byte sequences (Latin-1/Ext, basic Greek, Cyrillic, Hebrew, Arabic, Syriac).
+#[inline(always)]
+fn decode_non_ascii_at(value: &str, bytes: &[u8], pos: usize) -> (char, usize) {
+    let b0 = bytes[pos];
+    if b0 < 0xe0 {
+        let code = (u32::from(b0 & 0x1f) << 6) | u32::from(bytes[pos + 1] & 0x3f);
+        return (char::from_u32(code).unwrap(), 2);
+    }
+    let ch = value[pos..].chars().next().unwrap();
+    (ch, ch.len_utf8())
+}
+
 impl NormalizedText {
-    /// `scratch` is reused across the pages of one search.
+    /// Single-pass normalizer with zero double UTF-8 decoding and fast paths for
+    /// untouched stable starters, dropped Semitic/Greek combining marks, Arabic
+    /// hamza/madda letters, precomposed Greek letters, and ligatures.
     fn new(value: &str, folds: MarkScripts, scratch: &mut String) -> Self {
         let mut normalized = Self {
             text: String::with_capacity(value.len()),
             spans: Vec::new(),
         };
         let bytes = value.as_bytes();
-        let mut copied = 0;
-        while let Some(first) = bytes[copied..].iter().position(|byte| !byte.is_ascii()) {
-            let first = copied + first;
-            let start = first.saturating_sub(1).max(copied);
-            let end = bytes[first..]
-                .iter()
-                .position(u8::is_ascii)
-                .map_or(bytes.len(), |offset| first + offset);
-            if is_search_normalized(&value[start..end], folds) {
-                normalized.text.push_str(&value[copied..end]);
-                copied = end;
-                continue;
-            }
-            normalized.text.push_str(&value[copied..start]);
-            let mut cluster_start = start;
-            while cluster_start < end {
-                let cluster_end = cluster_start + search_cluster_len(&value[cluster_start..end]);
-                let original = &value[cluster_start..cluster_end];
-                let normalized_start = normalized.text.len();
-                if is_search_normalized(original, folds) {
-                    normalized.text.push_str(original);
-                } else {
+        let len = bytes.len();
+        let mut copied = 0usize;
+        let mut pos = 0usize;
+        let mut next_cached: Option<(char, usize)> = None;
+        let fold_arabic = folds.contains(MarkScripts::ARABIC);
+        let fold_greek = folds.contains(MarkScripts::GREEK);
+
+        while pos < len {
+            let (c0, c0_len) = match next_cached.take() {
+                Some(cached) => cached,
+                None if bytes[pos] < 0x80 => {
+                    let Some(rel) = bytes[pos..].iter().position(|&b| b >= 0x80) else {
+                        break;
+                    };
+                    let non_ascii = pos + rel;
+                    let (c, clen) = decode_non_ascii_at(value, bytes, non_ascii);
+                    // Only back up to the preceding ASCII char if the non-ASCII scalar is a
+                    // combining mark that could attach to it (e.g. `e\u{301}`).
+                    if non_ascii > pos && is_combining_mark_fast(c) {
+                        pos = non_ascii - 1;
+                        next_cached = Some((c, clen));
+                        (bytes[pos] as char, 1)
+                    } else {
+                        pos = non_ascii;
+                        (c, clen)
+                    }
+                }
+                None => decode_non_ascii_at(value, bytes, pos),
+            };
+            let next_pos = pos + c0_len;
+
+            // Hangul Jamo / syllables can compose across non-mark boundaries: use the general path.
+            if matches!(c0, '\u{1100}'..='\u{1112}' | '\u{ac00}'..='\u{d7a3}') {
+                next_cached = None;
+                let cluster_end = pos + search_cluster_len(&value[pos..]);
+                let original = &value[pos..cluster_end];
+                if !is_search_normalized(original, folds) {
+                    normalized.text.push_str(&value[copied..pos]);
+                    let normalized_start = normalized.text.len();
                     push_search_cluster(&mut normalized.text, original, folds, scratch);
                     if &normalized.text[normalized_start..] != original {
                         normalized.spans.push(NormalizedSpan {
                             norm_start: normalized_start as u32,
                             norm_end: normalized.text.len() as u32,
-                            orig_start: cluster_start as u32,
+                            orig_start: pos as u32,
                             orig_end: cluster_end as u32,
                         });
                     }
+                    copied = cluster_end;
                 }
-                cluster_start = cluster_end;
+                pos = cluster_end;
+                continue;
             }
-            copied = end;
+
+            // Decode the next scalar at most once; if it is not a combining mark, carry it
+            // directly to the next outer iteration.
+            let peek = match next_cached.take() {
+                Some(cached) => Some(cached),
+                None if next_pos < len && bytes[next_pos] >= 0x80 => {
+                    Some(decode_non_ascii_at(value, bytes, next_pos))
+                }
+                None => None,
+            };
+            let Some((first_mark, first_mark_len)) =
+                peek.filter(|&(c, _)| is_combining_mark_fast(c))
+            else {
+                next_cached = peek;
+                // Single-scalar cluster fast paths.
+                if is_stable_starter(c0) && !(fold_arabic && matches!(c0, '\u{622}'..='\u{626}')) {
+                    pos = next_pos;
+                    continue;
+                }
+                if let Some(replacement) = fold_search_ligature(c0) {
+                    normalized.text.push_str(&value[copied..pos]);
+                    let norm_start = normalized.text.len();
+                    normalized.text.push_str(replacement);
+                    normalized.spans.push(NormalizedSpan {
+                        norm_start: norm_start as u32,
+                        norm_end: normalized.text.len() as u32,
+                        orig_start: pos as u32,
+                        orig_end: next_pos as u32,
+                    });
+                    copied = next_pos;
+                    pos = next_pos;
+                    continue;
+                }
+                if fold_arabic {
+                    if let Some(base) = arabic_decomposing_base(c0) {
+                        normalized.text.push_str(&value[copied..pos]);
+                        let norm_start = normalized.text.len();
+                        normalized.text.push(base);
+                        normalized.spans.push(NormalizedSpan {
+                            norm_start: norm_start as u32,
+                            norm_end: normalized.text.len() as u32,
+                            orig_start: pos as u32,
+                            orig_end: next_pos as u32,
+                        });
+                        copied = next_pos;
+                        pos = next_pos;
+                        continue;
+                    }
+                }
+                if fold_greek {
+                    if let Some(folded) = greek_single_fold(c0) {
+                        if folded != c0 {
+                            normalized.text.push_str(&value[copied..pos]);
+                            let norm_start = normalized.text.len();
+                            normalized.text.push(folded);
+                            normalized.spans.push(NormalizedSpan {
+                                norm_start: norm_start as u32,
+                                norm_end: normalized.text.len() as u32,
+                                orig_start: pos as u32,
+                                orig_end: next_pos as u32,
+                            });
+                            copied = next_pos;
+                        }
+                        pos = next_pos;
+                        continue;
+                    }
+                }
+                let original = &value[pos..next_pos];
+                if !is_search_normalized(original, folds) {
+                    normalized.text.push_str(&value[copied..pos]);
+                    let normalized_start = normalized.text.len();
+                    push_search_cluster(&mut normalized.text, original, folds, scratch);
+                    if &normalized.text[normalized_start..] != original {
+                        normalized.spans.push(NormalizedSpan {
+                            norm_start: normalized_start as u32,
+                            norm_end: normalized.text.len() as u32,
+                            orig_start: pos as u32,
+                            orig_end: next_pos as u32,
+                        });
+                    }
+                    copied = next_pos;
+                }
+                pos = next_pos;
+                continue;
+            };
+
+            // Multi-scalar cluster: `c0` followed by `first_mark` and any further combining marks.
+            let stable_base = is_stable_starter(c0) && !matches!(c0, '\u{622}'..='\u{626}');
+            let arab_base = if fold_arabic {
+                arabic_decomposing_base(c0)
+            } else {
+                None
+            };
+            let greek_base = if fold_greek && !stable_base && arab_base.is_none() {
+                greek_single_fold(c0).filter(|&b| is_greek_letter(b))
+            } else {
+                None
+            };
+            let base_is_greek = greek_base.is_some() || (stable_base && is_greek_letter(c0));
+
+            let mut cluster_end = next_pos + first_mark_len;
+            let mut all_dropped = (stable_base || arab_base.is_some() || greek_base.is_some())
+                && is_fast_dropped_mark(first_mark, base_is_greek, folds);
+            let mut mark_count = 1usize;
+            while cluster_end < len && bytes[cluster_end] >= 0x80 {
+                let (m, mlen) = decode_non_ascii_at(value, bytes, cluster_end);
+                if !is_combining_mark_fast(m) {
+                    next_cached = Some((m, mlen));
+                    break;
+                }
+                mark_count += 1;
+                if all_dropped && !is_fast_dropped_mark(m, base_is_greek, folds) {
+                    all_dropped = false;
+                }
+                cluster_end += mlen;
+            }
+
+            if all_dropped {
+                if stable_base {
+                    // Copy preceding untouched prefix + `c0` in one slice, skip the dropped marks.
+                    normalized.text.push_str(&value[copied..next_pos]);
+                    let norm_end = normalized.text.len();
+                    normalized.spans.push(NormalizedSpan {
+                        norm_start: (norm_end - c0_len) as u32,
+                        norm_end: norm_end as u32,
+                        orig_start: pos as u32,
+                        orig_end: cluster_end as u32,
+                    });
+                    copied = cluster_end;
+                    pos = cluster_end;
+                    continue;
+                }
+                if let Some(base) = arab_base.or(greek_base) {
+                    normalized.text.push_str(&value[copied..pos]);
+                    let norm_start = normalized.text.len();
+                    normalized.text.push(base);
+                    normalized.spans.push(NormalizedSpan {
+                        norm_start: norm_start as u32,
+                        norm_end: normalized.text.len() as u32,
+                        orig_start: pos as u32,
+                        orig_end: cluster_end as u32,
+                    });
+                    copied = cluster_end;
+                    pos = cluster_end;
+                    continue;
+                }
+            }
+
+            // Single kept Semitic mark on a non-decomposing stable starter (already NFC, never folded).
+            if stable_base
+                && mark_count == 1
+                && is_simple_nfc_semitic_mark(first_mark)
+                && !is_fast_dropped_mark(first_mark, base_is_greek, folds)
+                && !(fold_greek && base_is_greek)
+            {
+                pos = cluster_end;
+                continue;
+            }
+
+            let original = &value[pos..cluster_end];
+            if !is_search_normalized(original, folds) {
+                normalized.text.push_str(&value[copied..pos]);
+                let normalized_start = normalized.text.len();
+                push_search_cluster(&mut normalized.text, original, folds, scratch);
+                if &normalized.text[normalized_start..] != original {
+                    normalized.spans.push(NormalizedSpan {
+                        norm_start: normalized_start as u32,
+                        norm_end: normalized.text.len() as u32,
+                        orig_start: pos as u32,
+                        orig_end: cluster_end as u32,
+                    });
+                }
+                copied = cluster_end;
+            }
+            pos = cluster_end;
         }
         normalized.text.push_str(&value[copied..]);
         normalized
@@ -1075,31 +1414,175 @@ fn emit_bloom_keys(character: char, emit: &mut impl FnMut(Option<u32>)) {
     });
 }
 
+const ASCII_BLOOM_WHITESPACE: u32 = u32::MAX;
+
+const ASCII_BLOOM_KEY: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        table[b] = if b == b' ' as usize
+            || b == b'\t' as usize
+            || b == b'\n' as usize
+            || b == 0x0b
+            || b == 0x0c
+            || b == b'\r' as usize
+        {
+            ASCII_BLOOM_WHITESPACE
+        } else if b >= b'A' as usize && b <= b'Z' as usize {
+            (b + 32) as u32
+        } else {
+            b as u32
+        };
+        b += 1;
+    }
+    table
+};
+
 fn build_page_bloom(text: &str) -> Box<[u64; BLOOM_WORDS]> {
     let mut bits = Box::new([0u64; BLOOM_WORDS]);
-    let mut run = TrigramRun::default();
     if text.is_ascii() {
+        let mut run = 0usize;
+        let mut c0 = 0u32;
+        let mut c1 = 0u32;
         for &byte in text.as_bytes() {
-            let key = (!byte.is_ascii_whitespace()).then(|| byte.to_ascii_lowercase() as u32);
-            run.push(key, &mut bits);
+            let key = ASCII_BLOOM_KEY[byte as usize];
+            if key == ASCII_BLOOM_WHITESPACE {
+                run = 0;
+                continue;
+            }
+            if run >= 2 {
+                let (b0, b1) = trigram_bits(c0, c1, key);
+                bits[b0 >> 6] |= 1u64 << (b0 & 63);
+                bits[b1 >> 6] |= 1u64 << (b1 & 63);
+            }
+            c0 = c1;
+            c1 = key;
+            run += 1;
         }
         return bits;
     }
-    for character in text.chars() {
-        emit_bloom_keys(character, &mut |key| run.push(key, &mut bits));
+    let mut run = TrigramRun::default();
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b < 0x80 {
+            let key = ASCII_BLOOM_KEY[b as usize];
+            run.push((key != ASCII_BLOOM_WHITESPACE).then_some(key), &mut bits);
+            pos += 1;
+            continue;
+        }
+        let (character, clen) = decode_non_ascii_at(text, bytes, pos);
+        pos += clen;
+        match character {
+            // Caseless, non-decomposing, non-whitespace Hebrew, Arabic, and Syriac letters
+            // (excluding U+0711 Syriac superscript alaph, which is a combining mark).
+            '\u{5d0}'..='\u{5ea}'
+            | '\u{620}'..='\u{621}'
+            | '\u{627}'..='\u{64a}'
+            | '\u{710}'
+            | '\u{712}'..='\u{72f}' => {
+                run.push(Some(character as u32), &mut bits);
+            }
+            // Semitic combining marks produce no bloom keys.
+            '\u{591}'..='\u{5bd}'
+            | '\u{5bf}'
+            | '\u{5c1}'
+            | '\u{5c2}'
+            | '\u{5c4}'
+            | '\u{5c5}'
+            | '\u{5c7}'
+            | '\u{64b}'..='\u{65f}'
+            | '\u{670}'
+            | '\u{730}'..='\u{74a}' => {}
+            _ => emit_bloom_keys(character, &mut |key| run.push(key, &mut bits)),
+        }
     }
     bits
 }
 
-/// Inspects which scripts' marks and base normalizations are present on a page.
+/// Inspects which scripts' marks and base normalizations are present on a page
+/// in one linear pass without running NFD over stable starters.
 fn scan_page_meta(text: &str) -> u8 {
     if text.is_ascii() {
         return PAGE_META_INIT;
     }
-    // Use the same decomposition as the query. Even an NFC starter such as
-    // Arabic alef with hamza can carry a mark the query needs to preserve.
-    let mut flags = PAGE_META_INIT | (MarkScripts::ALL.0 & !search_mark_folds(text).0);
-    if needs_normalization(text, MarkScripts::NONE) {
+    let mut marks = 0u8;
+    let mut needs_base = false;
+    let mut last_class = 0u8;
+    let mut base: Option<char> = None;
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b < 0x80 {
+            last_class = 0;
+            base = Some(b as char);
+            pos += 1;
+            continue;
+        }
+        let (character, clen) = decode_non_ascii_at(text, bytes, pos);
+        pos += clen;
+        if is_stable_starter(character) {
+            last_class = 0;
+            if matches!(character, '\u{622}'..='\u{626}') {
+                marks |= MarkScripts::ARABIC.0;
+                base = arabic_decomposing_base(character);
+            } else {
+                base = Some(character);
+            }
+            continue;
+        }
+        if !needs_base {
+            let class = canonical_combining_class(character);
+            if (class != 0 && last_class > class)
+                || fold_search_ligature(character).is_some()
+                || is_nfc_quick(std::iter::once(character)) != IsNormalized::Yes
+            {
+                needs_base = true;
+            }
+            last_class = class;
+        }
+        match character {
+            '\u{6c0}' | '\u{6c2}' | '\u{6d3}' => {
+                marks |= MarkScripts::ARABIC.0;
+                base = arabic_decomposing_base(character);
+            }
+            '\u{591}'..='\u{5bd}'
+            | '\u{5bf}'
+            | '\u{5c1}'
+            | '\u{5c2}'
+            | '\u{5c4}'
+            | '\u{5c5}'
+            | '\u{5c7}' => {
+                marks |= MarkScripts::HEBREW.0;
+            }
+            '\u{64b}'..='\u{65f}' | '\u{670}' => {
+                marks |= MarkScripts::ARABIC.0;
+            }
+            '\u{730}'..='\u{74a}' => {
+                marks |= MarkScripts::SYRIAC.0;
+            }
+            _ if is_combining_mark_fast(character) => {
+                if base.is_some_and(is_greek_letter) {
+                    marks |= MarkScripts::GREEK.0;
+                }
+            }
+            _ => {
+                // Decompose any remaining non-stable scalar (e.g. precomposed Greek/Latin/Hebrew
+                // presentation forms) so mark presence matches `search_mark_folds` bit-for-bit.
+                decompose_canonical(character, |part| {
+                    if !is_combining_mark_fast(part) {
+                        base = Some(part);
+                    } else if let Some(script) = search_mark_script(part, base) {
+                        marks |= script.0;
+                    }
+                });
+            }
+        }
+    }
+    let mut flags = PAGE_META_INIT | marks;
+    if needs_base {
         flags |= PAGE_META_NEEDS_BASE_NORM;
     }
     flags
@@ -1296,17 +1779,24 @@ impl PageFolds {
 }
 
 /// Scalars that are their own composition, combine with nothing before them
-/// and start a new combining sequence: Latin, Cyrillic, Hebrew and Arabic
-/// letters, kana, CJK ideographs and Hangul syllables, but not long s.
+/// and start a new combining sequence: Latin, unaccented Greek, Cyrillic,
+/// Hebrew, Arabic and Syriac letters, kana, CJK ideographs and Hangul
+/// syllables, but not long s.
+#[inline]
 fn is_stable_starter(character: char) -> bool {
     matches!(
         character,
         '\0'..='\u{17e}'
             | '\u{180}'..='\u{2ff}'
+            | '\u{391}'..='\u{3a1}'
+            | '\u{3a3}'..='\u{3a9}'
+            | '\u{3b1}'..='\u{3c9}'
             | '\u{400}'..='\u{482}'
             | '\u{48a}'..='\u{52f}'
             | '\u{5d0}'..='\u{5ea}'
             | '\u{620}'..='\u{64a}'
+            | '\u{710}'
+            | '\u{712}'..='\u{72f}'
             | '\u{3041}'..='\u{3096}'
             | '\u{30a1}'..='\u{30fa}'
             | '\u{4e00}'..='\u{9fff}'
@@ -1353,30 +1843,151 @@ fn contains_unsegmented_script(value: &str) -> bool {
         .is_some_and(|pattern| pattern.is_match(value))
 }
 
+struct WordCharTable {
+    bmp: Box<[u64; 1024]>,
+    non_bmp: Vec<(u32, u32)>,
+}
+
+fn word_char_table() -> &'static WordCharTable {
+    static TABLE: OnceLock<WordCharTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let hir = regex_syntax::Parser::new()
+            .parse(&format!("[{WORD_CHARACTER_CLASS}]"))
+            .expect("word character class is valid");
+        let mut bmp = Box::new([0u64; 1024]);
+        let mut non_bmp = Vec::new();
+        if let regex_syntax::hir::HirKind::Class(regex_syntax::hir::Class::Unicode(class)) =
+            hir.into_kind()
+        {
+            for range in class.iter() {
+                let start = u32::from(range.start());
+                let end = u32::from(range.end());
+                if start <= 0xffff {
+                    let bmp_end = end.min(0xffff);
+                    for code in start..=bmp_end {
+                        bmp[(code >> 6) as usize] |= 1u64 << (code & 63);
+                    }
+                }
+                if end > 0xffff {
+                    non_bmp.push((start.max(0x10000), end));
+                }
+            }
+        }
+        WordCharTable { bmp, non_bmp }
+    })
+}
+
 #[inline]
 fn is_word_character(character: char) -> bool {
     if character.is_ascii() {
         return character.is_ascii_alphanumeric() || matches!(character, '_' | '\'');
     }
-    if character == '\u{2019}' {
-        return true;
+    let code = u32::from(character);
+    let table = word_char_table();
+    if code <= 0xffff {
+        return (table.bmp[(code >> 6) as usize] & (1u64 << (code & 63))) != 0;
     }
-    static WORD_CHAR: OnceLock<Regex> = OnceLock::new();
-    let regex = WORD_CHAR.get_or_init(|| {
-        Regex::new(&format!("^[{WORD_CHARACTER_CLASS}]$")).expect("word character regex is valid")
-    });
-    let mut buf = [0u8; 4];
-    regex.is_match(character.encode_utf8(&mut buf))
+    table
+        .non_bmp
+        .binary_search_by(|&(start, end)| {
+            if code < start {
+                std::cmp::Ordering::Greater
+            } else if code > end {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
-/// The query as a regex: literal or regex query over normalized text, optional
-/// case folding, and whole-word boundaries except for literal queries in
-/// unsegmented scripts. Literal whole-word boundaries are checked directly on
-/// `find_at` matches so `regex` keeps its SIMD literal prefilter; regex
-/// whole-word queries wrap group 1. A literal query folds the page's marks in
-/// the scripts it writes none in; a regex query matches as written.
+/// Exact UTF-16 code unit length of valid UTF-8 `text`.
+/// Every 1..=3-byte UTF-8 scalar is 1 UTF-16 unit; every 4-byte scalar (`>= 0xF0`) is 2.
+#[inline]
+fn utf16_len(text: &str) -> usize {
+    let mut units = 0usize;
+    for &byte in text.as_bytes() {
+        units += usize::from((byte & 0xc0) != 0x80) + usize::from(byte >= 0xf0);
+    }
+    units
+}
+
+/// Auto-vectorizable 16-byte first+last byte ASCII case-insensitive search for literals
+/// of length >= 3 (where `regex` cannot expand all `2^N` case variants into Teddy/memmem).
+/// `needle_lo` must be pure ASCII with all ASCII letters lowercased.
+#[inline]
+fn find_bytes_ascii_ci(haystack: &[u8], needle_lo: &[u8]) -> Option<usize> {
+    let m = needle_lo.len();
+    if m < 2 || m > haystack.len() {
+        return None;
+    }
+    let b0 = needle_lo[0];
+    let m0 = if b0.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+    let last_off = m - 1;
+    let b1 = needle_lo[last_off];
+    let m1 = if b1.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+    let tail = &needle_lo[1..last_off];
+    let limit = haystack.len() - m + 1;
+    let mut i = 0usize;
+    while i + 16 <= limit {
+        let c0: &[u8; 16] = haystack[i..i + 16].try_into().unwrap();
+        let c1: &[u8; 16] = haystack[i + last_off..i + last_off + 16]
+            .try_into()
+            .unwrap();
+        let mut hit = false;
+        for j in 0..16 {
+            hit |= ((c0[j] | m0) == b0) & ((c1[j] | m1) == b1);
+        }
+        if hit {
+            for j in 0..16 {
+                if (c0[j] | m0) == b0
+                    && (c1[j] | m1) == b1
+                    && haystack[i + j + 1..i + j + last_off].eq_ignore_ascii_case(tail)
+                {
+                    return Some(i + j);
+                }
+            }
+        }
+        i += 16;
+    }
+    while i < limit {
+        if (haystack[i] | m0) == b0
+            && (haystack[i + last_off] | m1) == b1
+            && haystack[i + 1..i + last_off].eq_ignore_ascii_case(tail)
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+enum MatchKind {
+    /// Short pure-ASCII case-insensitive single-token literal (`len <= 2`) compiled with
+    /// `.unicode(false)` so `regex` uses its runtime AVX2/NEON/SIMD128 Teddy prefilter.
+    ShortAsciiCi {
+        ascii_regex: Regex,
+        fallback_pattern: Option<String>,
+        fallback_regex: OnceLock<Regex>,
+    },
+    /// Pure ASCII case-insensitive single-token literal (`len >= 3`) on normalized text.
+    /// Normalized text never contains `\u{17f}` (`ſ` -> `s`) or `\u{212a}` (`K` -> `K`), so
+    /// only queries containing `'i'` need a lazy Unicode regex fallback on non-ASCII haystacks
+    /// (for `İ`/`ı`).
+    AsciiCi {
+        needle_lo: Vec<u8>,
+        fallback_pattern: Option<String>,
+        fallback_regex: OnceLock<Regex>,
+    },
+    Regex(Regex),
+}
+
+/// The query as a matcher: fast ASCII-CI literal engine or compiled regex over
+/// normalized text, optional case folding, and whole-word boundaries except for
+/// literal queries in unsegmented scripts. A literal query folds the page's marks
+/// in the scripts it writes none in; a regex query matches as written.
 struct Matcher {
-    regex: Regex,
+    kind: MatchKind,
     capture_bounded: bool,
     literal_bounded: bool,
     mark_folds: MarkScripts,
@@ -1396,25 +2007,6 @@ impl Matcher {
         } else {
             search_mark_folds(&query)
         };
-        // Each run of whitespace in a literal query matches any run of
-        // whitespace in the page, across a line break or a no-break space.
-        let (pattern, bloom) = if use_regex {
-            let bloom = QueryBloom::from_regex(&query, !match_case);
-            (query.clone(), bloom)
-        } else {
-            static WHITESPACE: OnceLock<Regex> = OnceLock::new();
-            let tokens: Vec<&str> = WHITESPACE
-                .get_or_init(|| Regex::new(r"\s+").expect("whitespace pattern is valid"))
-                .split(&query)
-                .collect();
-            let bloom = QueryBloom::from_tokens(tokens.iter().copied(), !match_case);
-            let pattern = tokens
-                .into_iter()
-                .map(regex::escape)
-                .collect::<Vec<_>>()
-                .join(r"\s+");
-            (pattern, bloom)
-        };
         let bounded = whole_word && (use_regex || !contains_unsegmented_script(&query));
         let fast_literal_bounds = !use_regex
             && !query.starts_with(char::is_whitespace)
@@ -1423,17 +2015,111 @@ impl Matcher {
             && query.chars().next_back().is_some_and(is_word_character);
         let literal_bounded = bounded && fast_literal_bounds;
         let capture_bounded = bounded && !literal_bounded;
+
+        if !use_regex {
+            static WHITESPACE: OnceLock<Regex> = OnceLock::new();
+            let tokens: Vec<&str> = WHITESPACE
+                .get_or_init(|| Regex::new(r"\s+").expect("whitespace pattern is valid"))
+                .split(&query)
+                .collect();
+            let bloom = QueryBloom::from_tokens(tokens.iter().copied(), !match_case);
+
+            if !capture_bounded && tokens.len() == 1 && !tokens[0].is_empty() {
+                let token = tokens[0];
+                if !match_case && token.is_ascii() {
+                    let has_i = token.bytes().any(|b| b.eq_ignore_ascii_case(&b'i'));
+                    if token.len() >= 3 {
+                        let needle_lo: Vec<u8> = token
+                            .as_bytes()
+                            .iter()
+                            .map(u8::to_ascii_lowercase)
+                            .collect();
+                        let fallback_pattern = has_i.then(|| regex::escape(token));
+                        return Ok(Self {
+                            kind: MatchKind::AsciiCi {
+                                needle_lo,
+                                fallback_pattern,
+                                fallback_regex: OnceLock::new(),
+                            },
+                            capture_bounded: false,
+                            literal_bounded,
+                            mark_folds,
+                            bloom,
+                        });
+                    }
+                    let escaped = regex::escape(token);
+                    let ascii_regex = RegexBuilder::new(&escaped)
+                        .unicode(false)
+                        .case_insensitive(true)
+                        .build()
+                        .map_err(|error| {
+                            invalid_request(format!("Invalid search regex: {error}"))
+                        })?;
+                    let fallback_pattern = has_i.then_some(escaped);
+                    return Ok(Self {
+                        kind: MatchKind::ShortAsciiCi {
+                            ascii_regex,
+                            fallback_pattern,
+                            fallback_regex: OnceLock::new(),
+                        },
+                        capture_bounded: false,
+                        literal_bounded,
+                        mark_folds,
+                        bloom,
+                    });
+                }
+                let escaped = regex::escape(token);
+                let regex = RegexBuilder::new(&escaped)
+                    .unicode(!match_case)
+                    .case_insensitive(!match_case)
+                    .build()
+                    .map_err(|error| invalid_request(format!("Invalid search regex: {error}")))?;
+                return Ok(Self {
+                    kind: MatchKind::Regex(regex),
+                    capture_bounded: false,
+                    literal_bounded,
+                    mark_folds,
+                    bloom,
+                });
+            }
+
+            let pattern = tokens
+                .into_iter()
+                .map(regex::escape)
+                .collect::<Vec<_>>()
+                .join(r"\s+");
+            let pattern = if capture_bounded {
+                format!(
+                    r"(?:\A|[^{WORD_CHARACTER_CLASS}])({pattern})(?:[^{WORD_CHARACTER_CLASS}]|\z)"
+                )
+            } else {
+                pattern
+            };
+            let regex = RegexBuilder::new(&pattern)
+                .case_insensitive(!match_case)
+                .build()
+                .map_err(|error| invalid_request(format!("Invalid search regex: {error}")))?;
+            return Ok(Self {
+                kind: MatchKind::Regex(regex),
+                capture_bounded,
+                literal_bounded,
+                mark_folds,
+                bloom,
+            });
+        }
+
+        let bloom = QueryBloom::from_regex(&query, !match_case);
         let pattern = if capture_bounded {
-            format!(r"(?:\A|[^{WORD_CHARACTER_CLASS}])({pattern})(?:[^{WORD_CHARACTER_CLASS}]|\z)")
+            format!(r"(?:\A|[^{WORD_CHARACTER_CLASS}])({query})(?:[^{WORD_CHARACTER_CLASS}]|\z)")
         } else {
-            pattern
+            query
         };
         let regex = RegexBuilder::new(&pattern)
             .case_insensitive(!match_case)
             .build()
             .map_err(|error| invalid_request(format!("Invalid search regex: {error}")))?;
         Ok(Self {
-            regex,
+            kind: MatchKind::Regex(regex),
             capture_bounded,
             literal_bounded,
             mark_folds,
@@ -1446,15 +2132,55 @@ impl Matcher {
     /// word and open the next.
     fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
         let mut position = 0usize;
-        let mut locations = self.capture_bounded.then(|| self.regex.capture_locations());
+        let is_ascii_text = text.is_ascii();
+        let active_regex = match &self.kind {
+            MatchKind::Regex(regex) => Some(regex),
+            MatchKind::ShortAsciiCi {
+                fallback_pattern: Some(pattern),
+                fallback_regex,
+                ..
+            } if !is_ascii_text => Some(fallback_regex.get_or_init(|| {
+                RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .expect("escaped ASCII literal regex is valid")
+            })),
+            MatchKind::ShortAsciiCi { ascii_regex, .. } => Some(ascii_regex),
+            MatchKind::AsciiCi {
+                fallback_pattern: Some(pattern),
+                fallback_regex,
+                ..
+            } if !is_ascii_text => Some(fallback_regex.get_or_init(|| {
+                RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .expect("escaped ASCII literal regex is valid")
+            })),
+            MatchKind::AsciiCi { .. } => None,
+        };
+        let mut locations = self.capture_bounded.then(|| {
+            active_regex
+                .expect("capture_bounded implies regex")
+                .capture_locations()
+        });
+        let bytes = text.as_bytes();
         std::iter::from_fn(move || {
             while position <= text.len() {
-                let (start, end) = if let Some(locations) = locations.as_mut() {
-                    self.regex.captures_read_at(locations, text, position)?;
-                    locations.get(1)?
+                let (start, end) = if let Some(regex) = active_regex {
+                    if let Some(locations) = locations.as_mut() {
+                        regex.captures_read_at(locations, text, position)?;
+                        locations.get(1)?
+                    } else {
+                        let found = regex.find_at(text, position)?;
+                        (found.start(), found.end())
+                    }
                 } else {
-                    let found = self.regex.find_at(text, position)?;
-                    (found.start(), found.end())
+                    let MatchKind::AsciiCi { needle_lo, .. } = &self.kind else {
+                        unreachable!()
+                    };
+                    let rel = find_bytes_ascii_ci(&bytes[position..], needle_lo)?;
+                    let s = position + rel;
+                    (s, s + needle_lo.len())
                 };
                 if start == end {
                     position = start + text[start..].chars().next().map_or(1, char::len_utf8);
@@ -1519,28 +2245,33 @@ fn build_excerpt(
         })
         .last()
         .unwrap_or(start_byte);
-    let excerpt_end_byte = end_byte
-        + text[end_byte..]
-            .chars()
-            .scan(0, |units, character| {
-                *units += character.len_utf16();
-                (*units <= context_chars).then_some(character.len_utf8())
-            })
-            .sum::<usize>();
-    let before = collapse_whitespace(&text[excerpt_start_byte..start_byte]);
-    let after = collapse_whitespace(&text[end_byte..excerpt_end_byte]);
+    let mut excerpt_end_byte = end_byte;
+    let mut after_units = 0usize;
+    let mut suffix = false;
+    for character in text[end_byte..].chars() {
+        after_units += character.len_utf16();
+        if after_units <= context_chars {
+            excerpt_end_byte += character.len_utf8();
+        } else {
+            suffix = true;
+            break;
+        }
+    }
+    let before = collapse_whitespace(
+        text[excerpt_start_byte..start_byte].trim_start_matches(is_js_whitespace),
+    );
+    let mut after = collapse_whitespace(&text[end_byte..excerpt_end_byte]);
+    if after.ends_with(' ') {
+        after.pop();
+    }
     SearchExcerpt {
         // The rounded start, which reaches the text start when it keeps a
         // leading surrogate pair whole.
         prefix: excerpt_start_byte > 0,
-        suffix: text[end_byte..]
-            .encode_utf16()
-            .take(context_chars + 1)
-            .count()
-            > context_chars,
-        before: before.trim_start_matches(is_js_whitespace).to_string(),
+        suffix,
+        before,
         matched_text: text[start_byte..end_byte].to_string(),
-        after: after.trim_end_matches(is_js_whitespace).to_string(),
+        after,
     }
 }
 
@@ -1700,11 +2431,11 @@ fn search_with_visitor(
             } else {
                 // Matches advance in source order, including repeated ranges
                 // inside an expanded ligature. Count each preceding scalar once.
-                mapped_utf16 += text[mapped_byte..bytes.0].encode_utf16().count();
+                mapped_utf16 += utf16_len(&text[mapped_byte..bytes.0]);
                 mapped_byte = bytes.0;
                 (
                     mapped_utf16,
-                    mapped_utf16 + text[bytes.0..bytes.1].encode_utf16().count(),
+                    mapped_utf16 + utf16_len(&text[bytes.0..bytes.1]),
                 )
             };
             results.push_back((record_index, page_match_index, match_index, utf16, bytes));
@@ -1767,11 +2498,11 @@ fn search_with_visitor(
                 let utf16 = if is_ascii {
                     bytes
                 } else {
-                    mapped_utf16 += text[mapped_byte..bytes.0].encode_utf16().count();
+                    mapped_utf16 += utf16_len(&text[mapped_byte..bytes.0]);
                     mapped_byte = bytes.0;
                     (
                         mapped_utf16,
-                        mapped_utf16 + text[bytes.0..bytes.1].encode_utf16().count(),
+                        mapped_utf16 + utf16_len(&text[bytes.0..bytes.1]),
                     )
                 };
                 kept.push(SearchMatch {
@@ -1915,11 +2646,11 @@ pub fn match_page_window(
         let utf16 = if *ascii.get_or_insert_with(|| text.is_ascii()) {
             bytes
         } else {
-            mapped_utf16 += text[mapped_byte..bytes.0].encode_utf16().count();
+            mapped_utf16 += utf16_len(&text[mapped_byte..bytes.0]);
             mapped_byte = bytes.0;
             (
                 mapped_utf16,
-                mapped_utf16 + text[bytes.0..bytes.1].encode_utf16().count(),
+                mapped_utf16 + utf16_len(&text[bytes.0..bytes.1]),
             )
         };
         matches.push_back(PageWindowMatch {

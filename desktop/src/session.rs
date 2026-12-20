@@ -46,9 +46,17 @@ pub struct Session {
     epoch: u64,
     /// The newest view generation asked for.
     generation: u64,
+    // The pilot admits one FreeText command. Never send its PDF once per tile.
+    appearance: Option<Intern>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
     /// Absent once a caller has taken the stream to wait on it elsewhere.
     replies: Option<mpsc::Receiver<(u64, Result<Reply, Error>)>>,
+}
+
+enum Intern {
+    Pending(String),
+    Ready(String),
+    Rejected(String),
 }
 
 impl Session {
@@ -61,6 +69,7 @@ impl Session {
             process: None,
             epoch: 0,
             generation: 0,
+            appearance: None,
             sender,
             replies: Some(replies),
         };
@@ -76,6 +85,7 @@ impl Session {
     }
 
     fn send_open(&mut self) -> Result<(), Error> {
+        self.appearance = None;
         let request = Request::Open {
             path: self.path.clone(),
             revision: self.revision.clone(),
@@ -150,7 +160,45 @@ impl Session {
 
     /// Drops what the engine retains for this document.
     pub fn release(&mut self) -> Result<(), Error> {
-        self.send(self.generation, &Request::Release)
+        self.send(self.generation, &Request::Release)?;
+        self.appearance = None;
+        Ok(())
+    }
+
+    /// Return false while waiting for the engine to confirm the new PDF.
+    /// An undo or a new draft may supersede it before its acknowledgement.
+    pub fn prepare_appearance(&mut self, next: Option<(&str, &str)>) -> Result<bool, Error> {
+        match &self.appearance {
+            Some(Intern::Pending(_)) => return Ok(false),
+            Some(Intern::Rejected(old)) if next.is_some_and(|(digest, _)| digest == old) => {
+                return Ok(false);
+            }
+            Some(Intern::Rejected(_)) => self.appearance = None,
+            Some(Intern::Ready(old)) if next.is_some_and(|(digest, _)| digest == old) => {
+                return Ok(true);
+            }
+            Some(Intern::Ready(_)) => self.release()?,
+            None => {}
+        }
+        let Some((digest, document)) = next else {
+            return Ok(true);
+        };
+        self.send(
+            self.generation,
+            &Request::Intern {
+                digest: digest.to_owned(),
+                document: document.to_owned(),
+            },
+        )?;
+        self.appearance = Some(Intern::Pending(digest.to_owned()));
+        Ok(false)
+    }
+
+    pub fn rejected_appearance(&self) -> Option<&str> {
+        match &self.appearance {
+            Some(Intern::Rejected(digest)) => Some(digest),
+            _ => None,
+        }
     }
 
     pub fn read_viewer_data(&mut self, generation: u64, query: Value) -> Result<(), Error> {
@@ -192,6 +240,32 @@ impl Session {
     ) -> Option<Result<Reply, Error>> {
         if !wanted(self.epoch, self.generation, epoch, &reply) {
             return None;
+        }
+        let reply = match reply {
+            Ok(Reply::Interned(digest)) => match &self.appearance {
+                Some(Intern::Pending(expected)) if *expected == digest => {
+                    self.appearance = Some(Intern::Ready(digest.clone()));
+                    Ok(Reply::Interned(digest))
+                }
+                _ => Err(Error::new(
+                    "protocol",
+                    "Unexpected appearance acknowledgement",
+                )),
+            },
+            other => other,
+        };
+        // A rejected preview must not trigger another Intern on every frame.
+        // A tile failure has its own generation and cannot reject a preview.
+        if matches!(
+            &reply,
+            Err(_)
+                | Ok(Reply::Failed {
+                    generation: None,
+                    ..
+                })
+        ) && let Some(Intern::Pending(digest)) = &self.appearance
+        {
+            self.appearance = Some(Intern::Rejected(digest.clone()));
         }
         if reply.is_err()
             && let Some(process) = self.process.take()
@@ -260,5 +334,57 @@ mod tests {
         assert!(!wanted(2, 5, 1, &tile(9)));
         assert!(!wanted(2, 5, 1, &Err(Error::new("exited", "killed"))));
         assert!(wanted(2, 5, 2, &Ok(Reply::Opened)));
+    }
+
+    fn pending() -> Session {
+        let (sender, replies) = mpsc::channel();
+        Session {
+            path: "unused.pdf".into(),
+            revision: String::new(),
+            components: Vec::new(),
+            process: None,
+            epoch: 2,
+            generation: 5,
+            appearance: Some(Intern::Pending("note".into())),
+            sender,
+            replies: Some(replies),
+        }
+    }
+
+    #[test]
+    fn a_refused_preview_is_not_sent_again_on_the_next_frame() {
+        let mut session = pending();
+        let failure = |generation| {
+            Ok(Reply::Failed {
+                generation,
+                error: Error::new("rejected", "fixture"),
+            })
+        };
+        assert!(session.accept(1, failure(None)).is_none());
+        session.accept(2, failure(Some(5))).unwrap().unwrap();
+        assert!(session.rejected_appearance().is_none());
+        session.accept(2, failure(None)).unwrap().unwrap();
+        assert_eq!(session.rejected_appearance(), Some("note"));
+        // A resend would fail, since this session has no process.
+        assert!(!session.prepare_appearance(Some(("note", "pdf"))).unwrap());
+        assert!(session.prepare_appearance(None).unwrap());
+        assert!(session.rejected_appearance().is_none());
+    }
+
+    #[test]
+    fn only_the_expected_preview_acknowledgement_enables_its_tiles() {
+        let mut session = pending();
+        session
+            .accept(2, Ok(Reply::Interned("note".into())))
+            .unwrap()
+            .unwrap();
+        assert!(session.prepare_appearance(Some(("note", "pdf"))).unwrap());
+        let mut session = pending();
+        let error = session
+            .accept(2, Ok(Reply::Interned("other".into())))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, "protocol");
+        assert_eq!(session.rejected_appearance(), Some("note"));
     }
 }
