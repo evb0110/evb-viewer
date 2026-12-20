@@ -66,7 +66,11 @@ pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
         .join(name);
     let destination = root.join(fixture.file_name().unwrap());
     fs::copy(&fixture, &destination).unwrap();
-    let components = name.ends_with(".djvu").then(Arc::default);
+    local_source(root, destination)
+}
+
+fn local_source(root: &Path, destination: PathBuf) -> Source {
+    let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
     Source {
         grant: Grant::acquire(destination.clone()).unwrap(),
         destination,
@@ -110,14 +114,18 @@ fn saved(result: Outcome) -> (Vec<PathBuf>, bool) {
 fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let source = fixture_source(&root, "release/packaged-core-smoke.pdf");
+    let path = root.join("source.pdf");
+    fs::write(&path, b"%PDF-1.7\n%%EOF\n").unwrap();
+    let source = local_source(&root, path);
     let dst = root.join("selection.png");
     let copy = root.join("other.pdf");
     fs::copy(&source.destination, &copy).unwrap();
     fs::rename(&copy, &source.destination).unwrap();
+    let error = source.grant.recheck().unwrap_err();
+    assert_eq!(error.code, "revision");
     assert!(matches!(
         export(&source, &dst, Format::Png, &[1]),
-        Outcome::Warning(_)
+        Outcome::Warning(message) if message.ends_with(&error.message)
     ));
     assert!(!dst.exists());
 }
