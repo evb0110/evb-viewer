@@ -124,6 +124,73 @@ fn current(check: &Check) -> PathBuf {
         .map_or_else(|| check.edits.source(), |lease| lease.path.clone())
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
+    use crate::{
+        jobs::Stop,
+        ocr::docx::tests::unzip,
+        output::docx::{Outcome, Request},
+    };
+    let check = check("docx-windows", 65);
+    let mut source = output_source(&check);
+    source.edits = None;
+    let path = check.source.with_extension("DOCX");
+    let request = Request {
+        source,
+        reviewed: Default::default(),
+        fallback_rtl: false,
+    };
+    let other = std::str::from_utf8(&check.original)
+        .unwrap()
+        .replace("Page number", "Fake number")
+        .into_bytes();
+    assert_ne!(other, check.original);
+    assert_eq!(other.len(), check.original.len());
+    let result = request
+        .run(
+            &path,
+            &Stop::default(),
+            &Default::default(),
+            &|done, total| {
+                assert_eq!(total, 65);
+                if done == 64 {
+                    fs::write(&check.source, &other).unwrap();
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        Outcome::Saved {
+            unavailable: vec![]
+        }
+    );
+    assert_eq!(fs::read(&check.source).unwrap(), other);
+    let (_, xml) = unzip(&fs::read(&path).unwrap())
+        .into_iter()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap();
+    assert!(
+        xml.contains("Page number 65") && !xml.contains("Fake number"),
+        "{xml}"
+    );
+}
+
+fn output_source(check: &Check) -> crate::output::Source {
+    let pages = boxes(check);
+    crate::output::Source {
+        grant: crate::application::grant::Grant::acquire(current(check)).unwrap(),
+        destination: check.edits.source(),
+        lease: check.edits.working().map(Arc::new),
+        edits: Some(check.edits.output_edits(pages.clone())),
+        components: None,
+        total: pages.len() as u32,
+        owner: 18,
+        store: check.edits.document.store.clone().unwrap(),
+    }
+}
+
 fn run(check: &mut Check, op: PageOp) -> Result<Paged, engine::Error> {
     let ticket = check.edits.begin_pages(op, &check.revision, boxes(check))?;
     let done = ticket.run();
@@ -201,25 +268,32 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     assert_eq!(numbers(&rotated), ["1", "2", "3"]);
     // Extraction writes a new file of the chosen pages and leaves the document as it is.
     let root = check.source.parent().unwrap().to_owned();
+    fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
+    assert!(
+        output_source(&check)
+            .extract(vec![0], root.join("occupied"), &Default::default())
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(root.join("occupied.pdf")).unwrap(),
+        b"not approved"
+    );
     for (pages, name, expected) in [
         (vec![0], "first.pdf", vec!["1"]),
         (vec![2], "last", vec!["3"]),
         (vec![2, 0], "both.pdf", vec!["1", "3"]),
     ] {
-        let ticket = check
-            .edits
-            .begin_extract(pages, root.join(name), boxes(&check))
+        let written = output_source(&check)
+            .extract(pages, root.join(name), &Default::default())
             .unwrap();
-        let written = ticket.run().unwrap();
         assert_eq!(written.extension().unwrap(), "pdf");
         assert_eq!(numbers(&written), expected);
     }
     assert_eq!(rotations(&current(&check)), [90, 0, 270]);
     // The document itself cannot be the extraction's destination.
     assert!(
-        check
-            .edits
-            .begin_extract(vec![0], check.source.clone(), boxes(&check))
+        output_source(&check)
+            .extract(vec![0], check.source.clone(), &Default::default())
             .is_err()
     );
     assert_eq!(fs::read(&check.source).unwrap(), check.original);

@@ -75,6 +75,60 @@ fn fail_second() {
 }
 
 #[test]
+fn a_stream_cannot_overwrite_a_later_writer_or_leave_an_incomplete_package() {
+    for existing in [true, false] {
+        let b = Batch::new();
+        let path = b.path("book.DOCX");
+        if existing {
+            fs::write(&path, b"approved").unwrap();
+        }
+        let result = b.select("book.DOCX").write(&b.store, &|| Ok(()), |out| {
+            out.write_all(b"first batch")?;
+            fs::write(&path, b"independent writer")?;
+            out.write_all(b"second batch")
+        });
+        assert!(matches!(result, Err(Failure::Failed(e)) if replace::is_changed(&e)));
+        assert_eq!(fs::read(&path).unwrap(), b"independent writer");
+        let failed = b.select("book.DOCX").write(&b.store, &|| Ok(()), |out| {
+            out.write_all(b"partial")?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(
+            matches!(failed, Err(Failure::Failed(e)) if e.kind() == io::ErrorKind::StorageFull)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"independent writer");
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}
+
+#[test]
+fn a_stream_can_be_cancelled_after_install_only_until_its_commit_record() {
+    for (point, saved) in [("export-installed", false), ("export-committed", true)] {
+        let b = Batch::new();
+        let path = b.path("report.docx");
+        fs::write(&path, b"before").unwrap();
+        let stop = crate::jobs::Stop::default();
+        let cancel = stop.clone();
+        testing::on(point, move || {
+            cancel.stop();
+            Ok(())
+        });
+        let result = b.select("report.docx").write(
+            &b.store,
+            &|| crate::output::snapshot::check(&stop),
+            |out| out.write_all(b"complete"),
+        );
+        assert!(stop.stopped());
+        assert_eq!(result.is_ok(), saved);
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            if saved { "complete" } else { "before" }
+        );
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}
+
+#[test]
 fn skip_taken_names_and_keep_page_suffixes_even_on_long_unicode_stems() {
     let b = Batch::new();
     fs::write(b.path("out-001.png"), b"mine").unwrap();

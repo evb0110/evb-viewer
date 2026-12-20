@@ -18,8 +18,12 @@ fn the_typed_extension_selects_the_encoder_without_redirecting_the_grant() {
     );
     assert!(Format::MultipageTiff.resolve(Path::new("a.png")).is_err());
     assert!(Format::Pdf.resolve(Path::new("a.jpg")).is_err());
-    for path in ["a", "a.png.exe", "a.pdf", "a.jpg."] {
+    for path in ["a", "a.png.exe", "a.pdf", "a.jpg.", "a.docx"] {
         assert!(Format::Jpeg.resolve(Path::new(path)).is_err());
+    }
+    assert!(docx::supported(Path::new("report.DoCx")));
+    for path in ["a", "a.docx.exe", "a.pdf", "a.png", "a.docx."] {
+        assert!(!docx::supported(Path::new(path)));
     }
 }
 
