@@ -937,6 +937,11 @@ export default {
     },
     tabs: {
         moving: 'Spostamento della scheda…',
+        splitView: 'Dividi vista',
+        anotherView: 'Altra vista di questo PDF',
+        moveOpenTab: 'Sposta una scheda aperta',
+        joinPanes: 'Riunisci tutti i riquadri',
+        paneActionFailed: 'Impossibile modificare la disposizione dei riquadri.',
         tabListLabel: 'Schede dei documenti',
         newTab: 'Nuova scheda',
         unsavedChanges: 'Modifiche non salvate',

@@ -940,6 +940,11 @@ export default {
     },
     tabs: {
         moving: 'Movendo aba…',
+        splitView: 'Dividir visualização',
+        anotherView: 'Outra visualização deste PDF',
+        moveOpenTab: 'Mover uma aba aberta',
+        joinPanes: 'Unir todos os painéis',
+        paneActionFailed: 'Não foi possível alterar a disposição dos painéis.',
         tabListLabel: 'Abas de documentos',
         newTab: 'Nova Aba',
         unsavedChanges: 'Alterações não salvas',

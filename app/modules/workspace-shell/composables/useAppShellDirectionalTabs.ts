@@ -1,7 +1,9 @@
+import { assertNever } from '@contracts/assertNever';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import type { ComputedRef, Ref } from 'vue';
+import type { ComputedRef, InjectionKey, Ref } from 'vue';
 import { isEqual } from 'es-toolkit/predicate';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { parseTabId } from '@contracts/windowTabs';
@@ -15,20 +17,29 @@ import type {
 } from '@app/types/tabContextMenu';
 import { hasElectronAPI } from '@app/utils/platform';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
-import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
+import { getDocumentPickerCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import type { TChangeWorkspaceLayout } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
 
-const DIRECTION_ORDER = ['left', 'right', 'up', 'down'] as const satisfies readonly TPaneDirection[];
+export type TPaneAction =
+    | { kind: 'join' | 'maximize' }
+    | { kind: 'view' | 'file' | 'whiteboard'; direction: TPaneDirection }
+    | { kind: 'move'; tabId: string; direction?: TPaneDirection; index?: number };
+
+export const paneActionKey: InjectionKey<(paneId: string, action: TPaneAction) => Promise<void>> = Symbol('pane-action');
 
 interface IUseAppShellDirectionalTabsOptions {
+    handleOpenInNewTab: (target: TDocumentRef | TOpenFileResult, paneId: string) => Promise<boolean>;
+    toggleMaximizedPane: () => void;
+    stagedTabIds: Readonly<Ref<readonly string[]>>;
+
     activePaneId: Ref<string | null>;
     panes: Ref<IEditorPaneState[]>;
     tabs: Ref<ITab[]>;
     documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
     isTabTransitionBusy: ComputedRef<boolean>;
     getPaneById: (paneId: string | null | undefined) => IEditorPaneState | null;
-    findDirectionalPane: (sourcePaneId: string, direction: TPaneDirection, wrap?: boolean) => IEditorPaneState | null;
+    getPaneByTabId: (tabId: string) => IEditorPaneState | null;
     splitPane: (sourcePaneId: string, direction: TPaneDirection) => string | null;
     moveTabToPane: (tabId: string, targetPaneId: string, activate?: boolean, targetIndex?: number | null) => boolean;
     createTab: (options: { paneId?: string | null; activate?: boolean }) => ITab;
@@ -57,10 +68,6 @@ function createDirectionalAvailability(value: boolean): TDirectionalCommandAvail
     };
 }
 
-function hasTabs(pane: IEditorPaneState | null | undefined) {
-    return Boolean(pane && pane.tabIds.length > 0);
-}
-
 export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsOptions) => {
     const {
         activePaneId,
@@ -68,7 +75,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         tabs,
         isTabTransitionBusy,
         getPaneById,
-        findDirectionalPane,
+        getPaneByTabId,
         splitPane,
         moveTabToPane,
         createTab,
@@ -85,35 +92,14 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     const { presentFailureToast } = useFailureToast();
     const canTransferTabsAcrossWindows = computed(() => hasElectronAPI());
 
-    function getDirectionalTargetPane(sourcePaneId: string, direction: TPaneDirection) {
-        return findDirectionalPane(sourcePaneId, direction, false);
-    }
-
-    function buildDirectionalCommandAvailability(pane: IEditorPaneState, hasActiveTab: boolean, transitionsBusy: boolean) {
-        const move = createDirectionalAvailability(false);
-
-        for (const direction of DIRECTION_ORDER) {
-            const directionalTarget = getDirectionalTargetPane(pane.paneId, direction);
-            const hasUsableDirectionalPane = hasTabs(directionalTarget);
-            const canUseDirectionalPane = hasActiveTab && hasUsableDirectionalPane && !transitionsBusy;
-
-            move[direction] = canUseDirectionalPane;
-        }
-
-        return { move };
-    }
-
     function buildTabContextAvailabilityForPane(pane: IEditorPaneState, transitionsBusy: boolean): ITabContextAvailability {
         const activeTabIdForPane = pane.activeTabId;
         const hasActiveTab = Boolean(activeTabIdForPane);
         const startBusy = activeTabIdForPane ? options.isTabStartBusy?.(activeTabIdForPane) === true : false;
         const closeBlocked = activeTabIdForPane ? isSingletonPlaceholderCloseBlocked(pane.paneId, activeTabIdForPane) : false;
-        const { move } = buildDirectionalCommandAvailability(pane, hasActiveTab && !startBusy, transitionsBusy);
-
         return {
             split: createDirectionalAvailability(hasActiveTab && !transitionsBusy),
             splitEmpty: createDirectionalAvailability(!transitionsBusy),
-            move,
             canClose: hasActiveTab && !transitionsBusy && !closeBlocked,
             canCreate: true,
             canMoveToNewWindow: canTransferTabsAcrossWindows.value && tabs.value.length > 1 && !transitionsBusy && !startBusy,
@@ -121,9 +107,6 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         };
     }
 
-    // Directional targets follow the split ratios, so a divider drag reruns
-    // this on every move; equal values keep their objects, and the tab bars
-    // that receive them do not re-render.
     const tabContextAvailabilityByPane = computed<Record<string, ITabContextAvailability>>((previous) => {
         const result: Record<string, ITabContextAvailability> = {};
         const transitionsBusy = isTabTransitionBusy.value;
@@ -143,11 +126,11 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     // view of the same document, also while that PDF is still opening; New
     // Pane and anything that is not a PDF open an empty pane. The split ends
     // once the views it resized and the new pane's view are placed.
-    function splitEditorInto(direction: TPaneDirection, linkSourceDocument: boolean) {
+    function splitEditorInto(direction: TPaneDirection, linkSourceDocument: boolean, paneId = activePaneId.value) {
         return options.changeWorkspaceLayout(async (fence) => {
             await fence();
             await enqueueTabTransition(() => {
-                const sourcePane = getPaneById(activePaneId.value);
+                const sourcePane = getPaneById(paneId);
                 if (!sourcePane) {
                     return Promise.resolve();
                 }
@@ -172,43 +155,116 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     const splitEditor = (direction: TPaneDirection) => splitEditorInto(direction, true);
     const splitEditorEmpty = (direction: TPaneDirection) => splitEditorInto(direction, false);
 
-    function ensureTargetPaneForDirection(direction: TPaneDirection) {
-        const sourcePane = getPaneById(activePaneId.value);
-        if (!sourcePane) {
-            return null;
-        }
-
-        const existing = getDirectionalTargetPane(sourcePane.paneId, direction);
-        if (!existing || existing.tabIds.length === 0) {
-            return null;
-        }
-
-        return {
-            sourcePane,
-            targetPaneId: existing.paneId,
-        };
+    function moveTab(targetId: string, action: Extract<TPaneAction, { kind: 'move' }>) {
+        const { tabId, direction, index } = action;
+        return options.changeWorkspaceLayout(async (fence) => {
+            await enqueueTabTransition(async () => {
+                if (options.isTabStartBusy?.(tabId)) {
+                    return;
+                }
+                await options.documentSessionsByTabId.value[tabId]?.prepareTransfer(() => undefined);
+                await fence();
+                const source = getPaneByTabId(tabId);
+                if (!source || !getPaneById(targetId) || options.isTabStartBusy?.(tabId) || options.stagedTabIds.value.includes(tabId)) {
+                    return;
+                }
+                const destination = direction ? splitPane(targetId, direction) : targetId;
+                if (destination) {
+                    moveTabToPane(tabId, destination, true, index);
+                }
+            });
+        });
     }
 
-    async function moveActiveTab(direction: TPaneDirection, targetIndex?: number | null) {
-        await enqueueTabTransition(async () => {
-            const sourcePane = getPaneById(activePaneId.value);
-            const sourceTabId = sourcePane?.activeTabId ?? null;
-            if (!sourcePane || !sourceTabId || options.isTabStartBusy?.(sourceTabId)) {
-                return;
+    // Keep the selected view of each shared document. Close redundant views
+    // through normal tab lifecycle so a dirty document never loses its owner.
+    async function joinPanes(paneId: string) {
+        const selected = getPaneById(paneId)?.activeTabId;
+        if (!selected || options.stagedTabIds.value.length) {
+            return;
+        }
+        const seen = new Set<IWorkspaceDocumentController>();
+        const ids = panes.value.flatMap((pane) => pane.tabIds);
+        const ordered = [selected, ...ids.filter((id) => id !== selected)];
+        if (ids.some((id) => options.isTabStartBusy?.(id))) {
+            return;
+        }
+        for (const id of ordered) {
+            const session = options.documentSessionsByTabId.value[id];
+            if (!session) {
+                continue;
             }
-
-            const route = ensureTargetPaneForDirection(direction);
-            if (!route) {
-                return;
+            const pane = getPaneByTabId(id);
+            if (pane && seen.has(session) && session.views.value.size > 1) {
+                await handleCloseTab(pane.paneId, id);
             }
-
-            // A move between panes holds no document lease that could end.
-            await options.documentSessionsByTabId.value[sourceTabId]?.prepareTransfer(() => undefined);
-            if (options.isTabStartBusy?.(sourceTabId)) {
-                return;
-            }
-            moveTabToPane(sourceTabId, route.targetPaneId, true, targetIndex);
+            seen.add(session);
+        }
+        await options.changeWorkspaceLayout(async (fence) => {
+            await enqueueTabTransition(async () => {
+                const incoming = panes.value.filter((pane) => pane.paneId !== paneId).flatMap((pane) => pane.tabIds);
+                for (const id of incoming) {
+                    await options.documentSessionsByTabId.value[id]?.prepareTransfer(() => undefined);
+                }
+                await fence();
+                if (!getPaneById(paneId) || options.stagedTabIds.value.length || incoming.some((id) => options.isTabStartBusy?.(id))) {
+                    return;
+                }
+                for (const id of incoming) {
+                    moveTabToPane(id, paneId, false);
+                }
+                activateTab(paneId, selected);
+            });
         });
+    }
+
+    async function performPaneAction(paneId: string, action: TPaneAction) {
+        if (!getPaneById(paneId) || isTabTransitionBusy.value) {
+            return;
+        }
+        try {
+            switch (action.kind) {
+                case 'maximize':
+                    activatePane(paneId);
+                    options.toggleMaximizedPane();
+                    return;
+                case 'join':
+                    return await joinPanes(paneId);
+                case 'move':
+                    return await moveTab(paneId, action);
+                case 'view':
+                    return await splitEditorInto(action.direction, true, paneId);
+                case 'file':
+                case 'whiteboard': {
+                    // Pick first. Cancelling a native picker leaves the layout alone.
+                    const target =
+                        action.kind === 'file'
+                            ? await getDocumentPickerCapability().openDocumentDialog()
+                            : await getDocumentWindowCapability().createWhiteboard();
+                    if (!target) {
+                        return;
+                    }
+                    await options.changeWorkspaceLayout(async (fence) => {
+                        await fence();
+                        const id = await enqueueTabTransition(async () => splitPane(paneId, action.direction));
+                        if (id) {
+                            await options.handleOpenInNewTab(target, id);
+                        }
+                    });
+                    return;
+                }
+                default:
+                    assertNever(action);
+            }
+        } catch (error) {
+            presentFailureToast({
+                ...captureFailureForPresentation({
+                    code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
+                    local: { source: 'workspace', message: 'Pane action failed', cause: error },
+                }),
+                title: t('tabs.paneActionFailed'),
+            });
+        }
     }
 
     async function closeOtherTabs(paneId: string, tabId: string) {
@@ -330,18 +386,6 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         await getStaticContextCommandRunner(paneId, tabId, command)();
     }
 
-    function handleTabMoveDirection(paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null) {
-        const pane = getPaneById(paneId);
-        const parsedTabId = parseTabId(tabId);
-        if (!pane || parsedTabId === null || !pane.tabIds.includes(parsedTabId) || options.isTabStartBusy?.(tabId)) {
-            return;
-        }
-
-        activatePane(paneId);
-        activateTab(paneId, tabId);
-        void moveActiveTab(direction, targetIndex);
-    }
-
     function cleanup() {
         // Stable lifecycle hook retained for the shell binding.
     }
@@ -351,7 +395,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         splitEditor,
         splitEditorEmpty,
         handleTabContextCommand,
-        handleTabMoveDirection,
+        performPaneAction,
         cleanup,
     };
 };

@@ -933,6 +933,11 @@ export default {
     },
     tabs: {
         moving: 'Moviendo pestaña…',
+        splitView: 'Dividir vista',
+        anotherView: 'Otra vista de este PDF',
+        moveOpenTab: 'Mover una pestaña abierta',
+        joinPanes: 'Unir todos los paneles',
+        paneActionFailed: 'No se pudo cambiar la disposición de los paneles.',
         tabListLabel: 'Pestañas de documentos',
         newTab: 'Nueva pestaña',
         unsavedChanges: 'Cambios sin guardar',
