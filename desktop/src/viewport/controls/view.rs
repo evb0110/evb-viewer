@@ -1964,19 +1964,47 @@ impl Viewer {
                     ),
             );
         if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
-            && prepared.omitted > 0
+            && (prepared.omitted > 0 || !prepared.warnings.is_empty())
         {
-            let warning = settings.active.strings.count(
-                "print.omittedAnnotationsDescription",
-                prepared.omitted as usize,
-            );
+            let count = if prepared.omitted > 0 {
+                prepared.omitted as usize
+            } else {
+                prepared.warnings.len()
+            };
+            let title_text = text(cx, "print.omittedAnnotationsTitle");
+            let mut warning = settings
+                .active
+                .strings
+                .count("print.omittedAnnotationsDescription", count);
+            if !prepared.warnings.is_empty() {
+                let mut pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
+                pages.sort_unstable();
+                pages.dedup();
+                let list: Vec<String> = pages.iter().map(u32::to_string).collect();
+                let page_label = settings
+                    .active
+                    .strings
+                    .text("print.fileNamePages")
+                    .replace("{pages}", &list.join(", "));
+                warning.push_str(" (");
+                warning.push_str(&page_label);
+                warning.push(')');
+            }
             panel = panel.child(
                 div()
                     .id("print-warning")
                     .role(Role::Alert)
-                    .aria_label(SharedString::from(warning.clone()))
+                    .aria_label(SharedString::from(format!("{title_text}: {warning}")))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
                     .text_color(theme.warning)
                     .whitespace_normal()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title_text),
+                    )
                     .child(warning),
             );
         }

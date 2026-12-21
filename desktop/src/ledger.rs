@@ -130,6 +130,71 @@ pub fn host_memory() -> Option<u64> {
     }
 }
 
+/// Available physical memory of this host, when the platform reports it (PR-P08).
+pub fn host_available_memory() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("MemAvailable:"))
+            .or_else(|| text.lines().find(|line| line.starts_with("MemFree:")))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        (kib > 0).then_some(kib * 1024)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
+            let mut val: u64 = 0;
+            let mut size = std::mem::size_of::<u64>();
+            // SAFETY: a valid NUL-terminated sysctl name and an out-buffer of `size` bytes.
+            let status = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    (&raw mut val).cast(),
+                    &raw mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            (status == 0).then_some(val)
+        }
+        fn sysctl_u32(name: &std::ffi::CStr) -> u64 {
+            let mut val: u32 = 0;
+            let mut size = std::mem::size_of::<u32>();
+            // SAFETY: a valid NUL-terminated sysctl name and an out-buffer of `size` bytes.
+            let status = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    (&raw mut val).cast(),
+                    &raw mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if status == 0 { u64::from(val) } else { 0 }
+        }
+        let page_size = sysctl_u64(c"hw.pagesize").filter(|&p| p > 0)?;
+        let pages = sysctl_u32(c"vm.page_free_count")
+            + sysctl_u32(c"vm.page_speculative_count")
+            + sysctl_u32(c"vm.page_purgeable_count");
+        (pages > 0).then(|| pages.saturating_mul(page_size))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: the structure is zeroed with its length set, as the API requires.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0 && status.ullAvailPhys > 0)
+            .then_some(status.ullAvailPhys)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
 /// What the pool admits across all windows of the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {

@@ -3068,6 +3068,10 @@ impl Render for Viewer {
         let update = self.update_notice(cx);
         let ocr = self.ocr_notice(cx);
         let made = self.scan_notice(cx);
+        let djvu_banner = self.djvu_banner(cx);
+        if djvu_banner.is_none() {
+            self.sidebar_bounds.remove("djvu-banner-convert");
+        }
         let export = self.export_notice(cx);
         let modal = self.overlay(window, cx);
         let hint = hint_text.map(|hint_text| {
@@ -3360,6 +3364,7 @@ impl Render for Viewer {
             .children(update)
             .children(ocr)
             .children(made)
+            .children(djvu_banner)
             .children(export)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
