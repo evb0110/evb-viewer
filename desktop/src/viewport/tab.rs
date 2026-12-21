@@ -38,6 +38,10 @@ use std::{path::PathBuf, time::Instant};
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
 /// 548 px and above it docks beside the document canvas.
 pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
+/// Minimum horizontal space kept for the document canvas beside a docked
+/// sidebar (`PDF_SIDEBAR_MIN_VIEWER_WIDTH` in Stable).
+pub const SIDEBAR_MIN_DOCUMENT_WIDTH: f32 = 320.0;
+const SIDEBAR_SASH_WIDTH: f32 = 6.0;
 const SIDEBAR_KEY_STEP: f32 = 16.0;
 const SIDEBAR_KEY_STEP_LARGE: f32 = 48.0;
 
@@ -45,6 +49,19 @@ const SIDEBAR_KEY_STEP_LARGE: f32 = 48.0;
 /// an overlay instead of docking it beside the pages.
 pub fn sidebar_is_overlay(pane_width: f32) -> bool {
     pane_width < SIDEBAR_DOCK_THRESHOLD
+}
+
+/// Effective pixel width of a docked sidebar, keeping at least
+/// `SIDEBAR_MIN_DOCUMENT_WIDTH` (320 px) for the document beside the sidebar
+/// and its resize sash without rewriting the saved width preference.
+pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> f32 {
+    let desired = logical_width.clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32) * scale;
+    if pane_width >= SIDEBAR_DOCK_THRESHOLD {
+        let max_width = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+        desired.min(max_width)
+    } else {
+        desired
+    }
 }
 
 /// How a tab starts.
@@ -1361,13 +1378,30 @@ impl Viewer {
     }
 
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let persisted =
+            (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
         if let Some(sidebar) = self.tab.sidebar.as_mut()
             && (sidebar.pane_width - width).abs() >= 1.0
         {
-            let was_overlay = sidebar.pane_width > 0.0 && sidebar_is_overlay(sidebar.pane_width);
+            let old_width = sidebar.pane_width;
+            let logical = sidebar
+                .live_width
+                .unwrap_or(persisted)
+                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+            let was_overlay = old_width > 0.0 && sidebar_is_overlay(old_width);
+            let old_docked = docked_sidebar_width(logical, old_width, scale);
+            let new_docked = docked_sidebar_width(logical, width, scale);
             sidebar.pane_width = width;
-            if sidebar.open && was_overlay != sidebar_is_overlay(width) {
-                cx.notify();
+            if sidebar.open
+                && (was_overlay != sidebar_is_overlay(width)
+                    || (old_docked - new_docked).abs() >= 0.5)
+            {
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |_, cx| cx.notify());
+                });
             }
         }
     }
@@ -1388,8 +1422,14 @@ impl Viewer {
         };
         let scale = cx.global::<Settings>().active.scale().max(0.5);
         let delta = f32::from(event.position.x - start_x) / scale;
-        let clamped =
-            (start_width + delta).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        let max_logical = if sidebar.pane_width >= SIDEBAR_DOCK_THRESHOLD {
+            let max_px =
+                (sidebar.pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+            (max_px / scale).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
+        } else {
+            SIDEBAR_WIDTH_MAX as f32
+        };
+        let clamped = (start_width + delta).clamp(SIDEBAR_WIDTH_MIN as f32, max_logical);
         if sidebar.live_width != Some(clamped) {
             sidebar.live_width = Some(clamped);
             cx.notify();
@@ -1710,10 +1750,11 @@ impl Viewer {
         };
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
+        let viewport_width = f32::from(window.viewport_size().width);
         let pane_width = if sidebar.pane_width > 0.0 {
-            sidebar.pane_width
+            sidebar.pane_width.min(viewport_width)
         } else {
-            f32::from(window.viewport_size().width)
+            viewport_width
         };
         let overlay = sidebar_is_overlay(pane_width);
         let live_width = sidebar.live_width;
@@ -1733,7 +1774,7 @@ impl Viewer {
         let effective_width = if overlay {
             (logical_width * scale).min((pane_width - 32.0).max(200.0))
         } else {
-            logical_width * scale
+            docked_sidebar_width(logical_width, pane_width, scale)
         };
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
@@ -1901,13 +1942,15 @@ impl Viewer {
                 .into_any_element();
             (None, Some(overlay_el))
         } else {
+            let drag_start_width = (effective_width / scale.max(0.5))
+                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
             let sash = div()
                 .id("sidebar-resize-sash")
                 .role(Role::Splitter)
                 .aria_label(strings.text("sidebar.panelLabel").to_owned())
                 .keyboard_control(theme)
                 .flex_none()
-                .w(px(6.))
+                .w(px(SIDEBAR_SASH_WIDTH))
                 .h_full()
                 .cursor(CursorStyle::ResizeLeftRight)
                 .bg(if dragging {
@@ -1922,8 +1965,8 @@ impl Viewer {
                         window.prevent_default();
                         cx.stop_propagation();
                         if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                            sidebar.dragging = Some((event.position.x, logical_width));
-                            sidebar.live_width = Some(logical_width);
+                            sidebar.dragging = Some((event.position.x, drag_start_width));
+                            sidebar.live_width = Some(drag_start_width);
                             cx.notify();
                         }
                     }),
@@ -3682,6 +3725,73 @@ pub(super) mod tests {
                 assert!(docked.is_some() && overlay.is_none());
             });
         });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn docked_sidebar_leaves_at_least_320px_for_page_without_rewriting_saved_width(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::size;
+
+        let (dir, view, cx) = editable_tab("docked-sidebar-min-page", cx);
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::SidebarWidth(SIDEBAR_WIDTH_MAX), cx);
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+            });
+        });
+
+        // Wide docked window: 900 px pane uses the saved 520 px sidebar width.
+        cx.simulate_resize(size(px(900.0), px(700.0)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let page_w = view.read(cx).viewport.0;
+            assert!(
+                page_w >= 320.0 && (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
+                "wide docked pane should keep full 520 px sidebar width, got page width {page_w}"
+            );
+            assert_eq!(
+                cx.global::<Settings>().active.sidebar_width,
+                SIDEBAR_WIDTH_MAX
+            );
+        });
+
+        // Narrower docked windows (600 px and 548 px threshold) clamp the rendered
+        // sidebar so the document area keeps at least 320 px, while preserving the
+        // saved 520 px preference.
+        for pane_w in [600.0_f32, SIDEBAR_DOCK_THRESHOLD] {
+            cx.simulate_resize(size(px(pane_w), px(700.0)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let page_w = view.read(cx).viewport.0;
+                assert!(
+                    page_w >= 320.0,
+                    "docked sidebar at {pane_w} px must leave at least 320 px for the page, got {page_w}"
+                );
+                assert_eq!(
+                    cx.global::<Settings>().active.sidebar_width,
+                    SIDEBAR_WIDTH_MAX,
+                    "narrowing the window must not rewrite the saved sidebar width"
+                );
+            });
+        }
+
+        // Widening back to 900 px restores the full saved 520 px sidebar width.
+        cx.simulate_resize(size(px(900.0), px(700.0)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let page_w = view.read(cx).viewport.0;
+            assert!(
+                (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
+                "widening back to 900 px should restore saved 520 px sidebar, got page width {page_w}"
+            );
+            assert_eq!(
+                cx.global::<Settings>().active.sidebar_width,
+                SIDEBAR_WIDTH_MAX
+            );
+        });
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
