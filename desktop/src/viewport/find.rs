@@ -176,6 +176,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn search_refuses_bad_patterns_in_the_active_language_before_starting_a_worker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::catalog::{Strings, language};
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let strings = Strings::new(language("de"));
+            cx.global_mut::<super::Settings>().active.strings = strings.clone();
+            viewer.toggle_sidebar(window, cx);
+            viewer.toggle_option(2, cx);
+            for (text, key) in [
+                ("[", "searchResults.invalidRegex"),
+                ("(a+)+", "searchResults.regexTooComplex"),
+                (&"a".repeat(513), "searchResults.queryTooLong"),
+            ] {
+                viewer.run_search(text, cx);
+                let found = viewer.found().unwrap();
+                assert!(!found.searching && found.results.is_empty());
+                assert_eq!(
+                    found.error,
+                    Some(strings.text(key).replace("{count}", "512"))
+                );
+                assert!(viewer.document.as_ref().unwrap().search.is_none());
+            }
+            viewer.run_search("", cx);
+            assert!(viewer.found().unwrap().error.is_none());
+            assert!(viewer.document.as_ref().unwrap().search.is_none());
+        });
+    }
+
+    #[gpui::test]
     fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -363,7 +393,12 @@ impl Viewer {
         let error = if query.text.is_empty() {
             None
         } else {
-            query.admissible().err()
+            query.admissible().err().map(|key| {
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .count(key, query.limit())
+            })
         };
         let found = Found {
             document,
@@ -376,7 +411,7 @@ impl Viewer {
             want: Want::First,
             searching: !query.text.is_empty() && error.is_none(),
             progress: None,
-            error: error.map(str::to_owned),
+            error,
             started: Instant::now(),
             reveal: false,
             provisional: false,
@@ -389,12 +424,16 @@ impl Viewer {
             "search",
             json!({"query": query.text, "generation": generation}),
         );
-        if searching && let Some(worker) = self.search_worker(cx) {
-            worker.query(Request {
-                generation,
-                query,
-                offset: Offset::At(0),
-            });
+        if searching {
+            if let Some(worker) = self.search_worker(cx) {
+                worker.query(Request {
+                    generation,
+                    query,
+                    offset: Offset::At(0),
+                });
+            }
+        } else if let Some((worker, _)) = self.document.as_ref().and_then(|d| d.search.as_ref()) {
+            worker.cancel();
         }
         cx.notify();
     }
@@ -929,7 +968,7 @@ impl Viewer {
                     .text_color(theme.muted)
                     .flex_none()
                     .whitespace_normal()
-                    .line_clamp(4)
+                    .line_clamp(6)
                     .text_ellipsis()
                     .child(status),
             );

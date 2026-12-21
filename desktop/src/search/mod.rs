@@ -70,19 +70,41 @@ pub struct Query {
 }
 
 impl Query {
-    /// `validateSearchQuery`'s length rule. An empty query has no results.
-    pub fn admissible(&self) -> Result<(), &'static str> {
-        let length = self.text.encode_utf16().count();
-        let limit = if self.use_regex {
+    pub fn limit(&self) -> usize {
+        if self.use_regex {
             MAX_REGEX_QUERY
         } else {
             MAX_QUERY
-        };
-        if length > limit {
-            return Err("search.queryTooLong");
+        }
+    }
+
+    /// `getDocumentSearchQueryError` validates the resolved query before
+    /// starting a search. Return catalogue keys, never parser diagnostics.
+    pub fn admissible(&self) -> Result<(), &'static str> {
+        if self.text.encode_utf16().count() > self.limit() {
+            return Err("searchResults.queryTooLong");
+        }
+        if self.use_regex {
+            let expression =
+                regex_syntax::parse(&self.text).map_err(|_| "searchResults.invalidRegex")?;
+            if nested_repeat(&expression, false) {
+                return Err("searchResults.regexTooComplex");
+            }
         }
         Ok(())
     }
+}
+
+/// Stable refuses nested unbounded repetition such as `(a+)+`.
+fn nested_repeat(expression: &regex_syntax::hir::Hir, repeated: bool) -> bool {
+    use regex_syntax::hir::HirKind;
+    let unbounded = matches!(expression.kind(), HirKind::Repetition(r) if r.max.is_none());
+    (repeated && unbounded)
+        || expression
+            .kind()
+            .subs()
+            .iter()
+            .any(|part| nested_repeat(part, repeated || unbounded))
 }
 
 /// Where a result window starts: an ordinal, or the last full window.
