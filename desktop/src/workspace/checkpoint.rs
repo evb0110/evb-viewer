@@ -747,6 +747,7 @@ mod tests {
         use crate::store::directory::{
             Change, DocumentDirectory, DraftGuard, Init, Mutation, Name, Source,
         };
+        use crate::store::manifest::PreparedOpen;
         let root = crate::store::testing::scratch("workspace-prepared");
         let store = Store::open(&root).unwrap();
         let checkpoints = Checkpoints::new(store.clone());
@@ -757,7 +758,11 @@ mod tests {
                 &store,
                 Name::File("book.pdf"),
                 None,
-                Init::Destination(&source),
+                if marked {
+                    Init::Prepared(&source, PreparedOpen::Decrypted)
+                } else {
+                    Init::Destination(&source)
+                },
             )
             .unwrap();
             doc.mutate(
@@ -770,9 +775,6 @@ mod tests {
                 }),
             )
             .unwrap();
-            if marked {
-                doc.mark_prepared_open().unwrap();
-            }
             if drafted {
                 let expected = doc.state().current.map(|current| current.id);
                 doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())

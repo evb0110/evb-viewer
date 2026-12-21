@@ -158,7 +158,7 @@ impl Viewer {
             Ok(Unlock::Opened(edits)) => {
                 self.record(json!({"event": "unlocked"}));
                 self.close_password(window, cx);
-                let shared = document::prepared(path, *edits, true, cx);
+                let shared = document::prepared(path, *edits, cx);
                 self.join_prepared(shared, cx);
             }
             Ok(Unlock::NeedsPassword) => {
@@ -229,7 +229,7 @@ impl Viewer {
                 match result {
                     Ok(edits) => {
                         viewer.record(json!({"event": "repaired"}));
-                        let shared = document::prepared(path, edits, false, cx);
+                        let shared = document::prepared(path, edits, cx);
                         viewer.join_prepared(shared, cx);
                     }
                     Err(error) => {

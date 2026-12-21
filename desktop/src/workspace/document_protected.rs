@@ -7,19 +7,9 @@ use crate::{pilot_edit::PilotEdit, shell::settings::Settings, store::fsio};
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
 
-/// The document the PDF at `path` opens as, prepared into `edits`' store directory: decrypted when
-/// `protected`, else repaired.
-pub fn prepared(
-    path: PathBuf,
-    edits: PilotEdit,
-    protected: bool,
-    cx: &mut App,
-) -> Entity<SharedDocument> {
-    let entity = cx.new(|cx| {
-        let mut document = SharedDocument::new(path, String::new(), Some(edits), cx);
-        document.protected = protected;
-        document
-    });
+/// Both a fresh open and recovery take the protection status from the working copy.
+pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
+    let entity = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
     session::register(&entity, cx);
     entity
 }
