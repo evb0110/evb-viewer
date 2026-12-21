@@ -1,5 +1,21 @@
-# GPUI Windows platform
+# GPUI Windows backports
 
-The source, normalized Cargo manifest and Apache 2.0 license are unchanged
-from [gpui_platform_windows 0.3.0](https://crates.io/crates/gpui_platform_windows/0.3.0)
+This is the source, normalized Cargo manifest and Apache 2.0 license from
+[gpui_platform_windows 0.3.0](https://crates.io/crates/gpui_platform_windows/0.3.0)
 (archive SHA-256 `95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700`).
+
+`src/events.rs` carries the caption hit-testing patch.
+
+**Caption button hit-testing.** Backports
+[GPUI #4598](https://github.com/zed-industries/zed/issues/4598) in
+`handle_hit_test_msg`: when a hidden-titlebar window handles `WM_NCHITTEST`,
+return `HTCLOSE`, `HTMAXBUTTON` and `HTMINBUTTON` before checking the manual
+top resize band (`HTTOP` / `HTTOPRIGHT`) so the top edge of drawn caption
+buttons stays clickable and Windows 11 snap layouts trigger on `HTMAXBUTTON`,
+while free title-row drag space (`HTCAPTION`) still yields to the top resize
+band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
+
+Run the vendored tests on Windows from `desktop/` with
+`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests`.
+Remove each patch, and the local notice entry with the last one, when the
+pinned release contains it.
