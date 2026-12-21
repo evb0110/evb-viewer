@@ -26,6 +26,7 @@ const execFileAsync = promisify(execFile);
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
 const lanesTablePath = resolve(process.cwd(), 'scripts/ci/lanes.ts');
+const yieldSupersededPath = resolve(process.cwd(), 'scripts/ci/yield-superseded-main.mjs');
 const desktopIntegrationTestsPath = resolve(process.cwd(), 'desktop/scripts/needs-integration-tests.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs');
@@ -353,6 +354,28 @@ const {
 } = (await import(pathToFileURL(classifierPath).href)) as IChangedAreaClassifierModule;
 const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
     needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
+};
+const { evaluateSupersededMainYield, watchAndYieldSupersededMain } = (await import(pathToFileURL(yieldSupersededPath).href)) as {
+    evaluateSupersededMainYield: (input: {
+        eventName: string;
+        ref: string;
+        currentRunId: number;
+        jobs: readonly { name?: string; status?: string; conclusion?: string | null }[];
+        mainPushRuns: readonly { id?: number; status?: string; event?: string; head_branch?: string }[];
+    }) => { action: string; reason: string; failedJobs?: string[]; supersededByRunId?: number };
+    watchAndYieldSupersededMain: (options: {
+        repo: string;
+        eventName: string;
+        ref: string;
+        currentRunId: number;
+        pollIntervalMs?: number;
+        maxWatchMs?: number;
+        apiJson?: (endpoint: string) => unknown;
+        cancelRun?: (repo: string, runId: number) => void;
+        nowFn?: () => number;
+        sleepFn?: (ms: number) => Promise<unknown>;
+        stderr?: { write: (chunk: string) => unknown };
+    }) => Promise<{ yielded: boolean; reason: string; failedJobs?: string[]; supersededByRunId?: number }>;
 };
 const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
     CI_LANES: readonly {
@@ -4351,6 +4374,138 @@ exit 1
             } finally {
                 rmSync(tmpDir, { recursive: true, force: true });
             }
+        });
+
+        it('yields only doomed main push runs after a required job fails and a newer main push is queued', async () => {
+            const baseJobs = [
+                { name: 'Publication Policy', status: 'completed', conclusion: 'success' },
+                { name: 'Changed Area Detection', status: 'completed', conclusion: 'success' },
+                { name: 'Browser Integration (UI 1/4)', status: 'completed', conclusion: 'failure' },
+                { name: 'Android Build', status: 'in_progress', conclusion: null },
+                { name: 'Yield superseded failed main run', status: 'in_progress', conclusion: null },
+            ];
+            const queuedNewer = [
+                { id: 200, status: 'pending', event: 'push', head_branch: 'main' },
+                { id: 100, status: 'in_progress', event: 'push', head_branch: 'main' },
+            ];
+
+            // Never runs on pull_request, schedule, or non-main branches.
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'pull_request',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'stop', reason: 'not_main_push' });
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'schedule',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'stop', reason: 'not_main_push' });
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/feature',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'stop', reason: 'not_main_push' });
+
+            // Never yields a healthy in-progress main push even when a newer run is queued.
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs.map((j) => (j.name === 'Browser Integration (UI 1/4)' ? { ...j, conclusion: 'success' } : j)),
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'wait', reason: 'healthy_in_progress', failedJobs: [] });
+
+            // Never yields a failed main push when nothing newer is queued (preserves full diagnostics for latest main).
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: [{ id: 100, status: 'in_progress', event: 'push', head_branch: 'main' }],
+                }),
+            ).toEqual({
+                action: 'wait',
+                reason: 'failed_but_latest_main',
+                failedJobs: ['Browser Integration (UI 1/4)'],
+            });
+
+            // Yields only after a required job has recorded failure AND a newer main push is queued.
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({
+                action: 'yield',
+                reason: 'failed_and_superseded',
+                failedJobs: ['Browser Integration (UI 1/4)'],
+                supersededByRunId: 200,
+            });
+
+            // Watcher loop cancels exactly once after failure + queued newer run, and stays quiet on API errors.
+            let poll = 0;
+            let now = 0;
+            const cancelled: number[] = [];
+            const res = await watchAndYieldSupersededMain({
+                repo: 'evb0110/evb-viewer',
+                eventName: 'push',
+                ref: 'refs/heads/main',
+                currentRunId: 100,
+                pollIntervalMs: 1000,
+                maxWatchMs: 10_000,
+                nowFn: () => now,
+                sleepFn: async (ms) => {
+                    now += ms;
+                },
+                apiJson: (endpoint) => {
+                    if (endpoint.includes('/jobs')) {
+                        poll++;
+                        if (poll === 1) {
+                            throw new Error('transient 502');
+                        }
+                        return { jobs: baseJobs };
+                    }
+                    return { workflow_runs: poll >= 3 ? queuedNewer : [queuedNewer[1]] };
+                },
+                cancelRun: (_repo, runId) => {
+                    cancelled.push(runId);
+                },
+                stderr: { write: () => true },
+            });
+            expect(res).toEqual({
+                yielded: true,
+                reason: 'failed_and_superseded',
+                failedJobs: ['Browser Integration (UI 1/4)'],
+                supersededByRunId: 200,
+            });
+            expect(cancelled).toEqual([100]);
+
+            // Workflow invariant: yield_superseded_main runs ONLY on push to refs/heads/main and is isolated from gates_ok.
+            const ciDoc = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
+                jobs: Record<string, { if?: string; needs?: string | string[]; permissions?: Record<string, string> }>;
+            };
+            expect(ciDoc.jobs.yield_superseded_main?.if).toContain("github.event_name == 'push'");
+            expect(ciDoc.jobs.yield_superseded_main?.if).toContain("github.ref == 'refs/heads/main'");
+            expect(ciDoc.jobs.yield_superseded_main?.permissions).toEqual({ actions: 'write', contents: 'read' });
+            expect(ciDoc.jobs.gates_ok?.needs).not.toContain('yield_superseded_main');
         });
 
         it('keeps scripts/ci/classify-changed-areas.mjs free of imports outside scripts/ so sparse gates_ok checkouts resolve', () => {

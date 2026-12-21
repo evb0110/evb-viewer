@@ -2613,3 +2613,34 @@ jobs:
           else
             gh issue create --repo "$GH_REPO" --title "Daily full CI failed on main (${HEAD_SHA:0:10})" --label ci-daily-failure --body "$body"
           fi
+
+  # Main-only fail-fast yield: keeps cancel-in-progress=false for healthy main
+  # runs, but yields immediately once a required job has recorded a failure AND
+  # a newer main push run is queued behind this run. Isolated from PRs and from
+  # untrusted test jobs (least privilege: only this main-only scripts job gets
+  # actions: write).
+  yield_superseded_main:
+    name: Yield superseded failed main run
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed_areas.outputs.verified_tree != 'true' && needs.changed_areas.outputs.docs_only != 'true' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'android_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') || needs.changed_areas.outputs.desktop_scope == 'full') }}
+    needs: [changed_areas]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: Yield only if a required job failed and a newer main push is queued
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/ci/yield-superseded-main.mjs

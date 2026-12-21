@@ -187,6 +187,14 @@ export const CI_LANES = [
         platform: 'linux-x64',
         reason: 'Opens, updates, and auto-closes the public ci-daily-failure issue on scheduled daily full runs',
     },
+    {
+        id: 'yield_superseded_main',
+        workflows: [{ file: 'ci.yml', jobId: 'yield_superseded_main' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: [],
+        platform: 'linux-x64',
+        reason: 'Cancels a doomed main push run after a required job records failure if a newer main push is queued behind it',
+    },
 
     // --- EVB Viewer Next (GPUI desktop) push vs breakpoint lanes ---
     {
