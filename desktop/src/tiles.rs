@@ -434,6 +434,15 @@ impl<I> Tiles<I> {
             );
         }
         // Demand-first rail thumbnails: visible first, then render overscan.
+        // R07.6 (Stable `pruneRenderFailures`): clear failure caps for pages that left
+        // the active rail window so scrolling away and back retries them automatically.
+        let active_rail_pages: std::collections::HashSet<u32> = rail_visible
+            .iter()
+            .chain(rail_overscan.iter())
+            .map(|k| k.page)
+            .collect();
+        self.rail_failures
+            .retain(|key, _| active_rail_pages.contains(&key.page));
         // Skip keys already satisfied by a larger committed bucket or capped at 3 failures.
         let mut rail_plan = Vec::with_capacity(rail_visible.len() + rail_overscan.len());
         let mut new_rail: Vec<(&TileKey, bool)> = Vec::new();
@@ -797,9 +806,10 @@ impl<I> Tiles<I> {
         expired
     }
 
-    /// Clears thumbnail failure counts so failed thumbnails can be retried (SB-T4).
-    pub fn retry_failed_thumbnails(&mut self) {
-        self.rail_failures.clear();
+    /// Clears thumbnail failure counts for one specific page so an explicit row
+    /// Retry does not reset unrelated failed pages (SB-T4, R07.6).
+    pub fn retry_failed_thumbnail(&mut self, page: u32) {
+        self.rail_failures.retain(|key, _| key.page != page);
     }
 
     /// Whether `key` has reached the consecutive thumbnail failure limit (3 attempts, SB-T4).
@@ -2729,8 +2739,54 @@ mod tests {
         );
         assert_eq!(tiles.next_rail_request(20, &ledger), None);
         assert!(tiles.at_rest());
-        tiles.retry_failed_thumbnails();
+        tiles.retry_failed_thumbnail(2);
         assert!(!tiles.thumbnail_failed(&failing));
+
+        // R07.6: two failed pages -> Retry on page 4 resets ONLY page 4, and scrolling
+        // both pages out of the active rail window prunes their failure caps.
+        let fail_p4 = TileKey {
+            page: 4,
+            ..failing.clone()
+        };
+        let fail_p5 = TileKey {
+            page: 5,
+            ..failing.clone()
+        };
+        let ok_p6 = TileKey { page: 6, ..failing };
+        for attempt in 0..3u64 {
+            tiles.plan_with_rail(
+                Vec::new(),
+                vec![fail_p4.clone(), fail_p5.clone()],
+                Vec::new(),
+                Vec::new(),
+                &mut ledger,
+            );
+            assert_eq!(
+                tiles.next_rail_request(30 + attempt * 2, &ledger),
+                Some(fail_p4.clone())
+            );
+            assert_eq!(
+                tiles.next_rail_request(31 + attempt * 2, &ledger),
+                Some(fail_p5.clone())
+            );
+            assert_eq!(
+                tiles.delivered(30 + attempt * 2, false, &mut ledger),
+                Delivery::Stale
+            );
+            assert_eq!(
+                tiles.delivered(31 + attempt * 2, false, &mut ledger),
+                Delivery::Stale
+            );
+        }
+        assert!(tiles.thumbnail_failed(&fail_p4));
+        assert!(tiles.thumbnail_failed(&fail_p5));
+        // Retry page 4 only: page 4 clears, page 5 stays capped.
+        tiles.retry_failed_thumbnail(4);
+        assert!(!tiles.thumbnail_failed(&fail_p4));
+        assert!(tiles.thumbnail_failed(&fail_p5));
+        // Scrolling away to page 6 prunes offscreen failure cap on page 5.
+        tiles.plan_with_rail(Vec::new(), vec![ok_p6], Vec::new(), Vec::new(), &mut ledger);
+        assert!(!tiles.thumbnail_failed(&fail_p5));
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);

@@ -227,9 +227,12 @@ pub(super) struct Rail {
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
     pub(super) selection: Selection,
-    /// Cached row metrics `(row_top, thumb_height, css_scale)` for O(1) virtualized lookup.
+    /// Uniform slot geometry (Stable `DocumentThumbnailLayout`, R07.5):
+    /// one sampled aspect ratio sets the row height for every page in O(1).
     layout_key: Option<RailLayoutKey>,
-    tops: Vec<(f64, f64, f64)>,
+    page_count: usize,
+    slot_thumb_h: f64,
+    row_height: f64,
     content_height: f64,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
@@ -326,6 +329,14 @@ impl Rail {
             .max(f64::from(ROW_MIN_HEIGHT))
     }
 
+    fn stride(&self) -> f64 {
+        self.row_height + f64::from(ROW_GAP)
+    }
+
+    fn row_top(&self, index: usize) -> f64 {
+        f64::from(RAIL_PADDING) + (index as f64) * self.stride()
+    }
+
     fn bar(&self) -> Option<RailBar> {
         let shown = self.shown?;
         RailBar::new(
@@ -335,20 +346,32 @@ impl Rail {
         )
     }
 
-    /// The slot before which a drop at rail content height `y` lands, zero-based (O(log n)).
+    /// The slot before which a drop at rail content height `y` lands, zero-based (O(1)).
     pub(super) fn slot_at(&self, y: f64) -> u32 {
-        let idx = self
-            .tops
-            .partition_point(|&(top, height, _)| top + Self::row_total_height(height) / 2.0 <= y);
-        idx.min(self.tops.len()) as u32
+        if self.page_count == 0 || self.row_height <= 0.0 {
+            return 0;
+        }
+        let rel = y - f64::from(RAIL_PADDING) - self.row_height / 2.0;
+        if rel < 0.0 {
+            return 0;
+        }
+        (((rel / self.stride()).floor() as usize) + 1).min(self.page_count) as u32
     }
 
-    /// Half-open index range of rows intersecting `[min_y, max_y]` (O(log n)).
+    /// Half-open index range of rows intersecting `[min_y, max_y]` (O(1)).
     fn range_for_band(&self, min_y: f64, max_y: f64) -> std::ops::Range<usize> {
-        let start = self
-            .tops
-            .partition_point(|&(top, height, _)| top + Self::row_total_height(height) < min_y);
-        let end = self.tops.partition_point(|&(top, _, _)| top <= max_y);
+        if self.page_count == 0 || self.row_height <= 0.0 || max_y < f64::from(RAIL_PADDING) {
+            return 0..0;
+        }
+        let stride = self.stride();
+        let pad = f64::from(RAIL_PADDING);
+        let start = if min_y <= pad + self.row_height {
+            0
+        } else {
+            (((min_y - pad - self.row_height) / stride).ceil().max(0.0) as usize)
+                .min(self.page_count)
+        };
+        let end = ((((max_y - pad) / stride).floor().max(0.0) as usize) + 1).min(self.page_count);
         start..end.max(start)
     }
 }
@@ -404,15 +427,16 @@ impl Viewer {
         ratios[ratios.len() / 2].clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)
     }
 
-    fn ensure_rail_layout(&mut self, preview_w: f64) {
+    fn ensure_rail_layout(&mut self, preview_w: f64, aspect: f64) {
         let (doc_id, pages_gen) = self.layout_identity();
+        let count = self.pages().len();
         let key = RailLayoutKey {
             document_id: doc_id,
             pages_generation: pages_gen,
             rotation: self.rotation,
             preview_quarter_px: (preview_w * 4.0).round().max(1.0) as u32,
         };
-        if self.rail.layout_key == Some(key) && self.rail.tops.len() == self.pages().len() {
+        if self.rail.layout_key == Some(key) && self.rail.page_count == count {
             return;
         }
         // Preserve the top-visible row anchor when only the rail width changes (e.g. sash drag).
@@ -423,45 +447,37 @@ impl Viewer {
                 prev.document_id == doc_id
                     && prev.pages_generation == pages_gen
                     && prev.rotation == self.rotation
-                    && !self.rail.tops.is_empty()
+                    && self.rail.page_count == count
+                    && count > 0
+                    && self.rail.row_height > 0.0
                     && self.rail.scroll > 0.0
             })
             .map(|_| {
                 let scroll = f64::from(self.rail.scroll);
-                let idx = self
-                    .rail
-                    .tops
-                    .partition_point(|&(top, height, _)| {
-                        top + Rail::row_total_height(height) <= scroll
-                    })
-                    .min(self.rail.tops.len().saturating_sub(1));
-                let (top, height, _) = self.rail.tops[idx];
-                let frac =
-                    ((scroll - top) / Rail::row_total_height(height).max(1.0)).clamp(0.0, 1.0);
+                let stride = self.rail.stride();
+                let idx = (((scroll - f64::from(RAIL_PADDING)) / stride)
+                    .floor()
+                    .max(0.0) as usize)
+                    .min(count.saturating_sub(1));
+                let top = self.rail.row_top(idx);
+                let frac = ((scroll - top) / self.rail.row_height.max(1.0)).clamp(0.0, 1.0);
                 (idx, frac)
             });
-        let mut y = f64::from(RAIL_PADDING);
-        let tops: Vec<(f64, f64, f64)> = self
-            .pages()
-            .iter()
-            .map(|page| {
-                let (width, height) = page.turned_size(self.rotation);
-                let scale = if width > 0.0 { preview_w / width } else { 0.0 };
-                let thumb_h = (height * scale).max(1.0);
-                let top = y;
-                y += Rail::row_total_height(thumb_h) + f64::from(ROW_GAP);
-                (top, thumb_h, scale)
-            })
-            .collect();
-        self.rail.content_height = tops.last().map_or(0.0, |&(top, height, _)| {
-            top + Rail::row_total_height(height) + f64::from(RAIL_PADDING)
-        });
-        if let Some((idx, frac)) = scroll_anchor
-            && let Some(&(new_top, new_height, _)) = tops.get(idx)
-        {
-            self.rail.scroll = (new_top + frac * Rail::row_total_height(new_height)) as f32;
+        let slot_thumb_h =
+            (preview_w * aspect.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)).max(1.0);
+        let row_height = Rail::row_total_height(slot_thumb_h);
+        self.rail.page_count = count;
+        self.rail.slot_thumb_h = slot_thumb_h;
+        self.rail.row_height = row_height;
+        self.rail.content_height = if count == 0 {
+            0.0
+        } else {
+            self.rail.row_top(count - 1) + row_height + f64::from(RAIL_PADDING)
+        };
+        if let Some((idx, frac)) = scroll_anchor {
+            let new_top = self.rail.row_top(idx);
+            self.rail.scroll = (new_top + frac * row_height) as f32;
         }
-        self.rail.tops = tops;
         self.rail.layout_key = Some(key);
     }
 
@@ -511,7 +527,7 @@ impl Viewer {
         let aspect = self.sample_rail_aspect_ratio();
         let preview_w = inline_preview_width(rail_w, rail_h, aspect);
         let prev_layout_key = self.rail.layout_key;
-        self.ensure_rail_layout(preview_w);
+        self.ensure_rail_layout(preview_w, aspect);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
         let live_bucket_w = raster_width_bucket(preview_w, f64::from(scale_factor)).min(max_w);
         let resizing = self.sidebar_dragging();
@@ -547,13 +563,14 @@ impl Viewer {
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
             } else if !self.motion().moving {
-                if let Some(&(top, height, _)) = self.rail.tops.get(self.page.wrapping_sub(1))
+                let page_idx = self.page.wrapping_sub(1);
+                if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
                         f64::from(self.rail.scroll),
                         visible,
                         content,
-                        top,
-                        Rail::row_total_height(height),
+                        self.rail.row_top(page_idx),
+                        self.rail.row_height,
                     )
                     && (next_scroll as f32 - self.rail.scroll).abs() > 0.5
                 {
@@ -592,12 +609,17 @@ impl Viewer {
         let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
         let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
 
+        let total_h = self.rail.row_height;
+        let slot_h = self.rail.slot_thumb_h;
         for index in virtual_range {
-            let (top, height, scale) = self.rail.tops[index];
-            if scale <= 0.0 {
+            let Some(page_box) = self.pages().get(index) else {
+                continue;
+            };
+            let (pw, ph) = page_box.turned_size(self.rotation);
+            if pw <= 0.0 || ph <= 0.0 {
                 continue;
             }
-            let total_h = Rail::row_total_height(height);
+            let top = self.rail.row_top(index);
             let is_visible = top + total_h >= scroll && top <= scroll + visible;
             let in_render_band = render_range.contains(&index);
             let key = if in_render_band {
@@ -615,7 +637,12 @@ impl Viewer {
                 }
             }
             let row_y = top - scroll;
-            let thumb_offset_y = ((total_h - height) / 2.0).max(0.0);
+            // Fit each page inside the uniform slot preserving aspect ratio (Stable contain fit).
+            let contain = (preview_w / pw).min(slot_h / ph);
+            let thumb_w = (pw * contain).max(1.0);
+            let thumb_h = (ph * contain).max(1.0);
+            let thumb_offset_x = thumb_inset_x + ((preview_w - thumb_w) / 2.0).max(0.0);
+            let thumb_offset_y = ((total_h - thumb_h) / 2.0).max(0.0);
             let row_bounds = Bounds::new(
                 point(
                     bounds.origin.x + px(RAIL_PADDING),
@@ -625,10 +652,10 @@ impl Viewer {
             );
             let thumb_bounds = Bounds::new(
                 point(
-                    row_bounds.origin.x + px(thumb_inset_x as f32),
+                    row_bounds.origin.x + px(thumb_offset_x as f32),
                     row_bounds.origin.y + px(thumb_offset_y as f32),
                 ),
-                size(px(preview_w as f32), px(height as f32)),
+                size(px(thumb_w as f32), px(thumb_h as f32)),
             );
             items.push(Item {
                 page: index + 1,
@@ -772,17 +799,15 @@ impl Viewer {
                 .rail
                 .shown
                 .map(|bounds| {
-                    let y = self
-                        .rail
-                        .tops
-                        .get(page - 1)
-                        .map(|&(top, height, _)| {
-                            let row_y = top as f32 - self.rail.scroll + height as f32 * 0.5;
-                            let clamped =
-                                row_y.clamp(24.0, (f32::from(bounds.size.height) - 24.0).max(24.0));
-                            bounds.origin.y + px(clamped)
-                        })
-                        .unwrap_or_else(|| bounds.center().y);
+                    let y = if page <= self.rail.page_count {
+                        let row_y = self.rail.row_top(page - 1) as f32 - self.rail.scroll
+                            + self.rail.row_height as f32 * 0.5;
+                        let clamped =
+                            row_y.clamp(24.0, (f32::from(bounds.size.height) - 24.0).max(24.0));
+                        bounds.origin.y + px(clamped)
+                    } else {
+                        bounds.center().y
+                    };
                     gpui::point(bounds.center().x, y)
                 })
                 .unwrap_or_else(|| window.mouse_position());
@@ -1175,7 +1200,7 @@ impl Viewer {
                                             move |viewer, _: &ClickEvent, _, cx| {
                                                 cx.stop_propagation();
                                                 if let Some(doc) = viewer.document.as_mut() {
-                                                    doc.tiles.retry_failed_thumbnails();
+                                                    doc.tiles.retry_failed_thumbnail(page as u32);
                                                 }
                                                 viewer.rested = false;
                                                 cx.notify();
@@ -1505,7 +1530,7 @@ impl Viewer {
                                     theme.primary,
                                 ));
                             } else if dropping == Some(item.page as u32)
-                                && item.page == viewer.rail.tops.len()
+                                && item.page == viewer.rail.page_count
                             {
                                 window.paint_quad(fill(
                                     drop_bar(item.row_bounds.bottom() - px(2.0)),
@@ -1667,8 +1692,9 @@ mod tests {
             viewer.rail.manual_cooldown_until = None;
             viewer.page = 500;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
-            let (top500, h500, _) = viewer.rail.tops[499];
-            let mid500 = top500 + Rail::row_total_height(h500) / 2.0;
+            let top500 = viewer.rail.row_top(499);
+            let h500 = viewer.rail.row_height;
+            let mid500 = top500 + h500 / 2.0;
             let rail_mid = f64::from(viewer.rail.scroll) + 300.0;
             assert!(
                 (mid500 - rail_mid).abs() < 4.0,
@@ -1676,14 +1702,55 @@ mod tests {
             );
 
             // ED-31: slot_at maps pointer Y + scroll to exact insertion slot across scrolled rail.
-            let (top500, h500, _) = viewer.rail.tops[499];
             assert_eq!(viewer.rail.slot_at(top500 + 2.0), 499);
-            assert_eq!(
-                viewer
-                    .rail
-                    .slot_at(top500 + Rail::row_total_height(h500) - 2.0),
-                500
+            assert_eq!(viewer.rail.slot_at(top500 + h500 - 2.0), 500);
+        });
+    }
+
+    /// R07.5: uniform slot geometry matching Stable `DocumentThumbnailLayout` — a tall
+    /// foldout insert never blows up its row height or shifts downstream scroll geometry.
+    #[gpui::test]
+    fn uniform_rail_slot_keeps_tall_insert_same_height_as_ordinary_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let normal = PageBox {
+                view_box: [0.0, 0.0, 600.0, 800.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let tall = PageBox {
+                view_box: [0.0, 0.0, 400.0, 3200.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![normal, normal, tall, normal, normal, normal, normal];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(500.)));
+            viewer.prepare_rail(rail_bounds, 1.0, cx);
+
+            let row_h = viewer.rail.row_height;
+            assert!(
+                row_h < 220.0,
+                "uniform row height must match ordinary pages, not 830px tall insert (got {row_h})"
             );
+            let p1_top = viewer.rail.row_top(0);
+            let p3_top = viewer.rail.row_top(2);
+            let p4_top = viewer.rail.row_top(3);
+            assert!((p4_top - p3_top - (p3_top - p1_top) / 2.0).abs() < 1e-6);
+            // Every visible row has identical row_bounds height, while page 3's image fits inside.
+            for item in &viewer.rail.items {
+                assert!((f64::from(f32::from(item.row_bounds.size.height)) - row_h).abs() < 1.0);
+                assert!(
+                    f64::from(f32::from(item.bounds.size.height)) <= viewer.rail.slot_thumb_h + 1.0
+                );
+            }
+            // Pages intersecting 320..820 include pages 2..=5 (0-based 1..5), not collapsed by p3.
+            let band = viewer.rail.range_for_band(320.0, 820.0);
+            assert!(band.len() >= 3, "band should cover >=3 rows, got {band:?}");
         });
     }
 
