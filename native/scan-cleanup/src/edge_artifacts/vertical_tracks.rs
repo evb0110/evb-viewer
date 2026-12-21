@@ -572,6 +572,16 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let color_model = search
         .color
         .map(|color| PaperColorModel::estimate(search.raw, color));
+    // Ink an accepted track stands on is acquisition ink, never authored ink
+    // beside another track: a scan's bottom bar joined to its side rail is one
+    // component whose box spans the sheet.
+    let mut acquisition_labels = vec![false; components.components().len() + 1];
+    for track in &accepted {
+        for run in &track.track.runs {
+            acquisition_labels[components.label_at(run.left, run.y) as usize] = true;
+        }
+    }
+    acquisition_labels[0] = false;
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut track_support = Vec::new();
     for track in &accepted {
@@ -584,11 +594,18 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             color_model.as_ref(),
             &scale,
             &components,
+            &acquisition_labels,
             track,
             x_height,
         );
         track_support.extend(unambiguous);
-        let mut pending = split_ribbons(&rows, &scale);
+        let chain_gaps: Vec<(usize, usize)> = track
+            .track
+            .segments
+            .windows(2)
+            .map(|pair| (pair[0].1, pair[1].0))
+            .collect();
+        let mut pending = split_ribbons(&rows, &chain_gaps, &scale);
         // A ribbon whose decoded envelope would touch authored ink splits
         // there and abstains over that row's neighbourhood.
         let pad = x_height.ceil() as usize;
@@ -614,8 +631,8 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
                         .filter(|entry| entry.0 > row + pad)
                         .map(|&(y, left, right)| (y, Some((left, right))))
                         .collect();
-                    pending.extend(split_ribbons(&above, &scale));
-                    pending.extend(split_ribbons(&below, &scale));
+                    pending.extend(split_ribbons(&above, &chain_gaps, &scale));
+                    pending.extend(split_ribbons(&below, &chain_gaps, &scale));
                 }
                 Err(_) => {}
             }
@@ -856,21 +873,37 @@ fn chain_collinear(
     let mut chained: Vec<Track> = Vec::new();
     for track in tracks {
         let dash_scale = |piece: &Track| piece.span() as f64 >= dash;
-        let joined = chained.iter_mut().rev().find(|previous| {
-            previous.kind == track.kind
-                && dash_scale(previous)
-                && dash_scale(&track)
-                && previous.bottom() <= track.top() + 2
-                && previous.top() < track.top()
-                && previous.span() as f64 >= minimum.min(track.span() as f64)
-                && {
-                    let predicted = fitted_center(previous, track.top(), scale);
-                    let back = fitted_center(&track, previous.bottom(), scale);
-                    (predicted - track.runs[0].center()).abs() <= tolerance
-                        && (back - previous.runs.last().map_or(0.0, |run| run.center())).abs()
-                            <= tolerance * 2.0
+        // The candidate whose trajectory the piece continues most closely.
+        let joined = chained
+            .iter_mut()
+            .rev()
+            .filter_map(|previous| {
+                let eligible = previous.kind == track.kind
+                    && dash_scale(previous)
+                    && dash_scale(&track)
+                    && previous.bottom() <= track.top() + 2
+                    && previous.top() < track.top()
+                    // Dashes of one chain differ in length by a few pixels.
+                    && previous.span() as f64 + tolerance >= minimum.min(track.span() as f64);
+                if !eligible {
+                    return None;
                 }
-        });
+                // A trajectory may drift across a gap as it may within a
+                // piece, up to twice the tolerance: dashes of a comb binding
+                // step sideways, while a parallel edge line a few
+                // millimetres off stays a separate track.
+                let drift = (MAX_SLOPE * track.top().saturating_sub(previous.bottom()) as f64)
+                    .min(tolerance * 2.0);
+                let predicted = fitted_center(previous, track.top(), scale);
+                let back = fitted_center(&track, previous.bottom(), scale);
+                let offset = (predicted - track.runs[0].center()).abs();
+                (offset <= tolerance + drift
+                    && (back - previous.runs.last().map_or(0.0, |run| run.center())).abs()
+                        <= tolerance * 2.0 + drift)
+                    .then_some((offset, previous))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, previous)| previous);
         match joined {
             Some(previous) => {
                 let last_row = previous.bottom();
@@ -936,6 +969,7 @@ fn qualify(
         return None;
     }
     let clearance = scale.px(CLEARANCE_MM) as isize;
+    let edge_line = scale.px(BINDING_MIN_SPAN_MM);
     let mut bilateral = 0usize;
     let mut inboard = 0usize;
     let mut outboard = 0usize;
@@ -957,11 +991,20 @@ fn qualify(
             TrackKind::Binding => {}
             TrackKind::OuterLeft => {
                 inboard += usize::from(right_clear);
-                outboard += usize::from(outboard_clean(ink, run.y, 0, run.left));
+                outboard += usize::from(outboard_clean(
+                    ink, components, edge_line, run.y, 0, run.left,
+                ));
             }
             TrackKind::OuterRight => {
                 inboard += usize::from(left_clear);
-                outboard += usize::from(outboard_clean(ink, run.y, run.right + 1, width));
+                outboard += usize::from(outboard_clean(
+                    ink,
+                    components,
+                    edge_line,
+                    run.y,
+                    run.right + 1,
+                    width,
+                ));
             }
         }
     }
@@ -1078,9 +1121,25 @@ fn textual_share(components: &ComponentMap, track: &Track, scale: &Scale, x_heig
 }
 
 /// No authored ink between an outer track and its sheet edge: whatever ink
-/// lies there runs to the edge itself, as a bed or transport edge does.
-fn outboard_clean(ink: &BinaryImage, y: usize, from: usize, to: usize) -> bool {
+/// lies there runs to the edge itself, as a bed or transport edge does, or
+/// belongs to an edge line: a vertical stroke at least `edge_line` tall, like
+/// the leaf edge beside a comb binding's dashes. No glyph or note is that.
+fn outboard_clean(
+    ink: &BinaryImage,
+    components: &ComponentMap,
+    edge_line: usize,
+    y: usize,
+    from: usize,
+    to: usize,
+) -> bool {
     let width = ink.width();
+    let is_edge_line = |label: u32| {
+        label != 0 && {
+            let component = &components.components()[label as usize - 1];
+            let height = component.bottom + 1 - component.top;
+            height >= edge_line && height >= (component.right + 1 - component.left) * 4
+        }
+    };
     let mut x = from;
     while x < to {
         if ink.get(x, y) {
@@ -1089,7 +1148,9 @@ fn outboard_clean(ink: &BinaryImage, y: usize, from: usize, to: usize) -> bool {
                 x += 1;
             }
             let touches_edge = start == 0 || x >= width;
-            if !touches_edge {
+            if !touches_edge
+                && !(start..x).any(|column| is_edge_line(components.label_at(column, y)))
+            {
                 return false;
             }
         } else {
@@ -1601,6 +1662,7 @@ fn protect_rows(
     color_model: Option<&PaperColorModel>,
     scale: &Scale,
     components: &ComponentMap,
+    acquisition_labels: &[bool],
     owned: &OwnedTrack,
     x_height: f64,
 ) -> Protection {
@@ -1696,7 +1758,7 @@ fn protect_rows(
         });
         !on_textual_row
     };
-    let mut is_track_label = vec![false; components.components().len() + 1];
+    let mut is_track_label = acquisition_labels.to_vec();
     let mut candidate_labels: Vec<u32> = Vec::new();
     for run in &runs {
         for x in run.left..=run.right {
@@ -2192,9 +2254,22 @@ fn edge_wedge_rows(
 }
 
 /// Splits owned rows into ribbons at protected rows and long gaps.
-fn split_ribbons(rows: &[RowInterval], scale: &Scale) -> Vec<Vec<(usize, usize, usize)>> {
+/// Owned rows grouped into ribbons. A ribbon ends at a protected row and at
+/// an unsupported stretch longer than a link gap, unless that stretch is the
+/// gap between two pieces of one chain: a dash chain is one ribbon, and the
+/// paper between its dashes holds no authored ink, which `fit_knots` checks.
+fn split_ribbons(
+    rows: &[RowInterval],
+    chain_gaps: &[(usize, usize)],
+    scale: &Scale,
+) -> Vec<Vec<(usize, usize, usize)>> {
     let max_gap = scale.px(MAX_GAP_MM);
     let minimum = scale.px(MIN_RIBBON_PIECE_MM);
+    let bridged = |from: usize, to: usize| {
+        chain_gaps.iter().any(|&(bottom, top)| {
+            from <= bottom && to >= top && (bottom - from) + (to - top) <= max_gap
+        })
+    };
     let mut ribbons: Vec<Vec<(usize, usize, usize)>> = Vec::new();
     let mut current: Vec<(usize, usize, usize)> = Vec::new();
     for &(y, interval) in rows {
@@ -2205,7 +2280,10 @@ fn split_ribbons(rows: &[RowInterval], scale: &Scale) -> Vec<Vec<(usize, usize, 
                 }
             }
             Some((left, right)) => {
-                if current.last().is_some_and(|last| y > last.0 + max_gap) {
+                if current
+                    .last()
+                    .is_some_and(|last| y > last.0 + max_gap && !bridged(last.0, y))
+                {
                     ribbons.push(std::mem::take(&mut current));
                 }
                 current.push((y, left, right));
