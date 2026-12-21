@@ -2459,6 +2459,10 @@ pub(super) mod tests {
             assert_eq!(pending.try_recv().unwrap(), None);
             doc.cancel_import(cx);
             assert_eq!(pending.try_recv().unwrap(), Some(false));
+            assert!(matches!(
+                doc.begin_save(None, &revision, Arc::from([PAGE]), false, cx),
+                Some(Err(error)) if error.code == "busy"
+            ));
         });
         cx.run_until_parked();
         drop(shared);
@@ -3393,6 +3397,7 @@ pub(super) mod tests {
             shared.update(cx, |doc, cx| {
                 let edits = doc.edits.as_mut().unwrap();
                 assert_eq!(edits.live().count(), 2);
+                assert!(edits.needs_import_for_save());
                 let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
                     .unwrap()
                     .annotation()
@@ -3400,6 +3405,7 @@ pub(super) mod tests {
                 saved.fields["contents"] = json!("From the PDF");
                 saved.identity.pdf_ref = Some("17 0 R".into());
                 edits.import(vec![saved], "rev-1").unwrap();
+                assert!(!edits.needs_import_for_save());
                 assert!(
                     edits
                         .live()

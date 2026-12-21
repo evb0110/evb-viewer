@@ -490,9 +490,15 @@ impl PilotEdit {
         kinds::read(path)
     }
 
-    /// Publishing and page operations require the inventory of the original bytes.
+    /// Applying edits and page operations require the inventory of the original bytes.
     pub fn ready(&self) -> bool {
         self.baseline == Baseline::Ready
+    }
+
+    /// A generated document already holds its complete working bytes. It can
+    /// still be published if the reader failed, until we have edits to apply.
+    pub fn needs_import_for_save(&self) -> bool {
+        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.dirty())
     }
 
     pub fn recovering_drafts(&self) -> bool {

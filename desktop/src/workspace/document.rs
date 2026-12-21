@@ -593,7 +593,11 @@ impl SharedDocument {
             )));
         }
         if self.importing.is_some()
-            || (self.inventory.is_some() && self.edits.as_ref().is_some_and(|edits| !edits.ready()))
+            || (self.inventory.is_some()
+                && self
+                    .edits
+                    .as_ref()
+                    .is_some_and(PilotEdit::needs_import_for_save))
         {
             return Some(Err(Error::new(
                 "busy",
