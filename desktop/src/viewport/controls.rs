@@ -1459,10 +1459,31 @@ impl Viewer {
         if !state.enabled || state.target != target {
             return;
         }
-        self.input(
-            "command",
-            json!({"id":action.descriptor().0,"source":format!("{source:?}")}),
-        );
+        let detail = json!({"id": action.descriptor().0, "source": format!("{source:?}")});
+        let workspace_only = matches!(
+            action,
+            NewTab
+                | NewWhiteboard
+                | NextTab
+                | PreviousTab
+                | NewPaneRight
+                | NewPaneDown
+                | SplitRight
+                | SplitDown
+                | MoveTabToNewWindow
+                | MergeWindows
+                | ToggleAssistant
+                | MaximizePane
+                | CloseWindow
+                | Quit
+                | Close
+        ) || (matches!(action, Reader(Settings) | CombineFiles)
+            && !(self.document.is_none() && matches!(self.status, Status::Empty)));
+        if workspace_only {
+            self.record(json!({"event": "input", "kind": "command", "detail": detail}));
+        } else {
+            self.input("command", detail);
+        }
         self.cancel_capture(cx);
         let centre = self.centre();
         match action {

@@ -740,6 +740,14 @@ impl WorkspaceWindow {
             .iter()
             .filter_map(|pane| pane.active.as_deref())
             .collect();
+        let visibility_updates: Vec<(Entity<Viewer>, bool)> = self
+            .tabs
+            .iter()
+            .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
+            .collect();
+        for (viewer, shown) in visibility_updates {
+            viewer.update(cx, |v, _| v.set_pane_visible(shown));
+        }
         let inputs: Vec<TabLifecycleInput<'_>> = self
             .tabs
             .iter()
@@ -2289,6 +2297,7 @@ impl WorkspaceWindow {
             Decision::Ready => self.remove_tab(tab, window, cx),
             Decision::Prompted => {
                 self.model.activate(tab);
+                self.reconcile_tab_lifecycle(cx);
                 cx.notify();
             }
             Decision::Blocked => {}
@@ -2439,6 +2448,7 @@ impl WorkspaceWindow {
             if decision != Decision::Ready {
                 if decision == Decision::Prompted {
                     self.model.activate(&tab);
+                    self.reconcile_tab_lifecycle(cx);
                     cx.notify();
                 }
                 return decision;
