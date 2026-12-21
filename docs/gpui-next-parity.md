@@ -94,10 +94,12 @@ Effort is in worker-days. "Needs" lists hard dependencies. Stages whose needs ar
 
 | Item | Rows | State |
 |---|---|---|
-| **Hotfix 1: wrong pages.** Selection follows page identity through drag, linked-view changes and undo/redo. Context menu targets are captured at open and invalidated when pages change. Commands are refused or remapped while a view shows an older revision. Crop, Print and Export dialogs carry their originating revision and remap or refuse on Apply | SB-T1, SB-T2, SB-T3 (Astra R1) | In flight |
+| **Hotfix 1: wrong pages.** Selection follows page identity through drag, linked-view changes and undo/redo. Context menu targets are captured at open and invalidated when pages change. Commands are refused or remapped while a view shows an older revision. Crop, Print and Export dialogs carry their originating revision and remap or refuse on Apply. A remap older than the 32 kept move maps is refused, not folded from a partial chain. A failed reopen leaves the view's generation unchanged, so its stale pages cannot pass the check | SB-T1, SB-T2, SB-T3 (Astra R1, review 2 R01) | In flight |
 | **Hotfix 2: quit.** Quit initiated by the OS keeps work: macOS `applicationShouldTerminate`, Windows end-session, Linux SIGTERM and SIGHUP. Pending checkpoint and crash draft are flushed through one shutdown owner | W42, ED-26 | In flight |
 | **Hotfix 3: ink and notes.** Ink is split at the page edge instead of pinned to it or bridged across scroll gaps. Escape keeps a note's typed text | ED-01, ED-11 | In flight |
-| Scan-cleanup preferences: merge edits made while loading; flush the debounced write on close; retry a failed write | PR-S03 | Queue |
+| Scan-cleanup preferences: merge edits made while loading; flush the debounced write on close; retry a failed write. A read error other than a missing file is not treated as an empty file (`scan/preferences.rs:180-185`), so the next write cannot drop other books' choices | PR-S03 | Queue |
+| Recent files: a read error other than a missing file does not start an empty list that the next open then saves over the history (`workspace/recent.rs:131-135`) | W09, W10 | Queue |
+| Optimize: re-check the source revision after the destination chooser closes (`viewport/controls/optimize.rs:759`) | PR-X07 | Queue |
 | New annotations carry the author name (OS user by default; D29 still holds) | W25 (author part) | Queue |
 | Kept-file notices after interrupted or conflicted saves | ED-24 | Queue |
 | Settings quarantine: set a corrupt or newer file aside, start writable, tell the user | W24 | Queue |
@@ -125,7 +127,7 @@ Work:
 - **Builds.**
   - Windows x64 and arm64 on `bgk-win11`.
   - Linux arm64 and the rest through hosted CI.
-  - `node desktop/scripts/notices.mjs --check` passes with the new crates.
+  - `node desktop/scripts/notices.mjs --check FILE` passes with the new crates (the script requires the file argument).
 - **Upstream issue.** Check upstream #4598: the top resize band blocks the Windows caption buttons.
 - **Accessibility.** Confirm AccessKit output for library popovers and dialogs, including fresh accessibility IDs on reopen (migration ledger line 1979).
 - **Keys and locale.** Library key bindings must not override Next's dispatch. The library locale is set from Next's locale.
@@ -145,13 +147,13 @@ If the gate fails, use option B in `ecosystem.md` (vendor a subset under Apache-
   - component-local tokens, from a reviewed list of exceptions;
   - radii, spacing, type scale, shadows and motion.
   The generator lives in `scripts/`. UI scale is separate from display device-pixel ratio.
-- **Drift check.** CI fails when the CSS and `tokens.rs` disagree. Add the CSS to the desktop sparse checkouts in `ci.yml` and `offload.yml`, and to `classify-changed-areas.mjs`. Include a deliberate CSS-change test that turns the check red.
+- **Drift check.** CI fails when the CSS and `tokens.rs` disagree. Add the CSS, and every component file that defines a listed component-local token, to the desktop sparse checkouts in `ci.yml` and `offload.yml`, and to `classify-changed-areas.mjs`. Include a deliberate CSS-change test that turns the check red.
 - **Theme defects.** Fix:
   - text fields always drawn white with dark text and a red caret;
   - one scrim colour for both themes;
   - missing error, info, success, elevated and soft-accent tokens;
   - light canvas and selected colours that differ from Stable.
-- **Font.** Embed the UI font: EVB Noto Sans as TTF or OTF, converted from Stable's woff2 subsets. Register it in the `notices.mjs` font receipts. Keep coverage and fallbacks for all nine locales.
+- **Font.** Embed the UI font: EVB Noto Sans as TTF or OTF, converted from Stable's woff2 subsets. Register it in the `notices.mjs` font receipts. Keep coverage and fallbacks for all nine locales. Stable's CSS names the family through an alias with unicode ranges, so register the converted faces under that family name and keep the subset routing.
 - **Icons.** Register the sidebar tab icons' asset source (`viewport/comments.rs:503`).
 - **Reveal helper.** Add `shell/reveal.rs` (Show in folder) for later stages (W44).
 
@@ -167,7 +169,7 @@ If the gate fails, use option B in `ecosystem.md` (vendor a subset under Apache-
 
 Done when:
 - the drift check is red on a deliberate CSS change and green otherwise;
-- a Next window on BGK switches light and dark with no surface left in a fixed colour;
+- a Next window on BGK switches light and dark, and every surface takes its Stable token. Document paper stays white in both themes, as in Stable;
 - the harness produces sheets for the empty state and an open document;
 - the GNOME lane shows Next's current decorations, confirming or refuting the missing title bar;
 - the hosted driver runs the new mode.
@@ -196,7 +198,7 @@ Done when:
 - AX and UIA show correct roles and names;
 - the overlay sheets pass the section 4 rubric.
 
-Effort: 6. Needs: P01, P02a.
+Effort: 6. Needs: P01, P02a; its page and context targets use P00 hotfix 1's mechanism, and its acceptance sheets need P02b.
 
 ### P04. Window chrome, tabs and titles
 
@@ -249,8 +251,8 @@ Rows: inventory "Toolbar" and "Status bar"; SB-N1 is the page-field reference.
 
 Work:
 - **Toolbar.** Stable's three centred groups:
-  - left: sidebar, search, the Save split button, Print;
-  - centre: first and previous page, the page field "n / N", next and last page, zoom out, the zoom value dropdown, zoom in, fit width and fit height;
+  - left: sidebar, search, the Save split button, Print, Undo and Redo;
+  - centre: Back and Forward, first and previous page, the page field "n / N", next and last page, zoom out, the zoom value dropdown, zoom in, fit width and fit height;
   - right: hand, text select, comment, the Annotate and Scan & OCR dropdowns, fullscreen, assistant, settings and the overflow menu.
 
   Buttons are 36 px with Stable's states. Overflow collapses into "⋯" by width. The dropdowns use P05's actions.
@@ -424,7 +426,7 @@ Work:
 - **Style editor:** Stable's, with a slider, fill control and swatches.
 - **RTL text:** notes and text boxes render Hebrew, Syriac and Arabic correctly.
 
-Done when every row passes with saved-file read-back, and the pen rows pass event-trace tests plus owner sign-off on hardware. Effort: 12. Needs: P03, P09 for ED-05, P08.
+Done when every saved-output row passes with saved-file read-back, the other rows pass with real input, and the pen rows pass event-trace tests. Physical pen checks are listed for owner sign-off and do not block a Nightly (rule 3). Effort: 12. Needs: P03, P09 for ED-05, P08.
 
 ### P12. Processing, print, DjVu and update UI
 
@@ -489,11 +491,11 @@ Done when every surface passes the rubric or has a recorded difference, and the 
 
 ### P15. Next releases
 
-**P15a. Early release.** Publish a Next Nightly through the protected workflow once P00's hotfixes land. Use the M28 contract: nine assets, the independent feed, Electron feeds unchanged, D24's installed-update and recovery checks.
+**P15a. Early release.** Publish a Next Nightly through the protected workflow once P00's three hotfixes land; queue items ship in later Nightlies. Use the M28 contract: nine assets, the independent feed, Electron feeds unchanged, D24's installed-update and recovery checks. The installed-update check starts from the public 0.1.636 install, not from a predecessor built from the candidate's source.
 
 **P15b. Final release.** Publish the same way after P14.
 
-Each release is tied to a verified main revision. Effort: 1 each. Needs: P00 for P15a; P14 for P15b.
+Each release is tied to a verified main revision. Effort: 1 each. Needs: P00 hotfixes 1–3 for P15a; P14 for P15b.
 
 ## 3. Order, checkpoints and estimate
 
@@ -512,7 +514,7 @@ Checkpoints: after P01, after P02b, after P10, and before P14. At each checkpoin
 - update section 6;
 - re-estimate.
 
-**Estimate.** About 115 worker-days in total. The critical path is P00 → P01 → P02 → P03 → P04/P05 → P06 alongside P09 → P10 → P07 → P12b → P14. With three workers that means about 8–9 weeks of calendar time. Re-estimate after P01 and P02b. If P01 falls back to option B, add 3–5 weeks.
+**Estimate.** About 123 worker-days in total (115 plus 8 for the second review's rows). The critical path is P00 → P01 → P02 → P03 → P04/P05 → P06 alongside P09 → P10 → P07 → P12b → P14. With three workers that means about 9 weeks of calendar time. Re-estimate after P01 and P02b. If P01 falls back to option B, add 3–5 weeks.
 
 P15a, the release with the data-loss fixes, ships within days.
 
@@ -555,7 +557,7 @@ Rows a report marks "different by design" stay as decided unless D30 brings them
 From the Astra review:
 - dialogs that outlive a revision added to hotfix 1;
 - the `Root` wrapper and workspace-discovery gate in P01;
-- P14 and P15 now depend on P09 and P10;
+- P14, and through it P15b, now depend on P09 and P10;
 - the fling backdrop is conditional (D33);
 - measured rendering acceptance plus V-R11 and R12;
 - verification lanes corrected: BGK is KDE, plus a GNOME lane, a macOS momentum patch and hardware sign-off;
@@ -582,7 +584,37 @@ From the Neon review:
 - the rubric;
 - the estimate raised from 78 to about 115 worker-days.
 
+### Second review
+
+Fifteen GPT-6.2 Astra High reviews of `551c4eef8d`. Accepted items were checked against the code where they claim a Next defect. They bind their stage like any other row.
+
+| Stage | Accepted |
+|---|---|
+| P00 | Hotfix 1: refuse remaps older than the kept move maps; a failed reopen keeps the old generation. PR-S03 and Recent: read errors are not empty files. Optimize re-checks the revision after its chooser |
+| P02 | `notices.mjs --check FILE`. Component-local token files in the sparse checkouts. The font registered under Stable's alias family name. Paper stays white in dark |
+| P03 | Toast lifetimes follow Stable: 5 s default, 10 s for failures, persistent notices stay until dismissed (PR-S15 and recovery failures use these) |
+| P04 | Right-clicking an inactive tab does not activate it; only the chosen command does. Dragging a tab across panes and onto split edges works by drag, not only by menu; dropping the selected linkable PDF on its own pane edge opens a linked view, an inactive one moves. The system title bar setting chooses the window construction on all three platforms |
+| P05 | Save As is enabled for a clean PDF (`shell/commands.rs:361` requires dirty). Menus follow Stable's platform and capability conditions, not a fixed list of eight. Edit > Undo and Redo act on a focused text field before the document. macOS: closing the last window no longer quits (`application.rs:371-375`) |
+| P06 | Toolbar includes Undo, Redo, Back and Forward. A failed save stays visible and clickable for retry; Stable's order is saving, failed, then dirty or clean |
+| P07 | Add top-level bookmark appends to the root whatever is selected, also after the last root is deleted (`viewport/bookmarks.rs:288-295` inserts after the selection). A pending rename follows its bookmark when a linked view changes the outline. A search rerun reuses the stored literal. SB-B1: new bookmarks use the page top, as Stable; following saved mid-page destinations is the gap. Thumbnail overscan and concurrency follow Stable's performance tier (700/420 px normal, 320/120 px low, 1/2/4 renders). Dock threshold 548 px. Comments ordered by page, creation time, then source order. W34 covers sidebar, pane splitter and assistant panel widths. Named-destination jumps during a coast are tested here, after P09 |
+| P09 | A flick turns at most one page, but sustained drive keeps turning and fresh contact after momentum turns at once. Held paging steps from the pending target, not the painted page. Escape removes one layer per press: gesture, selection, then tool. Linux smooth scrolling is tested with real XI2 events |
+| P10 | D33's bare-paper rule is stricter than Stable, which shows a partial sharp raster when nothing is underneath. Keep it as a deliberate improvement; test a cold shell and a painted base separately. Blank time is measured per visible page. An abandoned DjVu decode is cancelled like a PDF one |
+| P11 | Undo of a FreeText edit restores its original appearance in the saved file. Re-applying an identical highlight is a no-op and keeps Redo. Annotation Select All is document-wide. A new text box keeps the chosen type size in the saved file |
+| P12a | DOCX export has Stable's page scope dialog. Copy Lines keeps untouched lines and their separators. DjVu presets match Stable: recommended Compact sends subsample 2 (`output.rs:218` sends 1), plus compact small, balanced and archival at 4, 2 and 1. The print summary counts selected pages, as Stable. Print and raster-export ranges accept `5-2`, `2..5`, en and em dashes and empty fields. `cores` and `memoryMb` go on job requests only. Save As runs the optimize policy with its setting off, as Stable |
+| P12b | Returning to a shown scan preview retires the pending one, so its late failure cannot replace the good preview |
+| P13 | Stalled launch probes do not block later files. The 64-file cap counts distinct paths (`application.rs:92` counts before removing duplicates). An open that fails after a session restore keeps the file name and Retry. Assistant messages are keyed by item, so a second message does not overwrite the first. Each tab keeps its own assistant model choice. Update Skip also works after Download (`application/update.rs:319` admits it only before) |
+| P14 | The locale check uses each surface's actual longest label, not a fixed locale list |
+| P15a | Ships after the three hotfixes. Installed-update check starts from the public 0.1.636 |
+
+Declined, one reason each:
+- Windows 200% Auto scale witnesses, 4K tile-grid phase and RAM-tier matrices, high-contrast state sheets, semantic token audits: hardening with no observed failure.
+- Per-row executable witness lists, extra acceptance lanes and the dependency graph rewrite: stages already require a failing-before test and real input; the two real graph gaps (P03, P15a) are fixed above.
+- A BGK harness for live update offers and second-release withdrawal semantics: no failing path at the current release cadence; revisit if a withdrawal is ever needed.
+- OS quit evidence beyond hotfix 2's real-signal checks and pen barrel-button cases: already in hotfix 2's scope, or hardware owner sign-off (rule 3).
+- Duplicate window titles in the move-to-window menu: rare, and the list still names distinct windows by order.
+
 ## 8. Log
 
 Newest last.
 - 2026-12-21 · Research · Seven reports at `7c7a15f337`. Hotfixes started for SB-T1–T3 (extended to dialogs), W42/ED-26 and ED-01/ED-11.
+- 2026-12-21 · Second review · Fifteen reviews triaged (section 7). Retention and failed-reopen cases sent to hotfix 1. Estimate 123 worker-days.
