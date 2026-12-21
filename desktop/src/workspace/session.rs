@@ -639,7 +639,16 @@ pub fn open_image(path: PathBuf, cx: &mut App) {
             }
             Err(error) => {
                 log(json!({"event": "open-failed", "error": error.code}), cx);
-                show_error(crate::application::open_error_key(&error.code, Some(&path)), Some(path), cx);
+                if front(cx).is_some() {
+                    let key = crate::application::open_error_key(&error.code, Some(&path));
+                    show_error(key, Some(path), cx);
+                } else {
+                    // The first association can fail before any window exists.
+                    // Seed the refusal itself, never a document to reopen.
+                    let mut options = cx.global::<Session>().options.clone();
+                    options.file = Some(path);
+                    window::open(options, vec![Seed::opened(Err(error))], None, cx);
+                }
             }
         });
     })
