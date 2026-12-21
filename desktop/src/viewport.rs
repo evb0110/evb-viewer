@@ -31,7 +31,10 @@ mod scrollbar;
 mod styles;
 pub(crate) use reader::Readers;
 mod tab;
-pub use tab::{TabEvent, TabSeed, ViewState, WorkspaceContext};
+pub use tab::{
+    TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
+    resolve_tab_lifecycle,
+};
 pub(crate) mod pilot;
 mod thumbnails;
 mod wheel;
@@ -114,6 +117,14 @@ struct MemoryPool(Pool);
 
 impl gpui::Global for MemoryPool {}
 
+/// The host memory tier of the process-wide pool, used for inactive tab memory
+/// lifecycle decisions (W22).
+pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
+    cx.try_global::<MemoryPool>()
+        .and_then(|pool| pool.0.tier())
+        .unwrap_or_else(|| Tier::for_memory(crate::ledger::host_memory()))
+}
+
 /// A pointer drag on the pages that is not a text selection.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
@@ -153,6 +164,10 @@ struct Document {
     session: reader::Client,
     text: Layer,
     tiles: Tiles<Arc<RenderImage>>,
+    /// Cached rotated BGRA stand-in images keyed by `(original_tile, delta_deg)` (V-R08).
+    rotated_stand_ins: std::collections::HashMap<(TileKey, u16), Arc<RenderImage>>,
+    /// Retired rotated stand-ins awaiting `window.drop_image` in `painted()`.
+    dropped_stand_ins: Vec<Arc<RenderImage>>,
     source: Source,
     appearance: u64,
     edits: Option<PilotEdit>,
@@ -396,6 +411,8 @@ pub struct Viewer {
     document: Option<Document>,
     /// Tiles of closed documents still draining out of the renderer.
     closing: Vec<Tiles<Arc<RenderImage>>>,
+    /// Rotated stand-in images from closed/reopened sessions awaiting `window.drop_image`.
+    retired_stand_ins: Vec<Arc<RenderImage>>,
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
@@ -481,6 +498,7 @@ impl Viewer {
             ledger: Self::join_pool(&options, cx),
             document: None,
             closing: Vec::new(),
+            retired_stand_ins: Vec::new(),
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
@@ -592,8 +610,21 @@ impl Viewer {
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
         if !cx.has_global::<MemoryPool>() {
-            let memory = options.memory.or_else(crate::ledger::host_memory);
-            cx.set_global(MemoryPool(Pool::for_tier(Tier::for_memory(memory))));
+            use crate::shell::settings::PerformanceMode;
+            const GIB: u64 = 1 << 30;
+            let memory = options.memory.or_else(|| {
+                let mode = cx
+                    .try_global::<Settings>()
+                    .map(|settings| settings.active.performance_mode)
+                    .unwrap_or_default();
+                match mode {
+                    PerformanceMode::Auto => crate::ledger::host_memory(),
+                    PerformanceMode::Low => Some(2 * GIB),
+                    PerformanceMode::Medium => Some(8 * GIB),
+                    PerformanceMode::High => Some(32 * GIB),
+                }
+            });
+            cx.set_global(MemoryPool(Pool::for_memory(memory)));
         }
         cx.global::<MemoryPool>().0.join()
     }
@@ -733,6 +764,8 @@ impl Viewer {
             pages,
             session,
             tiles: Tiles::default(),
+            rotated_stand_ins: std::collections::HashMap::new(),
+            dropped_stand_ins: Vec::new(),
             source,
             text: Layer::default(),
             appearance,
@@ -1033,6 +1066,10 @@ impl Viewer {
             return;
         };
         drop(document.session);
+        self.retired_stand_ins
+            .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+        self.retired_stand_ins
+            .append(&mut document.dropped_stand_ins);
         document.tiles.close(&mut self.ledger);
         let Document {
             tiles, name, id, ..
@@ -1045,6 +1082,58 @@ impl Viewer {
         self.ahead.clear();
         self.rail.clear();
         self.drag = None;
+        cx.notify();
+    }
+
+    /// Closes the active session for a `reopen` while returning its `Tiles` so
+    /// painted tiles can be adopted as cross-revision stand-ins (V-R07 / D33).
+    fn close_session_for_reopen(&mut self) -> Option<Tiles<Arc<RenderImage>>> {
+        self.capture = Default::default();
+        let document = self.document.take()?;
+        let Document {
+            session,
+            tiles,
+            mut rotated_stand_ins,
+            mut dropped_stand_ins,
+            name,
+            id,
+            ..
+        } = document;
+        drop(session);
+        self.retired_stand_ins
+            .extend(rotated_stand_ins.drain().map(|(_, image)| image));
+        self.retired_stand_ins.append(&mut dropped_stand_ins);
+        self.record(json!({"event": "closed", "document": id, "name": name, "reopen": true}));
+        self.status = Status::Empty;
+        self.geometry = None;
+        self.planned.clear();
+        self.ahead.clear();
+        self.rail.clear();
+        self.drag = None;
+        Some(tiles)
+    }
+
+    /// Releases a background tab's engine session and all tiles immediately
+    /// without waiting for a paint frame (W22 cold eviction).
+    fn close_session_cold(&mut self, cx: &mut Context<Self>) {
+        self.capture = Default::default();
+        let Some(mut document) = self.document.take() else {
+            return;
+        };
+        drop(document.session);
+        document.rotated_stand_ins.clear();
+        document.dropped_stand_ins.clear();
+        let images = document.tiles.release_hidden(&mut self.ledger);
+        drop(images);
+        self.ledger.set_hidden(true);
+        crate::tiles::trim_allocator();
+        self.status = Status::Empty;
+        self.geometry = None;
+        self.planned.clear();
+        self.ahead.clear();
+        self.rail.clear();
+        self.drag = None;
+        self.rested = false;
         cx.notify();
     }
 
@@ -1820,9 +1909,11 @@ impl Viewer {
             }
             keys
         };
-        let mut wanted = tiles_of(self, placed);
+        let viewport_wanted = tiles_of(self, placed);
         // Demand-first thumbnails, after every visible page tile.
-        wanted.extend(self.rail.wanted().iter().cloned());
+        let rail_wanted = self.rail.wanted().to_vec();
+        let mut wanted = viewport_wanted.clone();
+        wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
         // by tier, plus adjacent horizontal tiles when zoomed wider than view.
         let ahead = self.plan_read_ahead(placed, viewport, scale_factor, &wanted);
@@ -1850,7 +1941,12 @@ impl Viewer {
                     wanted.clone()
                 };
                 document.session.plan(&keep);
-                document.tiles.plan_ahead(wanted, ahead, &mut self.ledger);
+                document.tiles.plan_with_rail(
+                    viewport_wanted,
+                    rail_wanted,
+                    ahead,
+                    &mut self.ledger,
+                );
             }
         }
     }
@@ -2128,14 +2224,32 @@ impl Viewer {
             },
             ..Frame::default()
         };
-        let Some(document) = &self.document else {
-            return frame;
-        };
         let device = (
             (self.viewport.0 * f64::from(sf)).ceil() as i64,
             (self.viewport.1 * f64::from(sf)).ceil() as i64,
         );
-        for page in placed {
+        let page_plans: Vec<_> = placed
+            .iter()
+            .map(|page| {
+                let probe = self.key(page, [0, 0, 0, 0]);
+                let visible = [
+                    -page.origin.0,
+                    -page.origin.1,
+                    device.0 - page.origin.0,
+                    device.1 - page.origin.1,
+                ];
+                let page_keys: Vec<TileKey> =
+                    tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile)
+                        .into_iter()
+                        .filter_map(|rect| self.key(page, rect))
+                        .collect();
+                (page, probe, page_keys)
+            })
+            .collect();
+        let Some(document) = self.document.as_mut() else {
+            return frame;
+        };
+        for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             frame.pages.push(to_logical(
                 x,
@@ -2143,45 +2257,67 @@ impl Viewer {
                 f64::from(page.raster.0),
                 f64::from(page.raster.1),
             ));
-            let Some(probe) = self.key(page, [0, 0, 0, 0]) else {
+            let Some(probe) = probe else {
                 continue;
             };
-            let visible = [
-                -page.origin.0,
-                -page.origin.1,
-                device.0 - page.origin.0,
-                device.1 - page.origin.1,
-            ];
-            let page_keys: Vec<TileKey> =
-                tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile)
-                    .into_iter()
-                    .filter_map(|rect| self.key(page, rect))
-                    .collect();
             // D33 complete reveal: paint a visible page's sharp raster only as
-            // a complete set; otherwise keep its stretched stand-ins or paper shell.
-            match document.tiles.reveal_page(&probe, &page_keys) {
-                PageReveal::Complete(sharp) => {
+            // a complete set; otherwise keep its stretched/rotated stand-ins or paper shell.
+            enum Resolved {
+                Complete(Vec<(TileKey, Arc<RenderImage>)>),
+                StandIns(Vec<(TileKey, Arc<RenderImage>)>),
+                Shell,
+            }
+            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
+                PageReveal::Complete(sharp) => Resolved::Complete(
+                    sharp
+                        .into_iter()
+                        .map(|(k, img)| (k.clone(), img.clone()))
+                        .collect(),
+                ),
+                PageReveal::StandIns(stand_ins) => Resolved::StandIns(
+                    stand_ins
+                        .into_iter()
+                        .map(|(k, img)| (k.clone(), img.clone()))
+                        .collect(),
+                ),
+                PageReveal::Shell => Resolved::Shell,
+            };
+            match resolved {
+                Resolved::Complete(sharp) => {
                     for (key, image) in sharp {
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
-                        frame.images.push((
-                            to_logical(x + tx, y + ty, tw, th),
-                            image.clone(),
-                            Some(key.clone()),
-                        ));
+                        frame
+                            .images
+                            .push((to_logical(x + tx, y + ty, tw, th), image, Some(key)));
                     }
                 }
-                PageReveal::StandIns(stand_ins) => {
+                Resolved::StandIns(stand_ins) => {
                     for (key, image) in stand_ins {
-                        let ratio = page.scale / f64::from_bits(key.scale);
-                        let [tx, ty, tw, th] = key.rect.map(f64::from);
+                        let delta_rot = (360 + page.rotation - key.rotation) % 360;
+                        let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
+                        let sx = f64::from(page.raster.0) / f64::from(rw.max(1));
+                        let sy = f64::from(page.raster.1) / f64::from(rh.max(1));
+                        let [tx, ty, tw, th] = rect.map(f64::from);
+                        let painted_image = if delta_rot == 0 {
+                            image
+                        } else {
+                            let cache_key = (key.clone(), delta_rot);
+                            document
+                                .rotated_stand_ins
+                                .entry(cache_key)
+                                .or_insert_with(|| {
+                                    rotate_render_image(&image, delta_rot).unwrap_or(image)
+                                })
+                                .clone()
+                        };
                         frame.images.push((
-                            to_logical(x + tx * ratio, y + ty * ratio, tw * ratio, th * ratio),
-                            image.clone(),
-                            Some(key.clone()),
+                            to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy),
+                            painted_image,
+                            Some(key),
                         ));
                     }
                 }
-                PageReveal::Shell => {}
+                Resolved::Shell => {}
             }
         }
         frame
@@ -2205,7 +2341,9 @@ impl Viewer {
                 document.tiles.painted(key, &mut self.ledger);
             }
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
+            dropped.append(&mut document.dropped_stand_ins);
         }
+        dropped.append(&mut self.retired_stand_ins);
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
         }
@@ -2267,6 +2405,11 @@ impl Viewer {
         }
         if let Some(document) = &mut self.document {
             document.tiles.retire_other_scales(&mut self.ledger);
+            if !document.rotated_stand_ins.is_empty() {
+                document
+                    .dropped_stand_ins
+                    .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            }
         }
         let Some(document) = &self.document else {
             return;
@@ -2502,6 +2645,23 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     }
 }
 
+/// Rotates a BGRA `RenderImage` by 90°, 180°, or 270° clockwise for rotated
+/// stand-in display (V-R08), preserving BGRA channel order.
+fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let bytes = image.as_bytes(0)?;
+    let width = u32::try_from(size.width.0).ok()?;
+    let height = u32::try_from(size.height.0).ok()?;
+    let source = image::RgbaImage::from_raw(width, height, bytes.to_vec())?;
+    let rotated = match delta_degrees % 360 {
+        90 => image::imageops::rotate90(&source),
+        180 => image::imageops::rotate180(&source),
+        270 => image::imageops::rotate270(&source),
+        _ => source,
+    };
+    Some(Arc::new(RenderImage::new([image::Frame::new(rotated)])))
+}
+
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Only shown tabs render (`health.rs`); a view shown again takes
@@ -2510,6 +2670,7 @@ impl Render for Viewer {
         if self.ledger.set_hidden(false) {
             cx.refresh_windows();
         }
+        self.resume_if_cold(cx);
         if self.converting() {
             return div()
                 .id("viewer")
@@ -2941,5 +3102,30 @@ mod tests {
         );
         assert!(ZOOM_GRACE >= Duration::from_millis(24));
         assert!(ZOOM_GRACE < Duration::from_millis(100));
+    }
+    #[test]
+    fn rotate_render_image_preserves_bgra_and_moves_top_left_clockwise() {
+        // 2x3 BGRA image with marker pixel at (0, 0) = [10, 20, 30, 255].
+        let mut img = image::RgbaImage::from_pixel(2, 3, image::Rgba([0, 0, 0, 255]));
+        img.put_pixel(0, 0, image::Rgba([10, 20, 30, 255]));
+        let render = RenderImage::new([image::Frame::new(img)]);
+
+        // 90° CW -> 3x2, marker moves to top-right (2, 0).
+        let r90 = rotate_render_image(&render, 90).unwrap();
+        assert_eq!((r90.size(0).width.0, r90.size(0).height.0), (3, 2));
+        let b90 = r90.as_bytes(0).unwrap();
+        assert_eq!(&b90[2 * 4..3 * 4], &[10, 20, 30, 255]);
+
+        // 180° -> 2x3, marker moves to bottom-right (1, 2).
+        let r180 = rotate_render_image(&render, 180).unwrap();
+        assert_eq!((r180.size(0).width.0, r180.size(0).height.0), (2, 3));
+        let b180 = r180.as_bytes(0).unwrap();
+        assert_eq!(&b180[(2 * 2 + 1) * 4..(2 * 2 + 2) * 4], &[10, 20, 30, 255]);
+
+        // 270° CW -> 3x2, marker moves to bottom-left (0, 1).
+        let r270 = rotate_render_image(&render, 270).unwrap();
+        assert_eq!((r270.size(0).width.0, r270.size(0).height.0), (3, 2));
+        let b270 = r270.as_bytes(0).unwrap();
+        assert_eq!(&b270[3 * 4..4 * 4], &[10, 20, 30, 255]);
     }
 }

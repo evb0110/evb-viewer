@@ -18,8 +18,33 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
-/// The smallest share a window gets: 24 visible 512² RGBA tiles (5.5).
+/// The smallest per-side share a window gets: 24 visible 512² RGBA tiles (5.5).
 pub const FLOOR: u64 = 24 * MIB;
+/// Combined CPU + GPU floor per shown window: 24 visible 512² RGBA tiles in
+/// both CPU and GPU memory (V-R06).
+pub const COMBINED_FLOOR: u64 = FLOOR * 2;
+/// Minimum and maximum RAM-scaled combined CPU + GPU raster pool (V-R06,
+/// matching Stable's `HOST_RASTER_POOL_{MIN,MAX}_BYTES`).
+pub const POOL_MIN_BYTES: u64 = 128 * MIB;
+pub const POOL_MAX_BYTES: u64 = 1536 * MIB;
+const POOL_VERY_LOW_4G_BYTES: u64 = 192 * MIB;
+
+/// Combined CPU + GPU raster pool sized from physical RAM (V-R06):
+/// - `<= 2 GiB`: 96 MiB combined (48 MiB CPU + 48 MiB GPU, M05/G03 constrained)
+/// - `<= 4 GiB`: 192 MiB combined (Stable `very-low-4g`)
+/// - `> 4 GiB`: 6% of physical RAM, clamped to `[128 MiB, 1536 MiB]`
+/// - unknown: 192 MiB combined (bounded, never unlimited)
+pub fn resolve_pool_bytes(bytes: Option<u64>) -> u64 {
+    match bytes {
+        None => POOL_VERY_LOW_4G_BYTES,
+        Some(b) if b <= 2 * GIB => Policy::CONSTRAINED.pool_bytes(),
+        Some(b) if b <= 4 * GIB => POOL_VERY_LOW_4G_BYTES,
+        Some(b) => {
+            let scaled = ((u128::from(b) * 6) / 100) as u64;
+            scaled.clamp(POOL_MIN_BYTES, POOL_MAX_BYTES)
+        }
+    }
+}
 
 /// The section 5.5 host rows the native viewer distinguishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,30 +79,15 @@ impl Tier {
         }
     }
 
+    #[cfg(test)]
     pub fn policy(self) -> Policy {
-        let (bytes, read_ahead_pages) = match self {
+        let memory = match self {
             Self::Constrained => return Policy::CONSTRAINED,
-            // Room for the view, one more of its size and the view read
-            // ahead (about 15 MiB each for P02 at scale 2), and little else
-            // retained: a 96 MiB pool settled P02 at 220 MiB against G03's
-            // 200 on BGK, 64 MiB keeps it near the ≤2 GiB tier's 187 (M15).
-            // Direction-aware read-ahead depth scales 1/2/4 pages by tier (V-R04),
-            // still strictly bounded by the ledger's free headroom.
-            Self::Small => (64 * MIB, 1),
-            Self::Medium => (64 * MIB, 2),
-            Self::Large => (64 * MIB, 4),
+            Self::Small => Some(4 * GIB),
+            Self::Medium => Some(8 * GIB),
+            Self::Large => Some(32 * GIB),
         };
-        // Two pipelined tile requests on non-constrained tiers: measured on BGK
-        // (B1) to cut P02 blank/stale 57 -> 43 ms, ccitt116 zoom settle 112 -> 49 ms
-        // and DjVu fitWidth settle 68 -> 9 ms without extra engine RSS; 3 in flight
-        // gave no further gain. Constrained (≤2 GiB) stays at 1.
-        Policy {
-            cpu_bytes: bytes,
-            gpu_bytes: bytes,
-            in_flight: 2,
-            read_ahead: read_ahead_pages > 0,
-            read_ahead_pages,
-        }
+        Policy::for_memory(memory)
     }
 }
 
@@ -143,6 +153,35 @@ impl Policy {
         read_ahead: false,
         read_ahead_pages: 0,
     };
+
+    /// Combined CPU + GPU budget across all windows (V-R06).
+    pub const fn pool_bytes(&self) -> u64 {
+        self.cpu_bytes.saturating_add(self.gpu_bytes)
+    }
+
+    /// Policy sized from host physical RAM (V-R06) and tier scheduling rules.
+    pub fn for_memory(bytes: Option<u64>) -> Self {
+        let tier = Tier::for_memory(bytes);
+        if tier == Tier::Constrained {
+            return Self::CONSTRAINED;
+        }
+        let pool = resolve_pool_bytes(bytes);
+        let half = pool / 2;
+        let read_ahead_pages = match tier {
+            Tier::Constrained => 0,
+            Tier::Small => 1,
+            Tier::Medium => 2,
+            Tier::Large => 4,
+        };
+        // Two pipelined tile requests on non-constrained tiers (B1 BGK sweep).
+        Self {
+            cpu_bytes: half,
+            gpu_bytes: pool - half,
+            in_flight: 2,
+            read_ahead: read_ahead_pages > 0,
+            read_ahead_pages,
+        }
+    }
 }
 
 /// What one tile holds against the ledger.
@@ -196,15 +235,19 @@ impl State {
 
     fn share(&self) -> u64 {
         let windows = self.shown() as u64;
-        (self.policy.cpu_bytes / windows)
-            .max(FLOOR.min(self.policy.cpu_bytes))
-            .min(self.policy.cpu_bytes)
+        let pool = self.policy.pool_bytes();
+        (pool / windows).max(COMBINED_FLOOR.min(pool)).min(pool)
     }
 
     fn totals(&self) -> (u64, u64) {
         self.accounts.values().fold((0, 0), |(cpu, gpu), account| {
             (cpu + account.cpu, gpu + account.gpu)
         })
+    }
+
+    fn total_used(&self) -> u64 {
+        let (cpu, gpu) = self.totals();
+        cpu.saturating_add(gpu)
     }
 }
 
@@ -223,8 +266,17 @@ impl Pool {
         })))
     }
 
+    #[cfg(test)]
     pub fn for_tier(tier: Tier) -> Self {
         let pool = Self::new(tier.policy());
+        pool.0.borrow_mut().tier = Some(tier);
+        pool
+    }
+
+    /// Pool sized directly from host physical RAM (V-R06).
+    pub fn for_memory(bytes: Option<u64>) -> Self {
+        let tier = Tier::for_memory(bytes);
+        let pool = Self::new(Policy::for_memory(bytes));
         pool.0.borrow_mut().tier = Some(tier);
         pool
     }
@@ -256,6 +308,11 @@ impl Pool {
     /// Bytes charged across every window, CPU and GPU.
     pub fn totals(&self) -> (u64, u64) {
         self.0.borrow().totals()
+    }
+
+    /// Combined CPU + GPU bytes charged across every window.
+    pub fn total_used(&self) -> u64 {
+        self.0.borrow().total_used()
     }
 
     pub fn peak(&self) -> (u64, u64) {
@@ -298,9 +355,15 @@ impl Ledger {
         self.pool.policy()
     }
 
-    /// The CPU bytes this window may hold now.
+    /// The combined CPU + GPU bytes this window may hold now.
     pub fn share(&self) -> u64 {
         self.pool.0.borrow().share()
+    }
+
+    /// Combined CPU + GPU bytes held by this window (visible rasters, retained
+    /// stand-ins, and uploaded GPU copies budgeted together; V-R06).
+    pub fn used(&self) -> u64 {
+        self.with(|_, account| account.cpu.saturating_add(account.gpu))
     }
 
     /// Whether this view is off screen; a hidden view holds no share.
@@ -310,29 +373,38 @@ impl Ledger {
         std::mem::replace(&mut account.hidden, hidden) != hidden
     }
 
-    /// This window holds more than its share, after another window joined.
+    /// This window holds more combined CPU + GPU bytes than its share.
     pub fn over_share(&self) -> bool {
-        self.cpu() > self.share()
+        self.used() > self.share()
     }
 
-    /// Charges `bytes` of CPU raster, or refuses when this window's share or
-    /// the whole pool has no room.
+    /// Provisional reservation (used for speculative read-ahead): charges
+    /// `bytes` of CPU raster, or refuses when this window's combined CPU + GPU
+    /// share or the whole pool has no room.
     pub fn reserve(&mut self, bytes: u64) -> Option<Lease> {
         let share = self.share();
-        let (total, _) = self.pool.totals();
+        let total_used = self.pool.total_used();
         let cap = self
             .policy()
-            .cpu_bytes
-            .max(share * self.pool.0.borrow().shown() as u64);
-        if self.cpu() + bytes > share || total + bytes > cap {
+            .pool_bytes()
+            .max(share.saturating_mul(self.pool.0.borrow().shown() as u64));
+        if self.used().saturating_add(bytes) > share || total_used.saturating_add(bytes) > cap {
             return None;
         }
+        Some(self.reserve_required(bytes))
+    }
+
+    /// Required reservation for visible viewport rasters (V-R06): always
+    /// admitted even when the visible set exceeds the share (for example a 4K
+    /// full-screen window or split panes), while keeping full CPU + GPU
+    /// accounting so off-screen retained tiles shed cleanly afterward.
+    pub fn reserve_required(&mut self, bytes: u64) -> Lease {
         self.update(|account| {
             account.cpu += bytes;
             account.leases += 1;
             account.peak.0 = account.peak.0.max(account.cpu);
         });
-        Some(Lease { cpu: bytes, gpu: 0 })
+        Lease { cpu: bytes, gpu: 0 }
     }
 
     /// Charges the GPU copy of a tile at its first paint. A GPU budget
@@ -396,15 +468,47 @@ mod tests {
             read_ahead: false,
             read_ahead_pages: 0,
         });
+        // Combined CPU + GPU pool is 200 bytes.
         let mut first = ledger.reserve(60).unwrap();
-        assert!(ledger.reserve(41).is_none());
-        let second = ledger.reserve(40).unwrap();
-        ledger.charge_gpu(&mut first, 50);
-        assert_eq!((ledger.cpu(), ledger.gpu(), ledger.leases()), (100, 50, 2));
+        ledger.charge_gpu(&mut first, 60);
+        // Used is now 120 (60 CPU + 60 GPU); 81 more exceeds the 200 combined cap.
+        assert!(ledger.reserve(81).is_none());
+        let second = ledger.reserve(80).unwrap();
+        assert_eq!(
+            (ledger.cpu(), ledger.gpu(), ledger.used(), ledger.leases()),
+            (140, 60, 200, 2)
+        );
+        // Required visible admission still succeeds over the combined cap (V-R06).
+        let required = ledger.reserve_required(50);
+        assert!(ledger.over_share());
+        assert_eq!(ledger.used(), 250);
+        ledger.release(required);
         ledger.release(first);
         ledger.release(second);
         assert!(ledger.is_empty());
-        assert_eq!(ledger.peak(), (100, 50));
+        assert_eq!(ledger.peak(), (190, 60));
+    }
+
+    #[test]
+    fn pool_scales_from_physical_ram_and_stays_bounded() {
+        assert_eq!(resolve_pool_bytes(Some(2 * GIB)), 96 * MIB);
+        assert_eq!(resolve_pool_bytes(Some(4 * GIB)), 192 * MIB);
+        assert_eq!(resolve_pool_bytes(None), 192 * MIB);
+        let pool_8g = resolve_pool_bytes(Some(8 * GIB));
+        assert!(
+            pool_8g > 450 * MIB && pool_8g < 520 * MIB,
+            "8 GiB host gets ~6% RAM ({pool_8g})"
+        );
+        let pool_16g = resolve_pool_bytes(Some(16 * GIB));
+        assert!(
+            pool_16g > 900 * MIB && pool_16g < 1050 * MIB,
+            "16 GiB host gets ~6% RAM ({pool_16g})"
+        );
+        assert_eq!(resolve_pool_bytes(Some(32 * GIB)), POOL_MAX_BYTES);
+        assert_eq!(resolve_pool_bytes(Some(64 * GIB)), POOL_MAX_BYTES);
+        let pool = Pool::for_memory(Some(16 * GIB));
+        assert_eq!(pool.tier(), Some(Tier::Large));
+        assert_eq!(pool.policy().pool_bytes(), pool_16g);
     }
 
     #[test]
@@ -428,70 +532,70 @@ mod tests {
         assert!(host_memory().is_some_and(|bytes| bytes > 0));
     }
 
-    /// Section 5.5 at M15: one, two, then three windows on the ≤2 GiB tier
-    /// and three, then four on the >2–4 GiB tier. Shares split the pool,
-    /// never below one visible view; closing a window returns everything it
-    /// held, textures included, and the others may grow again.
+    /// Section 5.5 at M15 + V-R06 combined CPU+GPU budgeting: shares split the
+    /// combined pool evenly, never below one visible view (`COMBINED_FLOOR`);
+    /// closing a window returns everything it held, textures included.
     #[test]
     fn two_three_and_four_window_budgets_and_retirement_on_close() {
         let pool = Pool::for_tier(Tier::Constrained);
         let mut first = pool.join();
-        assert_eq!(first.share(), 48 * MIB);
+        assert_eq!(first.share(), 96 * MIB);
         let mut held = first.reserve(40 * MIB).unwrap();
         first.charge_gpu(&mut held, 40 * MIB);
+        assert_eq!(first.used(), 80 * MIB);
         let mut second = pool.join();
-        assert_eq!((first.share(), second.share()), (24 * MIB, 24 * MIB));
+        assert_eq!(
+            (first.share(), second.share()),
+            (COMBINED_FLOOR, COMBINED_FLOOR)
+        );
         assert!(
             first.over_share(),
             "the first window must shed retained tiles"
         );
-        // The pool is full: the newcomer gets nothing until the first sheds.
-        assert!(second.reserve(16 * MIB).is_none());
+        // The combined pool is at 80 MiB of 96 MiB: 20 MiB provisional is refused.
+        assert!(second.reserve(20 * MIB).is_none());
         first.release(held);
-        let a = first.reserve(24 * MIB).unwrap();
-        let b = second.reserve(24 * MIB).unwrap();
+        let mut a = first.reserve(24 * MIB).unwrap();
+        first.charge_gpu(&mut a, 24 * MIB);
+        let mut b = second.reserve(24 * MIB).unwrap();
+        second.charge_gpu(&mut b, 24 * MIB);
         assert!(first.reserve(1).is_none() && second.reserve(1).is_none());
-        assert_eq!(pool.totals().0, 48 * MIB, "two windows: 48 MiB in all");
+        assert_eq!(pool.total_used(), 96 * MIB, "two windows: 96 MiB combined");
         let mut third = pool.join();
         assert_eq!(
             third.share(),
-            FLOOR,
+            COMBINED_FLOOR,
             "a third window keeps one visible view"
         );
-        let c = third.reserve(FLOOR).unwrap();
-        assert_eq!(pool.totals().0, 72 * MIB, "three windows: three floors");
-        let mut texture = c;
-        third.charge_gpu(&mut texture, FLOOR);
+        let mut c = third.reserve(24 * MIB).unwrap();
+        third.charge_gpu(&mut c, 24 * MIB);
+        assert_eq!(pool.total_used(), 144 * MIB, "three windows: three floors");
         // Close the third window without releasing: its account goes whole.
         drop(third);
         assert_eq!(pool.windows(), 2);
-        assert_eq!(pool.totals(), (48 * MIB, 0));
-        assert_eq!(pool.peak().0, 72 * MIB);
-        let _ = texture;
+        assert_eq!(pool.totals(), (48 * MIB, 48 * MIB));
+        assert_eq!(pool.peak(), (72 * MIB, 72 * MIB));
+        let _ = c;
         first.release(a);
         second.release(b);
         drop(second);
         assert_eq!(
             first.share(),
-            48 * MIB,
+            96 * MIB,
             "the last window gets the pool back"
         );
         assert!(first.is_empty());
 
         let pool = Pool::for_tier(Tier::Small);
-        let windows: Vec<Ledger> = (0..3).map(|_| pool.join()).collect();
+        let windows: Vec<Ledger> = (0..5).map(|_| pool.join()).collect();
         assert_eq!(
             windows[0].share(),
-            FLOOR,
-            "64 MiB over three is below the floor"
+            COMBINED_FLOOR,
+            "192 MiB over five is below the combined floor"
         );
-        let fourth = pool.join();
-        assert_eq!(fourth.share(), FLOOR);
-        drop(fourth);
-        assert_eq!(windows[2].share(), FLOOR);
         drop(windows);
         let two: Vec<Ledger> = (0..2).map(|_| pool.join()).collect();
-        assert_eq!(two[1].share(), 32 * MIB);
+        assert_eq!(two[1].share(), 96 * MIB);
     }
 
     /// P0: a background tab takes no share, so the shown view can hold a
@@ -501,11 +605,12 @@ mod tests {
         let pool = Pool::for_tier(Tier::Constrained);
         let mut shown = pool.join();
         let mut hidden = pool.join();
-        assert_eq!(shown.share(), FLOOR);
+        assert_eq!(shown.share(), COMBINED_FLOOR);
         assert!(hidden.set_hidden(true));
         assert!(!hidden.set_hidden(true), "unchanged");
-        assert_eq!(shown.share(), pool.policy().cpu_bytes);
-        let lease = shown.reserve(32 * MIB).expect("a whole visible view fits");
+        assert_eq!(shown.share(), pool.policy().pool_bytes());
+        let mut lease = shown.reserve(32 * MIB).expect("a whole visible view fits");
+        shown.charge_gpu(&mut lease, 32 * MIB);
         assert!(hidden.set_hidden(false));
         assert!(shown.over_share(), "the shown view sheds to the even split");
         shown.release(lease);

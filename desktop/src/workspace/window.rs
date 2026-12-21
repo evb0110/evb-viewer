@@ -32,7 +32,10 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{self, tokens},
-    viewport::{Opened, Options, TabEvent, TabSeed, ViewState, Viewer, WorkspaceContext},
+    viewport::{
+        Opened, Options, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer,
+        WorkspaceContext, pool_tier, resolve_tab_lifecycle,
+    },
 };
 use futures::channel::oneshot;
 use gpui::{
@@ -284,6 +287,8 @@ pub struct WorkspaceWindow {
     pub id: String,
     model: Model,
     tabs: HashMap<String, Entity<Viewer>>,
+    /// Most-recently-activated tab ids, front = newest (W22 inactive tab memory policy).
+    activation_order: Vec<String>,
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
     close_answers: Confirmations,
@@ -418,6 +423,7 @@ impl WorkspaceWindow {
             id: id.unwrap_or_else(|| new_id("window")),
             model,
             tabs: HashMap::new(),
+            activation_order: Vec::new(),
             subscriptions: HashMap::new(),
             options,
             close_answers: Confirmations::default(),
@@ -523,9 +529,64 @@ impl WorkspaceWindow {
         if !placed || self.model.pane_of(&id).is_none() {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
+        self.record_activation(&id);
         self.sync_context(cx);
+        self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         id
+    }
+
+    fn record_activation(&mut self, tab: &str) {
+        self.activation_order.retain(|id| id != tab);
+        self.activation_order.insert(0, tab.to_owned());
+    }
+
+    /// Applies the W22 inactive tab memory policy (`tabMemoryPolicy`): resumes
+    /// visible (`Hot`) cold tabs and releases unprotected background (`Cold`)
+    /// tabs beyond the tier's warm-viewer budget.
+    fn reconcile_tab_lifecycle(&mut self, cx: &mut Context<Self>) {
+        let policy = cx.global::<Settings>().active.tab_memory_policy;
+        let tier = pool_tier(cx);
+        let visible: std::collections::HashSet<&str> = self
+            .model
+            .panes
+            .iter()
+            .filter_map(|pane| pane.active.as_deref())
+            .collect();
+        let inputs: Vec<TabLifecycleInput<'_>> = self
+            .tabs
+            .iter()
+            .map(|(id, viewer)| {
+                let v = viewer.read(cx);
+                TabLifecycleInput {
+                    id: id.as_str(),
+                    visible: visible.contains(id.as_str()),
+                    has_document: v.has_document_or_cold(),
+                    protected: self.moving(id)
+                        || self.restoring.contains(id)
+                        || v.is_eviction_protected(cx),
+                }
+            })
+            .collect();
+        let states = resolve_tab_lifecycle(&inputs, &self.activation_order, tier, policy);
+        for (id, temp) in states {
+            let Some(viewer) = self.tabs.get(&id).cloned() else {
+                continue;
+            };
+            match temp {
+                TabTemperature::Hot => {
+                    viewer.update(cx, |v, cx| {
+                        v.resume_if_cold(cx);
+                    });
+                }
+                TabTemperature::Cold => {
+                    viewer.update(cx, |v, cx| {
+                        v.release_cold(cx);
+                    });
+                }
+                TabTemperature::Warm => {}
+            }
+        }
     }
 
     fn moving(&self, tab: &str) -> bool {
@@ -579,8 +640,10 @@ impl WorkspaceWindow {
 
     fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.model.activate(tab);
+        self.record_activation(tab);
         self.focus_active(window, cx);
         self.sync_context(cx);
+        self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
     }
@@ -1052,6 +1115,7 @@ impl WorkspaceWindow {
                     self.write_checkpoint_now(cx);
                 }
                 self.arrived(tab, ok, window, cx);
+                self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::Chosen(index) => {
@@ -1260,6 +1324,7 @@ impl WorkspaceWindow {
         let Some(viewer) = self.tabs.remove(tab) else {
             return;
         };
+        self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
@@ -1276,6 +1341,7 @@ impl WorkspaceWindow {
         }
         self.focus_active(window, cx);
         self.sync_context(cx);
+        self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
     }
@@ -1561,6 +1627,7 @@ impl WorkspaceWindow {
         }
         let last = self.tabs.len() <= 1;
         if let Some(viewer) = self.tabs.remove(tab) {
+            self.activation_order.retain(|id| id != tab);
             self.subscriptions.remove(tab);
             self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
@@ -1587,6 +1654,7 @@ impl WorkspaceWindow {
         let active = self.model.active_tab().is_some_and(|id| id == tab);
         self.incoming.remove(tab);
         if let Some(viewer) = self.tabs.remove(tab) {
+            self.activation_order.retain(|id| id != tab);
             self.subscriptions.remove(tab);
             self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
