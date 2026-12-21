@@ -469,9 +469,13 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let problem = self.health.problem.clone();
+        let recovery = self
+            .shared()
+            .and_then(|doc| doc.read(cx).recovery_failure());
         let failure = self.controls.error.is_some()
             || matches!(self.status, Status::Failed(_))
-            || problem.is_some();
+            || problem.is_some()
+            || recovery.is_some();
         let mut retry = None;
         let label = if let Some((key, path)) = &self.controls.error {
             if !key.starts_with("errors.recent.") {
@@ -504,6 +508,12 @@ impl Viewer {
                 text(cx, "common.pageRenderFailed"),
                 problem.detail
             )
+        } else if let Some(message) = recovery {
+            let title = text(cx, "errors.workspace.recoveryProtectionTitle");
+            let detail = text(cx, "errors.workspace.recoveryProtectionDescription")
+                .replace("{fileName}", &self.title(cx))
+                .replace("{message}", message);
+            format!("{title}. {detail}")
         } else if let Some(document) = &self.document {
             if document.source.unavailable(self.page) {
                 format!(

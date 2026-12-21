@@ -1,7 +1,8 @@
 //! The annotations panel: the predecessor's comments list (`PdfAnnotationCommentsList.vue`) in the
 //! sidebar's Annotations tab. One row per live annotation of the shared history, in page order: its kind
 //! and page, its colour, its text, its author and the replies read from the file under it. A row takes the
-//! view to its annotation and selects it; its delete control removes it as one undoable command. The
+//! view to its annotation and selects it. Double-clicking a note or label opens its editor. The
+//! delete control removes the annotation as one undoable command. The
 //! filter matches the text, the replies, the author, the kind and `p3` or `page 3`, as `matchesCommentQuery`.
 //!
 //! D28: the rows show no creation time, no shape style preview and no search-match marks; the list keeps no
@@ -38,10 +39,15 @@ struct Row {
     author: String,
     replies: Vec<(String, String)>,
     deletable: bool,
-    selected: bool,
 }
 
 impl Row {
+    // Selection only changes the border. Keep it out of the list's layout key
+    // so a press on a scrolled row doesn't jump back to the top.
+    fn selected(&self, selection: Option<&str>) -> bool {
+        selection == Some(self.id.as_str())
+    }
+
     /// The card is one action. Its painted text and replies are not
     /// separate accessibility nodes, including the lines hidden by clamping.
     fn accessible_name(&self, heading: &str) -> String {
@@ -88,7 +94,7 @@ fn kind_label(entity: &Entity) -> &'static str {
     }
 }
 
-fn row(entity: &Entity, selected: Option<&str>) -> Row {
+fn row(entity: &Entity) -> Row {
     let text = |key: &str| {
         entity
             .fields
@@ -139,7 +145,6 @@ fn row(entity: &Entity, selected: Option<&str>) -> Row {
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
         replies,
         deletable: entity.fields.get("readOnly") != Some(&Value::Bool(true)),
-        selected: selected == Some(entity.identity.id.as_str()),
     }
 }
 
@@ -180,11 +185,10 @@ impl Viewer {
                 .partial_cmp(&(b.page_index, place(b)))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let selected = self.editor.selected();
         Some(
             listed
                 .into_iter()
-                .map(|entity| row(entity, selected))
+                .map(row)
                 .filter(|row| matches(row, &query, strings.text(row.kind)))
                 .collect(),
         )
@@ -212,7 +216,7 @@ impl Viewer {
             .map_or(0., |bounds| bounds.top);
         self.input("annotation-row", json!({"page": page}));
         self.reveal_at(page, y, cx);
-        self.editor.show();
+        // Opening the tools here would move the row between the two clicks.
         self.editor.select(Some(id.to_owned()));
         // The keys that act on a selection (Delete, the arrows) go to the document.
         window.focus(&self.focus, cx);
@@ -320,6 +324,7 @@ impl Viewer {
             }
         };
         let rows = Rc::new(rows);
+        let selection = self.editor.selected().map(str::to_owned);
         let entity = cx.entity();
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
@@ -328,6 +333,7 @@ impl Viewer {
                 return div().into_any_element();
             };
             let kind = strings.text(row.kind).to_owned();
+            let selected = row.selected(selection.as_deref());
             let heading = format!("{kind} · {page_word} {}", row.page);
             let id = row.id.clone();
             let (focus_id, delete_id, bounds_id) = (id.clone(), id.clone(), id.clone());
@@ -414,7 +420,7 @@ impl Viewer {
                         .id(("note-row", ix))
                         .role(Role::Button)
                         .aria_label(row.accessible_name(&heading))
-                        .aria_selected(row.selected)
+                        .aria_selected(selected)
                         .keyboard_control(theme)
                         .relative()
                         .flex()
@@ -422,7 +428,7 @@ impl Viewer {
                         .p_2()
                         .rounded_md()
                         .border_1()
-                        .border_color(if row.selected {
+                        .border_color(if selected {
                             theme.primary
                         } else {
                             theme.border
@@ -448,9 +454,13 @@ impl Viewer {
                         )
                         .child(body)
                         .children(delete)
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            focus_entity
-                                .update(cx, |viewer, cx| viewer.focus_note(&focus_id, window, cx));
+                        .on_click(move |event: &ClickEvent, window, cx| {
+                            focus_entity.update(cx, |viewer, cx| {
+                                viewer.focus_note(&focus_id, window, cx);
+                                if event.click_count() == 2 {
+                                    viewer.edit_selected(window, cx);
+                                }
+                            });
                         }),
                 )
                 .into_any_element()
@@ -599,7 +609,7 @@ mod tests {
                 "replies": [{"author": "Editor", "contents": "Done", "state": "Accepted"},
                     {"author": "Nobody", "contents": "  "}]}),
         );
-        let found = row(&highlight, Some("a"));
+        let found = row(&highlight);
         assert_eq!(found.kind, "annotations.highlightLabel");
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
@@ -608,7 +618,7 @@ mod tests {
             found.accessible_name("Highlight · Page 3"),
             "Highlight · Page 3 · Check this · Reviewer · Editor · Done"
         );
-        assert!(found.selected && found.deletable);
+        assert!(found.selected(Some("a")) && found.deletable);
         for query in [
             "",
             "check",
@@ -629,16 +639,13 @@ mod tests {
             },
             ..highlight
         };
-        assert!(
-            row(&restored, None).replies.is_empty(),
-            "no object, no replies"
-        );
+        assert!(row(&restored).replies.is_empty(), "no object, no replies");
         let ink = entity(
             Kind::Shape,
             json!({"tool": "draw", "strokeColor": "#e11d48", "readOnly": true}),
         );
-        let found = row(&ink, None);
+        let found = row(&ink);
         assert_eq!(found.kind, "annotations.freehandLineLabel");
-        assert!(!found.deletable && !found.selected);
+        assert!(!found.deletable && !found.selected(None));
     }
 }

@@ -566,6 +566,7 @@ impl Viewer {
         };
         let (edits, generation, path) = {
             let shared = shared.read(cx);
+            self.editor.release_moved_note(&self.tab.id, shared);
             (shared.edits.clone(), shared.generation, shared.view_path())
         };
         let was_editable = self.editable();
@@ -1029,66 +1030,169 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn idle_opened_document_does_zero_paints_after_navigation_settle(cx: &mut TestAppContext) {
-        let dir = crate::store::testing::scratch("idle-settle-paints");
-        let path = dir.join("sample.pdf");
-        fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let grant = Grant::acquire(path.clone()).unwrap();
-        let pages = vec![
-            PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            4
-        ];
+    const PAGE: PageBox = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
 
+    fn install(
+        cx: &mut TestAppContext,
+        profile: Option<PathBuf>,
+        store: Option<crate::store::Store>,
+    ) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
-                None,
-                None,
+                profile,
+                store,
                 Recent::load(None, false).unwrap(),
                 test_options(),
                 (900.0, 672.0),
                 cx,
             );
         });
+    }
 
+    fn test_tab(
+        id: &str,
+        shared: Entity<SharedDocument>,
+        grant: &Grant,
+        window: &mut Window,
+        cx: &mut Context<Viewer>,
+    ) -> Viewer {
+        let pages = vec![PAGE; 4];
+        let reader = Reader::inert(grant.clone(), pages.clone());
+        let (client, _rx) = reader.subscribe();
+        let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
+        viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        let edits = shared.read(cx).edits.clone();
+        viewer.tab.shared = Some(shared);
+        viewer.tab.attached = true;
+        viewer.status = Status::Open;
+        viewer.rested = true;
+        viewer.document = Some(Document {
+            grant: grant.clone(),
+            id: 1,
+            name: "sample.pdf".into(),
+            path: grant.path.clone(),
+            search: None,
+            revision: Arc::from("rev-1"),
+            pages: pages.clone(),
+            session: client,
+            text: Layer::default(),
+            tiles: Tiles::default(),
+            source: Source::Pdf(json!({"intent": "display"})),
+            appearance: 0,
+            edits,
+            changed_pages: Default::default(),
+            _pump: Task::ready(()),
+            labels: PageLabels::default(),
+        });
+        viewer
+    }
+
+    #[gpui::test]
+    fn linked_note_keeps_the_row_still_and_hands_off_the_newest_text(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("linked-note");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], "rev-1").unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "initial".into();
+        edits.accept_sticky(note.clone()).unwrap();
+        note.text.push_str(" newest");
+        install(cx, None, None);
+        let (left, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
+            test_tab("left", shared, &grant, window, cx)
+        });
+        let right = cx.update(|window, cx| {
+            let shared = left.read(cx).shared().unwrap().clone();
+            let right = cx.new(|cx| test_tab("right", shared, &grant, window, cx));
+            right.update(cx, |view, cx| {
+                view.editor.restore_note(note.clone(), cx);
+                view.sync_note(cx);
+            });
+            right
+        });
+        cx.update(|window, cx| {
+            left.update(cx, |view, cx| {
+                view.focus_note(note.id(), window, cx);
+                assert!(
+                    !view.editor.tools_shown(),
+                    "first click moved the sidebar under the pointer"
+                );
+                assert!(view.edit_selected(window, cx));
+                assert_eq!(view.note_draft(cx).unwrap().text, note.text);
+                assert!(view.editor.draft_focus(cx).unwrap().is_focused(window));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(right.read(cx).note_draft(cx).is_none()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn linked_note_warns_until_a_rejected_recovery_write_succeeds(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("linked-note-warning");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let root = dir.join("store");
+        fs::write(&root, b"blocked").unwrap();
+        let store = crate::store::Store::open(&root).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        install(cx, Some(dir.clone()), Some(store));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+            test_tab("linked", shared, &grant, window, cx)
+        });
+        let mut note = NoteDraft::new(0, PAGE, [30., 50., 160., 90.], 12.).unwrap();
+        for (text, warning) in [("newest", true), ("newest final", false)] {
+            if !warning {
+                fs::remove_file(&root).unwrap();
+            }
+            note.text = text.into();
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.editor.restore_note(note.clone(), cx);
+                    v.sync_note(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    assert_eq!(v.note_draft(cx).as_ref(), Some(&note));
+                    assert_eq!(
+                        v.notice(cx).is_some(),
+                        warning,
+                        "recovery protection after {text}"
+                    );
+                    assert_eq!(v.shared().unwrap().read(cx).directory().is_none(), warning);
+                })
+            });
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn idle_opened_document_does_zero_paints_after_navigation_settle(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("idle-settle-paints");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        install(cx, None, None);
         let paints = Arc::new(AtomicUsize::new(0));
         let paints_for_view = paints.clone();
         let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), None, cx));
-            let reader = Reader::inert(grant.clone(), pages.clone());
-            let (client, _rx) = reader.subscribe();
-            let viewer = cx.new(|cx| {
-                let mut viewer = Viewer::new(test_options(), "tab-1".into(), window, cx);
-                viewer.tab.shared = Some(shared);
-                viewer.tab.attached = true;
-                viewer.status = Status::Open;
-                viewer.rested = true;
-                viewer.document = Some(Document {
-                    grant: grant.clone(),
-                    id: 1,
-                    name: "sample.pdf".into(),
-                    path: path.clone(),
-                    search: None,
-                    revision: Arc::from("rev-1"),
-                    pages: pages.clone(),
-                    session: client,
-                    text: Layer::default(),
-                    tiles: Tiles::default(),
-                    source: Source::Pdf(json!({"intent": "display"})),
-                    appearance: 0,
-                    edits: None,
-                    changed_pages: Default::default(),
-                    _pump: Task::ready(()),
-                    labels: PageLabels::default(),
-                });
-                viewer
-            });
+            let viewer = cx.new(|cx| test_tab("tab-1", shared, &grant, window, cx));
             let observe = cx.observe(&viewer, |_, _, cx| cx.notify());
             PaintCounter {
                 viewer,
