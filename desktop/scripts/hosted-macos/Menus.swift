@@ -3,7 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 
 private struct Titles: Decodable {
-  let code, language, file, view, window, recent, close, settings: String
+  let code, language, languageName, file, view, window, recent, close, settings: String
   let edit, selectAll, numberPages, applicationMenu: String
 }
 
@@ -152,7 +152,8 @@ extension Viewer {
       descendant(window) { node in
         attribute(node, "AXRole") as? String == "AXButton"
           && ["AXTitle", "AXDescription"].contains {
-            attribute(node, $0) as? String == titles.language
+            let value = (attribute(node, $0) as? String)?.trimmingCharacters(in: .whitespaces)
+            return value == titles.languageName || value == titles.language
           }
       } != nil
     }
@@ -172,14 +173,17 @@ extension Viewer {
     }
     try await pressMenu(first.settings) { $0.item(first.settings) }
     for (index, labels) in (titles + [first]).enumerated() {
-      if index > 0 { try sendKey(kVK_RightArrow) }
+      if index > 0 { try await pressButton(labels.languageName) }
       _ = try await ready("Settings and menus \(labels.code)") {
         self.hasLanguage(labels) && MenuBar(self.app)?.matches(labels, entry) == true ? true : nil
       }
       print("Verified \(labels.language), \(labels.file), \(labels.view), \(labels.window), \(labels.recent)")
     }
     _ = try await capture("menu-settings")
-    try sendKey(kVK_Escape)
+    // Settings opens in its own tab (C7); close that tab to return to the PDF.
+    try await pressMenu(first.close) { bar in
+      bar.menu(first.file).flatMap { bar.item(first.close, under: $0) }
+    }
     _ = try await ready("dismissed Settings") { self.hasLanguage(first) ? nil : true }
     let start = try records().count
     try await pressMenu(first.close) { bar in
