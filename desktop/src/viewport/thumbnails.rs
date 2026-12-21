@@ -870,42 +870,24 @@ impl Viewer {
                 } else {
                     theme.text
                 };
-                let tip_label = label.clone();
-                let suppressed = self.controls.menu_open(cx);
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_1p5()
-                    .py_1()
-                    .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-                    .border_1()
+                crate::ui::IconButton::new(id, icon, label)
+                    .width(px(26.))
+                    .height(px(24.))
+                    .icon_size(px(crate::ui::tokens::CONTROL_ICON_SM))
+                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
+                    .icon_color(fg)
                     .border_color(theme.border)
-                    .when(!ops_disabled, |el| {
-                        el.cursor_pointer()
-                            .hover(move |s| s.bg(theme.selected))
-                            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                                viewer.dispatch(
-                                    action,
-                                    crate::shell::commands::Origin::Toolbar,
-                                    target,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                    })
-                    .when(!suppressed, |el| {
-                        el.tooltip(crate::ui::tooltip(tip_label.clone(), ""))
-                    })
-                    .child(
-                        svg()
-                            .path(icon)
-                            .size(px(crate::ui::tokens::CONTROL_ICON_SM))
-                            .text_color(fg),
-                    )
+                    .hover_bg(theme.selected)
+                    .disabled(ops_disabled)
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.dispatch(
+                            action,
+                            crate::shell::commands::Origin::Toolbar,
+                            target,
+                            window,
+                            cx,
+                        );
+                    }))
             };
 
         Some(

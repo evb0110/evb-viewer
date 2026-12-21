@@ -754,13 +754,16 @@ impl Viewer {
             );
             let none = !current.mixed && current.value.is_none();
             let selected = current.value.as_deref().filter(|_| !current.mixed);
+            let no_fill_label = labels.text("annotations.noFill").to_owned();
             children.push(
                 div()
                     .id("style-fill-none")
                     .role(Role::Button)
                     .keyboard_swatch(theme)
-                    .aria_label(labels.text("annotations.noFill").to_owned())
+                    .aria_label(no_fill_label.clone())
                     .aria_selected(none)
+                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+                    .tooltip(crate::ui::tooltip(no_fill_label, ""))
                     .flex_none()
                     .size(px(14.))
                     .rounded_full()
@@ -779,14 +782,17 @@ impl Viewer {
             for (color, id) in SWATCHES.into_iter().zip(FILL_IDS) {
                 let picked = selected == Some(color);
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
+                let swatch_label = format!("{} {color}", labels.text("annotations.fillColor"));
                 ids.push(id);
                 children.push(
                     div()
                         .id(id)
                         .role(Role::Button)
                         .keyboard_swatch(theme)
-                        .aria_label(format!("{} {color}", labels.text("annotations.fillColor")))
+                        .aria_label(swatch_label.clone())
                         .aria_selected(picked)
+                        .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+                        .tooltip(crate::ui::tooltip(swatch_label, ""))
                         .flex_none()
                         .size(px(14.))
                         .rounded_full()

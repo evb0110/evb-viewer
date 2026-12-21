@@ -54,12 +54,15 @@ impl Viewer {
             .active
             .strings
             .text(property.label());
+        let swatch_label = format!("{label} {}", color.unwrap_or("#rrggbb"));
         div()
             .id(id)
             .role(Role::Button)
             .keyboard_swatch(theme)
-            .aria_label(format!("{label} {}", color.unwrap_or("#rrggbb")))
+            .aria_label(swatch_label.clone())
             .aria_selected(color.is_some())
+            .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+            .tooltip(crate::ui::tooltip(swatch_label, ""))
             .size(px(18.))
             .flex_none()
             .flex()
