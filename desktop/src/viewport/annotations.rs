@@ -612,7 +612,8 @@ impl Viewer {
                 });
             }
         }
-        if let Some(ring) = self.pen_ring(cx) {
+        if let Some([surround, ring]) = self.pen_ring(cx) {
+            window.paint_quad(surround);
             window.paint_quad(ring);
         }
     }

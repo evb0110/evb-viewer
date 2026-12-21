@@ -172,7 +172,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(in crate::viewport) fn pen_ring(&self, cx: &App) -> Option<gpui::PaintQuad> {
+    pub(in crate::viewport) fn pen_ring(&self, cx: &App) -> Option<[gpui::PaintQuad; 2]> {
         let (position, source) = self.editor.pen_hover?;
         let prefs = &cx.global::<Settings>().active;
         if !prefs.pen_tablet_mode {
@@ -180,12 +180,9 @@ impl Viewer {
         }
         let doc = self.document.as_ref()?;
         let (number, _) = doc.text.pdf_point(position)?;
+        let theme = Theme::new(prefs.dark);
         let (diameter, ink, style) = if source == Source::Eraser || self.editor.eraser.is_some() {
-            (
-                RADIUS * 2.,
-                Theme::new(prefs.dark).muted,
-                BorderStyle::Dashed,
-            )
+            (RADIUS * 2., theme.muted, BorderStyle::Dashed)
         } else if self.editor.tool == Some(Tool::Draw) {
             let placed = Placed {
                 placement: doc.text.placement(number)?,
@@ -203,7 +200,12 @@ impl Viewer {
         };
         let r = px(diameter / 2.);
         let bounds = Bounds::new(position - point(r, r), size(px(diameter), px(diameter)));
-        Some(gpui::outline(bounds, ink, style).corner_radii(r))
+        // Keep the ring visible over a shape of the same colour.
+        Some([
+            gpui::outline(bounds.dilate(px(1.)), theme.overlay, BorderStyle::Solid)
+                .corner_radii(r + px(1.)),
+            gpui::outline(bounds, ink, style).corner_radii(r),
+        ])
     }
 }
 

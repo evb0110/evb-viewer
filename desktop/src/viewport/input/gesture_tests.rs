@@ -521,7 +521,9 @@ fn tablet_hover_shows_the_brush_or_eraser_until_that_pen_leaves(cx: &mut gpui::T
         // The system mouse can leave as the tablet takes over the cursor.
         cx.simulate_event(exit());
         cx.read(|cx| {
-            let ring = view.read(cx).pen_ring(cx).expect("pen hover");
+            let [surround, ring] = view.read(cx).pen_ring(cx).expect("pen hover");
+            assert_eq!(surround.bounds, ring.bounds.dilate(px(1.)));
+            assert_ne!(surround.border_color, ring.border_color);
             assert_eq!(ring.bounds.center(), p);
             assert_eq!(ring.border_style, style);
             if source == Source::Eraser {
