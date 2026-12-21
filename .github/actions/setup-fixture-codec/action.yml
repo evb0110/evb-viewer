@@ -1,0 +1,41 @@
+name: Setup native raster fixture codec
+description: Restore or build and cache the compiled fixture-codec test helper binary.
+
+runs:
+  using: composite
+  steps:
+    - name: Check existing fixture-codec binary
+      id: existing
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then
+          bin="native/target/test-fast/examples/fixture-codec.exe"
+        else
+          bin="native/target/test-fast/examples/fixture-codec"
+        fi
+        printf 'bin=%s\n' "$bin" >> "$GITHUB_OUTPUT"
+        if [ -x "$bin" ] || [ -f "$bin" ]; then
+          printf 'present=true\n' >> "$GITHUB_OUTPUT"
+        else
+          printf 'present=false\n' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore cached fixture-codec binary
+      if: steps.existing.outputs.present != 'true'
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.existing.outputs.bin }}
+        key: fixture-codec-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/evb-raster-io/**', 'native/scan-primitives/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
+
+    - name: Build native raster fixture codec on cache miss
+      if: steps.existing.outputs.present != 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: pnpm run build:fixture-codec
+
+    - name: Save fixture-codec binary on main
+      if: steps.existing.outputs.present != 'true' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.existing.outputs.bin }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}

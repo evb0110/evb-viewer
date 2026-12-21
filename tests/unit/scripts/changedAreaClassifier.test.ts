@@ -13,13 +13,12 @@ import {
 } from 'node:fs';
 import { cp, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, relative, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { removeTemporaryDirectory, removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as v from 'valibot';
 import { parse as parseYaml } from 'yaml';
 import { vitestProjects } from '../../../vitest.shared.config';
 
@@ -350,7 +349,7 @@ const PRODUCT_JOBS = [
 ];
 const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'electron_e2e'];
 const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
-const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS, 'android_build', 'android_e2e'];
+const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS];
 const NATIVE_RUNTIME_JOBS = NATIVE_AND_ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
 const RUST_PR = {
     event: 'pull_request',
@@ -378,47 +377,33 @@ const ELECTRON_TEST = 'tests/e2e/electron/smoke/newDocument.e2e.test.ts';
 const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
 
 describe('changed-area classifier', () => {
-    it('selects Android build and emulator tests at Android and shared runtime boundaries without forcing them on generic app or main pushes', () => {
+    it('selects Android build and emulator tests only for Android-specific paths while leaving shared/WASM coverage to nightly and release', () => {
         const pr = { event: 'pull_request' };
-        expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('android_build');
-        expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('android_e2e');
-        for (const file of [
+        for (const nonAndroidFile of [
+            'app/app.vue',
             'app/platform/browser-api/rangePdf.worker.ts',
             'packages/document-store/documentDirectory.ts',
             'packages/wasm-runtime/verified.ts',
-            'android/app/src/main/AndroidManifest.xml',
             'native/evb-engine/src/android.rs',
-            'native/evb-ocr-inference/src/gemm_neon.rs',
-            'native/hayro-jpeg2000/src/lib.rs',
-            'native/jpeg-decoder-compat/src/lib.rs',
             'native/scan-job/src/lib.rs',
             'native/pdf-page-ops/src/incremental.rs',
             'nuxt.config.ts',
         ]) {
-            const result = classifyChangedFiles([file], pr);
-            expect(result.selected, file).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
-            expect(result.fallback_reasons, file).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
+            const result = classifyChangedFiles([nonAndroidFile], pr);
+            expect(result.selected, nonAndroidFile).not.toContain('android_build');
+            expect(result.selected, nonAndroidFile).not.toContain('android_e2e');
+            expect(result.fallback_reasons, nonAndroidFile).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
         }
-        // Only local paths affect this classifier. The unit lane has no registry
-        // cache, and patched external crates have explicit probes above.
-        const metadata = execFileSync(
-            'cargo',
-            ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--no-deps', '--format-version', '1'],
-            { encoding: 'utf8' },
-        );
-        const dependency = v.object({ path: v.optional(v.string()), kind: v.nullable(v.string()), target: v.nullable(v.string()) });
-        const member = v.object({ manifest_path: v.string(), dependencies: v.array(dependency) });
-        const { packages } = v.parse(v.object({ packages: v.array(member) }), JSON.parse(metadata));
-        const members = new Map(packages.map((pkg) => [dirname(pkg.manifest_path), pkg.dependencies]));
-        const linked = new Set([resolve('native/evb-engine')]);
-        for (const dir of linked) {
-            const probe = relative(process.cwd(), join(dir, 'src/lib.rs')).replaceAll('\\', '/');
-            expect(classifyChangedFiles([probe], pr).selected, probe).toEqual(expect.arrayContaining(['android_build', 'android_e2e']));
-            for (const dep of members.get(dir) ?? []) {
-                if (dep.path && dep.kind === null && (!dep.target?.includes('android') || dep.target === 'cfg(target_os = "android")')) {
-                    linked.add(dep.path);
-                }
-            }
+        for (const androidFile of [
+            'android/app/src/main/AndroidManifest.xml',
+            'android/app/build.gradle',
+            'capacitor.config.ts',
+            'app/platform/android/androidHost.ts',
+            'scripts/build-android-web.mjs',
+        ]) {
+            const result = classifyChangedFiles([androidFile], pr);
+            expect(result.selected, androidFile).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
+            expect(result.fallback_reasons, androidFile).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
         }
         expect(classifyChangedFiles(['android/app/build.gradle'], pr).lanes).toEqual([]);
         expect(selectLocalPrelandChecks(['android/app/build.gradle']).commands).toContain('pnpm run android:test');
@@ -531,11 +516,10 @@ describe('changed-area classifier', () => {
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
         const fullNativeJobs = NATIVE_RUNTIME_JOBS.toSpliced(BASE_JOBS.length + 1, 0, 'scan_cleanup_catastrophe');
-        const androidNativeJobs = [...NATIVE_RUNTIME_JOBS, 'android_build', 'android_e2e'];
         // desktop/ embeds the FreeText faces, so they also select desktop_native after rust.
         const fontJobs = fullNativeJobs.toSpliced(fullNativeJobs.indexOf('rust') + 1, 0, 'desktop_native');
         for (const [file, jobs] of [
-            ['native/pdf-page-ops/src/incremental.rs', androidNativeJobs],
+            ['native/pdf-page-ops/src/incremental.rs', NATIVE_RUNTIME_JOBS],
             ['native/pdf-search/src/lib.rs', NATIVE_RUNTIME_JOBS],
             ['.cargo/config.toml', fullNativeJobs],
             ['rust-toolchain.toml', fullNativeJobs],
@@ -579,7 +563,7 @@ describe('changed-area classifier', () => {
         const pdfSearch = 'native/pdf-search/src/lib.rs';
         const fullRust = { rust_crates: [], rust_catastrophe: true };
 
-        it('scopes leaf crate changes and runs catastrophe only with Scan Cleanup in the selection', () => {
+        it('scopes crates by transitive reverse dependency closure and runs catastrophe only when Scan Cleanup is affected', () => {
             const searchOnly = classifyChangedFiles([pdfSearch], RUST_PR);
             expect(searchOnly).toMatchObject({ rust_crates: ['evb-pdf-search'], rust_catastrophe: false });
             expect(searchOnly.selected).toContain('rust');
@@ -589,11 +573,24 @@ describe('changed-area classifier', () => {
                 rust_catastrophe: true,
                 selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe']),
             });
+            // Editing scan-primitives pulls in its dependent evb-scan-cleanup (and catastrophe), not unrelated crates.
+            expect(classifyChangedFiles(['native/scan-primitives/src/lib.rs'], RUST_PR)).toMatchObject({
+                rust_crates: ['evb-scan-cleanup', 'scan-primitives'],
+                rust_catastrophe: true,
+                selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe']),
+            });
+            // On the real workspace graph, editing pdf-page-ops pulls only {evb-engine, evb-pdf-page-ops, evb-scan-job}.
+            const realPdfPageOps = classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], { event: 'pull_request' });
+            expect(realPdfPageOps).toMatchObject({
+                rust_crates: ['evb-engine', 'evb-pdf-page-ops', 'evb-scan-job'],
+                rust_catastrophe: false,
+            });
+            expect(realPdfPageOps.selected).not.toContain('scan_cleanup_catastrophe');
         });
 
         it.each([
-            'native/scan-primitives/src/lib.rs',
             'native/protocol-fixtures/request.rs',
+            'native/hayro-jpeg2000/src/lib.rs',
             'native/pdf-image-combine/tests/fixtures/profile.icc',
             'native/pdf-search/Cargo.toml',
             'Cargo.lock',
@@ -822,7 +819,7 @@ describe('changed-area classifier', () => {
         'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
         expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
-            selected: file.startsWith('app/platform/browser-api/') ? [...PRODUCT_JOBS, 'android_build', 'android_e2e'] : PRODUCT_JOBS,
+            selected: PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
             packaged_smoke: true,
@@ -1359,7 +1356,7 @@ describe('changed-area classifier', () => {
             expect(jobs.unit_app?.steps.some(({ name }) => name === 'Build Electron bundle')).toBe(false);
             expect(jobs.electron_e2e?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
-            expect(jobs.windows_atomic_pdf_replacement?.needs).toEqual(['changed_areas', 'build_wasm']);
+            expect(jobs.windows_atomic_pdf_replacement?.needs).toBe('changed_areas');
             expect(jobs.browser_integration_esbuild?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm', 'strict_build']);
         });
@@ -1397,6 +1394,7 @@ describe('changed-area classifier', () => {
                 RUN_CLIPPY: '${{ matrix.clippy }}',
             });
             expect(testStep.env).toEqual({
+                SHARD_NAME: '${{ matrix.shard }}',
                 SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
                 SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
                 SHARD_TARGETS: '${{ matrix.targets }}',
@@ -1419,6 +1417,8 @@ describe('changed-area classifier', () => {
             const fullShards = expandRustShardMatrix(true, []);
             expect(fullShards.map(({ shard }) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
             expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['other']);
+            expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast')).toBe(true);
+            expect(fullShards.filter(({ save_cache }) => save_cache).map(({ shard }) => shard)).toEqual(['other']);
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-lib')).toMatchObject({
                 targets: 'lib',
                 clippy: false,
@@ -1427,7 +1427,7 @@ describe('changed-area classifier', () => {
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-suite')).toMatchObject({
                 targets: 'suite-bins',
                 clippy: true,
-                save_cache: true,
+                save_cache: false,
             });
             expect(expandRustShardMatrix(true, ['evb-pdf-search'])).toMatchObject([
                 { shard: 'other', crates: ['evb-pdf-search'], exclude: [], workspace_checks: true },
@@ -1556,7 +1556,11 @@ describe('changed-area classifier', () => {
             expect(String(jobs.gates_ok?.steps[0]?.with?.['sparse-checkout'] ?? '')).not.toMatch(/(?:^|\n)\s*(?:app|electron|landing)\b/u);
 
             // 2. No PR cache thrash: forbid unscoped actions/cache@ and require main-only guards on every cache save.
-            const actionFiles = ['.github/actions/setup-ci-env/action.yml', '.github/actions/setup-android/action.yml'];
+            const actionFiles = [
+                '.github/actions/setup-ci-env/action.yml',
+                '.github/actions/setup-android/action.yml',
+                '.github/actions/setup-fixture-codec/action.yml',
+            ];
             const allStepSources: Array<{
                 owner: string;
                 steps: { name?: string; if?: string; uses?: string; with?: Record<string, unknown> }[];
@@ -1674,7 +1678,10 @@ describe('changed-area classifier', () => {
             };
             expect(nightly.jobs.nightly_android_build).toBeDefined();
             expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
-            expect(nightly.jobs.report?.needs).toEqual(expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e']));
+            expect(nightly.jobs.nightly_desktop_native_arm64).toBeDefined();
+            expect(nightly.jobs.report?.needs).toEqual(
+                expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e', 'nightly_desktop_native_arm64']),
+            );
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('changed_areas: cancelled');
@@ -1747,22 +1754,14 @@ describe('changed-area classifier', () => {
                 expect(condition, jobName).toContain("needs.build_wasm.result == 'skipped'");
                 expect(condition, jobName).toContain("needs.changed_areas.outputs.wasm_cache_hit == 'true'");
             }
-            expect(jobs.windows_atomic_pdf_replacement?.if ?? '').toContain("needs.build_wasm.result == 'skipped'");
-            expect(jobs.windows_atomic_pdf_replacement?.if ?? '').toContain(
-                "needs.changed_areas.outputs.reused_baseline_wasm_attempt != ''",
-            );
+            expect(jobs.windows_atomic_pdf_replacement?.if ?? '').not.toContain('needs.build_wasm');
             for (const jobName of ['native_pdf_integration', 'scan_cleanup_oracles', 'electron_e2e'] as const) {
                 const condition = jobs[jobName]?.if ?? '';
                 expect(condition, jobName).toContain('!cancelled()');
                 expect(condition, jobName).toContain("needs.changed_areas.result == 'success'");
                 expect(condition, jobName).toContain("needs.strict_build.result == 'success'");
             }
-            for (const jobName of [
-                'strict_build',
-                'windows_atomic_pdf_replacement',
-                'browser_integration_esbuild',
-                'browser_integration',
-            ] as const) {
+            for (const jobName of ['strict_build', 'browser_integration_esbuild', 'browser_integration'] as const) {
                 const downloadStep = jobs[jobName]!.steps.find(({ name }) => name === 'Download browser WASM builds')!;
                 expect(downloadStep.with).toMatchObject({
                     name: 'browser-wasm',
@@ -1846,11 +1845,15 @@ describe('changed-area classifier', () => {
             };
             expect(() => requireWorkflowGates(reusedNeeds, 'pull_request')).not.toThrow();
 
-            // PR WASM cache hit bypasses build_wasm cleanly when windows_atomic_pdf_replacement is not selected.
+            // PR WASM cache hit bypasses build_wasm cleanly even when windows_atomic_pdf_replacement is selected.
             const wasmCacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, true);
             expect(JSON.parse(wasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'pull_request')).not.toThrow();
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'push')).toThrow('Incomplete changed-area job selection');
+            const electronWasmCacheHitNeeds = makeNeeds(['electron/main.ts'], 'pull_request', false, null, true);
+            expect(JSON.parse(electronWasmCacheHitNeeds.changed_areas.outputs.selected!)).toContain('windows_atomic_pdf_replacement');
+            expect(JSON.parse(electronWasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
+            expect(() => requireWorkflowGates(electronWasmCacheHitNeeds, 'pull_request')).not.toThrow();
 
             // Fail closed on push event, missing commit, wasmAttempt > attempt, or missing strict_build dependency.
             expect(() => requireWorkflowGates(reusedNeeds, 'push')).toThrow('Incomplete changed-area job selection');
@@ -1931,16 +1934,16 @@ describe('changed-area classifier', () => {
             const scanCleanupShards = expandRustShardMatrix(true, ['evb-scan-cleanup']);
             const pdfPageOpsShards = expandRustShardMatrix(true, ['evb-pdf-page-ops']);
 
-            // All 4 verified-tree subsets of {rust, scan_cleanup_catastrophe} are accepted when consistent.
+            // Full closure proof skips both rust and scan_cleanup_catastrophe on verified-tree push.
             const fullProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
-                rustShards: fullShards,
+                rustShards: scanCleanupShards,
                 catastrophe: true,
             });
             expect(JSON.parse(fullProved.changed_areas.outputs.selected!)).toEqual(['publication_policy', 'build_wasm']);
             expect(() => requireWorkflowGates(fullProved, 'push')).not.toThrow();
 
             const fullShardsNoCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
-                rustShards: fullShards,
+                rustShards: scanCleanupShards,
                 catastrophe: false,
             });
             expect(JSON.parse(fullShardsNoCatastrophe.changed_areas.outputs.selected!)).toEqual([
@@ -1951,7 +1954,7 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(fullShardsNoCatastrophe, 'push')).not.toThrow();
 
             const partialWithCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
-                rustShards: scanCleanupShards,
+                rustShards: scanCleanupShards.filter((s) => s.shard === 'scan-cleanup-lib'),
                 catastrophe: true,
             });
             expect(JSON.parse(partialWithCatastrophe.changed_areas.outputs.selected!)).toEqual([
@@ -1961,17 +1964,13 @@ describe('changed-area classifier', () => {
             ]);
             expect(() => requireWorkflowGates(partialWithCatastrophe, 'push')).not.toThrow();
 
-            const partialNoCatastrophe = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push', true, {
+            // pdf-page-ops closure does not include evb-scan-cleanup, so catastrophe is not required.
+            const pdfPageOpsProved = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push', true, {
                 rustShards: pdfPageOpsShards,
                 catastrophe: false,
             });
-            expect(JSON.parse(partialNoCatastrophe.changed_areas.outputs.selected!)).toEqual([
-                'publication_policy',
-                'build_wasm',
-                'rust',
-                'scan_cleanup_catastrophe',
-            ]);
-            expect(() => requireWorkflowGates(partialNoCatastrophe, 'push')).not.toThrow();
+            expect(JSON.parse(pdfPageOpsProved.changed_areas.outputs.selected!)).toEqual(['publication_policy', 'build_wasm']);
+            expect(() => requireWorkflowGates(pdfPageOpsProved, 'push')).not.toThrow();
 
             // Rejects missing remaining shard in rust_shards.
             const missingShard = structuredClone(partialWithCatastrophe);
@@ -2144,42 +2143,16 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('runs only unproven Rust shards and catastrophe oracle on verified-tree pushes and blocks reuse on workspace changes', () => {
+    it('runs only unproven affected Rust shards and catastrophe oracle on verified-tree pushes and blocks reuse on workspace changes', () => {
         const fullShards = expandRustShardMatrix(true, []);
-        const scanCleanupShards = expandRustShardMatrix(true, ['evb-scan-cleanup']);
-        const pdfPageOpsShards = expandRustShardMatrix(true, ['evb-pdf-page-ops']);
-        const pdfSearchShards = expandRustShardMatrix(true, ['evb-pdf-search']);
+        const scanCleanupClosure = ['evb-engine', 'evb-scan-cleanup', 'evb-scan-job'];
+        const scanCleanupShards = expandRustShardMatrix(true, scanCleanupClosure);
+        const pdfPageOpsClosure = ['evb-engine', 'evb-pdf-page-ops', 'evb-scan-job'];
+        const pdfPageOpsShards = expandRustShardMatrix(true, pdfPageOpsClosure);
+        const pdfSearchClosure = ['evb-engine', 'evb-pdf-search'];
+        const pdfSearchShards = expandRustShardMatrix(true, pdfSearchClosure);
 
-        // Full proof (all 4 shards + catastrophe) skips both rust and scan_cleanup_catastrophe.
-        expect(
-            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
-                event: 'push',
-                verifiedTree: true,
-                provedRust: { rustShards: fullShards, catastrophe: true },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm'],
-            rust_shards: [],
-            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other'],
-            rust_catastrophe: false,
-            verifiedTree: true,
-        });
-
-        // Full Rust shards without catastrophe skips rust and runs scan_cleanup_catastrophe.
-        expect(
-            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
-                event: 'push',
-                verifiedTree: true,
-                provedRust: { rustShards: fullShards, catastrophe: false },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm', 'scan_cleanup_catastrophe'],
-            rust_shards: [],
-            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other'],
-            rust_catastrophe: true,
-        });
-
-        // Scoped scan-cleanup PR proof runs only the complement (pdf-page-ops + full other) and skips catastrophe.
+        // Proving the exact affected scan-cleanup closure + catastrophe skips both rust and scan_cleanup_catastrophe.
         expect(
             classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
                 event: 'push',
@@ -2187,13 +2160,45 @@ describe('changed-area classifier', () => {
                 provedRust: { rustShards: scanCleanupShards, catastrophe: true },
             }),
         ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm'],
+            rust_crates: scanCleanupClosure,
+            rust_shards: [],
+            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'other'],
+            rust_catastrophe: false,
+            verifiedTree: true,
+        });
+
+        // Proving the closure without catastrophe skips rust and runs scan_cleanup_catastrophe.
+        expect(
+            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: { rustShards: scanCleanupShards, catastrophe: false },
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm', 'scan_cleanup_catastrophe'],
+            rust_crates: scanCleanupClosure,
+            rust_shards: [],
+            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'other'],
+            rust_catastrophe: true,
+        });
+
+        // Partial scan-cleanup PR proof (missing `other` for evb-engine/evb-scan-job) runs only the missing shard.
+        expect(
+            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: { rustShards: scanCleanupShards.filter((s) => s.shard !== 'other'), catastrophe: true },
+            }),
+        ).toMatchObject({
             selected: ['publication_policy', 'build_wasm', 'rust'],
-            rust_shards: fullShards.filter((s) => s.shard === 'pdf-page-ops' || s.shard === 'other'),
+            rust_crates: scanCleanupClosure,
+            rust_shards: scanCleanupShards.filter((s) => s.shard === 'other'),
             rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
             rust_catastrophe: false,
         });
 
-        // Scoped pdf-page-ops PR proof runs scan-cleanup + full other + catastrophe.
+        // Scoped pdf-page-ops closure proof skips both rust and catastrophe (evb-scan-cleanup is unaffected).
         expect(
             classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], {
                 event: 'push',
@@ -2201,13 +2206,14 @@ describe('changed-area classifier', () => {
                 provedRust: { rustShards: pdfPageOpsShards, catastrophe: false },
             }),
         ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
-            rust_shards: fullShards.filter((s) => s.shard !== 'pdf-page-ops'),
-            rust_proved_shards: ['pdf-page-ops'],
-            rust_catastrophe: true,
+            selected: ['publication_policy', 'build_wasm'],
+            rust_crates: pdfPageOpsClosure,
+            rust_shards: [],
+            rust_proved_shards: ['pdf-page-ops', 'other'],
+            rust_catastrophe: false,
         });
 
-        // Scoped other shard (explicit crates, empty exclude) never matches full other, so full matrix runs.
+        // Proving the exact pdf-search closure skips rust and catastrophe; a mismatched shard reruns the closure.
         expect(
             classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
                 event: 'push',
@@ -2215,26 +2221,28 @@ describe('changed-area classifier', () => {
                 provedRust: { rustShards: pdfSearchShards, catastrophe: false },
             }),
         ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
-            rust_shards: fullShards,
-            rust_proved_shards: [],
-            rust_catastrophe: true,
+            selected: ['publication_policy', 'build_wasm'],
+            rust_crates: pdfSearchClosure,
+            rust_shards: [],
+            rust_proved_shards: ['other'],
+            rust_catastrophe: false,
         });
 
-        // Full other shard without workspace_checks: true does not satisfy required full other.
+        // A shard without workspace_checks: true does not satisfy required `other`.
         expect(
             classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
                 event: 'push',
                 verifiedTree: true,
                 provedRust: {
-                    rustShards: fullShards.map((s) => (s.shard === 'other' ? { ...s, workspace_checks: false } : s)),
-                    catastrophe: true,
+                    rustShards: pdfSearchShards.map((s) => (s.shard === 'other' ? { ...s, workspace_checks: false } : s)),
+                    catastrophe: false,
                 },
             }),
         ).toMatchObject({
             selected: ['publication_policy', 'build_wasm', 'rust'],
-            rust_shards: fullShards.filter((s) => s.shard === 'other'),
-            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops'],
+            rust_crates: pdfSearchClosure,
+            rust_shards: pdfSearchShards,
+            rust_proved_shards: [],
             rust_catastrophe: false,
         });
 
@@ -2255,13 +2263,15 @@ describe('changed-area classifier', () => {
                 workspaceFile,
             ).toMatchObject({
                 selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                rust_crates: [],
                 rust_shards: fullShards,
                 rust_proved_shards: [],
                 rust_catastrophe: true,
             });
         }
 
-        // CLI --proved-rust integration on verified-tree push and malformed JSON fail-closed fallback.
+        // CLI --proved-rust integration on verified-tree push (temp repo without Cargo.toml fails closed to full matrix)
+        // and malformed JSON fail-closed fallback.
         const root = createTempRepository();
         try {
             writeFileSync(join(root, 'README.md'), '# Fixture\n');
@@ -2274,10 +2284,11 @@ describe('changed-area classifier', () => {
             expect(
                 runClassifierForRange(root, head, head, {
                     event: 'push',
-                    provedRustJson: JSON.stringify({ rustShards: scanCleanupShards, catastrophe: true }),
+                    provedRustJson: JSON.stringify({ rustShards: scanCleanupShards.filter((s) => s.shard !== 'other'), catastrophe: true }),
                 }),
             ).toMatchObject({
                 selected: ['publication_policy', 'build_wasm', 'rust'],
+                rust_crates: [],
                 rust_shards: fullShards.filter((s) => s.shard === 'pdf-page-ops' || s.shard === 'other'),
                 rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
                 rust_catastrophe: false,
@@ -2291,6 +2302,7 @@ describe('changed-area classifier', () => {
                 }),
             ).toMatchObject({
                 selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                rust_crates: [],
                 rust_shards: fullShards,
                 rust_proved_shards: [],
                 rust_catastrophe: true,
@@ -2301,7 +2313,7 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it.concurrent('runs the full Rust suite for a verified merge that changed a Rust crate', async () => {
+    it.concurrent('falls back to the full Rust suite for a verified merge when Cargo metadata is unavailable', async () => {
         const root = await createTempRepositoryAsync();
         try {
             writeFileSync(join(root, 'README.md'), '# Fixture\n');

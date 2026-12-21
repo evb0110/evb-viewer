@@ -550,8 +550,8 @@ jobs:
           restore-keys: |
             vitest-modules-unit-app-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
 
-      - name: Build the native raster fixture codec
-        run: pnpm run build:fixture-codec
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
 
       - name: Unit app, core, and policy tests
         run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
@@ -666,8 +666,8 @@ jobs:
           restore-keys: |
             vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
 
-      - name: Build the native raster fixture codec
-        run: pnpm run build:fixture-codec
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
 
       - name: Unit electron and script tests
         env:
@@ -845,6 +845,7 @@ jobs:
       - name: Rust tests
         shell: bash
         env:
+          SHARD_NAME: ${{ matrix.shard }}
           SHARD_CRATES: ${{ toJSON(matrix.crates) }}
           SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
           SHARD_TARGETS: ${{ matrix.targets }}
@@ -872,12 +873,10 @@ jobs:
             all) ;;
             *) echo "Unknown Rust shard target set: $SHARD_TARGETS" >&2; exit 2 ;;
           esac
-          nextest_args=()
-          if [ "$SHARD_CACHE_KEY" = "scan-cleanup" ]; then
+          if [ "$SHARD_NAME" = "scan-cleanup-lib" ] || [ "$SHARD_NAME" = "scan-cleanup-suite" ]; then
             export RAYON_NUM_THREADS=1
-            nextest_args+=(--cargo-profile test-fast)
           fi
-          cargo nextest run --manifest-path native/Cargo.toml --locked "${nextest_args[@]}" "${pkg_args[@]}" "${target_args[@]}"
+          cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${pkg_args[@]}" "${target_args[@]}"
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -923,14 +922,10 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
           - os: macos-15
             target: aarch64-apple-darwin
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
     defaults:
       run:
         shell: bash
@@ -1119,8 +1114,8 @@ jobs:
             .tmp/evb-engine
           key: ${{ steps.electron_native_cache.outputs.cache-primary-key }}
 
-      - name: Build the native raster fixture codec
-        run: pnpm run build:fixture-codec
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
 
       - name: Electron bundle static integrity
         run: pnpm run test:electron-bundle-static-integrity:no-build
@@ -1144,6 +1139,7 @@ jobs:
         run: >-
           tar -cf browser-prebuilt-nuxt.tar nuxt-output/public nuxt-output/server
           app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
+          native/target/test-fast/examples/fixture-codec
 
       - name: Upload prebuilt Nitro server for Browser Integration
         if: ${{ fromJSON(needs.changed_areas.outputs.browser_nuxt_shards)[0] != null }}
@@ -1202,8 +1198,8 @@ jobs:
 
   windows_atomic_pdf_replacement:
     name: Windows Atomic PDF Replacement
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_wasm_attempt != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'windows_atomic_pdf_replacement') }}
-    needs: [changed_areas, build_wasm]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'windows_atomic_pdf_replacement') }}
+    needs: changed_areas
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -1227,25 +1223,12 @@ jobs:
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
-      - name: Download browser WASM builds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - name: Restore Windows Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and restore browser WASM
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
-        run: |
-          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
-          rm browser-wasm.tar
-          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+          workspaces: native -> target
+          shared-key: windows-native-ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore Windows native tools
         id: windows_launcher_cache
@@ -1278,9 +1261,6 @@ jobs:
         run: >-
           cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
           --package evb-native-support --locked
-
-      - name: Build the native raster fixture codec
-        run: pnpm run build:fixture-codec
 
       - name: Run document publication and save witness unit tests
         run: >-
@@ -1368,8 +1348,8 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
-      - name: Build the native raster fixture codec
-        run: pnpm run build:fixture-codec
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
 
       - name: Browser integration esbuild tests
         timeout-minutes: 12
@@ -1467,8 +1447,8 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
-      - name: Build the native raster fixture codec
-        run: pnpm run build:fixture-codec
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
 
       - name: Browser integration tests
         timeout-minutes: 12

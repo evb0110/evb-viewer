@@ -69,10 +69,13 @@ describe('staged WASM import contracts', () => {
             getCargoFingerprintEnvironment({
                 CARGO_INCREMENTAL: '0',
                 CARGO_PROFILE_RELEASE_INCREMENTAL: 'true',
+                EVB_CARGO_NODE: '/home/runner/evb-toolchain/node/bin/node',
+                EVB_CARGO_RUSTFLAGS: '["-C","target-feature=+simd128"]',
             }),
         ).toEqual({
             CARGO_INCREMENTAL: '0',
             CARGO_PROFILE_RELEASE_INCREMENTAL: 'true',
+            EVB_CARGO_RUSTFLAGS: '["-C","target-feature=+simd128"]',
         });
 
         const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');

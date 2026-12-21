@@ -101,7 +101,6 @@ const WASM_CONSUMERS = Object.freeze([
     'strict_build',
     'browser_integration',
     'native_pdf_integration',
-    'windows_atomic_pdf_replacement',
     'scan_cleanup_oracles',
     'android_build',
 ]);
@@ -149,38 +148,6 @@ const ANDROID_PATTERNS = Object.freeze([
     'scripts/build-android-web.mjs',
     'scripts/lib/clientShellBundle.mjs',
     'tests/integration/android/**',
-]);
-
-export const ANDROID_ENGINE_RUST_PATTERNS = Object.freeze([
-    'native/Cargo.toml',
-    'native/Cargo.lock',
-    'native/rust-toolchain.toml',
-    'native/evb-djvu/**',
-    'native/evb-engine/**',
-    'native/evb-image-codecs/**',
-    'native/evb-ml/**',
-    'native/evb-native-support/**',
-    'native/evb-ocr/**',
-    'native/evb-ocr-inference/**',
-    'native/evb-raster-io/**',
-    'native/hayro-jpeg2000/**',
-    'native/jbig2-codec/**',
-    'native/jpeg-decoder-compat/**',
-    'native/ocr-policy/**',
-    'native/pdf-image-combine/**',
-    'native/pdf-page-ops/**',
-    'native/scan-cleanup/**',
-    'native/scan-job/**',
-    'native/scan-primitives/**',
-]);
-
-const ANDROID_SHARED_RUNTIME_PATTERNS = Object.freeze([
-    ...ANDROID_ENGINE_RUST_PATTERNS,
-    'app/platform/browser*/**',
-    'app/utils/platform.ts',
-    'packages/document-store/**',
-    'packages/wasm-runtime/**',
-    'nuxt.config.ts',
 ]);
 
 // Nothing outside the extension imports it; its sources are bundled only by
@@ -594,11 +561,7 @@ function applyBaselineAndWasmCache(selection, reusedBaseline, event, wasmCacheHi
         const skippedJobs = reusedBaseline.wasmAttempt !== '' ? REUSABLE_BASELINE_JOBS : ['lint', 'typecheck', 'unit_app', 'unit'];
         selected = selected.filter((job) => !skippedJobs.includes(job));
     }
-    const bypassBuildWasm =
-        event === 'pull_request' &&
-        wasmCacheHit === true &&
-        selected.includes('build_wasm') &&
-        !selected.includes('windows_atomic_pdf_replacement');
+    const bypassBuildWasm = event === 'pull_request' && wasmCacheHit === true && selected.includes('build_wasm');
     if (bypassBuildWasm) {
         selected = selected.filter((job) => job !== 'build_wasm');
     }
@@ -723,7 +686,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
         shards.push(
             {
                 shard: 'scan-cleanup-lib',
-                cache_key: 'scan-cleanup',
+                cache_key: 'native-test-fast',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -734,8 +697,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             },
             {
                 shard: 'scan-cleanup-suite',
-                cache_key: 'scan-cleanup',
-                save_cache: true,
+                cache_key: 'native-test-fast',
+                save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
                 targets: 'suite-bins',
@@ -748,8 +711,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includePdfPageOps) {
         shards.push({
             shard: 'pdf-page-ops',
-            cache_key: 'pdf-page-ops',
-            save_cache: true,
+            cache_key: 'native-test-fast',
+            save_cache: false,
             crates: ['evb-pdf-page-ops'],
             exclude: [],
             targets: 'all',
@@ -761,7 +724,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includeOther) {
         shards.push({
             shard: 'other',
-            cache_key: 'other',
+            cache_key: 'native-test-fast',
             save_cache: true,
             crates: otherCrates,
             exclude: fullWorkspace ? [...DEDICATED_RUST_SHARD_CRATES] : [],
@@ -775,6 +738,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
         const owner = shards.find((entry) => entry.clippy) ?? shards[0];
         if (owner) {
             owner.workspace_checks = true;
+            owner.save_cache = true;
         }
     }
     return shards;
@@ -850,14 +814,20 @@ function validateRequiredMatrices(
             throw new Error('Invalid rust selection matrix');
         }
         if (verifiedTree) {
-            if (!Array.isArray(rustCrates) || rustCrates.length > 0 || !Array.isArray(rustShards)) {
+            if (
+                !Array.isArray(rustCrates) ||
+                !rustCrates.every((crate) => typeof crate === 'string' && crate.length > 0) ||
+                !Array.isArray(rustShards)
+            ) {
+                throw new Error('Invalid rust selection matrix');
+            }
+            const requiredShards = expandRustShardMatrix(jobs.has('rust') || rustProvedShards.length > 0, rustCrates);
+            const requiredNames = requiredShards.map((entry) => entry.shard);
+            if (!isUniqueSubset(rustProvedShards, requiredNames)) {
                 throw new Error('Invalid rust selection matrix');
             }
             const provedSet = new Set(rustProvedShards);
-            const expectedRustShards =
-                rustProvedShards.length > 0
-                    ? expandRustShardMatrix(true, []).filter((entry) => !provedSet.has(entry.shard))
-                    : expandRustShardMatrix(jobs.has('rust'), []);
+            const expectedRustShards = requiredShards.filter((entry) => !provedSet.has(entry.shard));
             if (Boolean(expectedRustShards.length) !== jobs.has('rust') || !isDeepStrictEqual(rustShards, expectedRustShards)) {
                 throw new Error('Invalid rust selection matrix');
             }
@@ -922,15 +892,7 @@ export function requireWorkflowGates(needs, event) {
     if (hasAnyReuseOutput && (!hasValidReuse || event !== 'pull_request' || verifiedTree || docsOnly || desktopOnly)) {
         throw new Error('Incomplete changed-area job selection');
     }
-    if (
-        wasmCacheHit &&
-        (event !== 'pull_request' ||
-            verifiedTree ||
-            docsOnly ||
-            desktopOnly ||
-            jobs.has('build_wasm') ||
-            jobs.has('windows_atomic_pdf_replacement'))
-    ) {
+    if (wasmCacheHit && (event !== 'pull_request' || verifiedTree || docsOnly || desktopOnly || jobs.has('build_wasm'))) {
         throw new Error('Incomplete changed-area job selection');
     }
     const reusedBaseline = hasValidReuse && event === 'pull_request' && !verifiedTree && !docsOnly && !desktopOnly;
@@ -1051,17 +1013,57 @@ function selectRustTests(files, loadWorkspace) {
         return fullRustTests;
     }
 
-    const dependencyPaths = new Set(packages.flatMap(({ dependencies }) => dependencies.map((dependency) => dependency.path)));
-    const members = new Map(
+    const membersByDir = new Map(packages.map((member) => [path.resolve(path.dirname(member.manifest_path)), member]));
+    const membersByRelDir = new Map(
         packages.map((member) => [normalizePath(path.relative(process.cwd(), path.dirname(member.manifest_path))), member]),
     );
+    /** @type {Map<string, Set<ICargoWorkspacePackage>>} */
+    const dependentsByDir = new Map();
+    for (const member of packages) {
+        for (const dependency of member.dependencies) {
+            if (!dependency.path) {
+                continue;
+            }
+            const depDir = path.resolve(path.dirname(member.manifest_path), dependency.path);
+            const dependents = dependentsByDir.get(depDir) ?? new Set();
+            dependents.add(member);
+            dependentsByDir.set(depDir, dependents);
+        }
+    }
+
+    /** @type {Set<string>} */
+    const visitedDirs = new Set();
+    /** @type {string[]} */
+    const queue = [];
+    /** @type {Set<string>} */
     const crates = new Set();
     for (const file of nativeFiles) {
-        const member = members.get(file.split('/').slice(0, 2).join('/'));
-        if (!member || dependencyPaths.has(path.dirname(member.manifest_path))) {
+        const member = membersByRelDir.get(file.split('/').slice(0, 2).join('/'));
+        if (!member) {
             return fullRustTests;
         }
-        crates.add(member.name);
+        const dir = path.resolve(path.dirname(member.manifest_path));
+        if (!visitedDirs.has(dir)) {
+            visitedDirs.add(dir);
+            queue.push(dir);
+        }
+    }
+    while (queue.length > 0) {
+        const currentDir = queue.pop();
+        if (!currentDir) {
+            continue;
+        }
+        const member = membersByDir.get(currentDir);
+        if (member) {
+            crates.add(member.name);
+        }
+        for (const dependent of dependentsByDir.get(currentDir) ?? []) {
+            const depDir = path.resolve(path.dirname(dependent.manifest_path));
+            if (!visitedDirs.has(depDir)) {
+                visitedDirs.add(depDir);
+                queue.push(depDir);
+            }
+        }
     }
 
     return { rust_crates: [...crates].sort(), rust_catastrophe: crates.has('evb-scan-cleanup') };
@@ -1151,20 +1153,27 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
+        /** @type {string[]} */
+        let rustCrates = [];
         /** @type {IRustShard[]} */
         let rustShards = [];
         /** @type {string[]} */
         let rustProvedShards = [];
         let rustCatastrophe = false;
-        // A passing PR can have scoped Rust tests. On a verified tree, run only
-        // the Rust shards (and catastrophe oracle) not identically proved by the
-        // PR run, and always run the full matrix when workspace or dependency
-        // files changed so main's Rust dependency caches stay warm.
+        // A passing PR runs the transitive reverse-dependency Rust closure for
+        // its changed crates. On a verified tree, require only that same closure
+        // minus shards already identically proved by the PR run, and fall back
+        // to the full matrix when workspace/dependency files changed so main's
+        // Rust dependency cache stays warm.
         if (classifyChangedFiles(files, { lanes: availableLanes }).selected.includes('rust')) {
-            const required = expandRustShardMatrix(true, []);
             const reuseAllowed =
                 Array.isArray(normalizedFiles) &&
                 !normalizedFiles.some((file) => matchesAny(file, RUST_WORKSPACE_PATTERNS) && !matchesAny(file, DESKTOP_NATIVE_PATTERNS));
+            const requiredSelection = reuseAllowed
+                ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace)
+                : fullRustTests;
+            rustCrates = requiredSelection.rust_crates;
+            const required = expandRustShardMatrix(true, rustCrates);
             const proof = reuseAllowed ? normalizeProvedRust(options.provedRust) : { rustShards: [], catastrophe: false };
             /** @type {IRustShard[]} */
             const remaining = [];
@@ -1182,13 +1191,13 @@ export function classifyChangedFiles(files, options = {}) {
             if (remaining.length > 0) {
                 selected.add('rust');
             }
-            rustCatastrophe = !(reuseAllowed && proof.catastrophe === true);
+            rustCatastrophe = requiredSelection.rust_catastrophe && !(reuseAllowed && proof.catastrophe === true);
             if (rustCatastrophe) {
                 selected.add('scan_cleanup_catastrophe');
             }
         }
         return {
-            rust_crates: [],
+            rust_crates: rustCrates,
             rust_proved_shards: rustProvedShards,
             rust_shards: rustShards,
             rust_catastrophe: rustCatastrophe,
@@ -1302,14 +1311,13 @@ export function classifyChangedFiles(files, options = {}) {
             continue;
         }
 
-        // Android-native changes enter their own lanes before generic product mapping;
-        // shared runtime code still receives its desktop/browser coverage below.
+        // Android-native changes enter their own lanes before generic product mapping.
+        // Shared runtime and WASM changes are verified daily in ci-nightly.yml
+        // (nightly_android_build + nightly_android_e2e) and release.yml instead of
+        // gating every non-Android PR on an 18-minute Android build/emulator tail.
         if (matchesAny(file, ANDROID_PATTERNS)) {
             addJobs(selected, ['android_build', 'android_e2e']);
             continue;
-        }
-        if (matchesAny(file, [...ANDROID_SHARED_RUNTIME_PATTERNS, ...WASM_ARTIFACT_PATTERNS])) {
-            addJobs(selected, ['android_build', 'android_e2e']);
         }
 
         let matched = false;
@@ -1499,7 +1507,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         if (matchesAny(file, WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS)) {
-            addJobs(selected, ['build_wasm', 'windows_atomic_pdf_replacement']);
+            selected.add('windows_atomic_pdf_replacement');
             matched = true;
         }
 
