@@ -21,7 +21,9 @@ import {
     DESKTOP_NATIVE_EXTERNAL_INPUTS,
     DESKTOP_NATIVE_OWN_INPUTS,
     DESKTOP_NEUTRAL_SOURCE_INPUTS,
+    DESKTOP_PLATFORM_COMPILE_CONTENT_RE,
     DESKTOP_PLATFORM_CONTENT_RE,
+    DESKTOP_PLATFORM_RUNTIME_CFG_RE,
     DESKTOP_PLATFORM_SENSITIVE_PATH_RE,
     DOCS_INPUTS,
     LANDING_OWN_INPUTS,
@@ -33,7 +35,9 @@ import {
 
 export {
     CI_POLICY_MODE,
+    DESKTOP_PLATFORM_COMPILE_CONTENT_RE,
     DESKTOP_PLATFORM_CONTENT_RE,
+    DESKTOP_PLATFORM_RUNTIME_CFG_RE,
     DESKTOP_PLATFORM_SENSITIVE_PATH_RE,
     expandBrowserIntegrationShardMatrix,
     expandUnitAppShardMatrix,
@@ -466,7 +470,7 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {'none' | 'neutral' | 'full'} TDesktopScope */
 /** @typedef {{os: string, target: string, mode: 'full' | 'check', label: string}} IDesktopNativeMatrixEntry */
 /** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], desktop_scope: TDesktopScope, desktop_windows_exe: boolean, docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean, desktopFocus?: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, ref?: string, desktopFocus?: boolean, fileExists?: (file: string) => boolean, readFile?: (file: string) => string | null, prBody?: string, prLabels?: readonly string[], lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
+/** @typedef {{event?: string, ref?: string, desktopFocus?: boolean, fileExists?: (file: string) => boolean, readFile?: ((file: string) => string | null) | undefined, readFileDiff?: ((file: string) => string | null) | undefined, prBody?: string, prLabels?: readonly string[], lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], selected_ci_jobs: string[], packaged_smoke: boolean, needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_native: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -655,6 +659,7 @@ export function parseDesktopPrFlags(prBody = '', prLabels = []) {
  *   desktopFocus?: boolean | undefined,
  *   fellBackToAll: boolean,
  *   readFile?: ((file: string) => string | null) | undefined,
+ *   readFileDiff?: ((file: string) => string | null) | undefined,
  *   prBody?: string | undefined,
  *   prLabels?: readonly string[] | undefined,
  * }} options
@@ -662,7 +667,7 @@ export function parseDesktopPrFlags(prBody = '', prLabels = []) {
  */
 export function selectDesktopScope(
     files,
-    { event, desktopSelected, desktopFocus = false, fellBackToAll, readFile = defaultReadFile, prBody = '', prLabels = [] },
+    { event, desktopSelected, desktopFocus = false, fellBackToAll, readFile = defaultReadFile, readFileDiff, prBody = '', prLabels = [] },
 ) {
     if (!desktopSelected) {
         return { desktop_scope: 'none', desktop_windows_exe: false };
@@ -689,7 +694,16 @@ export function selectDesktopScope(
             return { desktop_scope: 'full', desktop_windows_exe: true };
         }
         const contents = readFile(file);
-        if (contents === null || DESKTOP_PLATFORM_CONTENT_RE.test(contents)) {
+        if (contents === null || DESKTOP_PLATFORM_COMPILE_CONTENT_RE.test(contents)) {
+            return { desktop_scope: 'full', desktop_windows_exe: true };
+        }
+        const hasRuntimeCfg = DESKTOP_PLATFORM_RUNTIME_CFG_RE.test(contents);
+        if (readFileDiff) {
+            const diff = readFileDiff(file);
+            if (diff === null || DESKTOP_PLATFORM_COMPILE_CONTENT_RE.test(diff) || DESKTOP_PLATFORM_RUNTIME_CFG_RE.test(diff)) {
+                return { desktop_scope: 'full', desktop_windows_exe: true };
+            }
+        } else if (hasRuntimeCfg) {
             return { desktop_scope: 'full', desktop_windows_exe: true };
         }
     }
@@ -1359,6 +1373,7 @@ export function classifyChangedFiles(files, options = {}) {
             desktopFocus,
             fellBackToAll: false,
             readFile: options.readFile,
+            readFileDiff: options.readFileDiff,
             prBody: options.prBody,
             prLabels: options.prLabels,
         });
@@ -1428,6 +1443,7 @@ export function classifyChangedFiles(files, options = {}) {
             desktopFocus,
             fellBackToAll: false,
             readFile: options.readFile,
+            readFileDiff: options.readFileDiff,
             prBody: options.prBody,
             prLabels: options.prLabels,
         });
@@ -1912,6 +1928,7 @@ export function classifyChangedFiles(files, options = {}) {
         desktopFocus,
         fellBackToAll: false,
         readFile: options.readFile,
+        readFileDiff: options.readFileDiff,
         prBody: options.prBody,
         prLabels: options.prLabels,
     });
@@ -2221,6 +2238,26 @@ export function getChangedFiles({ base, head, includeWorktree = false }) {
 }
 
 /**
+ * Reads the unified diff (-U3) for one file between `base` and `head`.
+ * Returns `null` when git cannot compute an honest diff, so callers fail open.
+ * @param {{base?: string | undefined, head?: string | undefined, file: string}} options
+ * @returns {string | null}
+ */
+export function getFileDiff({ base, head, file }) {
+    if (!base || !head || base === 'unavailable-push-base') {
+        return null;
+    }
+    try {
+        return execFileSync('git', ['diff', '--no-renames', '-U3', `${base}...${head}`, '--', file], {
+            encoding: 'utf8',
+            maxBuffer: 16 * 1024 * 1024,
+        });
+    } catch {
+        return null;
+    }
+}
+
+/**
  * Executes a planned local preland check sequence in order, stopping on the first failure.
  * @param {ILocalPrelandPlan} plan
  * @param {{runCommand?: (command: string) => number, stdout?: (chunk: string) => void, stderr?: (chunk: string) => void}} [options]
@@ -2356,6 +2393,12 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         }
     }
 
+    const diffBase = isVerifiedTree ? `${head}^1` : base;
+    const readFileDiff =
+        !includeWorktree && explicitFiles.length === 0 && Boolean(diffBase) && Boolean(head) && diffBase !== 'unavailable-push-base'
+            ? (/** @type {string} */ file) => getFileDiff({ base: diffBase, head, file })
+            : undefined;
+
     const selection = classifyChangedFiles(files, {
         event,
         ...(process.env.GITHUB_REF ? { ref: process.env.GITHUB_REF } : {}),
@@ -2363,6 +2406,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         prBody,
         prLabels,
         provedRust,
+        readFileDiff,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
         wasmCacheHit,

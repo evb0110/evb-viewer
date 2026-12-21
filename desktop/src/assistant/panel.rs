@@ -1192,11 +1192,11 @@ pub fn mount(
     viewer: Option<Entity<Viewer>>,
     window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
-) -> Option<AnyElement> {
+) -> Option<(AnyElement, gpui::Pixels)> {
     let window_id = window.window_handle().window_id().as_u64();
     if cx.global::<Assistant>().guides.contains(&window_id) {
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        return Some(guide(window_id, theme, viewer, cx));
+        return Some((guide(window_id, theme, viewer, cx), px(WIDTH)));
     }
     if !runtime::enabled(cx) {
         return None;
@@ -1209,7 +1209,7 @@ pub fn mount(
     let panel = assistant.panels.get(&owner)?;
     if !panel.open {
         let strip = panel.strip.clone();
-        return Some(
+        return Some((
             div()
                 .flex_none()
                 .w(px(36.))
@@ -1230,7 +1230,8 @@ pub fn mount(
                     move |window, cx| set_open(&owner, true, window, cx),
                 ))
                 .into_any_element(),
-        );
+            px(36.),
+        ));
     }
     let strings = cx.global::<Settings>().active.strings.clone();
     let target = Target {
@@ -1736,7 +1737,7 @@ pub fn mount(
                 cx.stop_propagation();
             }
         });
-    Some(
+    Some((
         div()
             .id("assistant-panel-host")
             .flex_none()
@@ -1794,7 +1795,8 @@ pub fn mount(
                     .child(composer),
             )
             .into_any_element(),
-    )
+        px(panel_width + 4.0),
+    ))
 }
 
 #[cfg(test)]

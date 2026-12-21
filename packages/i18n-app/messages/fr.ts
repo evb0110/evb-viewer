@@ -1450,6 +1450,7 @@ export default {
         minimizeWindow: 'Réduire',
         maximizeWindow: 'Agrandir',
         restoreWindow: 'Restaurer',
+        bringAllToFront: 'Tout ramener au premier plan',
         insertImageFromFile: 'Insérer une image depuis un fichier...',
         pasteImageFromClipboard: 'Coller une image depuis le presse-papiers',
         undo: 'Annuler',

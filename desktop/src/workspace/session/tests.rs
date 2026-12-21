@@ -1524,6 +1524,22 @@ fn c2_title_row_sidebar_toggle_reuses_command_and_shows_state(cx: &mut gpui::Tes
         let bounds = view
             .debug_bounds("title-row-sidebar-toggle")
             .expect("title-row sidebar toggle drawn");
+        assert_eq!(
+            bounds.size.width, bounds.size.height,
+            "title-row sidebar toggle must be a square icon button like Stable's PaneSplitMenu trigger"
+        );
+        let first_pane = handle
+            .update(view, |w, _, _| w.agent_tabs().1[0].1.clone())
+            .unwrap();
+        let split_selector: &'static str =
+            Box::leak(format!("pane-split-{first_pane}").into_boxed_str());
+        let split_bounds = view
+            .debug_bounds(split_selector)
+            .expect("pane split trigger drawn");
+        assert_eq!(
+            split_bounds.size.width, split_bounds.size.height,
+            "title-row split trigger must be a square icon button matching Stable's size=sm trigger"
+        );
         view.simulate_click(bounds.center(), gpui::Modifiers::default());
         view.run_until_parked();
     };

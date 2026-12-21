@@ -1467,6 +1467,7 @@ export default {
         minimizeWindow: 'Свернуть',
         maximizeWindow: 'Развернуть',
         restoreWindow: 'Восстановить',
+        bringAllToFront: 'Все окна — на передний план',
         insertImageFromFile: 'Вставить изображение из файла...',
         pasteImageFromClipboard: 'Вставить изображение из буфера обмена',
         undo: 'Отменить',

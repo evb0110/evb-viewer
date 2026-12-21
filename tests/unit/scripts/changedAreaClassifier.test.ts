@@ -130,6 +130,7 @@ interface IChangedAreaClassifierModule {
             desktopFocus?: boolean;
             fileExists?: (file: string) => boolean;
             readFile?: (file: string) => string | null;
+            readFileDiff?: ((file: string) => string | null) | undefined;
             prBody?: string;
             prLabels?: readonly string[];
             lanes?: IElectronLane[];
@@ -1360,6 +1361,7 @@ describe('changed-area classifier', () => {
             nativeCacheHit = false,
             extraOptions: {
                 readFile?: (file: string) => string | null;
+                readFileDiff?: ((file: string) => string | null) | undefined;
                 prBody?: string;
                 prLabels?: readonly string[];
                 desktopFocus?: boolean;
@@ -2012,6 +2014,120 @@ describe('changed-area classifier', () => {
                 });
                 expect(fullFocus.desktop_scope, fullEvent).toBe('full');
                 expect(fullFocus.desktop_windows_exe, fullEvent).toBe(true);
+            }
+        });
+
+        it('matches runtime cfg!(...) per diff hunk while escalating compile-time #[cfg(...)] whole-file and failing open', () => {
+            const uiWithRuntimeCfg = [
+                'pub fn menu_dropdown_height(viewport_height: f32) -> f32 {',
+                '    viewport_height - 48.0',
+                '}',
+                'pub fn macos_only_helper(base: f32) -> f32 {',
+                '    base + 4.0',
+                '}',
+                "pub fn shortcut_label() -> &'static str {",
+                '    if cfg!(target_os = "macos") {',
+                '        let _ = macos_only_helper(12.0);',
+                '        "Cmd+K"',
+                '    } else {',
+                '        "Ctrl+K"',
+                '    }',
+                '}',
+            ].join('\n');
+            const compileTimeCfgFile = [
+                'pub fn shared_helper() -> i32 { 1 }',
+                '#[cfg(target_os = "macos")]',
+                'pub fn mac_titlebar() {}',
+            ].join('\n');
+            const files: Record<string, string> = {
+                'desktop/src/ui/menu_bar.rs': uiWithRuntimeCfg,
+                'desktop/src/viewport/scan.rs': uiWithRuntimeCfg,
+                'desktop/src/ui/mod.rs': compileTimeCfgFile,
+                'desktop/src/removed_cfg.rs': 'pub fn now_portable() -> i32 { 42 }\n',
+            };
+            const readFixture = (file: string) => files[file] ?? null;
+
+            // 1. #2790/#2795 shape: file contains unrelated runtime cfg!(target_os = "macos"),
+            //    diff hunk edits layout math elsewhere -> stays neutral (both cfg! branches compile on Linux + Windows check).
+            const unrelatedUiEdit = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -1,3 +1,3 @@\n pub fn menu_dropdown_height(viewport_height: f32) -> f32 {\n-    viewport_height - 40.0\n+    viewport_height - 48.0\n }\n',
+            });
+            expect(unrelatedUiEdit.desktop_scope).toBe('neutral');
+            expect(unrelatedUiEdit.desktop_windows_exe).toBe(false);
+
+            // 2. #2793 shape: diff hunk itself adds or modifies a runtime cfg!(...) branch -> escalates to full 3-OS.
+            const runtimeCfgHunk = classifyChangedFiles(['desktop/src/viewport/scan.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -10,4 +10,7 @@\n+    let expected_notch: f32 = if cfg!(target_os = "linux") {\n+        120.0\n+    } else if cfg!(windows) {\n+        120.0\n+    } else { 1.0 };\n',
+            });
+            expect(runtimeCfgHunk.desktop_scope).toBe('full');
+            expect(runtimeCfgHunk.desktop_windows_exe).toBe(true);
+
+            // 3. Compile-time #[cfg(...)] file: escalates whole-file whether the hunk edits #[cfg(...)] directly or elsewhere in the file,
+            //    and removing a #[cfg(...)] block from a previously platform-gated file also escalates via the diff hunk.
+            const compileCfgDirectHunk = classifyChangedFiles(['desktop/src/ui/mod.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -2,2 +2,2 @@\n #[cfg(target_os = "macos")]\n-pub fn mac_titlebar() {}\n+pub fn mac_titlebar() { /* updated */ }\n',
+            });
+            expect(compileCfgDirectHunk.desktop_scope).toBe('full');
+            expect(compileCfgDirectHunk.desktop_windows_exe).toBe(true);
+
+            const compileCfgOtherHunk = classifyChangedFiles(['desktop/src/ui/mod.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () => '@@ -1,1 +1,1 @@\n-pub fn shared_helper() -> i32 { 0 }\n+pub fn shared_helper() -> i32 { 1 }\n',
+            });
+            expect(compileCfgOtherHunk.desktop_scope).toBe('full');
+
+            const removedCompileCfg = classifyChangedFiles(['desktop/src/removed_cfg.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () => '@@ -1,3 +1,1 @@\n-#[cfg(windows)]\n-pub fn win_only() {}\n+pub fn now_portable() -> i32 { 42 }\n',
+            });
+            expect(removedCompileCfg.desktop_scope).toBe('full');
+
+            // 4. Edit inside a helper only called from a runtime cfg!(target_os = "macos") branch:
+            //    stays neutral on purpose (both branches still type-check on Linux clippy + Windows check;
+            //    runtime behavioral regressions on macOS are accepted D45 risk caught at the 2-hourly and pre-Nightly breakpoints).
+            const helperUnderRuntimeCfg = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -4,3 +4,3 @@\n pub fn macos_only_helper(base: f32) -> f32 {\n-    base + 2.0\n+    base + 4.0\n }\n',
+            });
+            expect(helperUnderRuntimeCfg.desktop_scope).toBe('neutral');
+            expect(helperUnderRuntimeCfg.desktop_windows_exe).toBe(false);
+
+            // 5. Fail-open: when diff is unavailable (returns null or readFileDiff omitted), runtime cfg!(...) escalates to full.
+            for (const readFileDiff of [undefined, () => null]) {
+                const unavailableDiff = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
+                    ...RUST_PR,
+                    desktopFocus: true,
+                    event: 'pull_request',
+                    readFile: readFixture,
+                    readFileDiff,
+                });
+                expect(unavailableDiff.desktop_scope).toBe('full');
+                expect(unavailableDiff.desktop_windows_exe).toBe(true);
             }
         });
 

@@ -103,6 +103,24 @@ export const DESKTOP_PLATFORM_SENSITIVE_INPUTS = [
 export const DESKTOP_PLATFORM_SENSITIVE_PATH_RE =
     /(?:^|\/)(?:windows|win32|macos|darwin|apple|cocoa|appkit|metal|linux|unix|wayland|x11|platform|dock|keychain|shutdown|instance)(?:\/|\.|$)|[._-](?:windows|win32|macos|darwin|apple|linux|unix)\./iu;
 
+/**
+ * Compile-time conditional compilation and OS-specific crate references.
+ * Any edit in a file matching this escalates whole-file to full 3-OS CI because
+ * conditionally-compiled blocks are skipped by Linux `rustc` and Windows `cargo check`.
+ */
+export const DESKTOP_PLATFORM_COMPILE_CONTENT_RE =
+    /#!?\s*\[\s*(?:cfg|cfg_attr)\s*\([^\]]*\b(?:windows|unix|macos|linux|target_os|target_family|target_arch|target_vendor)\b|\b(?:objc2|windows_sys|uds_windows|zbus|arboard|raw_window_handle|gpui_platform_macos|gpui_platform_linux|gpui_platform_windows)\b|\blibc::/u;
+
+/**
+ * Runtime `cfg!(...)` boolean macro with platform predicates.
+ * Both branches always compile and type-check on Linux and Windows `cargo check`,
+ * so we only escalate when the file's diff hunk touches a `cfg!(...)` branch
+ * (or fail open when a diff is unavailable); unrelated UI edits stay neutral and
+ * rely on the 2-hourly and pre-Nightly D45 breakpoints for cross-OS behavior.
+ */
+export const DESKTOP_PLATFORM_RUNTIME_CFG_RE =
+    /\bcfg!\s*\([^)]*\b(?:windows|unix|macos|linux|target_os|target_family|target_arch|target_vendor)\b/u;
+
 export const DESKTOP_PLATFORM_CONTENT_RE =
     /\b(?:target_os|target_family|target_arch|target_vendor|objc2|windows_sys|uds_windows|zbus|arboard|raw_window_handle|gpui_platform_macos|gpui_platform_linux|gpui_platform_windows)\b|\b(?:cfg|cfg_attr|cfg!)\s*\([^)]*\b(?:windows|unix|macos|linux)\b|\blibc::/u;
 

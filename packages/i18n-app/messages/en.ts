@@ -1432,6 +1432,7 @@ export default {
         minimizeWindow: 'Minimize',
         maximizeWindow: 'Maximize',
         restoreWindow: 'Restore',
+        bringAllToFront: 'Bring All to Front',
         insertImageFromFile: 'Insert Image from File...',
         pasteImageFromClipboard: 'Paste Image from Clipboard',
         undo: 'Undo',

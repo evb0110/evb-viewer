@@ -366,7 +366,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     // Window menu (`electron/menu.ts::getWindowMenu`).
     let can_target_other = ctx.has_window && ctx.has_other_windows && !focus.moving;
     let mut window_items = vec![
-        MenuItem::action("Minimize", commands::Minimize).disabled(!ctx.has_window),
+        MenuItem::action(label("menu.minimizeWindow"), commands::Minimize)
+            .disabled(!ctx.has_window),
         MenuItem::action(label("common.close"), commands::CloseWindow).disabled(!ctx.has_window),
         MenuItem::separator(),
         MenuItem::action(
@@ -388,7 +389,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     if ctx.is_mac {
         window_items.extend([
             MenuItem::separator(),
-            MenuItem::action("Bring All to Front", commands::BringAllToFront)
+            MenuItem::action(label("menu.bringAllToFront"), commands::BringAllToFront)
                 .disabled(!ctx.has_window),
         ]);
     }
@@ -699,5 +700,48 @@ mod tests {
                 "expected at least 25 menu items with keymap bindings, got {bound_count}"
             );
         });
+    }
+
+    #[test]
+    fn window_menu_items_are_localized_across_all_nine_locales() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let menus = build(pdf_context(true), &strings);
+            let window_menu = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("menu.window"))
+                .expect("Window menu present");
+            let mut items = Vec::new();
+            collect_actions(std::slice::from_ref(window_menu), &mut items);
+
+            let minimize = items
+                .iter()
+                .find(|(_, a, _)| a.type_id() == std::any::TypeId::of::<commands::Minimize>())
+                .map(|(name, _, _)| *name)
+                .expect("Minimize item present");
+            let front = items
+                .iter()
+                .find(|(_, a, _)| {
+                    a.type_id() == std::any::TypeId::of::<commands::BringAllToFront>()
+                })
+                .map(|(name, _, _)| *name)
+                .expect("Bring All to Front item present");
+
+            assert_ne!(
+                minimize, "menu.minimizeWindow",
+                "{code} missing minimizeWindow"
+            );
+            assert_ne!(
+                front, "menu.bringAllToFront",
+                "{code} missing bringAllToFront"
+            );
+            if *code != "en" {
+                assert_ne!(minimize, "Minimize", "{code} Minimize stayed English");
+                assert_ne!(
+                    front, "Bring All to Front",
+                    "{code} Bring All to Front stayed English"
+                );
+            }
+        }
     }
 }

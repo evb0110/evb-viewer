@@ -13,6 +13,8 @@ import {
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
 } from '@contracts/updateMirrorDefaults.mjs';
 
+import { scrubPackageDiagnostics } from '../../../scripts/release/rehearsal/nativeDrill';
+
 // The Vitest @electron alias points into the app source tree.
 const { createPackage, extractFile }: typeof import('@electron/asar') = createRequire(import.meta.url)('@electron/asar');
 const run = promisify(execFile);
@@ -48,6 +50,18 @@ describe('private release rehearsal', () => {
             }),
         ).rejects.toThrow(/requires the exact protected Nightly checkout on a hosted runner/u);
     }, 15000);
+
+    it('scrubs signing secrets while keeping package rejection reasons visible', () => {
+        const fakePfx = 'A'.repeat(72);
+        const scrubbed = scrubPackageDiagnostics(
+            `Error: Missing bundled DLL dependency "gdiplus.dll" for evb-viewer-next.exe\nsigntool /p super-secret-pw WIN_CSC_LINK=${fakePfx}`,
+            ['super-secret-pw', fakePfx],
+        );
+        expect(scrubbed).toContain('Missing bundled DLL dependency "gdiplus.dll"');
+        expect(scrubbed).not.toContain('super-secret-pw');
+        expect(scrubbed).not.toContain(fakePfx);
+        expect(scrubbed).toContain('[REDACTED]');
+    });
 
     it('serves the Landing handlers and feeds for both channels and rejects inactive, withdrawn and corrupt releases', async ({
         onTestFinished,

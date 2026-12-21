@@ -1449,6 +1449,7 @@ export default {
         minimizeWindow: 'Minimizar',
         maximizeWindow: 'Maximizar',
         restoreWindow: 'Restaurar',
+        bringAllToFront: 'Trazer tudo para a frente',
         insertImageFromFile: 'Inserir imagem do arquivo...',
         pasteImageFromClipboard: 'Colar imagem da área de transferência',
         undo: 'Desfazer',

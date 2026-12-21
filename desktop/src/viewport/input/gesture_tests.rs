@@ -391,6 +391,148 @@ fn clean(view: &Entity<Viewer>, cx: &VisualTestContext) {
     });
 }
 
+fn tablet_mode(view: &Entity<Viewer>, cx: &mut VisualTestContext, tool: Tool) {
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .pen_tablet_mode = true;
+        view.update(cx, |viewer, cx| viewer.arm(tool, cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
+    cx: &mut gpui::TestAppContext,
+) {
+    for tool in [
+        Tool::Draw,
+        Tool::Shape(Figure::Line),
+        Tool::Note,
+        Tool::Text,
+    ] {
+        let (dir, view, cx) = editable_tab("tablet-mouse", cx);
+        saved_square(&view, cx);
+        tablet_mode(&view, cx, tool);
+        let delta = point(px(50.), px(20.));
+        let blank = at(&view, cx, 0.45, 0.2);
+        cx.simulate_mouse_down(blank, Left, Modifiers::none());
+        cx.simulate_mouse_move(blank + delta, Left, Modifiers::none());
+        cx.simulate_mouse_up(blank + delta, Left, Modifiers::none());
+        clean(&view, cx);
+        let p = at(&view, cx, 0.2, 0.2);
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        cx.simulate_mouse_move(p + delta, Left, Modifiers::none());
+        cx.simulate_mouse_up(p + delta, Left, Modifiers::none());
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.editor.tool, Some(tool));
+            assert_eq!(viewer.editor.selected(), Some(ID));
+            assert!(!viewer.editor.composing());
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 1);
+            assert!(
+                edits.get(ID).unwrap().fields["rect"]["left"]
+                    .as_f64()
+                    .unwrap()
+                    > 0.1
+            );
+            assert!(edits.undo() && !edits.dirty());
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[gpui::test]
+fn tablet_tip_keeps_coalesced_samples_over_a_shape_despite_palm_contact(
+    cx: &mut gpui::TestAppContext,
+) {
+    use evb_pointer::{PointerSample, Source};
+    let (dir, view, cx) = editable_tab("tablet-pen", cx);
+    saved_square(&view, cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let p = at(&view, cx, 0.2, 0.2);
+    let q = at(&view, cx, 0.4, 0.2);
+    let palm = at(&view, cx, 0.6, 0.3);
+    PointerSample::new(Source::Pen).dispatch(|| cx.simulate_mouse_down(p, Left, Modifiers::none()));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let top = cx.read(|cx| view.read(cx).scroll.top);
+        cx.simulate_event(ScrollEvent {
+            position: palm,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-35.))),
+            source: gpui::ScrollSource::Touch,
+            ..Default::default()
+        });
+        cx.read(|cx| assert_eq!(view.read(cx).scroll.top, top));
+    }
+    PointerSample::new(Source::Touch).dispatch(|| {
+        cx.simulate_mouse_down(palm, Left, Modifiers::none());
+        cx.simulate_mouse_move(palm, Left, Modifiers::none());
+        cx.simulate_mouse_up(palm, Left, Modifiers::none());
+    });
+    let a = at(&view, cx, 0.25, 0.18);
+    let b = at(&view, cx, 0.3, 0.23);
+    let mut pen = PointerSample::new(Source::Pen);
+    pen.coalesced = [a, b, q].map(|p| [p.x.into(), p.y.into()]).to_vec();
+    pen.dispatch(|| cx.simulate_mouse_move(q, Left, Modifiers::none()));
+    // Capture can be lost on lift before GPUI delivers the up event.
+    PointerSample::new(Source::Pen).dispatch(|| {
+        cx.simulate_mouse_move(q, None, Modifiers::none());
+        cx.simulate_mouse_up(q, Left, Modifiers::none());
+    });
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().find(|e| e.fields["tool"] == "draw").unwrap();
+        let path = ink.fields["strokes"][0].as_array().unwrap();
+        assert_eq!(path.len(), 4);
+        for (pt, x) in path.iter().zip([0.2, 0.25, 0.3, 0.4]) {
+            assert!((pt["x"].as_f64().unwrap() - x).abs() < 0.001);
+        }
+        assert!(edits.undo() && !edits.dirty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_pen_takes_over_from_touch_and_a_palm_cannot_zoom_its_page(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    let (dir, view, cx) = editable_tab("tablet-touch", cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let palm = at(&view, cx, 0.5, 0.15);
+    let p = at(&view, cx, 0.15, 0.15);
+    let q = at(&view, cx, 0.3, 0.2);
+    let zoom = || gpui::PinchEvent {
+        position: palm,
+        delta: 0.25,
+        ..Default::default()
+    };
+    let scale = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            viewer.scale(viewer.viewport)
+        })
+    };
+    let initial = scale(cx);
+    PointerSample::new(Source::Touch).dispatch(|| {
+        cx.simulate_mouse_down(palm, Left, Modifiers::none());
+        cx.simulate_mouse_move(q, Left, Modifiers::none());
+    });
+    PointerSample::new(Source::Pen).dispatch(|| cx.simulate_mouse_down(p, Left, Modifiers::none()));
+    cx.simulate_event(zoom());
+    assert_eq!(scale(cx), initial);
+    PointerSample::new(Source::Pen).dispatch(|| cx.simulate_mouse_up(q, Left, Modifiers::none()));
+    cx.simulate_event(zoom());
+    assert!(scale(cx) > initial);
+    cx.read(|cx| {
+        let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+        assert_eq!(edits.live().count(), 1);
+        let path = &edits.live().next().unwrap().fields["strokes"][0];
+        assert!((path[0]["x"].as_f64().unwrap() - 0.15).abs() < 0.001);
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn dragging_the_note_window_keeps_the_page_and_the_annotation_still(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("note-window", cx);

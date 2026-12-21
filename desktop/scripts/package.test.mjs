@@ -13,6 +13,7 @@ import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } 
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 import { linuxFloor, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
+import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
 const version = '0.0.1-nightly.20261220.2';
@@ -245,9 +246,22 @@ test('the Windows 10 system imports cover GPUI and exclude redistributable libra
     for (const name of ['kernel32.dll', 'COMBASE.DLL', 'dcomp.dll', 'icuuc.dll', 'UIAutomationCore.dll']) {
         assert.match(name, pattern);
     }
-    for (const name of ['vcruntime140.dll', 'msvcp140.dll', 'icuuc.dll.bak', 'notdcomp.dll']) {
+    for (const name of ['vcruntime140.dll', 'msvcp140.dll', 'gdiplus.dll', 'icuuc.dll.bak', 'notdcomp.dll']) {
         assert.doesNotMatch(name, pattern);
     }
+    assert.deepEqual(
+        findRejectedWindowsDlls([
+            'kernel32.dll',
+            'COMBASE.DLL',
+            'dcomp.dll',
+            'gdi32.dll',
+            'gdiplus.dll',
+            'vcruntime140.dll',
+            'msvcp140.dll',
+            'gdiplus.dll',
+        ]),
+        ['gdiplus.dll', 'msvcp140.dll', 'vcruntime140.dll'],
+    );
 });
 
 test('private signing requires a protected hosted drill, with the exact enrolled identity', () => {

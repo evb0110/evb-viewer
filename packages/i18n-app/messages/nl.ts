@@ -1448,6 +1448,7 @@ export default {
         minimizeWindow: 'Minimaliseren',
         maximizeWindow: 'Maximaliseren',
         restoreWindow: 'Herstellen',
+        bringAllToFront: 'Breng alles naar voren',
         insertImageFromFile: 'Afbeelding uit bestand invoegen...',
         pasteImageFromClipboard: 'Afbeelding van klembord plakken',
         undo: 'Ongedaan maken',

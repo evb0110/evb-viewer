@@ -1126,6 +1126,9 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /electron/features/agent/t3ModelManifest.json
+            /scripts/win-system-dll-pattern.sh
+            /scripts/release/windows-pe-dependencies.mjs
+            /scripts/lib/cli-error.mjs
           sparse-checkout-cone-mode: false
 
       - name: Install Node for the native locale export
@@ -1338,6 +1341,9 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /electron/features/agent/t3ModelManifest.json
+            /scripts/win-system-dll-pattern.sh
+            /scripts/release/windows-pe-dependencies.mjs
+            /scripts/lib/cli-error.mjs
           sparse-checkout-cone-mode: false
 
       - name: Install Node for the native locale export

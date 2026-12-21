@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { classifyChangedFiles, getChangedFiles, isValidRustShard } from './classify-changed-areas.mjs';
+import { classifyChangedFiles, getChangedFiles, getFileDiff, isValidRustShard } from './classify-changed-areas.mjs';
 import { isDesktopFocusMode } from './lanes.ts';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
@@ -291,10 +291,12 @@ function defaultGhBuffer(endpoint) {
  * @param {string} headSha
  */
 function defaultClassifyMainMerge(headSha) {
-    const files = getChangedFiles({ base: `${headSha}^1`, head: headSha });
+    const base = `${headSha}^1`;
+    const files = getChangedFiles({ base, head: headSha });
+    const readFileDiff = (/** @type {string} */ file) => getFileDiff({ base, head: headSha, file });
     const desktopFocus = isDesktopFocusMode(process.env.EVB_CI_DESKTOP_FOCUS ?? null);
-    const prSelection = classifyChangedFiles(files, { event: 'pull_request', desktopFocus });
-    const pushSelection = classifyChangedFiles(files, { event: 'push', desktopFocus });
+    const prSelection = classifyChangedFiles(files, { event: 'pull_request', desktopFocus, readFileDiff });
+    const pushSelection = classifyChangedFiles(files, { event: 'push', desktopFocus, readFileDiff });
     return {
         ...prSelection,
         desktop_scope: pushSelection.desktop_scope,
