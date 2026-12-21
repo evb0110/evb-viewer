@@ -89,12 +89,12 @@ impl ToolbarLayout {
         Self {
             edges: width >= 540.0,
             file: width >= 720.0,
-            page_edges: width >= 720.0,
             history: width >= 792.0,
             tasks: width >= 900.0,
-            nav_history: width >= 980.0,
             interaction: width >= 1040.0,
-            fit: width >= 1120.0,
+            nav_history: width >= 1140.0,
+            fit: width >= 1220.0,
+            page_edges: width >= 1360.0,
         }
     }
 }
@@ -166,6 +166,11 @@ impl Viewer {
             format!("{label}  {shortcut}")
         };
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let control_w = if segmented {
+            (control_h * 0.85).round()
+        } else {
+            control_h
+        };
         let icon_size = tokens::TOOLBAR_ICON_SIZE * scale;
         let radius = if segmented {
             tokens::TOOLBAR_SEGMENTED_INNER_RADIUS
@@ -184,9 +189,13 @@ impl Viewer {
             .items_center()
             .justify_center()
             .rounded(px(radius))
-            .min_w(px(control_h))
+            .min_w(px(control_w))
             .h(px(control_h))
-            .px(px(tokens::TOOLBAR_BUTTON_PADDING * scale))
+            .px(px(if segmented {
+                3.0 * scale
+            } else {
+                tokens::TOOLBAR_BUTTON_PADDING * scale
+            }))
             .text_color(ink)
             .when(state.selected, |item| item.bg(theme.selected))
             .when(!state.enabled, |item| {
@@ -457,9 +466,9 @@ impl Viewer {
         };
         let value = format!("{page}{ordinal} / {count}");
         let field_width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
-            136.0
+            124.0
         } else {
-            (40.0 + 16.0 * count.to_string().len() as f32).max(76.0)
+            (34.0 + 14.0 * count.to_string().len() as f32).max(62.0)
         };
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
@@ -553,7 +562,7 @@ impl Viewer {
             .items_center()
             .justify_center()
             .gap(px(3.0 * scale))
-            .min_w(px(68.0 * scale))
+            .min_w(px(60.0 * scale))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
@@ -921,7 +930,7 @@ impl Viewer {
                                 cluster.child(self.task_menu_trigger(
                                     TaskTrigger {
                                         id: "toolbar-annotate",
-                                        label_key: "menu.annotate",
+                                        label_key: "mobile.annotate",
                                         icon: Some("ph:pen-nib"),
                                         actions: ANNOTATE_MENU,
                                     },
@@ -2177,9 +2186,12 @@ mod tests {
         assert!(wide.fit);
         assert!(wide.page_edges);
 
-        // At 1280 px, Undo/Redo, Back/Forward, tasks, interaction and fit are all inline.
+        // At 1280 px, Undo/Redo, Back/Forward, tasks, interaction and fit are all inline,
+        // while First/Last double-carets defer until >= 1360 px to keep zero overlap.
         let standard = ToolbarLayout::for_width(1280.0);
-        assert_eq!(standard, wide);
+        assert!(standard.edges && standard.file && standard.history && standard.nav_history);
+        assert!(standard.tasks && standard.interaction && standard.fit);
+        assert!(!standard.page_edges);
 
         // At minimum width (~480 px), secondary clusters collapse while Page, Zoom and More stay.
         let min = ToolbarLayout::for_width(480.0);
@@ -2192,10 +2204,17 @@ mod tests {
         assert!(!min.fit);
         assert!(!min.page_edges);
 
-        // Progressive collapse order: fit -> interaction -> nav_history -> tasks -> history -> file -> edges.
+        // Progressive collapse order: page_edges -> fit -> nav_history -> interaction -> tasks -> history -> file -> edges.
+        let w1180 = ToolbarLayout::for_width(1180.0);
+        assert!(!w1180.fit && w1180.nav_history && w1180.interaction);
         let w1060 = ToolbarLayout::for_width(1060.0);
-        assert!(!w1060.fit && w1060.interaction && w1060.nav_history);
+        assert!(!w1060.nav_history && w1060.interaction && w1060.tasks);
         let w840 = ToolbarLayout::for_width(840.0);
         assert!(!w840.tasks && w840.history && w840.file);
+
+        // Ensure toolbar dropdown labels resolve in the English catalog (never literal keys).
+        let strings = crate::shell::catalog::Strings::default();
+        assert_eq!(strings.text("mobile.annotate"), "Annotate");
+        assert_eq!(strings.text("toolbar.scanAndOcr"), "Scan & OCR");
     }
 }
