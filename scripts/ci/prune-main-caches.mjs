@@ -40,6 +40,7 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-windows-native-ci-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?:arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v2-rust-wasm(?:-pr)?-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v3-rust-wasm(?:-pr)?-[0-9a-f]+-(?:Darwin-arm64|Windows_NT-x64|Windows_NT-arm64|Linux-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^electron-native-v2-.+$/u,
     // Non-Linux pnpm stores, Electron archives, and toolchains ate ~1.0 GiB of
     // the 10 GB repo quota even though only Linux x64 runs push JS/Electron CI.

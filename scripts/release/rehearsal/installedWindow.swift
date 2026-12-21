@@ -37,9 +37,10 @@ if !keys.isEmpty {
   else { fail("focus") }
   Thread.sleep(forTimeInterval: 0.25)
   let codes: [String: CGKeyCode] = [
-    "settings": 43, "save": 1, "close": 13, "quit": 12, "commit": 36,
-    "down": 125, "up": 126, "enter": 36, "escape": 53, "end": 124,
+    "settings": 43, "select-all": 0, "save": 1, "close": 13, "quit": 12, "commit": 36,
+    "down": 125, "up": 126, "tab": 48, "enter": 36, "escape": 53, "end": 124,
     "space": 49, "2": 19, "3": 20, "4": 21, "note": 45,
+    "u": 32, "p": 35, "d": 2, "a": 0, "t": 17, "e": 14, "s": 1,
   ]
   for name in keys {
     if name == "place" {
@@ -73,7 +74,7 @@ if !keys.isEmpty {
       let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
     else { fail("unknown key or reader exited") }
     let flags: CGEventFlags =
-      ["settings", "save", "close", "quit", "commit", "end"].contains(name) ? .maskCommand : []
+      ["settings", "select-all", "save", "close", "quit", "commit", "end"].contains(name) ? .maskCommand : []
     down.flags = name == "note" ? [.maskCommand, .maskShift] : flags
     up.flags = down.flags
     down.postToPid(pid)

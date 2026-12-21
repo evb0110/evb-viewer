@@ -13,8 +13,9 @@ import { fingerprint, seedElectronProfile, waitForComposition, withBlockedDraftW
 import { continueDraft, opened, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
 import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
 import { checkWindowsNamesake, checkWindowsRefusal } from './installedWindowsHold';
-import { installerFiles, type INativeTarget } from './nativeMatrix';
-import { type IPrivateFeedHandle, PRIVATE_FEED_ROUTES } from './privateUpdateFeed';
+import type { INativeTarget } from '../nativeArtifacts';
+import { installerFiles, PRIVATE_FEED_ROUTES } from './privateFeedRoutes';
+import type { IPrivateFeedHandle } from './privateUpdateFeed';
 
 interface ILeg {
     readonly tag: string;
@@ -24,7 +25,21 @@ interface ILeg {
 
 const firstText = '2';
 
-function offered(feed: IPrivateFeedHandle, leg: ILeg) {
+// Settings opens as a tab page with focus in its search input (Track D #2835).
+// Replacing the filter with "updates" isolates the Updates section so one Tab
+// reaches its primary action button (Check in Idle, Download in Available,
+// Install in Ready, Cancel in Held).
+export const SETTINGS_UPDATES_ACTION = ['settings', 'select-all', 'u', 'p', 'd', 'a', 't', 'e', 's', 'tab', 'enter'] as const;
+
+export async function installStagedUpdate(reader: TInstalledReader) {
+    // Dismiss Panel::Updates if manual staging opened it, then trigger Install
+    // via Settings -> Updates -> Install and Restart.
+    await reader.keys('escape', ...SETTINGS_UPDATES_ACTION);
+}
+
+type TStageFeed = Pick<IPrivateFeedHandle, 'requests' | 'setPolicy' | 'asset'>;
+
+function offered(feed: TStageFeed, leg: ILeg) {
     feed.setPolicy({ activeNextTag: leg.tag, withdrawnTags: [] });
     return feed.requests.length;
 }
@@ -37,7 +52,7 @@ async function installLocal(reader: TInstalledReader, target: INativeTarget, fee
     await reader.verifyNative(leg.version);
 }
 
-function requested(feed: IPrivateFeedHandle, since: number, scheme: 'http' | 'https', name: string) {
+function requested(feed: TStageFeed, since: number, scheme: 'http' | 'https', name: string) {
     return feed.requests
         .slice(since)
         .some(
@@ -46,7 +61,7 @@ function requested(feed: IPrivateFeedHandle, since: number, scheme: 'http' | 'ht
         );
 }
 
-async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, feed: IPrivateFeedHandle, next: ILeg) {
+export async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, feed: TStageFeed, next: ILeg) {
     assert.ok(reader.stage);
     const { primary, other } = installerFiles(target, next.tag);
     const name = target.platform === 'darwin' ? other[0] : primary;
@@ -63,20 +78,26 @@ async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, f
                     request.status === 200 &&
                     request.path === PRIVATE_FEED_ROUTES.githubReleaseByTag + next.tag,
             ).length;
-    // Settings starts on Language. Move back over Close to Updates, then Check.
-    await reader.keys('settings', 'up', 'up', 'enter', 'enter');
+    await reader.keys(...SETTINGS_UPDATES_ACTION);
     await waitUntil('native eligibility and release metadata', async () => releases() > 0, 30_000);
     const receipt = join(reader.stage, 'stage.json');
+    const lock = join(reader.stage, '.lock');
     const reuse = existsSync(receipt);
-    await reader.keys('down');
-    // Enter remains on Download. It is inert while the check or download is
-    // running and cannot turn into consent to install.
-    let retry = 0;
+    // Manual check opens Panel::Updates on row 0 (Check) once Available settles.
+    // Row 1 is Download; triggering it closes the modal so later idle ticks are inert.
+    await delay(1_000);
+    await reader.keys('down', 'enter');
+    let retry = Date.now() + 3_000;
     await waitUntil(
         'verified successor stage',
         async () => {
-            if (Date.now() >= retry) {
-                await reader.keys('enter');
+            const downloadStarted = reuse
+                ? releases() >= 2 || !(await reader.stageIdle())
+                : requested(feed, cursor, 'https', name) || releases() >= 2 || existsSync(lock);
+            if (!downloadStarted && Date.now() >= retry) {
+                // If Panel::Updates opened after the initial Down+Enter, dismiss it
+                // and trigger Download directly from Settings -> Updates.
+                await reader.keys('escape', ...SETTINGS_UPDATES_ACTION);
                 retry = Date.now() + 3_000;
             }
             // stage.json is written before the second eligibility check and
@@ -97,23 +118,29 @@ async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, f
     if (!reuse) {
         assert.ok(requested(feed, cursor, 'https', name));
     }
+    // Allow Event::Ready to finish opening Panel::Updates on the UI thread before callers continue.
+    await delay(800);
     console.log('Native client verified the private successor', next.tag, name, bytes.sha256);
 }
 
-async function cancelFailedRestart(reader: TInstalledReader, file: string, expected: string, annotation: string) {
+export async function cancelFailedRestart(reader: TInstalledReader, file: string, expected: string, annotation: string) {
     const original = await fingerprint(file);
     const draft = await waitForComposition(reader.profile, file, expected);
     assert.equal(draft.annotation, annotation);
     const pid = await reader.keys();
     assert.ok(pid);
-    await reader.keys('escape');
+    // Dismiss Panel::Updates and close the Settings tab so focus returns to the note editor.
+    await reader.keys('escape', 'close');
     await withBlockedDraftWrites(draft.directory, async () => {
         await reader.keys('end', 'space', '2');
-        await reader.keys('settings', 'up', 'up', 'enter');
-        // Install, then Cancel. There is deliberately no Escape after this:
-        // only a live Cancel can return keyboard focus to the same editor.
-        await reader.keys('down', 'down', 'down', 'enter');
-        await reader.keys('down', 'enter');
+        // Open Settings -> Updates and trigger Install, which holds on the blocked draft write.
+        await reader.keys(...SETTINGS_UPDATES_ACTION);
+        await delay(800);
+        // Settings remains reachable while State::Held; trigger Cancel, then close the Settings
+        // tab. Closing the tab is blocked by may_close until Cancel clears State::Held, so only
+        // a live Cancel returns keyboard focus to the same note editor.
+        await reader.keys(...SETTINGS_UPDATES_ACTION);
+        await reader.keys('close');
     });
     assert.deepEqual(await waitForComposition(reader.profile, file, expected), draft);
     await reader.keys('end', 'space', '3');
@@ -224,7 +251,7 @@ export async function exerciseInstalledUpdates(
             await stageSuccessor(reader, target, feed, successor);
             const previous = await reader.keys();
             assert.ok(previous);
-            await reader.keys('down', 'down', 'enter');
+            await installStagedUpdate(reader);
             await opened(reader, successor.version, undefined, previous);
             console.log('Native updater relaunched without installer input', successor.version);
             // The installed launcher owns restart. Forward the PDF to the

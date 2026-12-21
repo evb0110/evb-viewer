@@ -9,9 +9,9 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseUpdateInfo } from 'electron-updater/out/providers/Provider.js';
 import * as v from 'valibot';
-import { parseNightlyTag } from '@contracts/releaseChannels.mjs';
 import { parseNextReleaseVersion } from '../../../landing/shared/nextRelease';
 import { nativeInstallerNames, nativeMatrix, type INativeTarget } from '../nativeArtifacts';
+import { installerFiles } from './privateFeedRoutes';
 import { recordSchema } from './privateUpdateFeedSmoke';
 import {
     PRIVATE_FEED_ROUTES as routes,
@@ -21,6 +21,7 @@ import {
     type IPrivateFeedReleaseInput,
 } from './privateUpdateFeed';
 
+export { installerFiles };
 export type { INativeTarget } from '../nativeArtifacts';
 
 const nextSchema = v.object({
@@ -56,15 +57,6 @@ export function syntheticNextRelease(tag: string): IPrivateFeedReleaseInput {
         }
     }
     return { tag, assets, publishedAt: new Date().toISOString() };
-}
-
-export function installerFiles({ platform, arch }: INativeTarget, tag: string) {
-    const version = parseNextReleaseVersion(tag);
-    const parsed = parseNightlyTag('v' + version);
-    if (!version || parsed?.baseVersion !== '0.0.1' || ![2, 3, 4].includes(parsed.sequence)) {
-        throw new Error('Only the private Next slots can enter this rehearsal');
-    }
-    return nativeInstallerNames({ platform, arch }, version);
 }
 
 export async function hostRelease(target: INativeTarget, tag: string, directory: string): Promise<IPrivateFeedReleaseInput> {

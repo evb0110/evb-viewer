@@ -120,6 +120,16 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('toolchain-v1-macOS-ARM64-node-26.13.0-pnpm-d7ec9d')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('toolchain-v1-Windows-X64-node-26.13.0-pnpm-none')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('toolchain-v1-Linux-ARM64-node-26.13.0-pnpm-d7ec9d')).toMatch(/^retired:/u);
+        expect(
+            classifyMainRustCacheFamily(
+                'v3-rust-wasm-707b62d892207ae9d3dbbf7a20042608038d35d9b0803bfc2dff2df3b6a56a93-Darwin-arm64-60edccd3-fca20a1e',
+            ),
+        ).toMatch(/^retired:/u);
+        expect(
+            classifyMainRustCacheFamily(
+                'v3-rust-wasm-707b62d892207ae9d3dbbf7a20042608038d35d9b0803bfc2dff2df3b6a56a93-Windows_NT-x64-60edccd3-fca20a1e',
+            ),
+        ).toMatch(/^retired:/u);
     });
 
     it('pauses daily-only non-desktop intermediate caches under desktop-focus and restores them under full mode', () => {

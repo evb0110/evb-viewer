@@ -29,36 +29,15 @@ import { compareSemverTags, isNightlyVersion, isReleaseTagForChannel } from '@co
 import { parseNextReleaseVersion } from '../../../landing/shared/nextRelease';
 import { androidReleaseNames } from '@contracts/androidVersionCode.mjs';
 import { parseUpdateInfo } from 'electron-updater/out/providers/Provider.js';
+import { GITHUB_OWNER, GITHUB_REPO, PRIVATE_FEED_ROUTES } from './privateFeedRoutes';
+
+export { GITHUB_OWNER, GITHUB_REPO, PRIVATE_FEED_ROUTES };
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-export const GITHUB_OWNER = 'evb0110';
-export const GITHUB_REPO = 'evb-viewer';
 const CHECKSUM_ASSET = 'SHA256SUMS';
 /** Published to GitHub only; scripts/release/publish-release-mirror.mjs keeps it off the mirror. */
 export const GITHUB_ONLY_PRODUCER_ARCHIVE = 'release-shared-build.tar';
 const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/u;
-
-/**
- * Route layout, kept equal to `Endpoints::loopback` in desktop/updater/src/transport.rs.
- * Each value is a path on either listener's origin.
- */
-export const PRIVATE_FEED_ROUTES = {
-    landingLatest: '/landing/api/releases/latest',
-    landingNext: '/landing/api/releases/next',
-    landingDownload: '/landing/api/releases/download',
-    githubApi: '/api',
-    githubReleaseByTag: `/api/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tags/`,
-    githubDownloadBase: '/gh',
-    githubDownload: `/gh/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/`,
-    githubAssets: '/assets/',
-    stableMirrorPublic: '/mirror/releases/',
-    stableMirrorObjects: '/objects/releases/',
-    stableMirrorPointer: '/mirror/channels/stable.json',
-    nightlyMirrorPublic: '/mirror/nightly/releases/',
-    nightlyMirrorObjects: '/objects/nightly/releases/',
-    nightlyMirrorPointer: '/mirror/nightly/channels/nightly.json',
-    control: '/control/',
-} as const satisfies Readonly<Record<string, string>>;
 
 export type TPrivateFeedSource = 'github' | 'mirror';
 /** `missing` 404, `unavailable` 503, `corrupt` same length with flipped bytes, `truncate` half the declared body then a reset. */
