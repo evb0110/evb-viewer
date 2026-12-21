@@ -134,6 +134,11 @@ Dispatch `release.yml` once on `main` with `channel=nightly`, `publish_next=true
 `candidate_sha` and `version` from the plan. Leave `tag` blank and all other
 switches off. Keep main fixed through validation and hold workflow changes
 until tag creation. Record the run ID before retrying any interrupted request.
+To minimize the freeze window without weakening the exact-SHA gate, run
+`node scripts/release/cut-next.mjs --wait-and-dispatch`: it waits (5 s poll)
+for the exact `origin/main` head's `ci.yml` `gates_ok` push verdict, confirms
+`origin/main` did not move, dispatches `release.yml` immediately, and prints
+`FREEZE OVER` once `Validate release target and credentials` passes.
 
 The protected Nightly environment signs and notarizes the macOS build.
 Windows follows the repository publisher enrollment. Each package job checks
