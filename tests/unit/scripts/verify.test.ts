@@ -119,6 +119,16 @@ describe('verify CLI and plan selection', () => {
         expect(otherVitest?.args).not.toContain('unit-app');
         expect(otherVitest?.group).toBe('vitest');
 
+        const oxlint = plan.checks.find((step) => step.name === 'oxlint');
+        expect(oxlint?.args).toEqual([
+            'exec',
+            'oxlint',
+            'app/components/Foo.vue',
+            'scripts/verify.mjs',
+            '--deny-warnings',
+            '--report-unused-disable-directives',
+        ]);
+
         const stylelint = plan.checks.find((step) => step.name === 'stylelint');
         expect(stylelint?.args).toContain('app/components/Foo.vue');
 
@@ -126,7 +136,7 @@ describe('verify CLI and plan selection', () => {
         expect(prettier?.args).toEqual(['exec', 'prettier', '--check', '--ignore-unknown', 'app/components/Foo.vue', 'scripts/verify.mjs']);
     });
 
-    it('runs full unit-app when config/setup files change', () => {
+    it('runs full unit-app and full oxlint when config/setup files change', () => {
         const plan = verifyModule.buildVerifyPlan({
             env: {},
             fileExists: () => true,
@@ -134,6 +144,7 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
 
+        expect(plan.checks.find((step) => step.name === 'oxlint')?.args).toContain('app');
         expect(plan.checks.find((step) => step.name === 'vitest:unit-app')).toBeUndefined();
         const vitest = plan.checks.find((step) => step.name === 'vitest');
         expect(vitest?.args).toContain('unit-app');
@@ -179,7 +190,7 @@ describe('verify CLI and plan selection', () => {
         expect(noTestsPlan.checks.find((step) => step.name === 'typecheck')?.env).toBeUndefined();
     });
 
-    it('serializes lint:rust and test:rust in one group and scopes test:rust to affected crates', async () => {
+    it('serializes scoped host-only Rust checks and skips JS/WASM overhead on Rust-only edits', async () => {
         const scopedRustPlan = verifyModule.buildVerifyPlan({
             env: {},
             fileExists: () => true,
@@ -187,12 +198,32 @@ describe('verify CLI and plan selection', () => {
             memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
+        expect(scopedRustPlan.prerequisites).toEqual([]);
+        expect(scopedRustPlan.checks.map((step) => step.name)).toEqual(['rust:fmt', 'lint:rust', 'test:rust']);
+        const rustFmt = scopedRustPlan.checks.find((step) => step.name === 'rust:fmt');
         const lintRust = scopedRustPlan.checks.find((step) => step.name === 'lint:rust');
         const testRust = scopedRustPlan.checks.find((step) => step.name === 'test:rust');
+        expect(rustFmt?.group).toBe('rust');
         expect(lintRust?.group).toBe('rust');
+        expect(lintRust?.command).toBe('cargo');
+        expect(lintRust?.args).toEqual([
+            'clippy',
+            '--manifest-path',
+            'native/Cargo.toml',
+            '--locked',
+            '-p',
+            'evb-engine',
+            '--all-targets',
+            '--',
+            '-D',
+            'warnings',
+        ]);
         expect(testRust?.group).toBe('rust');
         expect(testRust?.command).toBe('node');
-        expect(testRust?.args).toEqual(['scripts/test-rust.mjs', '-p', 'evb-engine']);
+        expect(testRust?.args).toEqual(['scripts/test-rust.mjs', '--cargo-profile', 'test-fast', '--no-doc', '-p', 'evb-engine']);
+        expect(scopedRustPlan.ciGated).toContain('wasm');
+        expect(scopedRustPlan.ciGated).toContain('lint:rust (wasm32)');
+        expect(scopedRustPlan.ciGated).toContain('test:rust (--doc)');
 
         const workspaceRustPlan = verifyModule.buildVerifyPlan({
             env: {},
@@ -201,7 +232,34 @@ describe('verify CLI and plan selection', () => {
             memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
-        expect(workspaceRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(['scripts/test-rust.mjs']);
+        expect(workspaceRustPlan.checks.find((step) => step.name === 'lint:rust')?.args).toContain('--workspace');
+        expect(workspaceRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual([
+            'scripts/test-rust.mjs',
+            '--cargo-profile',
+            'test-fast',
+            '--no-doc',
+        ]);
+
+        const fullRustPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['native/evb-engine/src/lib.rs'],
+            full: true,
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+        });
+        expect(fullRustPlan.checks.find((step) => step.name === 'lint:rust')?.args).toEqual(['run', 'lint:rust']);
+        expect(fullRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(['scripts/test-rust.mjs']);
+
+        const docsOnlyPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['docs/architecture.md'],
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+        });
+        expect(docsOnlyPlan.prerequisites).toEqual([]);
+        expect(docsOnlyPlan.checks).toEqual([]);
 
         const events: string[] = [];
         const steps: IVerifyStep[] = [
@@ -218,6 +276,43 @@ describe('verify CLI and plan selection', () => {
         expect(results).toEqual(['js', 'lint:rust', 'test:rust']);
         expect(events.indexOf('end:lint:rust')).toBeLessThan(events.indexOf('start:test:rust'));
         expect(events.indexOf('start:js')).toBeLessThan(events.indexOf('end:lint:rust'));
+    });
+
+    it('defers WASM rebuild and integration-wasm on mixed JS + Rust edits when staged WASM exists', () => {
+        const mixedPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['app/components/Foo.vue', 'native/pdf-search/src/lib.rs'],
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+        });
+        expect(mixedPlan.prerequisites.some((step) => step.name === 'wasm')).toBe(false);
+        expect(mixedPlan.prerequisites.some((step) => step.name === 'simd-oracle')).toBe(false);
+        expect(mixedPlan.checks.find((step) => step.name === 'vitest')?.args ?? []).not.toContain('integration-wasm');
+        expect(mixedPlan.ciGated).toContain('wasm');
+        expect(mixedPlan.ciGated).toContain('vitest (integration-wasm)');
+
+        // Pure app edits with staged WASM already on disk skip ensure-wasm-artifacts so
+        // rebasing onto an upstream Rust commit does not trigger a local WASM rebuild.
+        const appPlanWithStagedWasm = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['app/components/Foo.vue'],
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+        });
+        expect(appPlanWithStagedWasm.prerequisites.some((step) => step.name === 'wasm')).toBe(false);
+        expect(appPlanWithStagedWasm.ciGated).toContain('wasm');
+
+        // Fresh worktrees without staged WASM still stage it before running unit tests.
+        const appPlanWithoutStagedWasm = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: (relativePath) => !relativePath.startsWith('public/wasm/'),
+            files: ['app/components/Foo.vue'],
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+        });
+        expect(appPlanWithoutStagedWasm.prerequisites.some((step) => step.name === 'wasm')).toBe(true);
     });
 
     it('serializes heavy checks and caps Cargo jobs under 6 GiB memory budgets', () => {
