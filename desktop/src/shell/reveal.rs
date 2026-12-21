@@ -1,0 +1,108 @@
+//! Show a document or exported file in the host file manager (W44).
+//!
+//! Validates the path before handing it to GPUI's platform `reveal_path`
+//! (Finder `activateFileViewerSelectingURLs`, Explorer `SHOpenFolderAndSelectItems`,
+//! Linux FileManager1 / portal) so empty, relative, or missing paths fail cleanly
+//! instead of opening an arbitrary directory.
+use crate::workspace::session;
+use gpui::App;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealError {
+    Empty,
+    Relative,
+    Missing,
+}
+
+/// Validates that `path` names an existing absolute file or directory on disk.
+pub fn validate(path: &Path) -> Result<PathBuf, RevealError> {
+    if path.as_os_str().is_empty() {
+        return Err(RevealError::Empty);
+    }
+    if !path.is_absolute() {
+        return Err(RevealError::Relative);
+    }
+    if !path.exists() {
+        return Err(RevealError::Missing);
+    }
+    Ok(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+}
+
+/// Reveals `path` in the OS file manager when it is a valid on-disk file.
+pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
+    let has_session = cx.has_global::<session::Session>();
+    match validate(path) {
+        Ok(valid) => {
+            if has_session {
+                session::log(
+                    json!({"event": "reveal-in-folder", "ok": true, "path": valid.to_string_lossy()}),
+                    cx,
+                );
+            }
+            #[cfg(not(test))]
+            cx.reveal_path(&valid);
+            #[cfg(test)]
+            let _ = (&valid, cx);
+            Ok(())
+        }
+        Err(error) => {
+            if has_session {
+                session::log(
+                    json!({
+                        "event": "reveal-in-folder",
+                        "ok": false,
+                        "reason": format!("{error:?}"),
+                    }),
+                    cx,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_rejects_empty_relative_and_missing_paths() {
+        assert_eq!(validate(Path::new("")), Err(RevealError::Empty));
+        assert_eq!(
+            validate(Path::new("relative/book.pdf")),
+            Err(RevealError::Relative)
+        );
+        let dir = crate::store::testing::scratch("reveal-missing");
+        let missing = dir.join("does-not-exist.pdf");
+        assert_eq!(validate(&missing), Err(RevealError::Missing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_accepts_existing_absolute_file() {
+        let dir = crate::store::testing::scratch("reveal-valid");
+        let file = dir.join("sample.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        let resolved = validate(&file).expect("existing absolute file must validate");
+        assert!(resolved.is_absolute());
+        assert!(resolved.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn reveal_in_folder_returns_ok_for_existing_file_and_err_for_missing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("reveal-gpui");
+        let file = dir.join("ok.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        let missing = dir.join("absent.pdf");
+        cx.update(|cx| {
+            assert_eq!(reveal_in_folder(&file, cx), Ok(()));
+            assert_eq!(reveal_in_folder(&missing, cx), Err(RevealError::Missing));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

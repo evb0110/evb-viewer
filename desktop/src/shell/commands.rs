@@ -256,6 +256,7 @@ pub struct Focus {
     pub sidebar: bool,
     /// A Save of this document runs, perhaps from a linked view; editing goes on.
     pub saving: bool,
+    pub save_failed: bool,
     /// The text review is open (A25).
     pub review: bool,
     /// The scan cleanup workspace stands in for the pages (A22): reader commands wait.
@@ -534,7 +535,10 @@ impl Action {
             Reader(SaveAs) if !open && focus.dirty => (true, !focus.saving),
             // C4 second review: Save As is enabled for a clean PDF as well as a dirty one.
             Reader(SaveAs) => (focus.pdf, editing && !focus.saving),
-            Reader(Save) => (focus.pdf, editing && focus.dirty && !focus.saving),
+            Reader(Save) => (
+                focus.pdf,
+                editing && (focus.dirty || focus.save_failed) && !focus.saving,
+            ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop)
             | RotatePagesClockwise
@@ -1153,6 +1157,15 @@ mod tests {
             ..Focus::default()
         };
         assert!(!Action::Reader(Save).state(clean_pdf).enabled);
+        assert!(
+            Action::Reader(Save)
+                .state(Focus {
+                    save_failed: true,
+                    ..clean_pdf
+                })
+                .enabled,
+            "Save stays enabled for retry after a failed save even if dirty cleared (C5)"
+        );
         assert!(Action::Reader(SaveAs).state(clean_pdf).enabled);
         assert!(
             !Action::Reader(SaveAs)

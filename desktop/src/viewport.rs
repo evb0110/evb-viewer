@@ -3000,6 +3000,7 @@ impl Render for Viewer {
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
         let toolbar = self.header(window, cx);
+        let status_bar = self.status_bar(window, cx);
         let status = self.notice(cx);
         let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
@@ -3316,6 +3317,7 @@ impl Render for Viewer {
                     .child(area)
                     .children(review),
             })
+            .child(status_bar)
             .children(hint)
             .children(modal)
     }

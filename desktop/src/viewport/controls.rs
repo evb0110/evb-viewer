@@ -32,6 +32,7 @@ mod output;
 mod protected;
 mod settings_page;
 mod sheet;
+mod status_bar;
 mod view;
 
 enum Panel {
@@ -291,6 +292,9 @@ impl Viewer {
             forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
             sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
+            save_failed: self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).save_failed),
             exporting_docx: self.exporting_docx(),
             selected_page_count: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),

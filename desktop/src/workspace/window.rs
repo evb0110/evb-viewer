@@ -772,7 +772,7 @@ impl WorkspaceWindow {
 
     fn reveal_active_in_folder(&self, cx: &mut App) {
         if let Some(path) = self.active_viewer().and_then(|v| v.read(cx).file(cx)) {
-            cx.reveal_path(&path);
+            let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
         }
     }
 
