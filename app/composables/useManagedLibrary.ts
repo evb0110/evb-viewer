@@ -18,3 +18,4 @@ export function provideManagedLibrary() {
 export function useManagedLibrary() {
     return inject(openLibraryKey, null);
 }
+// ci-probe-app-3
