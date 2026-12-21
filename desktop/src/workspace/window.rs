@@ -1806,6 +1806,13 @@ impl WorkspaceWindow {
                     }
                     Err(error) => {
                         eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                        let message = cx
+                            .global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.file.open")
+                            .to_owned();
+                        self.add_notices(vec![format!("{message} ({error})")], cx);
                     }
                 }
             }
@@ -2150,6 +2157,13 @@ impl WorkspaceWindow {
                     }
                     Err(error) => {
                         eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                        let message = cx
+                            .global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.file.open")
+                            .to_owned();
+                        self.add_notices(vec![format!("{message} ({error})")], cx);
                     }
                 }
             }

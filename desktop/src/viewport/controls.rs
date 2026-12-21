@@ -565,6 +565,14 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
+        if self
+            .controls
+            .closing
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == scope)
+        {
+            return Decision::Prompted;
+        }
         let blocked = if scope == Scope::UpdateRestart {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
@@ -589,7 +597,11 @@ impl Viewer {
         if answers.covers(&changes) {
             return Decision::Ready;
         }
-        // ED-34 (C9): a whiteboard saves on close without prompting.
+        // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
+        // Keep the caller's pending close state (`Session.quitting`, window
+        // `close_answers`, `Session.restarting`) alive while the save runs, so
+        // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
+        // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_whiteboard()
             && changes.document.is_some()
             && changes.note.is_none()
@@ -597,7 +609,7 @@ impl Viewer {
         {
             self.controls.closing = Some((scope, changes));
             self.save_guarded(protected::Saving::Save, window, cx);
-            return if scope == Scope::UpdateRestart {
+            return if self.controls.closing.is_some() {
                 Decision::Prompted
             } else {
                 Decision::Blocked

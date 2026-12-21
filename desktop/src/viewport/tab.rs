@@ -365,6 +365,32 @@ pub(super) struct Tab {
     settle_task: Option<Task<()>>,
 }
 
+/// Resolves the opening zoom for a fresh A4 portrait whiteboard, matching
+/// Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`): when the
+/// user's default zoom is a fit preset, fit the whole portrait sheet in the
+/// viewport (`FitHeight` on desktop/landscape viewports, `FitWidth` only when
+/// the viewport is narrower than A4's aspect ratio). Explicit percentage
+/// defaults stay unchanged.
+fn whiteboard_initial_zoom(default_zoom: Zoom, viewport: (f64, f64)) -> Zoom {
+    match default_zoom {
+        Zoom::Manual(value) => Zoom::Manual(value),
+        Zoom::FitWidth | Zoom::FitHeight => {
+            let (width, height) = viewport;
+            if width > 0.0 && height > 0.0 {
+                let fit_width = width / f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH);
+                let fit_height = height / f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT);
+                if fit_height <= fit_width {
+                    Zoom::FitHeight
+                } else {
+                    Zoom::FitWidth
+                }
+            } else {
+                Zoom::FitHeight
+            }
+        }
+    }
+}
+
 impl Viewer {
     pub fn tab(
         options: super::Options,
@@ -883,6 +909,11 @@ impl Viewer {
                     }
                 }
             }
+        } else if self.is_whiteboard() {
+            // Match Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`):
+            // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
+            // on desktop viewports) instead of zooming in to Fit Width (~307%).
+            self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
@@ -3743,5 +3774,34 @@ pub(super) mod tests {
         });
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whiteboard_initial_zoom_matches_stable_whole_page_fit() {
+        // Desktop landscape viewports (1440x900, 1024x700) open a portrait A4
+        // whiteboard at FitHeight (whole page visible), never zoomed-in 307% FitWidth.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (1440.0, 900.0)),
+            Zoom::FitHeight
+        );
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (1024.0, 700.0)),
+            Zoom::FitHeight
+        );
+        // Unmeasured viewport defaults to FitHeight ("An unknown opening fits the height").
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (0.0, 0.0)),
+            Zoom::FitHeight
+        );
+        // Tall portrait pane narrower than A4 aspect ratio (595/842 ≈ 0.707) uses FitWidth.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitHeight, (400.0, 900.0)),
+            Zoom::FitWidth
+        );
+        // Explicit user percentage defaults stay unchanged.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::Manual(1.25), (1440.0, 900.0)),
+            Zoom::Manual(1.25)
+        );
     }
 }
