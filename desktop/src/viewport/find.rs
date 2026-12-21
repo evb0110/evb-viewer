@@ -193,7 +193,10 @@ mod tests {
                 viewer.run_search(text, cx);
                 let found = viewer.found().unwrap();
                 assert!(!found.searching && found.results.is_empty());
-                assert_eq!(found.error, Some(strings.text(key).replace("{count}", "512")));
+                assert_eq!(
+                    found.error,
+                    Some(strings.text(key).replace("{count}", "512"))
+                );
                 assert!(viewer.document.as_ref().unwrap().search.is_none());
             }
             viewer.run_search("", cx);
@@ -390,7 +393,12 @@ impl Viewer {
         let error = if query.text.is_empty() {
             None
         } else {
-            query.admissible().err()
+            query.admissible().err().map(|key| {
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .count(key, query.limit())
+            })
         };
         let found = Found {
             document,
@@ -403,7 +411,7 @@ impl Viewer {
             want: Want::First,
             searching: !query.text.is_empty() && error.is_none(),
             progress: None,
-            error: error.map(str::to_owned),
+            error,
             started: Instant::now(),
             reveal: false,
             provisional: false,
@@ -416,12 +424,16 @@ impl Viewer {
             "search",
             json!({"query": query.text, "generation": generation}),
         );
-        if searching && let Some(worker) = self.search_worker(cx) {
-            worker.query(Request {
-                generation,
-                query,
-                offset: Offset::At(0),
-            });
+        if searching {
+            if let Some(worker) = self.search_worker(cx) {
+                worker.query(Request {
+                    generation,
+                    query,
+                    offset: Offset::At(0),
+                });
+            }
+        } else if let Some((worker, _)) = self.document.as_ref().and_then(|d| d.search.as_ref()) {
+            worker.cancel();
         }
         cx.notify();
     }
