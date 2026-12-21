@@ -355,7 +355,8 @@ impl RenderOnce for Dialog {
                     }))
                     .rounded(pad(tokens::CONTROL_RADIUS))
                     .when(ring, |button| {
-                        button.shadow(vec![
+                        // An outer shadow also paints behind a transparent centre.
+                        button.bg(theme.overlay).shadow(vec![
                             BoxShadow::new(
                                 px(0.),
                                 px(0.),
@@ -424,12 +425,9 @@ impl RenderOnce for Dialog {
                         ButtonKind::Secondary => {
                             (theme.overlay, theme.text, theme.strong_border, theme.hover)
                         }
-                        ButtonKind::Ghost => (
-                            gpui::transparent_black(),
-                            theme.text,
-                            gpui::transparent_black(),
-                            theme.hover,
-                        ),
+                        ButtonKind::Ghost => {
+                            (theme.overlay, theme.text, theme.overlay, theme.hover)
+                        }
                     };
                     let press = button.on_press.clone();
                     let ring = Some(index) == selected;
@@ -656,6 +654,26 @@ mod tests {
             cx.simulate_keystrokes(key);
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn focus_outline_leaves_the_surface_visible_inside_close_and_ghost(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        for id in ["dialog-close", "dialog-button-0"] {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.update(|window, cx| {
+                let surface = Theme::new(cx.global::<Settings>().active.dark).overlay;
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == bounds.scale(window.scale_factor())
+                            && quad.background == gpui::solid_background(surface)
+                    }),
+                    "{id} must cover the centre of its focus shadow"
+                );
+            });
+            press(cx, "tab");
+        }
     }
 
     #[gpui::test]

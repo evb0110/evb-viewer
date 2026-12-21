@@ -167,7 +167,12 @@ impl RenderOnce for RadioGroup {
                                     .bg(rgba(colors.bg)),
                             )
                         },
-                        |circle| circle.border_1().border_color(theme.input),
+                        |circle| {
+                            circle
+                                .bg(rgba(colors.surface_overlay))
+                                .border_1()
+                                .border_color(theme.input)
+                        },
                     )
                     .when(active, |circle| {
                         circle.shadow(vec![
