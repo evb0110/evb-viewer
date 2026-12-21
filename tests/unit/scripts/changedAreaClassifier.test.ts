@@ -25,6 +25,7 @@ import { vitestProjects } from '../../../vitest.shared.config';
 const execFileAsync = promisify(execFile);
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
+const desktopIntegrationTestsPath = resolve(process.cwd(), 'desktop/scripts/needs-integration-tests.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs');
 
@@ -139,7 +140,6 @@ interface IChangedAreaClassifierModule {
     ) => IChangedAreaSelection;
     expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
     expandDesktopNativeMatrix: (desktopSelected: boolean, desktopScope: 'none' | 'neutral' | 'full') => IDesktopNativeMatrixEntry[];
-    needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
     expandSplitBrowserIntegrationShards: (browserSpecs: readonly string[]) => {
         esbuild: IBrowserShardEntry[];
         nuxt: IBrowserShardEntry[];
@@ -342,7 +342,6 @@ const {
     classifyChangedFiles,
     expandBrowserIntegrationShardMatrix,
     expandDesktopNativeMatrix,
-    needsDesktopIntegrationTestsForOs,
     expandSplitBrowserIntegrationShards,
     expandRustShardMatrix,
     expandUnitAppShardMatrix,
@@ -351,6 +350,9 @@ const {
     runLocalPrelandPlan,
     selectLocalPrelandChecks,
 } = (await import(pathToFileURL(classifierPath).href)) as IChangedAreaClassifierModule;
+const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
+    needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
+};
 const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await import(
     pathToFileURL(lanesModulePath).href
 )) as IElectronLanesModule;
@@ -4124,6 +4126,22 @@ exit 1
                 expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
             } finally {
                 rmSync(tmpDesktop, { recursive: true, force: true });
+            }
+        });
+
+        it('keeps scripts/ci/classify-changed-areas.mjs free of imports outside scripts/ so sparse gates_ok checkouts resolve', () => {
+            const source = readFileSync(classifierPath, 'utf8');
+            const staticImports = [...source.matchAll(/^\s*import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]/gm)].map((match) => match[1] ?? '');
+            const scriptsRoot = resolve(process.cwd(), 'scripts');
+            for (const specifier of staticImports) {
+                if (specifier.startsWith('node:')) {
+                    continue;
+                }
+                const resolvedTarget = resolve(dirname(classifierPath), specifier);
+                expect(
+                    resolvedTarget.startsWith(`${scriptsRoot}/`),
+                    `classify-changed-areas.mjs must only statically import modules inside scripts/ (found ${specifier})`,
+                ).toBe(true);
             }
         });
     });

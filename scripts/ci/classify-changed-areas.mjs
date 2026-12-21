@@ -15,9 +15,8 @@ import {
     planBrowserIntegrationShards,
 } from '../lib/browser-integration-shards.mjs';
 import { expandUnitAppShardMatrix } from '../lib/unit-app-shards.mjs';
-import { needsDesktopIntegrationTestsForOs } from '../../desktop/scripts/needs-integration-tests.mjs';
 
-export { expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix, needsDesktopIntegrationTestsForOs };
+export { expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix };
 
 /**
  * @typedef {{
