@@ -171,9 +171,7 @@ impl Viewer {
         }
         cx.notify();
     }
-}
 
-impl Viewer {
     pub(in crate::viewport) fn pen_ring(&self, cx: &App) -> Option<gpui::PaintQuad> {
         let (position, source) = self.editor.pen_hover?;
         let prefs = &cx.global::<Settings>().active;
@@ -206,5 +204,57 @@ impl Viewer {
         let r = px(diameter / 2.);
         let bounds = Bounds::new(position - point(r, r), size(px(diameter), px(diameter)));
         Some(gpui::outline(bounds, ink, style).corner_radii(r))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{layout::PageBox, selection::layer::Placement};
+    use serde_json::json;
+
+    #[test]
+    fn eraser_reaches_the_painted_edge_and_the_inside_of_a_filled_ellipse() {
+        let view = [0., 0., 612., 792.];
+        let placed = Placed {
+            page: PageBox {
+                view_box: view,
+                rotation: 0,
+                user_unit: 1.,
+            },
+            placement: Placement {
+                number: 1,
+                matrix: [2., 0., 0., -2., 0., 1584.],
+                bounds: Bounds::default(),
+                view,
+            },
+        };
+        let mut shape: Entity = serde_json::from_value(json!({
+            "kind":"shape", "identity":{"id":"stroke"}, "pageIndex":0,
+            "revision":1,"persistedRevision":1,"deleted":false,"tool":"draw",
+            "rect":{"left":0.1,"top":0.2,"width":0.8,"height":0.4},
+            "strokeWidth":2,
+            "strokes":[[{"x":0.1,"y":0.2},{"x":0.9,"y":0.2}],
+                       [{"x":0.9,"y":0.6},{"x":0.1,"y":0.6}]]
+        }))
+        .unwrap();
+        // At 2x, a 2-point stroke adds 2 pixels to the eraser's 8.
+        let tap = |pixels: f64| [[0.5, 0.2 - pixels / 1584.]; 2];
+        assert!(placed.swept(&shape, &tap(10.)));
+        assert!(!placed.swept(&shape, &tap(11.)));
+        assert!(!placed.swept(&shape, &[[0.9, 0.4]; 2]), "gap between paths");
+        shape.fields.insert("tool".into(), json!("line"));
+        shape.fields.insert(
+            "points".into(),
+            json!([{"x":0.1,"y":0.2},{"x":0.9,"y":0.6}]),
+        );
+        assert!(placed.swept(&shape, &[[0.9, 0.2], [0.1, 0.6]]));
+        assert!(!placed.swept(&shape, &[[0.9, 0.2]; 2]));
+        shape.fields.insert("tool".into(), json!("circle"));
+        let centre = [[0.5, 0.4]; 2];
+        assert!(!placed.swept(&shape, &centre));
+        shape.fields.insert("fill".into(), json!("#ff0000"));
+        assert!(placed.swept(&shape, &centre));
+        assert!(!placed.swept(&shape, &[[0.12, 0.22]; 2]));
     }
 }

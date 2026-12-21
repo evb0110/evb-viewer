@@ -501,6 +501,42 @@ fn tablet_eraser_keeps_a_hollow_centre_and_escape_restores_the_preview(
 }
 
 #[gpui::test]
+fn tablet_hover_shows_the_brush_or_eraser_until_that_pen_leaves(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    use gpui::{BorderStyle, MouseExitEvent};
+    let (dir, view, cx) = editable_tab("tablet-hover", cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let p = at(&view, cx, 0.45, 0.2);
+    cx.simulate_mouse_move(p, None, Modifiers::none());
+    cx.read(|cx| assert!(view.read(cx).pen_ring(cx).is_none()));
+    for (source, style) in [
+        (Source::Pen, BorderStyle::Solid),
+        (Source::Eraser, BorderStyle::Dashed),
+    ] {
+        let exit = || MouseExitEvent {
+            position: p,
+            ..Default::default()
+        };
+        PointerSample::new(source).dispatch(|| cx.simulate_mouse_move(p, None, Modifiers::none()));
+        // The system mouse can leave as the tablet takes over the cursor.
+        cx.simulate_event(exit());
+        cx.read(|cx| {
+            let ring = view.read(cx).pen_ring(cx).expect("pen hover");
+            assert_eq!(ring.bounds.center(), p);
+            assert_eq!(ring.border_style, style);
+            if source == Source::Eraser {
+                assert_eq!(ring.bounds.size.width, px(16.));
+            } else {
+                assert!(ring.bounds.size.width >= px(4.));
+            }
+        });
+        PointerSample::new(source).dispatch(|| cx.simulate_event(exit()));
+        cx.read(|cx| assert!(view.read(cx).pen_ring(cx).is_none()));
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
     cx: &mut gpui::TestAppContext,
 ) {
