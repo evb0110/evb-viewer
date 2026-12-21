@@ -632,7 +632,7 @@ impl Viewer {
             Reader(FitHeight) => self.zoom_to(super::Zoom::FitHeight, centre),
             RotateLeft => self.rotate(3),
             RotateRight => self.rotate(1),
-            Reader(QuickNote) => self.place_note(cx),
+            Reader(QuickNote) => self.place_note(window, cx),
             Highlight => self.highlight(cx),
             DeleteAnnotation => self.delete_annotation(cx),
             Underline | StrikeOut | Squiggly => self.markup(action, cx),
