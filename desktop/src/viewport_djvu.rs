@@ -54,7 +54,14 @@ impl Djvu {
             .flatten()
             .next()
             .map(page_box)
-            .ok_or_else(|| Error::new("djvu", "no readable pages"))?;
+            .ok_or_else(|| {
+                let code = if document.doc_type == "indirect" {
+                    "component"
+                } else {
+                    "djvu"
+                };
+                Error::new(code, "no readable pages")
+            })?;
         let mut unavailable = BTreeSet::new();
         let pages = document
             .pages

@@ -4,6 +4,7 @@
 use crate::{engine::Error, store::witness};
 use std::{
     fs::{self, File},
+    io,
     path::PathBuf,
     sync::Arc,
 };
@@ -17,16 +18,20 @@ pub struct Grant {
 
 impl Grant {
     pub fn acquire(path: PathBuf) -> Result<Self, Error> {
-        if !fs::metadata(&path)?.is_file() {
+        if !fs::metadata(&path).map_err(acquire_error)?.is_file() {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }
-        let handle = Arc::new(File::open(&path)?);
+        let handle = Arc::new(File::open(&path).map_err(acquire_error)?);
         let source = witness::stat(&handle)?;
         Ok(Self {
             path,
             handle,
             source,
         })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.source.size == 0
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {
@@ -49,6 +54,17 @@ impl Grant {
     }
 }
 
+// Classify only failures to acquire the selected file. A missing helper
+// or an unreadable scratch directory must not blame that file.
+fn acquire_error(error: io::Error) -> Error {
+    let code = match error.kind() {
+        io::ErrorKind::NotFound => "not-found",
+        io::ErrorKind::PermissionDenied => "permission-denied",
+        _ => return error.into(),
+    };
+    Error::new(code, error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +76,11 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.code, "not-found");
+        assert_eq!(
+            acquire_error(io::ErrorKind::PermissionDenied.into()).code,
+            "permission-denied"
+        );
+        assert_eq!(acquire_error(io::ErrorKind::Other.into()).code, "io");
     }
 
     #[test]

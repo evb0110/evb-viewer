@@ -289,11 +289,55 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     if !supported(&path) {
         return Err(Error::new("file-type", "Unsupported document type"));
     }
+    let grant = Grant::acquire(path)?;
     // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
-    if crate::pilot_edit::combine::is_image(&path) {
+    if crate::pilot_edit::combine::is_image(&grant.path) {
         return Err(Error::new("image", "An image opens as a new PDF"));
     }
-    Grant::acquire(path)
+    Ok(grant)
+}
+
+/// The file name and Retry travel with the key. Never translate engine prose.
+pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
+    match code {
+        "not-found" => "errors.file.openNotFound",
+        "permission-denied" => "errors.file.openPermissionDenied",
+        "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
+        "revision" | "stale-revision" => "errors.file.changedWhileOpening",
+        "empty-pdf" => "errors.file.emptyPdf",
+        "no-pages" => "errors.file.noPages",
+        "not-djvu-html" => "errors.file.notDjvuHtml",
+        "not-djvu-pdf" => "errors.file.notDjvuPdf",
+        "not-djvu-zip" => "errors.file.notDjvuZip",
+        "not-djvu-empty" => "errors.file.notDjvuEmpty",
+        "not-djvu" => "errors.file.notDjvu",
+        "component" => "errors.file.djvuComponentsRequired",
+        "djvu-raster-limit" => "errors.file.djvuRasterLimit",
+        "native-failure" | "invalid-request" | "djvu" if path.is_some_and(crate::djvu::is_djvu) => {
+            "errors.file.invalidDjvu"
+        }
+        "native-failure" | "invalid-request" | "validation" | "corrupt-xref" => {
+            "errors.file.invalid"
+        }
+        _ => "errors.file.open",
+    }
+}
+
+/// A PDF without a first page fails the geometry request just like a broken
+/// page tree. Only the structure job distinguishes those two refusals.
+pub(crate) fn pdf_open_error(path: &Path, error: Error) -> Error {
+    if error.code == "invalid-request"
+        && let Ok(scratch) = crate::engine::Scratch::create()
+        && let Err(reason) = crate::engine::run(
+            &[path],
+            &scratch,
+            serde_json::json!({"kind":"pdf-structure","options":{"kind":"page-count"}}),
+        )
+        && reason.code == "no-pages"
+    {
+        return reason;
+    }
+    error
 }
 
 fn pump(cx: &mut App) {
@@ -360,7 +404,9 @@ fn pump(cx: &mut App) {
                     session::open_prepared(path, cx)
                 }
                 Err(error) if error.code == "image" => session::open_image(path, cx),
-                Err(_) => session::show_error("errors.file.open", Some(path), cx),
+                Err(error) => {
+                    session::show_error(open_error_key(&error.code, Some(&path)), Some(path), cx)
+                }
             });
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().presenting = false;

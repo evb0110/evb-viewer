@@ -639,7 +639,7 @@ pub fn open_image(path: PathBuf, cx: &mut App) {
             }
             Err(error) => {
                 log(json!({"event": "open-failed", "error": error.code}), cx);
-                show_error("errors.file.open", Some(path), cx);
+                show_error(crate::application::open_error_key(&error.code, Some(&path)), Some(path), cx);
             }
         });
     })
@@ -946,7 +946,11 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
                     json!({"event": "open-failed", "error": error.to_string()}),
                     cx,
                 );
-                show_error("errors.file.open", None, cx)
+                show_error(
+                    crate::application::open_error_key(&error.code, options.file.as_deref()),
+                    options.file,
+                    cx,
+                )
             });
         }
         initial if restored == 0 => {

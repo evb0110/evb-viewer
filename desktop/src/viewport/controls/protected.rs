@@ -197,7 +197,11 @@ impl Viewer {
             Err(error) => {
                 self.close_password(window, cx);
                 self.record(json!({"event": "open-failed", "error": error.code}));
-                self.fail_prepared("errors.file.open", path, cx);
+                self.fail_prepared(
+                    crate::application::open_error_key(&error.code, Some(&path)),
+                    path,
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -234,7 +238,11 @@ impl Viewer {
                     }
                     Err(error) => {
                         viewer.record(json!({"event": "open-failed", "error": error.code}));
-                        viewer.fail_prepared("errors.file.open", path, cx);
+                        viewer.fail_prepared(
+                            crate::application::open_error_key(&error.code, Some(&path)),
+                            path,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
