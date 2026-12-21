@@ -116,6 +116,8 @@ impl Viewer {
         let Some(error) = refused else {
             return true;
         };
+        // What the view shows changes: the next settled frame is a new rest.
+        self.rested = false;
         self.editor.feedback_key("errors.pageOps.changed");
         self.record(json!({"event": "pages-changed-refused", "code": error.code}));
         cx.notify();
