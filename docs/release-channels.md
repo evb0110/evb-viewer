@@ -132,20 +132,34 @@ releases and tags reserve their slots independently of Electron.
 
 Dispatch `release.yml` once on `main` with `channel=nightly`, `publish_next=true`,
 `candidate_sha` and `version` from the plan, from an up-to-date `origin/main`
-checkout. Leave `tag` blank and all other switches off. Keep `main` fixed
-through `Validate release target and credentials` and `Reserve EVB Viewer Next
-tag`; once the tag is pinned at the validated commit, non-`.github/` merges may
-resume while packaging runs, but **hold all `.github/` merges until publish
-completes** (a workflow change on `main` ahead of the candidate commit causes
-`GITHUB_TOKEN` to reject release publication with HTTP 403). Record the run ID
-before retrying any interrupted request. To minimize the initial freeze window
-without weakening the exact-SHA gate, run
+checkout. Leave `tag` blank and all other switches off. The Next cut uses a
+**two-phase freeze**:
+
+1. **Full freeze (Phase 1):** Keep `main` fixed through `Validate release target and credentials`
+   and `Reserve EVB Viewer Next tag` so the candidate stays at `origin/main` while the
+   tag is pinned. Once `Reserve EVB Viewer Next tag` succeeds, app/code merges may
+   resume freely (`APP MERGES OK`).
+2. **`.github/` freeze (Phase 2):** Keep `.github/` unchanged on `main` until
+   `Verify and publish EVB Viewer Next` (`finalize_next`) publishes the GitHub Release
+   (`FREEZE OVER`). GitHub enforces a workflow-token restriction on both `POST git/refs`
+   and `POST /releases` when `.github/` diverges from the target commit: N1 (`50814806743`)
+   published cleanly while `main` had a `ci.yml` edit (#2710), whereas N3 (`50859322086`,
+   `POST git/refs` after #2787/#2791) and N4 (`50871560023`, `POST /releases` after
+   `reserve_next_tag` succeeded and #2804/#2806 merged) both returned
+   `403 Resource not accessible by integration`. Because GitHub's exact rule is narrower
+   than "any workflow diff", freezing all of `.github/` until publish is the safe superset,
+   reinforced on PRs by the `Publication Policy` check (`cut-next.mjs --assert-no-next-release-in-flight`).
+
+Record the run ID before retrying any interrupted request. To run the full cut with
+minimum freeze time and without weakening the exact-SHA gate, run
 `node scripts/release/cut-next.mjs --wait-and-dispatch`: it waits (5 s poll)
 for the exact `origin/main` head's `ci.yml` `gates_ok` push verdict (and
 `platform-breakpoint.yml` when required by `scripts/ci/lanes.ts`), confirms
 `origin/main` did not move (`tests/unit/scripts/nextRelease.test.ts`),
-dispatches `release.yml` immediately, and reports once `Reserve EVB Viewer Next
-tag` succeeds.
+dispatches `release.yml` immediately, prints `APP MERGES OK` once `Reserve EVB
+Viewer Next tag` succeeds (keeping `.github/` frozen), continues polling
+`release.yml`, and prints `FREEZE OVER` only when `Verify and publish EVB
+Viewer Next` succeeds (exiting non-zero on failure).
 
 The protected Nightly environment signs and notarizes the macOS build.
 Windows follows the repository publisher enrollment. Each package job checks

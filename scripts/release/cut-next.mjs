@@ -3,7 +3,15 @@
 // release attempts and updater. Never consume an Android or Electron slot.
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
+import {
+    ACTIVE_RELEASE_RUN_STATUSES,
+    assertNoReleaseInFlight,
+    bumpReleaseVersion,
+    readLatestStableTag,
+    releaseVersionParts,
+    run,
+} from './cut-release.mjs';
+import { isTransientGitHubCliError, listWorkflowRuns } from './github-workflow-run.mjs';
 import { requireAncestor, requireGreenPush, withdrawnTags } from './nightly-releases.mjs';
 import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
 import { resolvePolicyModeAtCommit, waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
@@ -124,11 +132,51 @@ export function planNext({ execute = run, date = new Date(), candidate, allowRes
 
 const VALIDATE_JOB_NAME = 'Validate release target and credentials';
 const RESERVE_TAG_JOB_NAME = 'Reserve EVB Viewer Next tag';
+const FINALIZE_NEXT_JOB_NAME = 'Verify and publish EVB Viewer Next';
 const BREAKPOINT_WORKFLOW = 'platform-breakpoint.yml';
 const BREAKPOINT_GATE_JOB_NAME = 'breakpoint_ok';
 const DEFAULT_WAIT_POLL_MS = 5_000;
 const DEFAULT_GATE_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_PUBLISH_TIMEOUT_MS = 90 * 60_000;
 const DEFAULT_BREAKPOINT_TIMEOUT_MS = 25 * 60_000;
+
+/**
+ * Checks whether a live (non-drill) EVB Viewer Next `release.yml` run on `main`
+ * is currently active. Reuses `ACTIVE_RELEASE_RUN_STATUSES` and `listWorkflowRuns`
+ * from `cut-release.mjs` so PR CI can block `.github/` merges during Next
+ * packaging/publication (GitHub rejects workflow-token `POST /releases` with 403
+ * when `.github/` diverges from the candidate commit).
+ * @param {{
+ *   runCommand?: typeof run | undefined,
+ *   listWorkflowRunsFn?: typeof listWorkflowRuns | undefined,
+ * }} [options]
+ */
+export function assertNoNextReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
+    let runs;
+    try {
+        runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
+    } catch (error) {
+        if (!isTransientGitHubCliError(error)) {
+            throw error;
+        }
+        runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
+    }
+    const activeNextRun = runs.find(
+        (runInfo) =>
+            ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? '')) &&
+            runInfo.event === 'workflow_dispatch' &&
+            runInfo.headBranch === 'main' &&
+            String(runInfo.displayTitle ?? '').startsWith('Next v'),
+    );
+    if (activeNextRun) {
+        const label = activeNextRun.displayTitle || `run ${activeNextRun.databaseId ?? 'unknown'}`;
+        throw new Error(
+            `Active EVB Viewer Next release in flight (${label}, status: ${activeNextRun.status}, ${activeNextRun.url}). ` +
+                '.github/ changes stay frozen until publish because GitHub rejects workflow-token POST /releases with 403 when .github/ diverges from the candidate commit. ' +
+                'Re-run Publication Policy after FREEZE OVER.',
+        );
+    }
+}
 
 /**
  * Finds the latest `platform-breakpoint.yml` run on `main` for exact `sha`.
@@ -341,10 +389,123 @@ export async function waitForNextValidationGate({
 }
 
 /**
+ * Polls `release.yml` until `Verify and publish EVB Viewer Next` (`finalize_next`)
+ * succeeds, failing fast if any required job fails/cancels or if the workflow
+ * run finishes without a green publish job. Used as Phase 2 of the two-phase
+ * Next freeze so `.github/` changes stay frozen until publication completes.
+ * @param {{
+ *   runCommand?: typeof run | undefined,
+ *   releaseRunId: number,
+ *   releaseUrl?: string | undefined,
+ *   pollIntervalMs?: number | undefined,
+ *   timeoutMs?: number | undefined,
+ *   nowFn?: (() => number) | undefined,
+ *   sleepFn?: ((milliseconds: number) => Promise<unknown>) | undefined,
+ *   stderr?: {write: (chunk: string) => unknown} | undefined,
+ * }} options
+ */
+export async function waitForNextPublish({
+    runCommand = run,
+    releaseRunId,
+    releaseUrl = '',
+    pollIntervalMs = DEFAULT_WAIT_POLL_MS,
+    timeoutMs = DEFAULT_PUBLISH_TIMEOUT_MS,
+    nowFn = Date.now,
+    sleepFn = (milliseconds) => delay(milliseconds),
+    stderr = { write: (chunk) => process.stderr.write(chunk) },
+}) {
+    const startedAt = nowFn();
+    const runLabel = releaseUrl ? `Next release run ${releaseRunId} (${releaseUrl})` : `Next release run ${releaseRunId}`;
+
+    while (true) {
+        /** @type {Array<{name?: string, status?: string, conclusion?: string | null}>} */
+        let jobs = [];
+        let pollFailed = false;
+        try {
+            const jobsPayload = runCommand('gh', [
+                'api',
+                '-H',
+                'Accept: application/vnd.github+json',
+                `repos/{owner}/{repo}/actions/runs/${releaseRunId}/jobs?per_page=100`,
+            ]);
+            const parsedJobs = JSON.parse(jobsPayload)?.jobs;
+            if (!Array.isArray(parsedJobs)) {
+                throw new Error('Unexpected GitHub API response while reading Next release jobs');
+            }
+            jobs = parsedJobs;
+        } catch (error) {
+            if (!isTransientGitHubCliError(error)) {
+                throw error;
+            }
+            pollFailed = true;
+            stderr.write(`Transient GitHub API error polling ${runLabel}; retrying...\n`);
+        }
+
+        if (!pollFailed) {
+            const finalizeJob = jobs.find((item) => item?.name === FINALIZE_NEXT_JOB_NAME);
+            if (finalizeJob?.status === 'completed') {
+                if (finalizeJob.conclusion === 'success') {
+                    return {
+                        publishConclusion: 'success',
+                        published: true,
+                    };
+                }
+                throw new Error(`${runLabel} publish job (${FINALIZE_NEXT_JOB_NAME}) concluded '${finalizeJob.conclusion ?? 'unknown'}'.`);
+            }
+
+            const failedJob = jobs.find(
+                (item) =>
+                    item?.status === 'completed' &&
+                    item.conclusion != null &&
+                    item.conclusion !== 'success' &&
+                    item.conclusion !== 'skipped',
+            );
+            if (failedJob) {
+                throw new Error(
+                    `${runLabel} job '${failedJob.name ?? 'unknown'}' concluded '${failedJob.conclusion ?? 'unknown'}' before publish.`,
+                );
+            }
+
+            if (jobs.length > 0 && !finalizeJob && jobs.every((item) => item?.status === 'completed')) {
+                try {
+                    const runPayload = runCommand('gh', [
+                        'api',
+                        '-H',
+                        'Accept: application/vnd.github+json',
+                        `repos/{owner}/{repo}/actions/runs/${releaseRunId}`,
+                    ]);
+                    const runInfo = JSON.parse(runPayload);
+                    if (runInfo?.status === 'completed') {
+                        throw new Error(
+                            `${runLabel} completed with conclusion '${runInfo.conclusion ?? 'unknown'}' without running ${FINALIZE_NEXT_JOB_NAME}.`,
+                        );
+                    }
+                } catch (error) {
+                    if (!isTransientGitHubCliError(error)) {
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        if (nowFn() - startedAt >= timeoutMs) {
+            throw new Error(
+                `${runLabel} publish job (${FINALIZE_NEXT_JOB_NAME}) did not complete within ${Math.round(timeoutMs / 60_000)}m.`,
+            );
+        }
+        await sleepFn(pollIntervalMs);
+    }
+}
+
+/**
  * Waits for `origin/main` (or an explicit pinned head SHA) to obtain a green
  * exact-SHA `ci.yml` `gates_ok` push verdict, verifies `origin/main` did not
- * move, runs `planNext()`, dispatches `release.yml` immediately, and waits
- * for the ~40s validation gate to pass so the freeze ends automatically.
+ * move, runs `planNext()`, dispatches `release.yml` immediately, and enforces
+ * the two-phase Next freeze:
+ * - Phase 1: once `Validate release target and credentials` and `Reserve EVB Viewer Next tag`
+ *   succeed, prints `APP MERGES OK: ... .github/ changes stay frozen until publish.`
+ * - Phase 2: keeps waiting until `Verify and publish EVB Viewer Next` (`finalize_next`)
+ *   succeeds, then prints `FREEZE OVER` (or throws non-zero on failure).
  * Never weakens the exact-SHA or protected-main custody rules.
  * @param {{
  *   execute?: typeof run | undefined,
@@ -353,6 +514,7 @@ export async function waitForNextValidationGate({
  *   pollIntervalMs?: number | undefined,
  *   waitGate?: boolean | undefined,
  *   gateTimeoutMs?: number | undefined,
+ *   publishTimeoutMs?: number | undefined,
  *   nowFn?: (() => number) | undefined,
  *   sleepFn?: ((milliseconds: number) => Promise<unknown>) | undefined,
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
@@ -365,6 +527,7 @@ export async function waitAndDispatchNext({
     pollIntervalMs = DEFAULT_WAIT_POLL_MS,
     waitGate = true,
     gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS,
+    publishTimeoutMs = DEFAULT_PUBLISH_TIMEOUT_MS,
     nowFn = Date.now,
     sleepFn = (milliseconds) => delay(milliseconds),
     stderr = { write: (chunk) => process.stderr.write(chunk) },
@@ -443,7 +606,7 @@ export async function waitAndDispatchNext({
     ]);
 
     if (!waitGate) {
-        return { ...plan, ...breakpointInfo, dispatched: true, freezeOver: false };
+        return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: false, freezeOver: false };
     }
 
     const gate = await waitForNextValidationGate({
@@ -456,8 +619,22 @@ export async function waitAndDispatchNext({
         sleepFn,
         stderr,
     });
-    stderr.write(`FREEZE OVER: ${plan.tag} validated and reserved on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
-    return { ...plan, ...breakpointInfo, dispatched: true, freezeOver: true, ...gate };
+    stderr.write(
+        `APP MERGES OK: ${plan.tag} validated and reserved on ${plan.sha} (release run ${gate.releaseRunId}); .github/ changes stay frozen until publish.\n`,
+    );
+
+    const publish = await waitForNextPublish({
+        runCommand: execute,
+        releaseRunId: gate.releaseRunId,
+        releaseUrl: gate.releaseUrl,
+        pollIntervalMs,
+        timeoutMs: publishTimeoutMs,
+        nowFn,
+        sleepFn,
+        stderr,
+    });
+    stderr.write(`FREEZE OVER: ${plan.tag} published on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
+    return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: true, freezeOver: true, ...gate, ...publish };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -465,6 +642,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [mode, sha, version] = argv;
     if (mode === '--plan' && argv.length === 1) {
         console.log(JSON.stringify(planNext()));
+    } else if (mode === '--assert-no-next-release-in-flight' && argv.length === 1) {
+        assertNoNextReleaseInFlight();
     } else if (mode === '--assert-candidate' && sha && version && argv.length === 3) {
         console.log(JSON.stringify(planNext({ candidate: { sha, version, runId: process.env.GITHUB_RUN_ID ?? '' } })));
     } else if (mode === '--wait-and-dispatch') {
@@ -486,7 +665,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
                 pollIntervalMs = parsed;
             } else {
                 throw new Error(
-                    'Usage: node scripts/release/cut-next.mjs --plan | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
+                    'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-next-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
                 );
             }
         }
@@ -494,7 +673,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log(JSON.stringify(result));
     } else {
         throw new Error(
-            'Usage: node scripts/release/cut-next.mjs --plan | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
+            'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-next-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
         );
     }
 }

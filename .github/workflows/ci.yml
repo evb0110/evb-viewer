@@ -101,6 +101,18 @@ jobs:
             node scripts/check-publication-policy.mjs --pushed-range "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA"
           fi
 
+      - name: Enforce .github/ freeze during Next release publication
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/ | grep -q .; then
+            node scripts/release/cut-next.mjs --assert-no-next-release-in-flight
+          fi
+
   changed_areas:
     name: ${{ github.event_name == 'pull_request' && format('Changed Area Detection (base:{0})', github.base_ref) || 'Changed Area Detection' }}
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}

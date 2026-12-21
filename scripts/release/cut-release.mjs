@@ -24,7 +24,7 @@ import { parseNightlyTag, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
-const ACTIVE_RELEASE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+export const ACTIVE_RELEASE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 const DEFAULT_MAX_WAIT_ATTEMPTS = 5;
 const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate', '--from-nightly']);
 const SHA_PATTERN = /^[0-9a-f]{40}$/u;
