@@ -1,7 +1,7 @@
 import { BROWSER_INSTALL_HINT_STORAGE_KEY, BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
 import type { ISettingsData } from '@contracts/shared';
-import type { FileChooser, Page } from 'playwright';
+import type { FileChooser, Page, Response } from 'playwright';
 
 // Only the browser automation surface crosses the Playwright boundary.
 interface IOpenApi {
@@ -85,8 +85,49 @@ const EXPECTED_DEV_CONSOLE_PROBLEMS = [
     },
 ];
 
+const JS_CONTENT_TYPE_RE = /^(?:text|application)\/(?:javascript|ecmascript)\b/u;
+
+function isSameOriginUrl(candidateUrl: string, pageUrl: string) {
+    try {
+        const candidate = new URL(candidateUrl);
+        const current = new URL(pageUrl);
+        return candidate.origin !== 'null' && candidate.origin === current.origin;
+    } catch {
+        return false;
+    }
+}
+
+function isVerifiedCoepSameOriginScriptResponse(response: Response, pageUrl: string) {
+    if (response.request().resourceType() !== 'script') {
+        return false;
+    }
+    const status = response.status();
+    if (status !== 200 && status !== 304) {
+        return false;
+    }
+    if (!isSameOriginUrl(response.url(), pageUrl)) {
+        return false;
+    }
+    const headers = response.headers();
+    if (headers['cross-origin-embedder-policy']?.trim().toLowerCase() !== 'require-corp') {
+        return false;
+    }
+    const corp = headers['cross-origin-resource-policy']?.trim().toLowerCase();
+    if (corp !== 'same-origin' && corp !== 'cross-origin') {
+        return false;
+    }
+    const contentType = headers['content-type']?.trim().toLowerCase() ?? '';
+    return status === 304 ? contentType === '' || JS_CONTENT_TYPE_RE.test(contentType) : JS_CONTENT_TYPE_RE.test(contentType);
+}
+
 export function collectConsoleProblems(page: Page) {
     const problems: string[] = [];
+    const verifiedCoepSameOriginScripts = new Set<string>();
+    page.on('response', (response) => {
+        if (isVerifiedCoepSameOriginScriptResponse(response, page.url())) {
+            verifiedCoepSameOriginScripts.add(response.url());
+        }
+    });
     page.on('console', (message) => {
         const problem = `${message.type()}: ${message.text()}`;
         if (
@@ -100,11 +141,33 @@ export function collectConsoleProblems(page: Page) {
     // Chromium's "Failed to load resource" console error omits the URL, so
     // record the failed request itself. A cancelled load (an image removed
     // before it finished, a superseded navigation) is not a resource fault.
+    //
+    // Chromium 153.0.8010.12 (DedicatedWorkerHost) mislabels an aborted nested
+    // module worker fetch as `net::ERR_BLOCKED_BY_RESPONSE` (CDP blockedReason
+    // `coep-frame-resource-needs-coep-header`) with zero console errors when
+    // the parent worker calls `terminate()` ~9-10 ms after spawning nested
+    // workers (reproduced against a server returning 200 OK with full
+    // COOP/COEP/CORP headers). Only treat it as the same cancelled-load noise
+    // when that exact same-origin script URL has already served 200 or 304 with
+    // valid COEP require-corp, CORP, and JS content type on this page; any real
+    // missing-COEP/CORP/MIME regression still fails immediately.
+    // TODO: Remove this Chromium 153.0.8010.12 allowance once Playwright ships
+    // a Chromium version that reports `net::ERR_ABORTED` on cancelled nested
+    // worker script loads.
     page.on('requestfailed', (request) => {
         const failureText = request.failure()?.errorText ?? 'unknown';
-        if (failureText !== 'net::ERR_ABORTED') {
-            problems.push(`requestfailed: ${failureText} ${request.resourceType()} ${request.url()}`);
+        if (failureText === 'net::ERR_ABORTED') {
+            return;
         }
+        if (
+            failureText === 'net::ERR_BLOCKED_BY_RESPONSE' &&
+            request.resourceType() === 'script' &&
+            isSameOriginUrl(request.url(), page.url()) &&
+            verifiedCoepSameOriginScripts.has(request.url())
+        ) {
+            return;
+        }
+        problems.push(`requestfailed: ${failureText} ${request.resourceType()} ${request.url()}`);
     });
     return problems;
 }
