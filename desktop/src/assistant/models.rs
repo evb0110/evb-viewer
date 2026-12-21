@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn codex_catalog_keeps_efforts_tiers_and_manifest_legacy_status() {
         let page = json!({"data": [
-            {"model": "gpt-6.1-sol", "displayName": "GPT-6.1 Sol", "isDefault": true,
+            {"model": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "isDefault": true,
              "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "low"}],
              "defaultReasoningEffort": "medium", "serviceTiers": [{"id": "priority", "name": "Fast"}, "priority"]},
             {"model": "gpt-hidden", "hidden": true},
