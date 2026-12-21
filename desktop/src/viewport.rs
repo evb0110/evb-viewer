@@ -76,7 +76,7 @@ use std::{
 
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
 /// and 2, so the page area starts on the device grid.
-const TOOLBAR: f32 = 40.0;
+const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
 /// Continuous pixel-wheel and pinch gestures wait this long after the last
 /// update before requesting tiles at the new scale (coalesces 60-120 Hz
 /// gesture streams without delaying discrete wheel steps).

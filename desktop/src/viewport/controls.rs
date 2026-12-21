@@ -550,6 +550,54 @@ impl Viewer {
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
     }
 
+    pub(super) fn open_command_menu(
+        &mut self,
+        candidates: &[Action],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.focus_state(window, cx);
+        let actions: Vec<Action> = candidates
+            .iter()
+            .copied()
+            .filter(|action| action.state(focus).enabled)
+            .collect();
+        if actions.is_empty() {
+            return;
+        }
+        self.record(serde_json::json!({
+            "event": "commands",
+            "actions": actions.iter().map(|action| action.descriptor().0).collect::<Vec<_>>(),
+        }));
+        let pages = Some(self.page_targets());
+        self.show_panel(
+            Panel::Commands {
+                actions,
+                target: focus.document,
+                pages,
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn jump_edge(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.pages().len();
+        if count == 0 {
+            return;
+        }
+        let target = if last { count } else { 1 };
+        if target != self.page {
+            self.input(
+                "command",
+                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
+            );
+            self.reveal_at(target, 0.0, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn run_action(
         &mut self,
         action: Action,
