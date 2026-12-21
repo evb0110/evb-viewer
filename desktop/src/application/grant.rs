@@ -63,7 +63,7 @@ mod tests {
         let seeded = readers.inert_pdf_pages(path.clone(), vec![]);
         let grant = Grant::acquire(path).unwrap();
         let pin = grant.handle.clone();
-        let opened = Opened::open(grant.path, None, readers, None).unwrap();
+        let opened = Opened::from_grant(grant, None, readers, None).unwrap();
         assert!(Arc::ptr_eq(&pin, &opened.grant().handle));
         drop((opened, pin, seeded));
         fs::remove_dir_all(dir).unwrap();
