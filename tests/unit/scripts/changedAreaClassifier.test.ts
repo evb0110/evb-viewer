@@ -1749,6 +1749,12 @@ describe('changed-area classifier', () => {
         });
 
         it('runs single-pass gates_ok on non-draft PRs and skips changed_areas and gates_ok on drafts', () => {
+            const ciWorkflow = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
+                concurrency: { group: string; 'cancel-in-progress': string };
+            };
+            expect(ciWorkflow.concurrency.group).toContain('github.ref');
+            expect(ciWorkflow.concurrency.group).not.toContain("github.event_name == 'pull_request' && github.ref || github.run_id");
+            expect(ciWorkflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}");
             expect(jobs.publication_policy?.name).toBe('Publication Policy');
             expect(gate.name).toBe('gates_ok');
             expect(jobs.changed_areas?.if?.replace(/\s+/gu, ' ').trim()).toBe(

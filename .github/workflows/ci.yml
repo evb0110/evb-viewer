@@ -1,7 +1,7 @@
 name: CI
 
 concurrency:
-  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.event_name == 'pull_request' && github.ref || github.run_id) }}
+  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.event_name == 'workflow_dispatch' && github.run_id || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
@@ -16,11 +16,13 @@ on:
       - main
       - '*/integration'
       - 't3code/*integration*'
-    # Main push runs use per-run concurrency so rapid merges never cancel an
-    # active or queued exact-SHA main verdict. Prefix-advancing push-diff-base.sh
-    # and verified-tree WASM cache hits keep main runs short (~25s-2m) while
-    # staying within GitHub Pro job limits. The release cutter trusts only push
-    # runs, so a path filter would leave commits it cannot release from.
+    # Main push runs queue per-ref without cancelling in-progress verdicts
+    # (1 active + at most 1 pending latest head), so rapid merges never starve
+    # GitHub Pro's 40-job cap or leave main without a green exact-SHA verdict.
+    # Prefix-advancing push-diff-base.sh and verified-tree WASM cache hits keep
+    # queued main runs short (~30s verified_tree, ~3.5m overlapping desktop).
+    # The release cutter trusts only push runs, so a path filter would leave
+    # commits it cannot release from.
   workflow_dispatch:
 
 # The one required CI verdict: gates_ok. A release is cut from a commit whose
@@ -1009,6 +1011,7 @@ jobs:
             all) ;;
             *) echo "Unknown Rust shard target set: $SHARD_TARGETS" >&2; exit 2 ;;
           esac
+          extra_config_args=()
           case "$SHARD_NAME" in
             scan-cleanup-lib|scan-cleanup-suite)
               export RAYON_NUM_THREADS=1
@@ -1018,9 +1021,16 @@ jobs:
               ;;
             *)
               export CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1
+              # Keep pixel-loop crates optimized while compiling the large leaf
+              # orchestration crates at -O0 so Rust (other) skips ~3.5 min of
+              # LLVM optimization without altering shared native-test-fast-v3 deps.
+              extra_config_args=(
+                --config 'profile.test-fast.package.evb-engine.opt-level=0'
+                --config 'profile.test-fast.package.evb-scan-job.opt-level=0'
+              )
               ;;
           esac
-          cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${pkg_args[@]}" "${target_args[@]}"
+          cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${extra_config_args[@]}" "${pkg_args[@]}" "${target_args[@]}"
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -2093,6 +2103,11 @@ jobs:
         shell: bash
         env:
           GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
+          # CI APKs are never shipped (release.yml keeps full thin-LTO / CGU 1);
+          # skipping thin-LTO here cuts dual-ABI cargo-ndk build time roughly in half.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
         run: |
           set -euo pipefail
           gradle_args=(-p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease)

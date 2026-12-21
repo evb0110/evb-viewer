@@ -7,6 +7,14 @@ inputs:
 runs:
     using: composite
     steps:
+        - name: Restore cargo-ndk binary cache
+          id: cargo_ndk_cache
+          if: ${{ inputs.emulator != 'true' }}
+          uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          with:
+              path: ~/.cargo/bin/cargo-ndk
+              key: cargo-ndk-v1-${{ runner.os }}-${{ runner.arch }}-4.1.2
+
         - name: Select Java and Android tools
           shell: bash
           env:
@@ -28,8 +36,13 @@ runs:
                 echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
               else
                 packages+=("ndk;27.1.12297006")
-                (cd native && rustup target add aarch64-linux-android x86_64-linux-android &&
-                  cargo install cargo-ndk --version 4.1.2 --locked)
+                (
+                  cd native
+                  rustup target add aarch64-linux-android x86_64-linux-android
+                  if ! command -v cargo-ndk >/dev/null 2>&1 || [ "$(cargo-ndk --version 2>/dev/null || true)" != "cargo-ndk 4.1.2" ]; then
+                    cargo install cargo-ndk --version 4.1.2 --locked
+                  fi
+                )
               fi
               for attempt in 1 2 3; do
                 if sdkmanager --install "${packages[@]}"; then
@@ -42,3 +55,10 @@ runs:
                 rm -rf "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp"
                 sleep $((attempt * 5))
               done
+
+        - name: Save cargo-ndk binary cache on main
+          if: ${{ inputs.emulator != 'true' && github.ref == 'refs/heads/main' && steps.cargo_ndk_cache.outputs.cache-hit != 'true' }}
+          uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          with:
+              path: ~/.cargo/bin/cargo-ndk
+              key: ${{ steps.cargo_ndk_cache.outputs.cache-primary-key }}
