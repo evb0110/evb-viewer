@@ -50,6 +50,17 @@ pub struct Running {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
+    pub pages: Vec<u32>,
+}
+
+/// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageRunState {
+    Idle,
+    Detecting,
+    Processing,
+    Processed,
 }
 
 /// How the last cleanup ended.
@@ -202,6 +213,8 @@ pub struct Review {
     ended: Option<(Basis, String, Ended)>,
     serial: u64,
     pub run: Option<Running>,
+    /// Source pages already completed in the current or most recent cleanup run (PR-S14).
+    pub processed_pages: BTreeSet<u32>,
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
@@ -240,6 +253,7 @@ impl Review {
         if before.match_page_size != self.options.match_page_size {
             self.acknowledged_size_pages.clear();
         }
+        self.processed_pages.clear();
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -261,6 +275,7 @@ impl Review {
             return false;
         };
         delta.undo(&mut self.options);
+        self.processed_pages.clear();
         self.redo.push(delta);
         true
     }
@@ -270,6 +285,7 @@ impl Review {
             return false;
         };
         delta.redo(&mut self.options);
+        self.processed_pages.clear();
         self.undo.push(delta);
         true
     }
@@ -405,16 +421,19 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `total` pages; it needs the records of the current choices.
-    pub fn begin_run(&mut self, total: u32) -> &Running {
+    /// Starts tracking a cleanup of `pages`; it needs the records of the current choices.
+    pub fn begin_run(&mut self, pages: Vec<u32>) -> &Running {
         self.serial += 1;
         self.queued_run = None;
         self.ran = None;
+        self.processed_pages.clear();
+        let total = pages.len() as u32;
         self.run.insert(Running {
             serial: self.serial,
             stop: Stop::default(),
             done: 0,
             total,
+            pages,
         })
     }
 
@@ -422,6 +441,9 @@ impl Review {
         match &mut self.run {
             Some(run) if run.serial == serial => {
                 (run.done, run.total) = (done, total);
+                for &page in run.pages.iter().take(done as usize) {
+                    self.processed_pages.insert(page);
+                }
                 true
             }
             _ => false,
@@ -433,9 +455,37 @@ impl Review {
         if self.run.as_ref().is_none_or(|run| run.serial != serial) {
             return false;
         }
-        self.run = None;
+        let run = self.run.take().expect("checked above");
+        if matches!(end, RunEnd::Opened(_)) {
+            self.processed_pages.extend(run.pages);
+        } else {
+            self.processed_pages.clear();
+        }
         self.ran = Some(end);
         true
+    }
+
+    /// Honest per-page detection/cleanup progress state for the thumbnail rail (PR-S14).
+    pub fn page_run_state(&self, page: u32, excluded: bool) -> PageRunState {
+        if excluded {
+            return PageRunState::Idle;
+        }
+        if self.processed_pages.contains(&page) {
+            return PageRunState::Processed;
+        }
+        if let Some(run) = &self.run {
+            if run.pages.get(run.done as usize) == Some(&page) {
+                return PageRunState::Processing;
+            }
+            return PageRunState::Idle;
+        }
+        if let Some(detecting) = &self.detecting
+            && detecting.done < detecting.total
+            && page == detecting.done + 1
+        {
+            return PageRunState::Detecting;
+        }
+        PageRunState::Idle
     }
 
     pub fn stop_run(&mut self) {
@@ -559,5 +609,35 @@ mod tests {
             review.options.page(3).layout_override,
             super::super::settings::PageLayout::Spread
         );
+    }
+
+    #[test]
+    fn page_run_state_tracks_detection_cleanup_and_invalidates_on_edit() {
+        let mut review = Review::default();
+        let d = review.begin(basis(1), 4);
+        let detect_serial = d.serial;
+        assert_eq!(review.page_run_state(1, false), PageRunState::Detecting);
+        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
+        assert!(review.progress(detect_serial, 2, 4));
+        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
+        assert_eq!(review.page_run_state(3, false), PageRunState::Detecting);
+        assert_eq!(review.page_run_state(3, true), PageRunState::Idle);
+
+        // Cleanup of a subset of pages [2, 4].
+        let run_serial = review.begin_run(vec![2, 4]).serial;
+        assert_eq!(review.page_run_state(2, false), PageRunState::Processing);
+        assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
+        assert!(review.run_progress(run_serial, 1, 2));
+        assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
+        assert_eq!(review.page_run_state(4, false), PageRunState::Processing);
+        assert!(review.end_run(run_serial, RunEnd::Opened(Summary::default())));
+        assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
+        assert_eq!(review.page_run_state(4, false), PageRunState::Processed);
+        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+
+        // Editing options clears stale processed markers.
+        assert!(review.edit(|o| o.crop = !o.crop));
+        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
+        assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
     }
 }
