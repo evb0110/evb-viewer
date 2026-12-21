@@ -745,6 +745,7 @@ impl Viewer {
                 ],
                 active.dark,
             )
+            .equal_widths(true)
             .disabled(!editable)
             .on_change(move |dark, _, cx| {
                 if can_edit_settings(cx) {

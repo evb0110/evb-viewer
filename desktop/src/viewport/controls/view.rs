@@ -470,6 +470,7 @@ impl Viewer {
             .w(px(field_width * scale))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .font_family(tokens::FONT_MONO[0])
             .text_color(theme.text)
             .when(!page_state.enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -477,10 +478,16 @@ impl Viewer {
             })
             .child(
                 div()
+                    .flex()
+                    .items_baseline()
                     .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .child(value),
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(div().text_color(theme.text).child(page))
+                    .when(!ordinal.is_empty(), |row| {
+                        row.child(div().text_color(theme.dimmed).child(ordinal))
+                    })
+                    .child(div().text_color(theme.dimmed).child(format!(" / {count}"))),
             );
         if page_state.enabled {
             display = display

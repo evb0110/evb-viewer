@@ -3,11 +3,11 @@
 //!
 //! Stateless `RenderOnce` control: the caller owns the boolean value, passes
 //! localized label/description strings, and updates state in [`Switch::on_change`].
-use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS};
+use super::tokens::{self, FONT_SIZE_SM, FONT_SIZE_XS, SPACE_3XL, SPACE_3XS, TEXT_SIZE_BODY_SM};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Disableable, Sizable, Size, switch::Switch as Base};
 use std::rc::Rc;
@@ -32,7 +32,8 @@ impl SwitchSize {
 
     fn label_font_size(self) -> f32 {
         match self {
-            Self::Xs | Self::Sm => FONT_SIZE_XS,
+            Self::Xs => FONT_SIZE_XS,
+            Self::Sm => TEXT_SIZE_BODY_SM,
             Self::Md => FONT_SIZE_SM,
         }
     }
@@ -110,6 +111,7 @@ impl RenderOnce for Switch {
             .clone()
             .or_else(|| self.label.clone());
 
+        let copy_id = (self.id.clone(), "label");
         let mut control = Base::new(self.id)
             .checked(self.checked)
             .with_size(self.size.to_library())
@@ -160,7 +162,6 @@ impl RenderOnce for Switch {
         div()
             .flex()
             .items_start()
-            .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
             .child(
                 div()
                     .flex()
@@ -169,8 +170,10 @@ impl RenderOnce for Switch {
                     .child(control),
             )
             .child(
-                copy.when(!disabled, |el| el.cursor_pointer())
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                copy.id(copy_id)
+                    .when(disabled, |el| el.opacity(0.75))
+                    .when(!disabled, |el| el.cursor_pointer())
+                    .on_click(move |_, window, cx| {
                         if !disabled && let Some(handler) = &on_row_click {
                             handler(!checked, window, cx);
                         }
@@ -267,5 +270,6 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.read_with(&cx, |h, _| h.checked));
         assert_eq!(toggles.get(), 2);
+        assert_eq!(SwitchSize::Sm.label_font_size(), TEXT_SIZE_BODY_SM);
     }
 }

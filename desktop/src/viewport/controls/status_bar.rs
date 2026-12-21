@@ -108,6 +108,14 @@ fn revision_file_bytes(revision: &str) -> Option<u64> {
     revision.split('-').next()?.parse::<u64>().ok()
 }
 
+pub(super) fn save_dot_tint(state: SaveDotState, theme: Theme) -> gpui::Hsla {
+    match state {
+        SaveDotState::Saving | SaveDotState::Clean | SaveDotState::Idle => theme.muted,
+        SaveDotState::Failed => theme.error,
+        SaveDotState::Dirty => theme.primary,
+    }
+}
+
 /// Resolves the status bar's left-side file label matching Stable's
 /// `PdfStatusBar.vue`: shows the full file path when a document is open,
 /// or `No file open` on the Settings tab and empty views.
@@ -302,28 +310,24 @@ impl Viewer {
                 focus.saving,
                 focus.busy,
             );
-            let (icon_name, label_key, tooltip_key, tint) = match save_state {
+            let tint = save_dot_tint(save_state, theme);
+            let (icon_name, label_key, tooltip_key) = match save_state {
                 SaveDotState::Saving => (
                     "ph:circle-notch",
                     "status.savingChanges",
                     "status.savingChanges",
-                    theme.primary,
                 ),
                 SaveDotState::Failed => (
                     "ph:warning-circle",
                     "status.saveFailed",
                     "status.saveFailed",
-                    theme.error,
                 ),
                 SaveDotState::Dirty => (
                     "ph:floppy-disk",
                     "status.saveChanges",
                     "status.unsavedChanges",
-                    theme.text,
                 ),
-                SaveDotState::Clean => {
-                    ("ph:check", "status.saved", "status.allSaved", theme.success)
-                }
+                SaveDotState::Clean => ("ph:check", "status.saved", "status.allSaved"),
                 SaveDotState::Idle => unreachable!(),
             };
             let label = strings.text(label_key).to_owned();
@@ -552,5 +556,12 @@ mod tests {
             bottom >= 30.0,
             "Settings tab must keep the status bar visible"
         );
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            assert_eq!(save_dot_tint(SaveDotState::Clean, theme), theme.muted);
+            assert_eq!(save_dot_tint(SaveDotState::Saving, theme), theme.muted);
+            assert_eq!(save_dot_tint(SaveDotState::Dirty, theme), theme.primary);
+            assert_eq!(save_dot_tint(SaveDotState::Failed, theme), theme.error);
+        }
     }
 }
