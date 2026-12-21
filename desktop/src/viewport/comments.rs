@@ -23,15 +23,10 @@ use gpui::{
     ListState, Pixels, Role, StyledText, canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    ops::Range,
-    rc::Rc,
-};
+use std::{ops::Range, rc::Rc};
 
 /// Shape style metadata rendered when a shape annotation has no comment text.
-#[derive(Clone, Hash, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ShapeStyle {
     stroke_color: Option<[u8; 3]>,
     fill_color: Option<[u8; 3]>,
@@ -57,7 +52,7 @@ impl ShapeStyle {
 }
 
 /// One row of the panel, read from its annotation.
-#[derive(Clone, Hash)]
+#[derive(Clone)]
 struct Row {
     id: String,
     page: u32,
@@ -71,6 +66,17 @@ struct Row {
     source_index: usize,
     replies: Vec<(String, String)>,
     deletable: bool,
+}
+
+/// One preparation per document, edit generation, filter and language.
+/// Selection is painted by the row renderer and leaves scroll and layout intact.
+pub(super) struct NoteList {
+    document: gpui::EntityId,
+    generation: u64,
+    query: String,
+    language: usize,
+    rows: Rc<Vec<Row>>,
+    state: ListState,
 }
 
 impl Row {
@@ -383,21 +389,52 @@ impl Viewer {
 
     /// The rows in view: live annotations ordered by page, creation time, then
     /// source order, filtered by the query.
-    fn note_rows(&self, query: &str, cx: &gpui::App) -> Option<Vec<Row>> {
+    fn note_rows(&mut self, query: &str, cx: &gpui::App) -> Option<(Rc<Vec<Row>>, ListState)> {
+        let document = self.shared()?.entity_id();
         let edits = self.document.as_ref()?.edits.as_ref()?;
         if !edits.ready() {
             return None;
         }
+        let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
-        let query = query.trim().to_lowercase();
+        let language = strings.language;
+        let sidebar = self.tab.sidebar.as_mut()?;
+        let previous = sidebar
+            .notes
+            .as_ref()
+            .filter(|list| list.document == document && list.query == query);
+        if let Some(list) = previous
+            && list.generation == generation
+            && list.language == language
+        {
+            return Some((list.rows.clone(), list.state.clone()));
+        }
         let mut rows: Vec<Row> = edits
             .live()
             .enumerate()
             .map(|(source_index, entity)| row(entity, source_index))
+            .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
-        rows.retain(|row| matches(row, &query, strings.text(row.kind), strings));
-        Some(rows)
+        let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
+        if let Some(list) = previous
+            && !rows.is_empty()
+        {
+            let mut scroll = list.state.logical_scroll_top();
+            scroll.item_ix = scroll.item_ix.min(rows.len() - 1);
+            state.scroll_to(scroll);
+        }
+        let rows = Rc::new(rows);
+        sidebar.notes = Some(NoteList {
+            document,
+            generation,
+            query: query.to_owned(),
+            language,
+            rows: rows.clone(),
+            state: state.clone(),
+        });
+        self.clear_note_bounds();
+        Some((rows, state))
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
@@ -459,7 +496,7 @@ impl Viewer {
             .clone();
         let query = field.read(cx).text().to_owned();
         let normalized_query = query.trim().to_lowercase();
-        let rows = self.note_rows(&query, cx);
+        let rows = self.note_rows(&normalized_query, cx);
         let inventory_notice = self
             .shared()
             .and_then(|shared| shared.read(cx).inventory().cloned())
@@ -521,7 +558,7 @@ impl Viewer {
                     .child(strings.text("sidebar.searchAnnotations").to_owned()),
             )
             .child(field);
-        let Some(rows) = rows else {
+        let Some((rows, state)) = rows else {
             self.clear_note_bounds();
             let show_loading = self.notes_loading.active(true, cx);
             return div()
@@ -575,31 +612,6 @@ impl Viewer {
                 )
                 .into_any_element();
         }
-        let mut hasher = DefaultHasher::new();
-        rows.hash(&mut hasher);
-        normalized_query.hash(&mut hasher);
-        let key = hasher.finish();
-        let sidebar = self.tab.sidebar.as_mut().unwrap();
-        // ED-38: keep the list's scroll position across edits when the filter
-        // query stays the same; reset to top only when the query changes.
-        let state = match &sidebar.notes {
-            Some((state, known, _)) if *known == key => state.clone(),
-            previous => {
-                let prev_scroll = previous
-                    .as_ref()
-                    .filter(|(_, _, prev_query)| *prev_query == normalized_query)
-                    .map(|(prev_state, _, _)| prev_state.logical_scroll_top());
-                let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
-                if let Some(mut scroll) = prev_scroll {
-                    scroll.item_ix = scroll.item_ix.min(rows.len().saturating_sub(1));
-                    state.scroll_to(scroll);
-                }
-                sidebar.notes = Some((state.clone(), key, normalized_query.clone()));
-                self.clear_note_bounds();
-                state
-            }
-        };
-        let rows = Rc::new(rows);
         let selection = self.editor.selected().map(str::to_owned);
         let entity = cx.entity();
         let page_word = strings.text("annotations.page").to_owned();
@@ -1122,6 +1134,45 @@ mod tests {
                 !expected.is_empty() && tree.contains(&expected),
                 "missing {expected}"
             );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn selection_reuses_prepared_rows_and_filtering_replaces_them(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("prepared-rows", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let note = entity("a", 0, Kind::Note, json!({"contents":"Alpha"}));
+                edits.import(vec![note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (first, _) = viewer.note_rows("", cx).unwrap();
+                assert_eq!(first.len(), 1);
+                viewer.focus_note("a", window, cx);
+                let (selected, _) = viewer.note_rows("", cx).unwrap();
+                assert!(Rc::ptr_eq(&first, &selected), "selection rebuilt every row");
+                assert!(viewer.note_rows("absent", cx).unwrap().0.is_empty());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .update(
+                        "a",
+                        json!({"contents":"Previously absent"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                assert_eq!(viewer.note_rows("absent", cx).unwrap().0.len(), 1);
+            })
         });
         let _ = std::fs::remove_dir_all(dir);
     }

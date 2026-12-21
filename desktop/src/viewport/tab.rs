@@ -281,9 +281,9 @@ pub(super) enum Panel {
 pub(super) struct Sidebar {
     pub open: bool,
     pub panel: Panel,
-    /// The Annotations tab's filter and its list, keyed by `(rows_hash, query)`.
+    /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<Field>>,
-    pub notes: Option<(gpui::ListState, u64, String)>,
+    pub notes: Option<super::comments::NoteList>,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,

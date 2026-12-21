@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -239,6 +240,9 @@ pub struct AnnotationStore {
     order: Vec<String>,
     entities: HashMap<String, Entity>,
     saved: HashMap<String, SavedEntry>,
+    /// Semantic comparison can serialize every entity. It is stable until
+    /// either the live entities or the published baseline changes.
+    changed: OnceLock<bool>,
     /// What the working bytes hold: a refused publication can put edits there that the saved file lacks.
     working: HashMap<String, SavedEntry>,
     frontiers: HashMap<u64, HashMap<String, SavedEntry>>,
@@ -440,16 +444,18 @@ impl AnnotationStore {
 
     /// Whether the live annotations differ from what the saved file holds; tombstones hold nothing.
     pub fn has_changes_since_saved_baseline(&self) -> bool {
-        self.entities
-            .iter()
-            .any(|(id, entity)| differs(Some(entity), self.saved.get(id)))
-            || self
-                .saved
+        *self.changed.get_or_init(|| {
+            self.entities
                 .iter()
-                .any(|(id, saved)| !self.entities.contains_key(id) && differs(None, Some(saved)))
+                .any(|(id, entity)| differs(Some(entity), self.saved.get(id)))
+                || self.saved.iter().any(|(id, saved)| {
+                    !self.entities.contains_key(id) && differs(None, Some(saved))
+                })
+        })
     }
 
     fn set(&mut self, entity: Entity) {
+        self.changed.take();
         let id = entity.identity.id.clone();
         if self.entities.insert(id.clone(), entity).is_none() {
             self.order.push(id);
@@ -458,6 +464,7 @@ impl AnnotationStore {
 
     fn remove(&mut self, id: &str) -> bool {
         if self.entities.remove(id).is_some() {
+            self.changed.take();
             self.order.retain(|other| other != id);
             true
         } else {
@@ -466,6 +473,7 @@ impl AnnotationStore {
     }
 
     fn set_saved(&mut self, id: &str, entry: Option<SavedEntry>) {
+        self.changed.take();
         match entry {
             Some(entry) => self.saved.insert(id.to_owned(), entry),
             None => self.saved.remove(id),
@@ -522,6 +530,7 @@ impl AnnotationStore {
             let entry = self.entities[&id].entry();
             self.set_saved(&id, Some(entry));
         }
+        self.changed.take();
         self.saved.retain(|id, _| self.entities.contains_key(id));
     }
 
@@ -898,6 +907,7 @@ impl AnnotationStore {
         if !preserve_saved_baseline {
             // The published file holds exactly this frontier. An entry for anything else, such as an
             // annotation a page operation's read replaced or dropped, describes bytes that are gone.
+            self.changed.take();
             self.saved.retain(|id, _| saved.contains_key(id));
             for (id, entry) in saved {
                 self.set_saved(&id, Some(entry));
@@ -946,6 +956,7 @@ impl AnnotationStore {
 
     /// Swaps the live state with `other`: one side of a page operation for the other.
     pub fn exchange(&mut self, other: &mut PageState) {
+        self.changed.take();
         std::mem::swap(&mut self.order, &mut other.order);
         std::mem::swap(&mut self.entities, &mut other.entities);
         std::mem::swap(&mut self.working, &mut other.working);
@@ -964,19 +975,20 @@ impl AnnotationStore {
         read_revision: Option<String>,
     ) -> Result<BTreeSet<String>, Error> {
         let scoped: Vec<String> = self.order.clone();
-        let mut used: BTreeSet<String> = BTreeSet::new();
+        // Keep the parse order for insertion and use the index only for lookups.
+        let mut indices = HashMap::with_capacity(parsed.len());
         let mut fingerprint_buckets: Option<HashMap<String, BTreeSet<String>>> = None;
-        let mut parsed_by_id: Vec<(String, Entity)> = Vec::new();
+        let mut parsed_by_id: Vec<(String, Entity)> = Vec::with_capacity(parsed.len());
         for mut entity in parsed {
             let mut id = entity.id().to_owned();
-            if !self.entities.contains_key(&id) {
+            if !scoped.is_empty() && !self.entities.contains_key(&id) {
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
                     let pdf_ref = pdf_ref.trim();
                     (!pdf_ref.is_empty())
                         .then(|| {
                             self.list().find(|current| {
                                 !current.deleted
-                                    && !used.contains(current.id())
+                                    && !indices.contains_key(current.id())
                                     && current.identity.pdf_ref.as_deref() == Some(pdf_ref)
                             })
                         })
@@ -989,7 +1001,7 @@ impl AnnotationStore {
                         for id in &scoped {
                             let current = &self.entities[id];
                             if current.deleted
-                                || used.contains(id)
+                                || indices.contains_key(id)
                                 || !(current.persisted_revision >= 0 || current.kind == Kind::Shape)
                             {
                                 continue;
@@ -1011,10 +1023,9 @@ impl AnnotationStore {
                     entity.identity.id = id.clone();
                 }
             }
-            if parsed_by_id.iter().any(|(other, _)| *other == id) {
+            if indices.insert(id.clone(), parsed_by_id.len()).is_some() {
                 return Err(Error::DuplicateParse(id));
             }
-            used.insert(id.clone());
             if let Some(buckets) = &mut fingerprint_buckets {
                 for bucket in buckets.values_mut() {
                     bucket.remove(&id);
@@ -1022,12 +1033,11 @@ impl AnnotationStore {
             }
             parsed_by_id.push((id, entity));
         }
-        let parsed_of = |id: &str| {
-            parsed_by_id
-                .iter()
-                .find(|(other, _)| other == id)
-                .map(|(_, entity)| entity)
-        };
+        let parsed_of = |id: &str| indices.get(id).map(|&i| &parsed_by_id[i].1);
+        let working: HashMap<_, _> = parsed_by_id
+            .iter()
+            .map(|(id, entity)| (id.clone(), entity.entry()))
+            .collect();
 
         let mut next: Vec<Entity> = Vec::new();
         let mut next_saved: Vec<(String, Option<SavedEntry>)> = self
@@ -1094,7 +1104,7 @@ impl AnnotationStore {
                 }
                 continue;
             };
-            let parsed_entry = parsed.entry();
+            let parsed_entry = working[id].clone();
             if current.is_dirty() {
                 let merged = merge_reread(current, parsed, self.working.get(id));
                 next.push(merged.with_pdf_ref(parsed.identity.pdf_ref.clone()));
@@ -1111,28 +1121,36 @@ impl AnnotationStore {
             }
             next_saved.push((id.clone(), Some(parsed_entry)));
         }
-        for (id, parsed) in &parsed_by_id {
-            if self.entities.contains_key(id) {
+        for (id, parsed) in parsed_by_id {
+            if self.entities.contains_key(&id) {
                 continue;
             }
-            if preserve_saved_baseline && self.retained.contains_key(id) {
+            if preserve_saved_baseline && self.retained.contains_key(&id) {
                 // A creation undone out of the store stays absent even if an older checkpoint holds it.
                 next.push(Entity {
                     deleted: true,
                     revision: 1,
                     persisted_revision: 0,
-                    ..parsed.clone()
+                    ..parsed
                 });
-                next_saved.push((id.clone(), self.saved.get(id).cloned()));
+                next_saved.push((id.clone(), self.saved.get(&id).cloned()));
                 continue;
             }
             let inserted = Entity {
                 revision: 0,
                 persisted_revision: 0,
                 deleted: false,
-                ..parsed.clone()
+                ..parsed
             };
-            next_saved.push((id.clone(), Some(inserted.entry())));
+            let entry = &working[&id];
+            next_saved.push((
+                id,
+                Some(if entry.deleted {
+                    inserted.entry()
+                } else {
+                    entry.clone()
+                }),
+            ));
             next.push(inserted);
         }
 
@@ -1146,10 +1164,7 @@ impl AnnotationStore {
         for (id, entry) in next_saved {
             self.set_saved(&id, entry);
         }
-        self.working = parsed_by_id
-            .iter()
-            .map(|(id, entity)| (id.clone(), entity.entry()))
-            .collect();
+        self.working = working;
         if preserve_saved_baseline {
             self.removed.clear();
         }
