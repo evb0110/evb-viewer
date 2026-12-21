@@ -39,6 +39,27 @@ mod settings_page;
 mod status_bar;
 mod view;
 
+/// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
+const ANNOTATE_MENU: &[Action] = {
+    use Action::*;
+    &[
+        Draw,
+        TextBox,
+        Reader(Command::QuickNote),
+        Highlight,
+        Underline,
+        StrikeOut,
+        Squiggly,
+        Rectangle,
+        Circle,
+        Line,
+        Arrow,
+        Image,
+        PasteImage,
+        Edit,
+    ]
+};
+
 /// What a menu row acts on, captured when the menu opened.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Choice {
@@ -439,6 +460,11 @@ impl Viewer {
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
             forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
             sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
+            annotations_open: self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
             save_failed: self
                 .shared()
@@ -587,7 +613,7 @@ impl Viewer {
         // This view is the one in front; its state is the one the menu shows.
         context.has_window = true;
         context.focus = self.focus_state(window, cx);
-        let target = context.focus.document;
+        let focus = context.focus;
         shell::menus::build(context, &strings)
             .into_iter()
             .filter(|menu| !menu.items.is_empty())
@@ -595,7 +621,13 @@ impl Viewer {
                 label: menu.name,
                 icon: None,
                 disabled: menu.disabled,
-                entries: menu_rows(menu.items, target, &strings),
+                entries: if menu.items.iter().any(|item| matches!(item,
+                    gpui::MenuItem::Action { action, .. } if action.as_any().is::<shell::commands::ToggleAnnotations>()
+                )) {
+                    self.command_entries(ANNOTATE_MENU, focus, cx)
+                } else {
+                    menu_rows(menu.items, focus.document, &strings)
+                },
             })
             .collect()
     }
@@ -823,6 +855,45 @@ impl Viewer {
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
     }
 
+    fn command_entries(
+        &self,
+        candidates: &[Action],
+        focus: Focus,
+        cx: &App,
+    ) -> Vec<ui::MenuEntry<Choice>> {
+        let pages = self.page_targets();
+        let show_disabled = candidates == ANNOTATE_MENU;
+        candidates
+            .iter()
+            .copied()
+            .filter_map(|action| {
+                let state = action.state(focus);
+                if !state.enabled && !show_disabled {
+                    return None;
+                }
+                let key = match action {
+                    Action::Image => "menu.insertImageFromFile",
+                    _ => action.descriptor().1,
+                };
+                let mut item = ui::MenuItem::new(
+                    Choice::Command {
+                        action,
+                        target: state.target,
+                        pages: Some(pages.clone()),
+                    },
+                    text(cx, key),
+                )
+                .disabled(!state.enabled)
+                .shortcut(action.hint())
+                .icon(shell::menu_icons::icon(action));
+                if state.selected {
+                    item = item.checked(true);
+                }
+                Some(item.into())
+            })
+            .collect()
+    }
+
     /// A toolbar dropdown (Stable's save split, zoom and task menus): `candidates` that can run
     /// now, under the control `trigger` (its toolbar id), else at the pointer, named `label`.
     pub(super) fn open_command_menu(
@@ -834,29 +905,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let focus = self.focus_state(window, cx);
-        let pages = self.page_targets();
-        let entries: Vec<ui::MenuEntry<Choice>> = candidates
-            .iter()
-            .copied()
-            .filter(|action| action.state(focus).enabled)
-            .map(|action| {
-                let state = action.state(focus);
-                let mut item = ui::MenuItem::new(
-                    Choice::Command {
-                        action,
-                        target: state.target,
-                        pages: Some(pages.clone()),
-                    },
-                    text(cx, action.descriptor().1),
-                )
-                .shortcut(action.hint())
-                .icon(shell::menu_icons::icon(action));
-                if state.selected {
-                    item = item.checked(true);
-                }
-                item.into()
-            })
-            .collect();
+        let entries = self.command_entries(candidates, focus, cx);
         let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
             Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
             None => ui::MenuAnchor::Point(window.mouse_position()),
@@ -1075,13 +1124,16 @@ impl Viewer {
                     cx,
                 );
             }
-            Reader(DragMode) => {
-                self.hand = !self.hand;
+            Reader(DragMode | TextSelect) => {
+                self.hand = action == Reader(DragMode);
                 self.drag = None;
-            }
-            Reader(TextSelect) => {
-                self.hand = false;
-                self.drag = None;
+                self.area_armed = false;
+                self.editor.disarm();
+                if self.hand
+                    && let Some(doc) = &mut self.document
+                {
+                    doc.text.clear();
+                }
             }
             SelectAll => {
                 // In the query field, Select All is the field's own.
@@ -1120,10 +1172,19 @@ impl Viewer {
             Reader(FitHeight) => self.zoom_to(super::Zoom::FitHeight, centre),
             RotateLeft => self.rotate(3),
             RotateRight => self.rotate(1),
-            Reader(QuickNote) => self.place_note(window, cx),
-            Highlight => self.highlight(cx),
+            Reader(QuickNote) => self.arm(super::editor::Tool::Note, cx),
             DeleteAnnotation => self.delete_annotation(cx),
-            Underline | StrikeOut | Squiggly => self.markup(action, cx),
+            // A selection command can mark existing text. The agent's select_tool
+            // only arms a gesture, even with a selection in the view.
+            Highlight | Underline | StrikeOut | Squiggly
+                if focus.has_selection && source != Origin::Agent =>
+            {
+                self.mark_selection(action, cx);
+            }
+            Highlight => self.arm(super::editor::Tool::Highlight, cx),
+            Underline => self.arm(super::editor::Tool::Underline, cx),
+            StrikeOut => self.arm(super::editor::Tool::StrikeOut, cx),
+            Squiggly => self.arm(super::editor::Tool::Squiggly, cx),
             TextBox => self.arm(super::editor::Tool::Text, cx),
             Draw => self.arm(super::editor::Tool::Draw, cx),
             Rectangle | Circle | Line | Arrow => {
@@ -1144,7 +1205,12 @@ impl Viewer {
             Reader(Save) => self.save_guarded(protected::Saving::Save, window, cx),
             Reader(SaveAs) => self.save_guarded(protected::Saving::SaveAs, window, cx),
             RepairAndSave => self.save_guarded(protected::Saving::Repair, window, cx),
-            Edit => self.editor.show(),
+            Edit => {
+                if !focus.sidebar {
+                    self.toggle_sidebar(window, cx);
+                }
+                self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
+            }
             Copy => {
                 if let Some(document) = &self.document {
                     let text = document.text.copy_text();
@@ -1502,4 +1568,104 @@ fn menu_rows(
         }
     }
     rows
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn annotation_parity_menu_lists_the_authoring_tools_before_a_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::viewport::tab::tests::editable_tab;
+    let (dir, view, cx) = editable_tab("annotation-menu", cx);
+    let trigger = cx.read(|cx| {
+        view.read(cx)
+            .buttons
+            .iter()
+            .find(|(name, _)| *name == "toolbar-annotate")
+            .unwrap()
+            .1
+            .center()
+    });
+    cx.simulate_click(trigger, gpui::Modifiers::none());
+    cx.read(|cx| {
+        let menu = &view.read(cx).controls.menu.as_ref().unwrap().0;
+        let actions = menu
+            .read(cx)
+            .values()
+            .iter()
+            .map(|row| {
+                let Choice::Command { action, .. } = row else {
+                    panic!("expected an annotation command")
+                };
+                *action
+            })
+            .collect::<Vec<_>>();
+        use Action::*;
+        assert_eq!(
+            actions,
+            [
+                Draw,
+                TextBox,
+                Reader(Command::QuickNote),
+                Highlight,
+                Underline,
+                StrikeOut,
+                Squiggly,
+                Rectangle,
+                Circle,
+                Line,
+                Arrow,
+                Image,
+                PasteImage,
+                Edit
+            ]
+        );
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::viewport::tab::tests::editable_tab;
+    let (dir, view, cx) = editable_tab("note-tip", cx);
+    cx.simulate_accessibility_activation();
+    let center = cx.read(|cx| {
+        view.read(cx)
+            .buttons
+            .iter()
+            .find(|(name, _)| *name == "quick-note")
+            .unwrap()
+            .1
+            .center()
+    });
+    cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+    cx.simulate_click(center, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(850));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().expect("accessible controls");
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let control = |key| {
+            let label = text(cx, key);
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|n| &n["aria"])
+                .find(|a| a["label"] == label)
+                .expect("named toolbar button")
+        };
+        let note = control("annotations.createNotes");
+        assert_eq!(note["description"], text(cx, "annotations.placeHint"));
+        assert_eq!(note["selected"], true);
+        for button in ["zoom.handTool", "zoom.textSelect", "mobile.annotate"] {
+            assert_eq!(control(button)["selected"], false);
+        }
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }

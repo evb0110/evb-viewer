@@ -594,7 +594,7 @@ impl Viewer {
                 }
             }
             CanvasChoice::MarkupSelection(action) => {
-                self.markup(action, cx);
+                self.mark_selection(action, cx);
             }
             CanvasChoice::AddNoteHere {
                 page,

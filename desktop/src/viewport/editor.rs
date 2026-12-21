@@ -38,6 +38,10 @@ struct Draft {
 pub(super) enum Tool {
     /// A sticky note (`quick-note`, Electron's note tool).
     Note,
+    Highlight,
+    Underline,
+    StrikeOut,
+    Squiggly,
     /// A FreeText label.
     Text,
     /// Freehand ink; stays armed for the next stroke.
@@ -47,9 +51,28 @@ pub(super) enum Tool {
 }
 
 impl Tool {
+    pub(super) fn markup(self) -> bool {
+        matches!(
+            self,
+            Self::Highlight | Self::Underline | Self::StrikeOut | Self::Squiggly
+        )
+    }
+
+    pub(super) fn cursor(self) -> gpui::CursorStyle {
+        if self == Self::Text || self.markup() {
+            gpui::CursorStyle::IBeam
+        } else {
+            gpui::CursorStyle::Crosshair
+        }
+    }
+
     pub(super) fn action(self) -> Action {
         match self {
             Self::Note => Action::Reader(Command::QuickNote),
+            Self::Highlight => Action::Highlight,
+            Self::Underline => Action::Underline,
+            Self::StrikeOut => Action::StrikeOut,
+            Self::Squiggly => Action::Squiggly,
             Self::Text => Action::TextBox,
             Self::Draw => Action::Draw,
             Self::Shape(figure) => figure.action(),
@@ -221,6 +244,10 @@ impl Editor {
 
     pub(super) fn tools_shown(&self) -> bool {
         self.tools
+            || self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.note.sticky_note())
     }
 
     pub(super) fn reset_tools(&mut self) {
@@ -310,7 +337,6 @@ impl Editor {
     }
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        self.tools = true;
         self.draft = Some(Draft::new(note, cx));
     }
 }
@@ -434,6 +460,10 @@ impl Viewer {
                     let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
                     match tool {
                         Tool::Note => styles.note_color = color.into(),
+                        Tool::Highlight => styles.highlight_color = Some(color.into()),
+                        Tool::Underline => styles.underline_color = Some(color.into()),
+                        Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
+                        Tool::Squiggly => styles.squiggly_color = Some(color.into()),
                         Tool::Text => styles.text_color = color.into(),
                         Tool::Draw => styles.ink_color = Some(color.into()),
                         Tool::Shape(_) => styles.shape_color = Some(color.into()),
@@ -493,13 +523,17 @@ impl Viewer {
         self.refresh_previews(cx);
     }
 
-    pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
-        self.markup(Action::Highlight, cx)
-    }
-
-    /// A text markup of the tool `action` (Highlight, Underline, StrikeOut, Squiggly) over the selection.
-    pub(super) fn markup(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.mark_selection(action, cx);
+    pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
+        if let Some(tool) = self.editor.tool.filter(|tool| tool.markup())
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.text.has_selection())
+            && self.mark_selection(tool.action(), cx).is_some()
+            && !self.keep_every_tool(cx)
+        {
+            self.editor.disarm();
+        }
     }
 
     pub(super) fn mark_selection(
@@ -566,24 +600,8 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Quick Note uses the text selection or a selected markup before arming a free note.
-    pub(super) fn place_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .document
-            .as_ref()
-            .is_some_and(|doc| doc.text.has_selection())
-        {
-            self.comment_selection(window, cx);
-        } else if self
-            .editor
-            .selected()
-            .and_then(|id| self.document.as_ref()?.edits.as_ref()?.get(id))
-            .is_some_and(|entry| entry.kind == crate::history::annotations::Kind::TextMarkup)
-        {
-            self.edit_selected(window, cx);
-        } else {
-            self.arm(Tool::Note, cx);
-        }
+    fn keep_every_tool(&self, cx: &gpui::App) -> bool {
+        self.is_whiteboard() || cx.global::<Settings>().active.pen_tablet_mode
     }
 
     /// Arms `tool` for the next press on a page, or disarms it when it is armed.
@@ -591,17 +609,17 @@ impl Viewer {
         if self.editor.blocked() || !self.editable() {
             return;
         }
-        if self.editor.tool == Some(tool) {
-            self.editor.tool = None;
-            self.editor.feedback("");
-        } else {
-            self.editor.show();
+        self.hand = false;
+        self.drag = None;
+        self.area_armed = false;
+        let toggle_off = self.editor.tool == Some(tool);
+        self.editor.disarm();
+        if !toggle_off {
             self.editor.tool = Some(tool);
             self.editor.select(None);
-            self.editor.feedback_key(match tool {
-                Tool::Note => "annotations.placeHint",
-                Tool::Text | Tool::Draw | Tool::Shape(_) => "",
-            });
+            if matches!(tool, Tool::Text | Tool::Draw | Tool::Shape(_)) {
+                self.editor.show();
+            }
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
         cx.notify();
@@ -752,7 +770,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.editor.tool = None;
+        if !self.keep_every_tool(cx) {
+            self.editor.tool = None;
+        }
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),
             Err(error) => {
@@ -1136,7 +1156,7 @@ impl Viewer {
     }
 
     pub(super) fn edit_header(&self, focus: Focus, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.editor.tools {
+        if !self.editor.tools_shown() {
             return None;
         }
         let active = &cx.global::<Settings>().active;
