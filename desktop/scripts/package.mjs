@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { linuxFloor, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
-import { prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
+import { macDmgOptions, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -146,7 +146,7 @@ const config = {
         minimumSystemVersion: shipping.mac.minimumSystemVersion,
         target: ['dmg', 'zip'],
     },
-    dmg: { format: shipping.dmg.format, writeUpdateInfo: false },
+    dmg: macDmgOptions(shipping, artwork),
     win: {
         artifactName: prefix + '-${version}-${arch}-setup.${ext}',
         executableName: executable,
