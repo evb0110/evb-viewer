@@ -21,5 +21,11 @@ and direct touch from mouse and touchpad input. Each motion reaches GPUI
 separately. Run `cargo test --locked -p evb-desktop -p gpui_platform_linux --lib -- tablet_devices`
 from `desktop/` on Linux.
 
+**Native Wayland tablets (EVB Viewer, ED-05).** `src/linux/wayland/client.rs`
+binds tablet-v2 when available. `client/tablet.rs` dispatches each tool's
+surface-local frames through the same GPUI callbacks and pointer scope as
+XI2. The ordinary pointer keeps its own focus and buttons. Run the command
+above with the filter `wayland::client::tablet`.
+
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
