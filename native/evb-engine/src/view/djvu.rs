@@ -59,6 +59,9 @@ pub(super) struct PageSize {
     width: u32,
     height: u32,
     dpi: u32,
+    /// Degrees from the page's raw pixels, where its text zones are, to
+    /// upright.
+    rotation: u16,
 }
 
 #[derive(Serialize)]
@@ -297,6 +300,7 @@ impl Session {
                     width: size.width,
                     height: size.height,
                     dpi: size.dpi,
+                    rotation: size.rotation,
                 })
             })
             .collect();
