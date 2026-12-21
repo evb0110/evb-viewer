@@ -86,7 +86,7 @@ struct Numbering {
 }
 
 /// `parsePageRangeInput`: one page (`7`) or an inclusive range (`7-14`) within the document.
-fn parse_range(text: &str, total: u32) -> Option<(u32, u32)> {
+pub(super) fn parse_range(text: &str, total: u32) -> Option<(u32, u32)> {
     let text = text.trim();
     let (first, last) = match text.split_once('-') {
         Some((first, last)) => (first.trim(), last.trim()),
