@@ -17,6 +17,10 @@ fn numbered(path: &Path, count: usize) {
 
 /// As `numbered`, opening at zero-based page `opening` when given.
 fn numbered_opening(path: &Path, count: usize, opening: Option<usize>) {
+    numbered_with_notes(path, count, opening, &[]);
+}
+
+fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes: &[usize]) {
     let catalog = match opening {
         Some(page) => format!(
             "<< /Type /Catalog /Pages 2 0 R /OpenAction [{} 0 R /Fit] >>",
@@ -37,14 +41,25 @@ fn numbered_opening(path: &Path, count: usize, opening: Option<usize>) {
     ];
     for i in 0..count {
         let content = format!("BT /F1 24 Tf 30 100 Td (Page number {}) Tj ET", i + 1);
+        let annotations = notes
+            .iter()
+            .position(|page| *page == i)
+            .map_or_else(String::new, |index| {
+                format!(" /Annots [{} 0 R]", 4 + 2 * count + index)
+            });
         objects.push(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
-             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R{annotations} >>",
             5 + 2 * i
         ));
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
+        ));
+    }
+    for &page in notes {
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /NM (marker-{page}) /Contents (Preserve {page}) /CreationDate (D:20260615213400Z) /M (D:20260616213400Z) >>"
         ));
     }
     // An Info dictionary every rewrite must carry over unchanged.
@@ -79,9 +94,13 @@ struct Check {
 }
 
 fn check(name: &str, count: usize) -> Check {
+    check_pdf(name, |path| numbered(path, count))
+}
+
+fn check_pdf(name: &str, write: impl FnOnce(&Path)) -> Check {
     let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
     let source = root.join(format!("{name}.pdf"));
-    numbered(&source, count);
+    write(&source);
     let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
     let store = Store::open(&stores.join(name)).unwrap();
     let revision = engine::file_revision(&source).unwrap();
@@ -128,7 +147,16 @@ fn current(check: &Check) -> PathBuf {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn annotation_time_keeps_utc_when_the_note_is_saved() {
-    let mut doc = check("note-time", 1);
+    let mut doc = check_pdf("note-time", |path| {
+        numbered_with_notes(path, 3, None, &[1, 2])
+    });
+    assert!(!doc.edits.dirty());
+    doc.edits
+        .update(
+            "marker-1",
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
     let pages = boxes(&doc);
     let instant = 1_781_559_240_000_i64;
     let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
@@ -139,12 +167,19 @@ fn annotation_time_keeps_utc_when_the_note_is_saved() {
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     let finished = super::now();
     let saved = PilotEdit::read_annotations(&doc.source).unwrap();
-    assert_eq!(saved[0].fields["createdAt"], instant);
-    let modified = saved[0].fields["modifiedAt"].as_i64().unwrap();
-    assert!(
-        (started..=finished).contains(&modified),
-        "saved /M was {modified}"
-    );
+    assert_eq!(saved.len(), 3);
+    for note in &saved {
+        assert_eq!(note.fields["createdAt"], instant);
+        let modified = note.fields["modifiedAt"].as_i64().unwrap();
+        match note.fields["contents"].as_str().unwrap() {
+            "Local date" | "Edited" => assert!(
+                (started..=finished).contains(&modified),
+                "saved /M was {modified}"
+            ),
+            "Preserve 2" => assert_eq!(modified, instant + 86_400_000),
+            other => panic!("unexpected note {other}"),
+        }
+    }
 }
 
 #[test]
