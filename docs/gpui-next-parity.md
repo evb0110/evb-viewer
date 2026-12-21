@@ -115,13 +115,13 @@ Each track lists its hot files. PRs stay inside them.
 
 | Track | Hot files under `desktop/src/` |
 |---|---|
-| A | `viewport/wheel.rs`, `viewport/input.rs`, `selection/`, `selection.rs`, `viewport/editor.rs`, `viewport/annotations.rs`, `viewport/figures.rs`, `viewport/styles.rs`, `viewport/controls/crop.rs`, `pilot_edit.rs`, `pilot_edit/kinds.rs`, `history/`, `viewport/find.rs`, `search/`, `djvu.rs`, `main.rs`; `vendor/gpui_platform_*/src/events.rs` |
-| B | `tiles.rs`, `ledger.rs`, `layout.rs`, `viewport/pipeline.rs`, `viewport/reader.rs`, `viewport/health.rs`, `viewport/thumbnails.rs`, `viewport_djvu.rs`, `engine.rs`, `jobs/`, `output/`, `print.rs`, `ocr/`, `scan/`, `viewport/scan.rs`, `viewport/export.rs`, `viewport/controls/{ocr,optimize,output}.rs`, `workspace/document_scan.rs`, `workspace/document_ocr.rs` |
+| A | `viewport/wheel.rs`, `viewport.rs` (input handlers), `selection/`, `selection.rs`, `viewport/editor.rs`, `viewport/annotations.rs`, `viewport/figures.rs`, `viewport/styles.rs`, `viewport/controls/crop.rs`, `pilot_edit.rs`, `pilot_edit/kinds.rs`, `history/`, `viewport/find.rs`, `search/`, `djvu.rs`, `main.rs`; `vendor/gpui_platform_*/src/events.rs` |
+| B | `tiles.rs`, `ledger.rs`, `layout.rs`, `viewport.rs` (pipeline functions), `viewport/reader.rs`, `viewport/health.rs`, `viewport/thumbnails.rs`, `viewport_djvu.rs`, `engine.rs`, `jobs/`, `output/`, `print.rs`, `ocr/`, `scan/`, `viewport/scan.rs`, `viewport/export.rs`, `viewport/controls/{ocr,optimize,output}.rs`, `workspace/document_scan.rs`, `workspace/document_ocr.rs` |
 | D | `workspace/recent.rs`, `shell/settings.rs`, the Start page, `viewport/bookmarks.rs`, `assistant/`, `application/update.rs`, `updates.rs`, the whiteboard, and the files each C0 queue row cites |
 | C | `ui/`, `shell/` (except `settings.rs`), `field.rs` (look only), `workspace/` (except the two files above), `application/`, `viewport/controls.rs`, `viewport/controls/{view,sheet,numbering,combine,protected}.rs`, `viewport/tab.rs`, `viewport/pages.rs`, `viewport/comments.rs`, `viewport/bookmarks.rs`, `assistant/`, `store/`; `Cargo.toml`, `desktop/scripts/`, `.github/workflows/`, `vendor/gpui_platform_macos/src/platform.rs` |
 
 Shared files:
-- **`viewport.rs`** is split once, by pure moves with no behaviour change, in one C PR right after hotfixes 1 and 3 merge: the wheel, pinch, key and mouse handlers move to `viewport/input.rs` (A's), and `prepare`, `place`, `plan`, `send_requests`, `frame` and `painted` move to `viewport/pipeline.rs` (B's). What is left (open, reply, `render`) is C's. One PR avoids two parallel edits of the same file.
+- **`viewport.rs`** stays one file (the planned pure-move split was cancelled on 21 December: A and B edit different functions and their edits merged without conflicts, so a move would only force rebases). Owners by function: the wheel, pinch, key and mouse handlers are A's; `prepare`, `place`, `plan`, `send_requests`, `frame` and `painted` are B's; the rest (open, reply, `render`) is C's.
 - **`viewport/tab.rs::reopen`** is C's. B adds the tile carry (V-R07) and A the search carry (SB-S4) as one small PR each.
 - **`application.rs`** is C's for lifecycle. A6 owns the open queue and error mapping in it.
 - **C0 queue items** in A's and B's files land on days 1–3, before those tracks reach the files.
@@ -302,7 +302,7 @@ A consumer never waits. It does the "Meanwhile" and swaps when the interface lan
 
 | # | From → to | Interface or PR | Lands | First used by | Meanwhile |
 |---|---|---|---|---|---|
-| 1 | C → A, B | Hotfixes 1 and 3 merged | day 1–2 | The `viewport.rs` moves; A3; B4's page menu | A starts in `viewport/wheel.rs`, B in `tiles.rs` |
+| 1 | C → A, B | Hotfixes 1 and 3 merged | day 1–2 | A3; B4's page menu | A starts in `viewport/wheel.rs`, B in `tiles.rs` |
 | 2 | C → A, B | `desktop/src/ui/` wrappers: library wired (C1), then menu, tooltip, dialog, toast (C3) | days 3–8 | A4 (style editor, crop dialog, note windows), B4 (checkbox, page menu), B5 and B6 (dialogs and controls) | Land the logic on the existing `Panel` and `Sheet` rows, restyle later |
 | 3 | C → A, B | `ui/tokens.rs` | day 3 | Any new surface | Use `shell/theme.rs` as today |
 | 4 | C → A, B | Settings keys (C8 storage PR) | day 4 | A4, A7, B2, B3, B5 | A constant with Stable's default |
