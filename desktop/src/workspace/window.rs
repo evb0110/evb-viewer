@@ -2988,6 +2988,7 @@ impl WorkspaceWindow {
         let split_pane_id = pane.id.clone();
         let split_bounds_pane = pane.id.clone();
         let split_workspace = cx.entity();
+        let action_size = (row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale).max(0.);
         let split_trigger = div()
             .id(gpui::SharedString::from(format!("pane-split-{}", pane.id)))
             .debug_selector(|| format!("pane-split-{}", pane.id))
@@ -3001,8 +3002,7 @@ impl WorkspaceWindow {
             .items_center()
             .justify_center()
             .self_center()
-            .w(px(tokens::TAB_NEW_WIDTH * scale))
-            .h(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
+            .size(px(action_size))
             .mr(px(tokens::SPACE_SM * scale))
             .rounded(px(tokens::CONTROL_RADIUS))
             .when(split_open, |btn| {
@@ -3082,8 +3082,7 @@ impl WorkspaceWindow {
                 .items_center()
                 .justify_center()
                 .self_center()
-                .w(px(tokens::TAB_NEW_WIDTH * scale))
-                .h(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
+                .size(px(action_size))
                 .mr(px(tokens::SPACE_SM * scale))
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .when(active, |btn| {
