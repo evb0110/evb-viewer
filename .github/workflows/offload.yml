@@ -386,7 +386,7 @@ jobs:
       - name: Restore desktop Cargo dependency cache (read-only)
         uses: ./.github/actions/setup-desktop-cargo-cache
         with:
-          cache-name: ${{ runner.os == 'Linux' && 'desktop-test' || 'desktop-debug' }}
+          cache-name: ${{ runner.os == 'Linux' && 'desktop-test' || runner.os == 'Windows' && 'desktop-check' || 'desktop-debug' }}
           target: ${{ env.TARGET }}
           profile: debug
 

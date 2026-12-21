@@ -1604,7 +1604,7 @@ describe('changed-area classifier', () => {
                 workspaces: 'native -> target',
                 'shared-key': 'scan-cleanup-catastrophe-v2',
                 'cache-all-crates': 'true',
-                'save-if': "${{ github.ref == 'refs/heads/main' }}",
+                'save-if': "${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' }}",
             });
             expect(jobs.rust!.steps.some(({ run }) => /scan-cleanup-(?:oracles|harness)/u.test(run ?? ''))).toBe(false);
         });

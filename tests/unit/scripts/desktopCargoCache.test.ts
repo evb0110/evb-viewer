@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
     CACHE_MTIMES_FILENAME,
     checkDesktopCacheSizeCap,
+    checkDesktopRegistryCacheSizeCap,
     computeDesktopCargoCacheKeys,
     packWindowsCargoTars,
     pruneDesktopCargoCache,
@@ -92,8 +93,10 @@ describe('desktop-cargo-cache', () => {
         });
         expect(afterVendorEdit.restoreKey).toBe(base.restoreKey);
         expect(afterVendorEdit.key).not.toBe(base.key);
+        expect(afterVendorEdit.registryKey).toBe(base.registryKey);
+        expect(base.registryKey).toMatch(/^desktop-cargo-registry-v1-[0-9a-f]{8}$/u);
 
-        // Changing RUSTFLAGS or active rustc version moves restoreKey cleanly.
+        // Changing RUSTFLAGS or active rustc version moves restoreKey cleanly while keeping the shared registry key stable.
         const afterLinkerChange = computeDesktopCargoCacheKeys({
             repoRoot: dir,
             cacheName: 'desktop-debug',
@@ -104,6 +107,7 @@ describe('desktop-cargo-cache', () => {
             env: { CARGO_PROFILE_DEV_DEBUG: '0', CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: '-C link-arg=-fuse-ld=lld' },
         });
         expect(afterLinkerChange.restoreKey).not.toBe(base.restoreKey);
+        expect(afterLinkerChange.registryKey).toBe(base.registryKey);
     });
 
     it('restores mtimes only for byte-identical path-dep inputs and leaves modified files fresh', () => {
@@ -167,7 +171,6 @@ describe('desktop-cargo-cache', () => {
 
         const withinCap = checkDesktopCacheSizeCap({
             targetDir,
-            cargoHome,
             target,
             profile: 'debug',
             cacheName: 'desktop-test',
@@ -175,9 +178,12 @@ describe('desktop-cargo-cache', () => {
         expect(withinCap.withinCap).toBe(true);
         expect(withinCap.totalBytes).toBeGreaterThan(0);
 
+        const regWithinCap = checkDesktopRegistryCacheSizeCap({ cargoHome });
+        expect(regWithinCap.withinCap).toBe(true);
+        expect(regWithinCap.totalBytes).toBeGreaterThan(0);
+
         const overCap = checkDesktopCacheSizeCap({
             targetDir,
-            cargoHome,
             target,
             profile: 'debug',
             cacheName: 'desktop-test',
@@ -185,18 +191,19 @@ describe('desktop-cargo-cache', () => {
         });
         expect(overCap.withinCap).toBe(false);
 
-        const tarDir = path.join(dir, '.cache/tar');
-        await packWindowsCargoTars({ targetDir, cargoHome, target, profile: 'debug', tarDir });
+        const tarDir = path.join(dir, '.cache/target-tar');
+        const registryTarDir = path.join(dir, '.cache/registry-tar');
+        await packWindowsCargoTars({ targetDir, cargoHome, target, profile: 'debug', tarDir, registryTarDir });
         expect(existsSync(path.join(tarDir, 'desktop-target.tar'))).toBe(true);
-        expect(existsSync(path.join(tarDir, 'cargo-registry.tar'))).toBe(true);
+        expect(existsSync(path.join(registryTarDir, 'cargo-registry.tar'))).toBe(true);
 
-        // Simulate fresh runner unpacking from the two tar files.
+        // Simulate fresh runner unpacking from the two disjoint tar directories.
         rmSync(targetDir, { recursive: true, force: true });
         rmSync(cargoHome, { recursive: true, force: true });
-        const restored = await unpackWindowsCargoTars({ repoRoot: dir, targetDir, cargoHome, tarDir });
+        const restored = await unpackWindowsCargoTars({ repoRoot: dir, targetDir, cargoHome, tarDir, registryTarDir });
         expect(restored.restored).toBeGreaterThanOrEqual(4);
         expect(existsSync(path.join(tarDir, 'desktop-target.tar'))).toBe(false);
-        expect(existsSync(path.join(tarDir, 'cargo-registry.tar'))).toBe(false);
+        expect(existsSync(path.join(registryTarDir, 'cargo-registry.tar'))).toBe(false);
         expect(existsSync(path.join(targetDir, target, 'debug/build/gpui_platform_windows/keep.rlib'))).toBe(true);
         expect(existsSync(path.join(targetDir, 'debug/build/serde_derive/proc.so'))).toBe(true);
         expect(existsSync(path.join(cargoHome, 'registry/cache/index.crates.io/dep-1.0.0.crate'))).toBe(true);
