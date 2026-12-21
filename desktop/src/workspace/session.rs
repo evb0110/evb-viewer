@@ -153,7 +153,7 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
-    fn open(path: &Path) -> Option<Rc<Self>> {
+    pub(crate) fn open(path: &Path) -> Option<Rc<Self>> {
         let file = File::create(path).ok()?;
         Some(Rc::new(Self {
             file,

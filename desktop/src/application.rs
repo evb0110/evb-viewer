@@ -6,6 +6,7 @@ mod dock;
 pub mod grant;
 mod instance;
 pub(crate) mod shutdown;
+pub(crate) mod startup;
 pub(crate) mod update;
 pub(crate) use instance::Instance;
 
@@ -302,7 +303,7 @@ pub fn run(
     window_size: (f32, f32),
     mut paths: Vec<PathBuf>,
     reader_teardown: Option<u32>,
-) -> std::io::Result<()> {
+) -> Result<(), startup::Failure> {
     let (mut tx, mut rx) = mpsc::channel(16);
     // The M07 pilot is a measurement child too: it never claims the user's profile.
     let diagnostic = options.pilot
@@ -320,13 +321,15 @@ pub fn run(
         owner = Some(instance);
     }
     let settings = Settings::load(profile.as_deref());
+    let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
         profile.as_deref(),
         owner
             .as_ref()
             .is_some_and(|owner| owner.installed_profile().is_some()),
-    )?;
-    let store = crate::store::Store::for_session(owner, settings.error)?;
+    )
+    .map_err(failure)?;
+    let store = crate::store::Store::for_session(owner, settings.error).map_err(failure)?;
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => return Ok(()),
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),

@@ -353,6 +353,10 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
             eprintln!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
+                    crate::application::startup::show(
+                        &cx.global::<Settings>().active.strings,
+                        cx.global::<session::Session>().viewer_log.as_deref(),
+                    );
                     crate::application::shutdown::quit(cx);
                 } else {
                     session::show_error("errors.file.open", None, cx);

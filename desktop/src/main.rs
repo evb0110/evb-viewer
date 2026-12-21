@@ -260,8 +260,9 @@ fn main() {
         default_hook(info);
         std::process::exit(70);
     }));
-    if let Err(error) = application::run(options, window_size, paths, reader_teardown) {
-        eprintln!("evb-viewer-next: {error}");
+    let log = options.log.clone();
+    if let Err(failure) = application::run(options, window_size, paths, reader_teardown) {
+        failure.report(log.as_deref());
         std::process::exit(1);
     }
 }
