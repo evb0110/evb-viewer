@@ -1686,6 +1686,8 @@ dependencies = [
  "objc2-security",
  "raw-window-handle",
  "rcgen",
+ "regex",
+ "regex-syntax",
  "rustls",
  "serde",
  "serde_json",
