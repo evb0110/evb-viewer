@@ -52,11 +52,7 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
         // Name the vendored directory and any backports after the upstream crate.
         const [crate, vendored] = url.split(' (');
         assert.equal(crate, `https://static.crates.io/crates/${name}/${name}-${version}.crate`);
-        if (name === 'gpui_platform_windows') {
-            assert.equal(vendored, 'unmodified in desktop/vendor/gpui_platform_windows)');
-        } else {
-            assert.ok(vendored === undefined || vendored.startsWith(`modified in desktop/vendor/${name}: GPUI #`), name);
-        }
+        assert.ok(vendored === undefined || vendored.startsWith(`modified in desktop/vendor/${name}: GPUI #`), name);
         assert.doesNotMatch(selected, /GPL| OR /u);
         for (const id of selected.split(' AND ')) {
             assert.ok(refs.includes(`${id} [`), name);
@@ -88,6 +84,7 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
     }
     for (const needle of [
         'desktop/vendor/gpui_platform_macos: GPUI #761, applicationShouldTerminate:, native menu helpers and scroll momentum)',
+        'desktop/vendor/gpui_platform_windows: GPUI #4598)',
         'MIT AND BSD-3-Clause',
         'MIT AND Unicode-3.0',
         'Copyright 2022 - 2025 Zed Industries, Inc.',

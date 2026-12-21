@@ -3,10 +3,7 @@
 //! (`PdfAnnotationStyleEditor.vue`), with its defaults and ranges (`annotationDefaults.ts`). They float over
 //! the bottom of the pages, as the text status floats over their top, so arming a tool never moves the page.
 //!
-//! D28: the steppers move opacity by 5 percent (the predecessor's slider moves by 1, its number field by
-//! 5); fill is offered for rectangles and ellipses, the figures with an inside; a markup's default opacity
-//! is not offered, since a markup applies to the selection at once without an armed tool; the settings last
-//! as long as the edit tools, as the picked colour does.
+//! Tool defaults live in Settings. Restyling an existing selection instead edits only that document.
 use super::{
     Viewer,
     editor::{SWATCHES, Tool},
@@ -19,7 +16,7 @@ use crate::{
         kinds::handles::{self, Frame},
     },
     shell::{
-        settings::Settings,
+        settings::{AnnotationStyles, Settings},
         theme::{KeyboardControl, Theme},
     },
 };
@@ -29,28 +26,8 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-/// A default the style controls change for the next creations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Setting {
-    InkThickness,
-    ShapeStrokeWidth,
-    TextSize,
-    InkOpacity,
-    ShapeOpacity,
-}
-
-impl Setting {
-    /// `DEFAULT_ANNOTATION_SETTINGS`.
-    pub(super) fn initial(self) -> f64 {
-        match self {
-            Self::InkThickness => 1.,
-            Self::ShapeStrokeWidth => 2.,
-            Self::TextSize => 22.,
-            Self::InkOpacity => 0.9,
-            Self::ShapeOpacity => 1.,
-        }
-    }
-}
+/// The property a tool's control writes in the shared settings. Selected objects use history instead.
+type Setting = fn(&mut AnnotationStyles, f64);
 
 /// One stepper: the field it changes, its labels and its range.
 #[derive(Clone, Copy)]
@@ -69,6 +46,23 @@ const WIDTH_LESS: (&str, &str) = ("style-width-less", "annotations.decreaseWidth
 const WIDTH_MORE: (&str, &str) = ("style-width-more", "annotations.increaseWidth");
 const TURN_LEFT: (&str, &str) = ("style-turn-left", "annotations.rotateCounterclockwise");
 const TURN_RIGHT: (&str, &str) = ("style-turn-right", "annotations.rotateClockwise");
+
+/// Stable's presets change two properties. The active preset follows the edited values.
+const DRAW_PRESETS: [(&str, &str, f64, f64); 3] = [
+    ("style-pen", "annotations.pen", 2., 0.95),
+    ("style-pencil", "annotations.pencil", 1., 0.55),
+    ("style-marker", "annotations.marker", 6., 0.42),
+];
+
+fn draw_preset(width: f64, opacity: f64) -> &'static str {
+    if width >= 5. || opacity <= 0.45 {
+        "style-marker"
+    } else if width <= 1.5 || opacity < 0.75 {
+        "style-pencil"
+    } else {
+        "style-pen"
+    }
+}
 
 /// `ANNOTATION_PROPERTY_RANGES.inkThickness`.
 const INK_WIDTH: Stepper = Stepper {
@@ -130,15 +124,7 @@ struct Turn {
 }
 
 impl Viewer {
-    pub(super) fn setting(&self, setting: Setting) -> f64 {
-        self.editor
-            .settings
-            .get(&setting)
-            .copied()
-            .unwrap_or_else(|| setting.initial())
-    }
-
-    fn style_controls(&self) -> Option<Controls> {
+    fn style_controls(&self, cx: &gpui::App) -> Option<Controls> {
         if let Some(image) = &self.editor.image {
             let frame = Frame::of(
                 image,
@@ -232,25 +218,30 @@ impl Viewer {
                 turn,
             });
         }
-        let with =
-            |stepper: Stepper, setting: Setting| (stepper, self.setting(setting), Some(setting));
+        let styles = &cx.global::<Settings>().active.annotation_styles;
+        let with = |stepper, value, set: Setting| (stepper, value, Some(set));
         let (steppers, fill) = match self.editor.tool? {
             Tool::Draw => (
                 vec![
-                    with(INK_WIDTH, Setting::InkThickness),
-                    with(OPACITY, Setting::InkOpacity),
+                    with(INK_WIDTH, styles.ink_thickness, |s, v| s.ink_thickness = v),
+                    with(OPACITY, styles.ink_opacity, |s, v| s.ink_opacity = v),
                 ],
                 None,
             ),
             Tool::Shape(figure) => (
                 vec![
-                    with(SHAPE_WIDTH, Setting::ShapeStrokeWidth),
-                    with(OPACITY, Setting::ShapeOpacity),
+                    with(SHAPE_WIDTH, styles.shape_stroke_width, |s, v| {
+                        s.shape_stroke_width = v
+                    }),
+                    with(OPACITY, styles.shape_opacity, |s, v| s.shape_opacity = v),
                 ],
                 matches!(figure, Figure::Rectangle | Figure::Circle)
-                    .then(|| self.editor.fill.map(str::to_owned)),
+                    .then(|| styles.shape_fill_color.clone()),
             ),
-            Tool::Text => (vec![with(TEXT_SIZE, Setting::TextSize)], None),
+            Tool::Text => (
+                vec![with(TEXT_SIZE, styles.text_size, |s, v| s.text_size = v)],
+                None,
+            ),
             Tool::Note => return None,
         };
         Some(Controls {
@@ -294,7 +285,7 @@ impl Viewer {
         if self.editor.image.is_none() && self.editor.blocked() {
             return;
         }
-        let Some(controls) = self.style_controls() else {
+        let Some(controls) = self.style_controls(cx) else {
             return;
         };
         if control == TURN_LEFT.0 || control == TURN_RIGHT.0 {
@@ -324,7 +315,9 @@ impl Viewer {
         match (controls.target, setting) {
             (Target::Selected, _) => self.restyle(stepper.field, json!(next), cx),
             (Target::Tool, Some(setting)) => {
-                self.editor.settings.insert(setting, next);
+                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                setting(&mut styles, next);
+                Settings::set_annotation_styles(styles, cx);
                 self.record(json!({"event":"style","field":stepper.field,"value":next}));
             }
             (Target::Tool, None) => {}
@@ -333,14 +326,16 @@ impl Viewer {
     }
 
     /// A fill swatch, or none: the selected figure's fill, else the shape tools' default.
-    fn pick_fill(&mut self, fill: Option<&'static str>, cx: &mut Context<Self>) {
+    fn pick_fill(&mut self, fill: Option<&str>, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
-        match self.style_controls().map(|controls| controls.target) {
+        match self.style_controls(cx).map(|controls| controls.target) {
             Some(Target::Selected) => self.restyle("fill", json!(fill), cx),
             Some(Target::Tool) => {
-                self.editor.fill = fill;
+                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                styles.shape_fill_color = fill.map(str::to_owned);
+                Settings::set_annotation_styles(styles, cx);
                 self.record(json!({"event":"style","field":"fill","value":fill}));
             }
             None => {}
@@ -372,7 +367,7 @@ impl Viewer {
         if self.editor.image.is_none() && (!self.editor.tools_shown() || self.editor.blocked()) {
             return None;
         }
-        let controls = self.style_controls()?;
+        let controls = self.style_controls(cx)?;
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let labels = active.strings.clone();
@@ -395,6 +390,49 @@ impl Viewer {
                 .children(children)
         };
         let mut groups = Vec::new();
+        if matches!(controls.target, Target::Tool) && self.editor.tool == Some(Tool::Draw) {
+            let styles = &active.annotation_styles;
+            let active = draw_preset(styles.ink_thickness, styles.ink_opacity);
+            let mut ids = vec![""];
+            let mut buttons = vec![
+                div()
+                    .text_color(theme.muted)
+                    .child(labels.text("annotations.penType").to_owned())
+                    .into_any_element(),
+            ];
+            for (id, key, width, opacity) in DRAW_PRESETS {
+                ids.push(id);
+                let label = labels.text(key).to_owned();
+                buttons.push(
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(label.clone())
+                        .aria_selected(active == id)
+                        .when(active == id, |button| {
+                            button.bg(theme.selected).text_color(theme.primary)
+                        })
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            let mut styles =
+                                cx.global::<Settings>().active.annotation_styles.clone();
+                            styles.ink_thickness = width;
+                            styles.ink_opacity = opacity;
+                            Settings::set_annotation_styles(styles, cx);
+                            viewer.record(json!({"event":"style","field":"preset","value":id}));
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            groups.push(group(ids, buttons));
+        }
         let step = |(id, label): (&'static str, &'static str),
                     glyph: &'static str,
                     cx: &mut Context<Self>| {

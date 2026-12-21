@@ -82,6 +82,16 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:text-aa" => include_bytes!("../../assets/phosphor/text-aa.svg"),
         "ph:text-columns" => include_bytes!("../../assets/phosphor/text-columns.svg"),
         "ph:x-circle" => include_bytes!("../../assets/phosphor/x-circle.svg"),
+        "ph:warning-circle" => include_bytes!("../../assets/phosphor/warning-circle.svg"),
+        "ph:circle-notch" => include_bytes!("../../assets/phosphor/circle-notch.svg"),
+        "ph:arrows-clockwise" => include_bytes!("../../assets/phosphor/arrows-clockwise.svg"),
+        "ph:caret-down" => include_bytes!("../../assets/phosphor/caret-down.svg"),
+        "ph:caret-double-left" => include_bytes!("../../assets/phosphor/caret-double-left.svg"),
+        "ph:caret-double-right" => include_bytes!("../../assets/phosphor/caret-double-right.svg"),
+        "ph:note" => include_bytes!("../../assets/phosphor/note.svg"),
+        "ph:pen-nib" => include_bytes!("../../assets/phosphor/pen-nib.svg"),
+        "ph:dots-three" => include_bytes!("../../assets/phosphor/dots-three.svg"),
+        "ph:corners-in" => include_bytes!("../../assets/phosphor/corners-in.svg"),
         _ => return None,
     })
 }

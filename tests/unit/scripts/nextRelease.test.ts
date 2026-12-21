@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
-import { nextVersion, planNext } from '@scripts/release/cut-next.mjs';
+import { nextVersion, planNext, waitAndDispatchNext } from '@scripts/release/cut-next.mjs';
 import { nativeInstallerNames, nativeMatrix, stageNativeLeg } from '@scripts/release/nativeArtifacts';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
 import { publishNext } from '@scripts/release/publish-next.mjs';
@@ -186,4 +186,181 @@ describe('EVB Viewer Next delivery', () => {
             }
         },
     );
+
+    it('waits for exact-SHA green CI, dispatches release.yml immediately, and reports freezeOver after gate passes', async () => {
+        const expectedVersion = '0.1.636-nightly.20261221.1';
+        let ciPolls = 0;
+        let gatePolls = 0;
+        let dispatchedArgs: string[] | null = null;
+        const execute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.startsWith('git tag --list next-')) {
+                return '';
+            }
+            if (line.startsWith('git tag --list v')) {
+                return 'v0.1.635\nv' + version;
+            }
+            if (line.startsWith('git rev-parse --verify')) {
+                return 'b'.repeat(40);
+            }
+            if (line.startsWith('git rev-parse')) {
+                return sha;
+            }
+            if (line.startsWith('git diff --numstat')) {
+                return '1\t0\tdesktop/src/main.rs';
+            }
+            if (line.startsWith('git fetch') || line.startsWith('git merge-base')) {
+                return '';
+            }
+            if (line.startsWith('gh run list --workflow release.yml')) {
+                return '[]';
+            }
+            if (line.includes('workflows/release.yml/runs?event=workflow_dispatch')) {
+                return JSON.stringify({
+                    workflow_runs: dispatchedArgs
+                        ? [{ id: 777, head_sha: sha, display_title: 'Next v' + expectedVersion, html_url: 'https://example/777' }]
+                        : [],
+                });
+            }
+            if (line.includes('workflows/release.yml/runs?per_page=100')) {
+                return '90\tv' + version;
+            }
+            if (line.startsWith('gh run list --workflow release.yml')) {
+                return '[]';
+            }
+            if (line.includes('workflows/release.yml/runs?per_page=20')) {
+                return JSON.stringify({ workflow_runs: [] });
+            }
+            if (line.includes('/releases?per_page')) {
+                return 'next-v0.1.636-nightly.20261220.1';
+            }
+            if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
+                ciPolls++;
+                return JSON.stringify({
+                    workflow_runs: [
+                        {
+                            id: 85,
+                            head_branch: 'main',
+                            head_sha: sha,
+                            event: 'push',
+                            status: ciPolls >= 2 ? 'completed' : 'in_progress',
+                            conclusion: ciPolls >= 2 ? 'success' : null,
+                            html_url: 'https://example/85',
+                        },
+                    ],
+                });
+            }
+            if (line.includes('/85/jobs?')) {
+                return 'success';
+            }
+            if (line.startsWith('gh workflow run release.yml')) {
+                dispatchedArgs = args;
+                return '';
+            }
+            if (line.includes('/777/jobs?')) {
+                gatePolls++;
+                return JSON.stringify({
+                    jobs: [
+                        {
+                            name: 'Validate release target and credentials',
+                            status: gatePolls >= 2 ? 'completed' : 'in_progress',
+                            conclusion: gatePolls >= 2 ? 'success' : null,
+                        },
+                    ],
+                });
+            }
+            throw new Error('Unexpected command: ' + line);
+        };
+        const stderrLines: string[] = [];
+        let now = 0;
+        const result = await waitAndDispatchNext({
+            execute,
+            date,
+            pollIntervalMs: 5_000,
+            nowFn: () => now,
+            sleepFn: async (ms) => {
+                now += ms;
+            },
+            stderr: { write: (chunk) => stderrLines.push(chunk) },
+        });
+        expect(dispatchedArgs).toEqual([
+            'workflow',
+            'run',
+            'release.yml',
+            '--ref',
+            'main',
+            '-f',
+            'channel=nightly',
+            '-f',
+            'publish_next=true',
+            '-f',
+            'candidate_sha=' + sha,
+            '-f',
+            'version=' + expectedVersion,
+        ]);
+        expect(result).toEqual({
+            sha,
+            version: expectedVersion,
+            tag: 'next-v' + expectedVersion,
+            ci: 85,
+            dispatched: true,
+            freezeOver: true,
+            releaseRunId: 777,
+            releaseUrl: 'https://example/777',
+            gateConclusion: 'success',
+        });
+        expect(stderrLines.join('')).toContain('FREEZE OVER: next-v' + expectedVersion);
+    });
+
+    it('refuses to dispatch if origin/main moves while waiting for CI', async () => {
+        let revParseCalls = 0;
+        let dispatched = false;
+        const movedSha = 'c'.repeat(40);
+        const execute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.startsWith('git rev-parse --verify')) {
+                return 'b'.repeat(40);
+            }
+            if (line.startsWith('git rev-parse origin/main')) {
+                revParseCalls++;
+                return revParseCalls === 1 ? sha : movedSha;
+            }
+            if (line.startsWith('git diff --numstat')) {
+                return '1\t0\tdesktop/src/main.rs';
+            }
+            if (line.startsWith('git fetch')) {
+                return '';
+            }
+            if (line.startsWith('gh run list --workflow release.yml')) {
+                return '[]';
+            }
+            if (line.includes('workflows/release.yml/runs?per_page=20')) {
+                return JSON.stringify({ workflow_runs: [] });
+            }
+            if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        { id: 85, head_branch: 'main', head_sha: sha, event: 'push', status: 'completed', conclusion: 'success' },
+                    ],
+                });
+            }
+            if (line.includes('/85/jobs?')) {
+                return 'success';
+            }
+            if (line.startsWith('gh workflow run')) {
+                dispatched = true;
+                return '';
+            }
+            throw new Error('Unexpected command: ' + line);
+        };
+        await expect(
+            waitAndDispatchNext({
+                execute,
+                date,
+                sleepFn: async () => {},
+                stderr: { write: () => {} },
+            }),
+        ).rejects.toThrow(/origin\/main moved/u);
+        expect(dispatched).toBe(false);
+    });
 });

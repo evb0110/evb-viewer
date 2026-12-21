@@ -331,6 +331,8 @@ pub struct WorkspaceWindow {
     frame: Frame,
     /// Title-row move/double-click gesture state, kept across re-renders.
     title_drag: Rc<chrome::DragState>,
+    /// Width of the optional Windows/Linux in-window menu bar in this frame.
+    menu_bar_width: Pixels,
     /// The assistant panel takes the title row's end in this frame.
     assistant_shown: bool,
     tab_menu: Option<OpenTabMenu>,
@@ -473,6 +475,7 @@ impl WorkspaceWindow {
             title: String::new(),
             frame: Frame::System,
             title_drag: Rc::default(),
+            menu_bar_width: px(0.),
             assistant_shown: false,
             tab_menu: None,
             maximized_pane: None,
@@ -793,7 +796,7 @@ impl WorkspaceWindow {
 
     fn reveal_active_in_folder(&self, cx: &mut App) {
         if let Some(path) = self.active_viewer().and_then(|v| v.read(cx).file(cx)) {
-            cx.reveal_path(&path);
+            let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
         }
     }
 
@@ -878,12 +881,12 @@ impl WorkspaceWindow {
     }
 
     /// The title row's ends on a drawn frame: the window menu button at the
-    /// start and the caption buttons at the end, over the strips. An in-window
-    /// menu bar (C4) goes in the end group before the caption buttons, and its
-    /// width joins `Frame::reserve`'s end.
+    /// start, and the optional in-window menu bar (C4) immediately before the
+    /// caption buttons at the end, over the strips.
     fn caption_overlays(
         &self,
         theme: Theme,
+        menu_bar: Option<chrome::MenuBarSlot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -928,14 +931,27 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         }
-        if let Some(captions) = captions {
+        if menu_bar.is_some() || captions.is_some() {
+            let menu_bar = menu_bar.map(|slot| {
+                div()
+                    .id("window-menu-bar-slot")
+                    .occlude()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(chrome::ROW))
+                    .child(slot.element)
+            });
             overlays.push(
                 div()
                     .absolute()
                     .top_0()
                     .right_0()
                     .flex()
-                    .child(captions)
+                    .items_center()
+                    .h(px(chrome::ROW))
+                    .children(menu_bar)
+                    .children(captions)
                     .into_any_element(),
             );
         }
@@ -2091,7 +2107,7 @@ impl WorkspaceWindow {
         let (top, left_edge, right_edge) = self.model.layout.edges(&pane.id);
         let title_row = top && self.frame.drawn(window);
         let (reserve_start, reserve_end) = if title_row {
-            self.frame.reserve(window)
+            self.frame.reserve(window, self.menu_bar_width)
         } else {
             (px(0.), px(0.))
         };
@@ -2731,6 +2747,12 @@ impl Render for WorkspaceWindow {
                     .into_any_element()
             })
             .collect();
+        let menu_bar = self
+            .frame
+            .drawn(window)
+            .then(|| chrome::menu_bar_slot(theme, window, cx))
+            .flatten();
+        self.menu_bar_width = menu_bar.as_ref().map_or(px(0.), |slot| slot.width);
         // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
         let assistant = crate::assistant::panel::mount(
             self.model.active_tab().cloned(),
@@ -2740,7 +2762,7 @@ impl Render for WorkspaceWindow {
         );
         self.assistant_shown = assistant.is_some();
         let assistant = assistant.map(|panel| {
-            let (_, end) = self.frame.reserve(window);
+            let (_, end) = self.frame.reserve(window, self.menu_bar_width);
             div()
                 .flex()
                 .flex_col()
@@ -2758,7 +2780,7 @@ impl Render for WorkspaceWindow {
                 .child(div().flex_1().min_h_0().child(panel))
                 .into_any_element()
         });
-        let overlays = self.caption_overlays(theme, window, cx);
+        let overlays = self.caption_overlays(theme, menu_bar, window, cx);
         let root = div()
             .id("workspace")
             .relative()

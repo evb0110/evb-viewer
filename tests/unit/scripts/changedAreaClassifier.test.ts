@@ -41,6 +41,8 @@ interface IChangedAreaSelection {
     rust_shards: IRustShard[];
     rust_catastrophe: boolean;
     desktop_crates: string[];
+    desktop_scope: 'none' | 'neutral' | 'full';
+    desktop_windows_exe: boolean;
     selected: string[];
     verifiedTree: boolean;
     wasmCacheHit: boolean;
@@ -107,6 +109,13 @@ interface IBrowserShardEntry {
     needsDjvu: boolean;
 }
 
+interface IDesktopNativeMatrixEntry {
+    os: string;
+    target: string;
+    mode: 'full' | 'check';
+    label: string;
+}
+
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
     classifyChangedFiles: (
@@ -115,6 +124,9 @@ interface IChangedAreaClassifierModule {
             event?: string;
             ref?: string;
             fileExists?: (file: string) => boolean;
+            readFile?: (file: string) => string | null;
+            prBody?: string;
+            prLabels?: readonly string[];
             lanes?: IElectronLane[];
             provedRust?: IProvedRust | null;
             readCargoWorkspace?: () => { name: string; manifest_path: string; dependencies: { path?: string | null }[] }[];
@@ -124,6 +136,7 @@ interface IChangedAreaClassifierModule {
         },
     ) => IChangedAreaSelection;
     expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
+    expandDesktopNativeMatrix: (desktopSelected: boolean, desktopScope: 'none' | 'neutral' | 'full') => IDesktopNativeMatrixEntry[];
     expandSplitBrowserIntegrationShards: (browserSpecs: readonly string[]) => {
         esbuild: IBrowserShardEntry[];
         nuxt: IBrowserShardEntry[];
@@ -325,6 +338,7 @@ const {
     ALL_GATED_JOBS,
     classifyChangedFiles,
     expandBrowserIntegrationShardMatrix,
+    expandDesktopNativeMatrix,
     expandSplitBrowserIntegrationShards,
     expandRustShardMatrix,
     expandUnitAppShardMatrix,
@@ -1276,14 +1290,22 @@ describe('changed-area classifier', () => {
             provedRust: IProvedRust | null = null,
             wasmCacheHit = false,
             nativeCacheHit = false,
+            extraOptions: { readFile?: (file: string) => string | null; prBody?: string; prLabels?: readonly string[] } = {},
         ): IWorkflowNeeds {
-            const selection = classifyChangedFiles(files, { ...RUST_PR, event, provedRust, verifiedTree, wasmCacheHit });
+            const selection = classifyChangedFiles(files, {
+                ...RUST_PR,
+                event,
+                provedRust,
+                verifiedTree,
+                wasmCacheHit,
+                ...extraOptions,
+            });
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
             const strictBuildSelected = selection.selected.includes('strict_build');
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: strictBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
-                desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
+                desktop_native_windows_exe: { result: selection.desktop_windows_exe ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -1306,6 +1328,11 @@ describe('changed-area classifier', () => {
                         rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                         desktop_crates: JSON.stringify(selection.desktop_crates),
+                        desktop_scope: selection.desktop_scope,
+                        desktop_matrix: JSON.stringify(
+                            expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.desktop_scope),
+                        ),
+                        desktop_windows_exe: JSON.stringify(selection.desktop_windows_exe),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                     },
                 },
@@ -1746,6 +1773,142 @@ describe('changed-area classifier', () => {
             expect(JSON.parse(verifiedWasmHit.changed_areas.outputs.selected!)).toEqual(['publication_policy']);
             expect(verifiedWasmHit.changed_areas.outputs.wasm_cache_hit).toBe('true');
             expect(() => requireWorkflowGates(verifiedWasmHit, 'push')).not.toThrow();
+
+            // Platform-neutral desktop PR runs Linux full + Windows check without Windows exe unless opted in.
+            const neutralReader = () => 'pub fn pure_helper(x: i32) -> i32 { x + 1 }\n';
+            const neutralNeeds = makeNeeds(['desktop/src/assistant/attachments.rs'], 'pull_request', false, null, false, false, {
+                readFile: neutralReader,
+            });
+            expect(neutralNeeds.changed_areas.outputs.desktop_scope).toBe('neutral');
+            expect(neutralNeeds.changed_areas.outputs.desktop_windows_exe).toBe('false');
+            expect(neutralNeeds.desktop_native_windows_exe?.result).toBe('skipped');
+            expect(() => requireWorkflowGates(neutralNeeds, 'pull_request')).not.toThrow();
+
+            // Opt-in [windows-exe] requires desktop_native_windows_exe even on a neutral PR.
+            const optInNeeds = makeNeeds(['desktop/src/assistant/attachments.rs'], 'pull_request', false, null, false, false, {
+                readFile: neutralReader,
+                prLabels: ['windows-exe'],
+            });
+            expect(optInNeeds.changed_areas.outputs.desktop_scope).toBe('neutral');
+            expect(optInNeeds.changed_areas.outputs.desktop_windows_exe).toBe('true');
+            optInNeeds.desktop_native_windows_exe = { result: 'skipped' };
+            expect(() => requireWorkflowGates(optInNeeds, 'pull_request')).toThrow('desktop_native_windows_exe: skipped');
+
+            // Reject tampering: push cannot use neutral desktop_scope, and neutral PR cannot omit Windows check.
+            const badPushScope = makeNeeds(['desktop/src/assistant/attachments.rs'], 'push', false, null, false, false, {
+                readFile: neutralReader,
+            });
+            expect(badPushScope.changed_areas.outputs.desktop_scope).toBe('full');
+            expect(badPushScope.changed_areas.outputs.desktop_windows_exe).toBe('true');
+            badPushScope.changed_areas.outputs.desktop_scope = 'neutral';
+            expect(() => requireWorkflowGates(badPushScope, 'push')).toThrow('Invalid desktop_native scope selection');
+
+            const tamperedMatrix = makeNeeds(['desktop/src/assistant/attachments.rs'], 'pull_request', false, null, false, false, {
+                readFile: neutralReader,
+            });
+            tamperedMatrix.changed_areas.outputs.desktop_matrix = JSON.stringify([expandDesktopNativeMatrix(true, 'neutral')[0]]);
+            expect(() => requireWorkflowGates(tamperedMatrix, 'pull_request')).toThrow('Invalid desktop_native matrix selection');
+        });
+
+        it('scopes desktop_native matrix across fixture changed-path lists, PR opt-ins, and main push', () => {
+            const neutralCode = 'pub fn pure_helper(x: i32) -> i32 { x + 1 }\n';
+            const fixtureFiles: Record<string, string | null> = {
+                'desktop/src/assistant/chat.rs': neutralCode,
+                'desktop/tests/ui_state.rs': neutralCode,
+                'desktop/src/cfg_windows.rs': '#[cfg(target_os = "windows")]\npub fn win() {}\n',
+                'desktop/src/cfg_macro.rs': 'pub fn is_win() -> bool { cfg!(windows) }\n',
+                'desktop/src/objc_bridge.rs': 'use objc2::runtime::AnyObject;\n',
+                'desktop/src/libc_call.rs': 'pub fn pid() -> i32 { unsafe { libc::getpid() } }\n',
+                'desktop/src/application/dock.rs': neutralCode,
+                'desktop/src/assistant/secrets/macos.rs': neutralCode,
+                'desktop/src/deleted.rs': null,
+            };
+            const readFixture = (file: string) => (file in fixtureFiles ? fixtureFiles[file]! : null);
+
+            // Platform-neutral PR: Linux full + Windows check, no Windows exe by default.
+            const neutralPr = classifyChangedFiles(['desktop/src/assistant/chat.rs', 'desktop/tests/ui_state.rs'], {
+                ...RUST_PR,
+                event: 'pull_request',
+                readFile: readFixture,
+            });
+            expect(neutralPr.desktop_scope).toBe('neutral');
+            expect(neutralPr.desktop_windows_exe).toBe(false);
+            expect(expandDesktopNativeMatrix(true, neutralPr.desktop_scope)).toEqual([
+                {
+                    os: 'ubuntu-22.04',
+                    target: 'x86_64-unknown-linux-gnu',
+                    mode: 'full',
+                    label: 'Desktop Native (x86_64-unknown-linux-gnu)',
+                },
+                {
+                    os: 'windows-2022',
+                    target: 'x86_64-pc-windows-msvc',
+                    mode: 'check',
+                    label: 'Desktop Native Check (x86_64-pc-windows-msvc)',
+                },
+            ]);
+
+            // Opt-in via PR label or PR body marker enables Desktop Native Windows Exe.
+            for (const opt of [{ prLabels: ['windows-exe'] }, { prBody: 'Need D25 artifact [windows-exe] for bgk-win11 check.' }]) {
+                const winExePr = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
+                    ...RUST_PR,
+                    event: 'pull_request',
+                    readFile: readFixture,
+                    ...opt,
+                });
+                expect(winExePr.desktop_scope).toBe('neutral');
+                expect(winExePr.desktop_windows_exe).toBe(true);
+            }
+
+            // Opt-in via all-desktop-os label or body marker forces full 3-OS + Windows exe.
+            for (const opt of [{ prLabels: ['all-desktop-os'] }, { prBody: '[all-desktop-os]' }]) {
+                const fullOptIn = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
+                    ...RUST_PR,
+                    event: 'pull_request',
+                    readFile: readFixture,
+                    ...opt,
+                });
+                expect(fullOptIn.desktop_scope).toBe('full');
+                expect(fullOptIn.desktop_windows_exe).toBe(true);
+            }
+
+            // Platform-sensitive files fail open to full 3-OS + Windows exe.
+            for (const sensitivePath of [
+                'desktop/src/cfg_windows.rs',
+                'desktop/src/cfg_macro.rs',
+                'desktop/src/objc_bridge.rs',
+                'desktop/src/libc_call.rs',
+                'desktop/src/application/dock.rs',
+                'desktop/src/assistant/secrets/macos.rs',
+                'desktop/src/deleted.rs',
+                'desktop/Cargo.toml',
+                'desktop/Cargo.lock',
+                'desktop/build.rs',
+                'desktop/vendor/gpui_platform_linux/src/lib.rs',
+                'desktop/updater/src/lib.rs',
+                'desktop/scripts/build-payload.mjs',
+                'packages/i18n-core/index.ts',
+            ]) {
+                const fullPr = classifyChangedFiles([sensitivePath], {
+                    ...RUST_PR,
+                    event: 'pull_request',
+                    readFile: readFixture,
+                });
+                expect(fullPr.desktop_scope, sensitivePath).toBe('full');
+                expect(fullPr.desktop_windows_exe, sensitivePath).toBe(true);
+                expect(expandDesktopNativeMatrix(true, fullPr.desktop_scope)).toHaveLength(3);
+            }
+
+            // Push to main and workflow_dispatch ALWAYS stay full 3-OS + Windows exe even for neutral files.
+            for (const event of ['push', 'workflow_dispatch'] as const) {
+                const nonPr = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
+                    ...RUST_PR,
+                    event,
+                    readFile: readFixture,
+                });
+                expect(nonPr.desktop_scope, event).toBe('full');
+                expect(nonPr.desktop_windows_exe, event).toBe(true);
+            }
         });
 
         it('runs single-pass gates_ok on non-draft PRs and skips changed_areas and gates_ok on drafts', () => {
@@ -2187,6 +2350,9 @@ describe('changed-area classifier', () => {
                 'rust_proved_shards=[]',
                 'rust_catastrophe=true',
                 'desktop_crates=[]',
+                'desktop_scope=none',
+                'desktop_matrix=[]',
+                'desktop_windows_exe=false',
                 `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
                 'reused_baseline_run_id=',
                 'reused_baseline_attempt=',
@@ -3348,6 +3514,113 @@ exit 1
                 const editedMergeRes = runDisjoint(m2Docs, editedMerge);
                 expect(editedMergeRes.status, editedMergeRes.stderr).toBe(0);
                 expect(editedMergeRes.stdout.trim()).toBe(m2Docs);
+            } finally {
+                removeTemporaryDirectorySync(fakeBin);
+                removeTemporaryDirectorySync(root);
+            }
+        });
+
+        it('refuses fast-forward PR reuse when a desktop PR only ran neutral Linux + Windows check so main runs full 3-OS + Windows exe', () => {
+            const root = createTempRepository();
+            const fakeBin = join(root, '.fake-bin');
+            try {
+                mkdirSync(fakeBin, { recursive: true });
+                mkdirSync(join(root, 'desktop/src/assistant'), { recursive: true });
+                writeFileSync(join(root, 'desktop/src/assistant/attachments.rs'), 'pub fn a() -> i32 { 1 }\n', 'utf8');
+                const m1 = commitAll(root, 'base desktop');
+
+                runGit(root, ['checkout', '-b', 'pr-neutral-desktop', m1]);
+                writeFileSync(join(root, 'desktop/src/assistant/attachments.rs'), 'pub fn a() -> i32 { 2 }\n', 'utf8');
+                const prHead = commitAll(root, 'neutral desktop edit');
+
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prHead, '-m', 'Merge neutral desktop PR']);
+                const headSha = runGit(root, ['rev-parse', 'HEAD']);
+
+                const ghStubPath = join(fakeBin, 'gh');
+                const writeStub = (jobsJson: string) => {
+                    writeFileSync(
+                        ghStubPath,
+                        `#!/usr/bin/env bash
+set -euo pipefail
+jq_expr=""
+args=("$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+  if [ "\${args[$i]}" = "--jq" ] && [ $((i + 1)) -lt \${#args[@]} ]; then
+    jq_expr="\${args[$((i + 1))]}"
+  fi
+done
+joined="$*"
+if [[ "$joined" == *"actions/workflows/ci.yml/runs"* && "$joined" == *"event=push"* ]]; then
+  echo "${m1}"
+  exit 0
+fi
+if [[ "$joined" == *"commits/${headSha}/pulls"* ]]; then
+  echo "1"
+  exit 0
+fi
+if [[ "$joined" == *"actions/workflows/ci.yml/runs"* && "$joined" == *"head_sha=${prHead}"* ]]; then
+  echo "pull_request 79001 1"
+  exit 0
+fi
+if [[ "$joined" == *"actions/runs/79001/attempts/1/jobs"* ]]; then
+  if [ -n "$jq_expr" ]; then
+    jq -r "$jq_expr" <<< '${jobsJson}'
+  else
+    printf '%s\\n' '${jobsJson}'
+  fi
+  exit 0
+fi
+exit 1
+`,
+                        'utf8',
+                    );
+                    chmodSync(ghStubPath, 0o755);
+                };
+
+                const runCheck = () =>
+                    spawnSync('bash', [pushDiffBasePath, m1, headSha, 'ci.yml'], {
+                        cwd: root,
+                        encoding: 'utf8',
+                        env: {
+                            ...process.env,
+                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                            GITHUB_REF_NAME: 'main',
+                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                        },
+                    });
+
+                // Neutral PR (Linux full + Windows check only, no macOS / Windows full / Windows Exe) -> must NOT advance to headSha.
+                writeStub(
+                    JSON.stringify({
+                        jobs: [
+                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
+                            { name: 'gates_ok', conclusion: 'success' },
+                            { name: 'Desktop Native (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native Check (x86_64-pc-windows-msvc)', conclusion: 'success' },
+                        ],
+                    }),
+                );
+                const partialRes = runCheck();
+                expect(partialRes.status, partialRes.stderr).toBe(0);
+                expect(partialRes.stdout.trim()).toBe(m1);
+
+                // Full 3-OS + Windows Exe PR -> accepted as proved on the exact tree!
+                writeStub(
+                    JSON.stringify({
+                        jobs: [
+                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
+                            { name: 'gates_ok', conclusion: 'success' },
+                            { name: 'Desktop Native (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native (aarch64-apple-darwin)', conclusion: 'success' },
+                            { name: 'Desktop Native (x86_64-pc-windows-msvc)', conclusion: 'success' },
+                            { name: 'Desktop Native Windows Exe', conclusion: 'success' },
+                        ],
+                    }),
+                );
+                const fullRes = runCheck();
+                expect(fullRes.status, fullRes.stderr).toBe(0);
+                expect(fullRes.stdout.trim()).toBe(headSha);
             } finally {
                 removeTemporaryDirectorySync(fakeBin);
                 removeTemporaryDirectorySync(root);

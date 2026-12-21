@@ -3,6 +3,7 @@ pub mod commands;
 pub mod icons;
 pub mod menu_icons;
 pub(crate) mod menus;
+pub mod reveal;
 pub mod settings;
 pub mod status;
 pub mod theme;

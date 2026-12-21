@@ -490,13 +490,134 @@ fn a_drag_hides_the_saved_square_until_escape_then_selection_clears(cx: &mut gpu
     let _ = fs::remove_dir_all(dir);
 }
 
+fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
+    let button = cx
+        .read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .find(|(name, _)| *name == id)
+                .map(|(_, rect)| rect.center())
+        })
+        .unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_click(button, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn new_ink_inherits_the_default_colour_and_its_own_saved_style(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("ink-defaults", cx);
+    fs::write(dir.join("settings.json"), br##"{"defaultAnnotationColor":"#123456","annotationStyles":{"inkThickness":4,"inkOpacity":0.61}}"##).unwrap();
+    cx.update(|_, cx| {
+        cx.set_global(Settings::load(Some(&dir)));
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
+    cx.run_until_parked();
+    let p = at(&view, cx, 0.2, 0.2);
+    let q = p + point(px(90.), px(10.));
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_mouse_move(q, Left, Modifiers::none());
+    cx.simulate_mouse_up(q, Left, Modifiers::none());
+    cx.read(|cx| {
+        let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().next().unwrap();
+        assert_eq!(ink.fields["strokeColor"], "#123456");
+        assert_eq!(ink.fields["strokeWidth"], 4.);
+        assert_eq!(ink.fields["opacity"], 0.61);
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("keep-styles", cx);
+    cx.update(|_, cx| {
+        cx.set_global(Settings::load(Some(&dir)));
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Draw, cx);
+            viewer.pick_color("#ef4444", cx);
+        });
+    });
+    cx.run_until_parked();
+    style_button(&view, cx, "style-marker");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.arm(Tool::Shape(Figure::Rectangle), cx);
+            v.pick_color("#3b82f6", cx);
+        })
+    });
+    cx.run_until_parked();
+    for id in [
+        "style-fill-#22c55e",
+        "style-width-more",
+        "style-opacity-less",
+    ] {
+        style_button(&view, cx, id);
+    }
+    clean(&view, cx);
+    let settings = Settings::load(Some(&dir));
+    let styles = &settings.active.annotation_styles;
+    assert_eq!(styles.ink_color.as_deref(), Some("#ef4444"));
+    assert_eq!((styles.ink_thickness, styles.ink_opacity), (6., 0.42));
+    assert_eq!(styles.shape_color.as_deref(), Some("#3b82f6"));
+    assert_eq!(styles.shape_fill_color.as_deref(), Some("#22c55e"));
+    assert_eq!(
+        (styles.shape_stroke_width, styles.shape_opacity),
+        (2.5, 0.95)
+    );
+    assert_eq!(styles.highlight_color, None);
+    style_button(&view, cx, "style-fill-none");
+    assert_eq!(
+        Settings::load(Some(&dir))
+            .active
+            .annotation_styles
+            .shape_fill_color,
+        None
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("draw-presets", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.run_until_parked();
+    for (id, width, opacity) in [
+        ("style-pen", 2., 0.95),
+        ("style-pencil", 1., 0.55),
+        ("style-marker", 6., 0.42),
+    ] {
+        style_button(&view, cx, id);
+        clean(&view, cx);
+        let p = at(&view, cx, 0.2, 0.2);
+        let q = p + point(px(80.), px(12.));
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        cx.simulate_mouse_move(q, Left, Modifiers::none());
+        cx.simulate_mouse_up(q, Left, Modifiers::none());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let ink = edits.live().next().unwrap();
+                assert_eq!(ink.fields["strokeWidth"], width, "{id}");
+                assert_eq!(ink.fields["opacity"], opacity, "{id}");
+                assert!(edits.undo() && !edits.dirty());
+                viewer.commit_edits(edits, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn escape_peels_the_stroke_then_the_tool_and_keeps_styles(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("ink-escape", cx);
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
-            viewer.editor.color = Some("#ff0000");
             viewer.arm(Tool::Draw, cx);
+            viewer.pick_color("#ff0000", cx);
         })
     });
     cx.run_until_parked();
@@ -513,7 +634,10 @@ fn escape_peels_the_stroke_then_the_tool_and_keeps_styles(cx: &mut gpui::TestApp
     cx.read(|cx| {
         let editor = &view.read(cx).editor;
         assert_eq!(editor.tool, None);
-        assert_eq!(editor.color, Some("#ff0000"));
+        assert_eq!(
+            view.read(cx).tool_style(Tool::Draw.action(), cx).0,
+            "#ff0000"
+        );
     });
     let _ = fs::remove_dir_all(dir);
 }

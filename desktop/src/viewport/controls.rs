@@ -32,6 +32,7 @@ mod output;
 mod protected;
 mod settings_page;
 mod sheet;
+mod status_bar;
 mod view;
 
 /// What a menu row acts on, captured when the menu opened.
@@ -358,6 +359,9 @@ impl Viewer {
             forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
             sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
+            save_failed: self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).save_failed),
             exporting_docx: self.exporting_docx(),
             selected_page_count: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
@@ -725,6 +729,70 @@ impl Viewer {
             _ => ("other", Vec::new()),
         };
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
+    }
+
+    /// A toolbar dropdown (Stable's save split, zoom and task menus): `candidates` that can run
+    /// now, under the control `trigger` (its toolbar id), else at the pointer, named `label`.
+    pub(super) fn open_command_menu(
+        &mut self,
+        candidates: &[Action],
+        trigger: &'static str,
+        label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.focus_state(window, cx);
+        let pages = self.page_targets();
+        let entries: Vec<ui::MenuEntry<Choice>> = candidates
+            .iter()
+            .copied()
+            .filter(|action| action.state(focus).enabled)
+            .map(|action| {
+                let state = action.state(focus);
+                let mut item = ui::MenuItem::new(
+                    Choice::Command {
+                        action,
+                        target: state.target,
+                        pages: Some(pages.clone()),
+                    },
+                    text(cx, action.descriptor().1),
+                )
+                .shortcut(action.hint())
+                .icon(shell::menu_icons::icon(action));
+                if state.selected {
+                    item = item.checked(true);
+                }
+                item.into()
+            })
+            .collect();
+        let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
+            None => ui::MenuAnchor::Point(window.mouse_position()),
+        };
+        self.open_menu(
+            text(cx, label),
+            entries,
+            anchor,
+            ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn jump_edge(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.pages().len();
+        if count == 0 {
+            return;
+        }
+        let target = if last { count } else { 1 };
+        if target != self.page {
+            self.input(
+                "command",
+                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
+            );
+            self.reveal_at(target, 0.0, cx);
+            cx.notify();
+        }
     }
 
     pub(crate) fn run_action(

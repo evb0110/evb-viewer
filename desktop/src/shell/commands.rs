@@ -3,7 +3,16 @@
 use super::catalog::Command;
 use crate::field;
 use crate::layout::ViewMode;
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, Global, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, actions};
+use std::rc::Rc;
+
+/// Metadata tag identifying bindings installed by `bind_keys` so keyboard
+/// layout switches can remap them in place without disturbing other contexts.
+const APP_BINDINGS_META: KeyBindingMetaIndex = KeyBindingMetaIndex(0x4556_4201);
+
+struct KeymapLayoutSubscription;
+
+impl Global for KeymapLayoutSubscription {}
 
 // One GPUI action per app/reader/workspace command. Text-aware Edit commands
 // (`Cut`, `Copy`, `Paste`, `SelectAll`, `Undo`, `Redo`) reuse `field::*` so a
@@ -246,6 +255,7 @@ pub struct Focus {
     pub sidebar: bool,
     /// A Save of this document runs, perhaps from a linked view; editing goes on.
     pub saving: bool,
+    pub save_failed: bool,
     /// The text review is open (A25).
     pub review: bool,
     /// The scan cleanup workspace stands in for the pages (A22): reader commands wait.
@@ -522,7 +532,10 @@ impl Action {
             Reader(SaveAs) if !open && focus.dirty => (true, !focus.saving),
             // C4 second review: Save As is enabled for a clean PDF as well as a dirty one.
             Reader(SaveAs) => (focus.pdf, editing && !focus.saving),
-            Reader(Save) => (focus.pdf, editing && focus.dirty && !focus.saving),
+            Reader(Save) => (
+                focus.pdf,
+                editing && (focus.dirty || focus.save_failed) && !focus.saving,
+            ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop)
             | RotatePagesClockwise
@@ -883,7 +896,46 @@ impl Action {
 /// Binds every application shortcut in GPUI's keymap (`Workspace` context) so
 /// native menus display Stable's key equivalents and keyboard shortcuts take
 /// the exact same action dispatch path as menus (C4, W31, W32).
+///
+/// Uses `use_key_equivalents = true` and rebinds on OS keyboard layout changes
+/// so non-Latin layouts (such as Russian on Windows where `VK_OEM_COMMA` emits
+/// Cyrillic `Б`, or macOS `Cmd+[`/`Cmd+]`) stay bound to the physical US key.
 pub fn bind_keys(cx: &mut App) {
+    install_key_bindings(cx);
+    if !cx.has_global::<KeymapLayoutSubscription>() {
+        cx.set_global(KeymapLayoutSubscription);
+        cx.on_keyboard_layout_change(|cx| {
+            install_key_bindings(cx);
+            crate::shell::menus(cx);
+        })
+        .detach();
+    }
+}
+
+fn load_binding(
+    keys: &str,
+    action: impl gpui::Action,
+    context: Option<&str>,
+    cx: &App,
+) -> KeyBinding {
+    let predicate = context
+        .map(|ctx| Rc::new(KeyBindingContextPredicate::parse(ctx).expect("valid key context")));
+    KeyBinding::load(keys, Box::new(action), predicate, true, None, cx)
+        .expect("valid app keybinding")
+        .with_meta(APP_BINDINGS_META)
+}
+
+fn install_key_bindings(cx: &mut App) {
+    let kept: Vec<KeyBinding> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|binding| binding.meta() != Some(APP_BINDINGS_META))
+        .cloned()
+        .collect();
+    cx.clear_key_bindings();
+    cx.bind_keys(kept);
+
     let context = Some("Workspace");
     macro_rules! secondary {
         ($key:literal) => {
@@ -897,75 +949,77 @@ pub fn bind_keys(cx: &mut App) {
 
     // Bind primary (displayed) shortcuts first: GPUI's macOS menu builder picks
     // the earliest matching binding for an action as its displayed key equivalent.
-    cx.bind_keys([
-        KeyBinding::new("ctrl-tab", NextTab, context),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
-        KeyBinding::new(secondary!("b"), ToggleSidebar, context),
-        KeyBinding::new(secondary!("t"), NewTab, context),
-        KeyBinding::new(secondary!("\\"), NewPaneRight, context),
-        KeyBinding::new(secondary!("q"), Quit, context),
-        KeyBinding::new("f11", Fullscreen, context),
-        KeyBinding::new("f10", AppMenu, context),
-        KeyBinding::new(secondary!("o"), Open, context),
-        KeyBinding::new(secondary!("p"), Print, context),
-        KeyBinding::new(secondary!("g"), PageNavigation, context),
-        KeyBinding::new(secondary!(","), Preferences, context),
-        KeyBinding::new(secondary!("s"), Save, context),
-        KeyBinding::new(secondary!("shift-s"), SaveAs, context),
-        KeyBinding::new(secondary!("shift-h"), Highlight, context),
-        KeyBinding::new(secondary!("shift-n"), QuickNote, context),
-        KeyBinding::new(secondary!("shift-e"), ExportDocx, context),
-        KeyBinding::new(secondary!("shift-i"), InsertImage, context),
-        KeyBinding::new(secondary!("shift-v"), PasteImage, context),
-        KeyBinding::new(secondary!("f"), Find, context),
-        KeyBinding::new(secondary!("w"), Close, context),
+    let mut bindings = vec![
+        load_binding("ctrl-tab", NextTab, context, cx),
+        load_binding("ctrl-shift-tab", PreviousTab, context, cx),
+        load_binding(secondary!("b"), ToggleSidebar, context, cx),
+        load_binding(secondary!("t"), NewTab, context, cx),
+        load_binding(secondary!("\\"), NewPaneRight, context, cx),
+        load_binding(secondary!("q"), Quit, context, cx),
+        load_binding("f11", Fullscreen, context, cx),
+        load_binding("f10", AppMenu, context, cx),
+        load_binding(secondary!("o"), Open, context, cx),
+        load_binding(secondary!("p"), Print, context, cx),
+        load_binding(secondary!("g"), PageNavigation, context, cx),
+        load_binding(secondary!(","), Preferences, context, cx),
+        load_binding(secondary!("s"), Save, context, cx),
+        load_binding(secondary!("shift-s"), SaveAs, context, cx),
+        load_binding(secondary!("shift-h"), Highlight, context, cx),
+        load_binding(secondary!("shift-n"), QuickNote, context, cx),
+        load_binding(secondary!("shift-e"), ExportDocx, context, cx),
+        load_binding(secondary!("shift-i"), InsertImage, context, cx),
+        load_binding(secondary!("shift-v"), PasteImage, context, cx),
+        load_binding(secondary!("f"), Find, context, cx),
+        load_binding(secondary!("w"), Close, context, cx),
         // Text-aware Edit shortcuts: bound here for document/viewer dispatch
         // when no `TextField` is focused; `field::install` binds them in
         // `TextField` and handles them first when a field has focus.
-        KeyBinding::new(secondary!("c"), field::Copy, context),
-        KeyBinding::new(secondary!("x"), field::Cut, context),
-        KeyBinding::new(secondary!("v"), field::Paste, context),
-        KeyBinding::new(secondary!("a"), field::SelectAll, context),
-        KeyBinding::new(secondary!("z"), field::Undo, context),
+        load_binding(secondary!("c"), field::Copy, context, cx),
+        load_binding(secondary!("x"), field::Cut, context, cx),
+        load_binding(secondary!("v"), field::Paste, context, cx),
+        load_binding(secondary!("a"), field::SelectAll, context, cx),
+        load_binding(secondary!("z"), field::Undo, context, cx),
         // Zoom: `=` is first so menus show `Cmd+=` / `Ctrl+=` as in Stable;
         // `+` and `shift-=` also zoom in on layouts where `+` requires Shift.
-        KeyBinding::new(secondary!("="), ZoomIn, context),
-        KeyBinding::new(secondary!("+"), ZoomIn, context),
-        KeyBinding::new(secondary!("shift-="), ZoomIn, context),
-        KeyBinding::new(secondary!("-"), ZoomOut, context),
-        KeyBinding::new(secondary!("0"), ActualSize, context),
-        KeyBinding::new(secondary!("1"), FitWidth, context),
-        KeyBinding::new(secondary!("2"), FitHeight, context),
+        load_binding(secondary!("="), ZoomIn, context, cx),
+        load_binding(secondary!("+"), ZoomIn, context, cx),
+        load_binding(secondary!("shift-="), ZoomIn, context, cx),
+        load_binding(secondary!("-"), ZoomOut, context, cx),
+        load_binding(secondary!("0"), ActualSize, context, cx),
+        load_binding(secondary!("1"), FitWidth, context, cx),
+        load_binding(secondary!("2"), FitHeight, context, cx),
         // W32 shortcuts.
-        KeyBinding::new(secondary!("shift-a"), ToggleAssistant, context),
-        KeyBinding::new(secondary!("shift-enter"), MaximizePane, context),
-        KeyBinding::new(secondary!("shift-d"), PenTabletMode, context),
-        KeyBinding::new(secondary!("shift-b"), NewWhiteboard, context),
-    ]);
+        load_binding(secondary!("shift-a"), ToggleAssistant, context, cx),
+        load_binding(secondary!("shift-enter"), MaximizePane, context, cx),
+        load_binding(secondary!("shift-d"), PenTabletMode, context, cx),
+        load_binding(secondary!("shift-b"), NewWhiteboard, context, cx),
+    ];
 
     #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-[", NavigateBack, context),
-        KeyBinding::new("cmd-]", NavigateForward, context),
-        KeyBinding::new("cmd-shift-z", field::Redo, context),
-        KeyBinding::new("cmd-h", Hide, context),
-        KeyBinding::new("cmd-alt-h", HideOthers, context),
-        KeyBinding::new("cmd-m", Minimize, context),
+    bindings.extend([
+        load_binding("cmd-[", NavigateBack, context, cx),
+        load_binding("cmd-]", NavigateForward, context, cx),
+        load_binding("cmd-shift-z", field::Redo, context, cx),
+        load_binding("cmd-h", Hide, context, cx),
+        load_binding("cmd-alt-h", HideOthers, context, cx),
+        load_binding("cmd-m", Minimize, context, cx),
     ]);
 
     #[cfg(not(target_os = "macos"))]
-    cx.bind_keys([
-        KeyBinding::new("alt-left", NavigateBack, context),
-        KeyBinding::new("alt-right", NavigateForward, context),
+    bindings.extend([
+        load_binding("alt-left", NavigateBack, context, cx),
+        load_binding("alt-right", NavigateForward, context, cx),
         // Ctrl+Y is the primary Redo accelerator off macOS (menu display);
         // Ctrl+Shift+Z also redoes, never Cmd+Y (`useTabsShellBindings.ts`).
-        KeyBinding::new("ctrl-y", field::Redo, context),
-        KeyBinding::new("ctrl-shift-z", field::Redo, context),
-        KeyBinding::new("ctrl-shift-w", CloseWindow, context),
+        load_binding("ctrl-y", field::Redo, context, cx),
+        load_binding("ctrl-shift-z", field::Redo, context, cx),
+        load_binding("ctrl-shift-w", CloseWindow, context, cx),
         // Preserve Alt+Left/Right for bookmark promote/demote inside the tree.
-        KeyBinding::new("alt-left", gpui::NoAction, Some("BookmarkTree")),
-        KeyBinding::new("alt-right", gpui::NoAction, Some("BookmarkTree")),
+        load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
+        load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
     ]);
+
+    cx.bind_keys(bindings);
 }
 
 #[cfg(test)]
@@ -1100,6 +1154,15 @@ mod tests {
             ..Focus::default()
         };
         assert!(!Action::Reader(Save).state(clean_pdf).enabled);
+        assert!(
+            Action::Reader(Save)
+                .state(Focus {
+                    save_failed: true,
+                    ..clean_pdf
+                })
+                .enabled,
+            "Save stays enabled for retry after a failed save even if dirty cleared (C5)"
+        );
         assert!(Action::Reader(SaveAs).state(clean_pdf).enabled);
         assert!(
             !Action::Reader(SaveAs)
@@ -1304,6 +1367,40 @@ mod tests {
                     "Russian physical key {physical} ({cyrillic})"
                 );
             }
+        });
+    }
+
+    #[gpui::test]
+    fn rebinding_on_layout_change_replaces_app_bindings_without_duplicates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            // Add a foreign binding that must survive rebinding.
+            cx.bind_keys([KeyBinding::new("escape", AppMenu, Some("Dialog"))]);
+            bind_keys(cx);
+            let count_after_first = cx.key_bindings().borrow().bindings().count();
+            let app_count_first = cx
+                .key_bindings()
+                .borrow()
+                .bindings()
+                .filter(|b| b.meta() == Some(APP_BINDINGS_META))
+                .count();
+            assert!(app_count_first >= 35);
+
+            // Calling `install_key_bindings` again (as on OS layout change)
+            // replaces the app bindings in place without growing the table.
+            install_key_bindings(cx);
+            assert_eq!(
+                cx.key_bindings().borrow().bindings().count(),
+                count_after_first
+            );
+            assert!(
+                cx.key_bindings()
+                    .borrow()
+                    .bindings()
+                    .any(|b| b.meta().is_none()),
+                "foreign bindings must be preserved across layout rebinds"
+            );
         });
     }
 }
