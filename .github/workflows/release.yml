@@ -1255,6 +1255,7 @@ jobs:
       EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
       EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
       EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+      EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
     defaults:
       run:
         shell: bash
@@ -1264,6 +1265,15 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.gate.outputs.target_sha }}
+      - name: Exclude workspace and Cargo from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Add-MpPreference skipped: $_"
+          }
       - name: Setup native packaging environment
         uses: ./.github/actions/setup-release-env
         with:
@@ -1295,7 +1305,7 @@ jobs:
       - name: Restore dependencies without caching native release binaries
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         env:
-          EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }}
+          EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }};wrapper=${{ hashFiles('scripts/lib/cargo-rustc-*') }}
         with:
           workspaces: |
             native -> target
@@ -1303,10 +1313,11 @@ jobs:
           # Protected main-only third-party crate cache (`cache-all-crates: false`
           # excludes all workspace crates so evb-engine/evb-viewer-next/updater always
           # compile fresh with full thin-LTO; key covers Cargo.lock, both workspaces'
-          # `rustc -Vv`, target triple, and release profile; PRs can never write it).
+          # `rustc -Vv`, target triple, wrapper files, and release profile; PRs can never write it).
           shared-key: release-deps-v1-release-${{ steps.toolchains.outputs.triple }}
-          env-vars: EVB_RELEASE_CACHE_FINGERPRINT
+          env-vars: EVB_RELEASE_CACHE_FINGERPRINT EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'false'
+          cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request' && (matrix.os == 'macos-15' || matrix.os == 'windows-2022') }}
       - name: Configure Linux packaging
         if: runner.os == 'Linux'

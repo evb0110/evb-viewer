@@ -34,6 +34,10 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?:arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v2-rust-wasm(?:-pr)?-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^electron-native-v2-.+$/u,
+    // Release-only platform pnpm stores and macOS Electron archives ate ~989 MB
+    // of the 10 GB repo quota and evicted active CI Rust/WASM caches.
+    /^pnpm-store-v2-(?:Linux-arm64|macOS-arm64|Windows-arm64)-.+$/u,
+    /^electron-bin-v2-macOS-ARM64-.+$/u,
 ]);
 
 /**

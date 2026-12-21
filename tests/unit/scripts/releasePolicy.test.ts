@@ -574,6 +574,7 @@ describe('release policy', () => {
             readonly steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
             readonly needs?: string[];
             readonly if?: string;
+            readonly env?: Record<string, string>;
             readonly permissions?: Record<string, string>;
             readonly environment?: string;
             readonly strategy?: { matrix: unknown };
@@ -645,10 +646,14 @@ describe('release policy', () => {
         expect(toolchainsStep?.run).toContain('profile=release');
         const rustCacheStep = native.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
         expect(rustCacheStep?.with?.['shared-key']).toBe('release-deps-v1-release-${{ steps.toolchains.outputs.triple }}');
-        expect(rustCacheStep?.with?.['env-vars']).toBe('EVB_RELEASE_CACHE_FINGERPRINT');
+        expect(rustCacheStep?.with?.['env-vars']).toContain('EVB_RELEASE_CACHE_FINGERPRINT');
+        expect(rustCacheStep?.with?.['env-vars']).toContain('EVB_CARGO_RUSTFLAGS');
+        expect(rustCacheStep?.with?.['cache-directories']).toBe('.tmp/cargo-wrapper-flags');
         expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain('profile=release');
         expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain('${{ steps.toolchains.outputs.triple }}');
         expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain('${{ steps.toolchains.outputs.fingerprint }}');
+        expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain("hashFiles('scripts/lib/cargo-rustc-*')");
+        expect(native.env?.EVB_WRAPPER_FLAGS_MIRROR_DIR).toBe('.tmp/cargo-wrapper-flags');
         expect(String(rustCacheStep?.with?.['cache-all-crates'])).toBe('false');
         expect(String(rustCacheStep?.with?.['save-if'])).toContain(
             "github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request'",
