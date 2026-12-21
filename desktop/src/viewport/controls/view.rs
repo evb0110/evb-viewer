@@ -4,7 +4,7 @@ use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, applicatio
 use crate::application::update;
 use crate::shell::{
     commands::Focus,
-    icons, status,
+    icons, reveal, status,
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::tokens;
@@ -1503,9 +1503,10 @@ impl Viewer {
                         .w(px(100. * scale))
                         .child(text(cx, "emptyState.columnOpened")),
                 )
-                .child(div().w(px(28. * scale)));
+                .child(div().w(px(60. * scale)));
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
+            let reveal_label = text(cx, "status.showInFolder");
             let mut list = div()
                 .id("recent-files")
                 .flex()
@@ -1525,6 +1526,43 @@ impl Viewer {
                 let tip = entry.original_path.clone();
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
+                let reveal_target = recent_reveal_target(&tip, entry.unavailable);
+                let reveal_tip = reveal_label.clone();
+                let mut reveal_btn = div()
+                    .id(("recent-reveal", index))
+                    .role(Role::Button)
+                    .aria_label(format!("{reveal_label}: {}", entry.file_name))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(reveal_tip.clone(), theme)).into())
+                    .w(px(28. * scale))
+                    .h(px(24. * scale))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .child(
+                        svg()
+                            .path("ph:folder-open")
+                            .size(px(14. * scale))
+                            .text_color(if reveal_target.is_some() {
+                                theme.muted
+                            } else {
+                                theme.muted.opacity(0.45)
+                            }),
+                    );
+                if let Some(reveal_path) = reveal_target {
+                    reveal_btn = reveal_btn
+                        .keyboard_control(theme)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            let _ = reveal::reveal_in_folder(&reveal_path, cx);
+                        });
+                } else {
+                    reveal_btn = reveal_btn
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                }
                 let row = div()
                     .id(("recent-file", index))
                     .role(Role::Button)
@@ -1572,6 +1610,7 @@ impl Viewer {
                             .text_color(theme.muted)
                             .child(opened),
                     )
+                    .child(reveal_btn)
                     .child(
                         div()
                             .id(("recent-remove", index))
@@ -2170,9 +2209,18 @@ impl Viewer {
     }
 }
 
+/// Returns the on-disk path a recent-file row can reveal in the host file manager.
+fn recent_reveal_target(original_path: &str, unavailable: bool) -> Option<std::path::PathBuf> {
+    if unavailable {
+        return None;
+    }
+    let path = std::path::PathBuf::from(original_path);
+    path.is_absolute().then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ToolbarLayout;
+    use super::*;
 
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
@@ -2216,5 +2264,15 @@ mod tests {
         let strings = crate::shell::catalog::Strings::default();
         assert_eq!(strings.text("mobile.annotate"), "Annotate");
         assert_eq!(strings.text("toolbar.scanAndOcr"), "Scan & OCR");
+    }
+
+    #[test]
+    fn recent_reveal_target_requires_available_absolute_path() {
+        let abs = std::env::temp_dir().join("evb-recent-reveal-sample.pdf");
+        let abs_str = abs.to_string_lossy().into_owned();
+        assert_eq!(recent_reveal_target(&abs_str, false), Some(abs));
+        assert_eq!(recent_reveal_target(&abs_str, true), None);
+        assert_eq!(recent_reveal_target("relative/sample.pdf", false), None);
+        assert_eq!(recent_reveal_target("", false), None);
     }
 }
