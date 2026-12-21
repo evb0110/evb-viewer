@@ -28,7 +28,37 @@ pub(crate) fn pdf_point(page: PageBox, [u, v]: [f64; 2]) -> [f64; 2] {
     [(d * x - c * y) / det, (a * y - b * x) / det]
 }
 
+/// The page on which a label appears upright. The stored turn is relative to
+/// the page's own /Rotate, so undo just the label's turn.
+pub(crate) fn label_page(page: PageBox, rotation: u16) -> PageBox {
+    PageBox {
+        rotation: (page.rotation + 360 - rotation % 360) % 360,
+        ..page
+    }
+}
+
 impl Rect {
+    /// FreeText stores the layout box before rotation around its centre.
+    /// Change the coordinate frame of the centre, keeping the wrap width
+    /// and line height in page units (unrotateAnnotationPlacementRect).
+    pub(crate) fn label_in(self, from: PageBox, to: PageBox) -> Self {
+        if from.rotation == to.rotation {
+            return self;
+        }
+        let centre = [self.left + self.width / 2., self.top + self.height / 2.];
+        let [x, y] = marker_point(to, pdf_point(from, centre));
+        let (w, h) = from.turned_size(0);
+        let (tw, th) = to.turned_size(0);
+        let width = self.width * w / tw;
+        let height = self.height * h / th;
+        Self {
+            left: x - width / 2.,
+            top: y - height / 2.,
+            width,
+            height,
+        }
+    }
+
     pub(crate) fn from_pdf(page: PageBox, [l, b, r, t]: [f64; 4]) -> Result<Self, Error> {
         markers(page, &[[l, t, r, t, l, b, r, b]]).map(|(bounds, _)| bounds)
     }
@@ -42,18 +72,32 @@ impl Rect {
             && self.top + self.height <= 1.0 + 1e-9
     }
 
+    /// A quarter-turned FreeText annotation can fit near a page edge even
+    /// when the pre-rotation layout rectangle extends beyond that edge.
+    pub(crate) fn valid_label(self, page: PageBox, rotation: u16) -> bool {
+        self.valid()
+            || (matches!(rotation, 90 | 270)
+                && self.label_in(page, label_page(page, rotation)).valid())
+    }
+
     /// The predecessor records fractions of the rotated crop. The engine
     /// writes unrotated PDF coordinates, including a nonzero crop origin.
     pub(crate) fn pdf(self, page: PageBox) -> Result<[f64; 4], String> {
+        self.label_pdf(page, 0)
+    }
+
+    pub(crate) fn label_pdf(self, page: PageBox, rotation: u16) -> Result<[f64; 4], String> {
         let ([a, b, c, d, e, f], w, h) =
             page_transform(page.view_box, page.user_unit, 1., page.rotation);
         let det = a * d - b * c;
-        if !self.valid() || det == 0. || w <= 0. || h <= 0. {
+        if !self.valid_label(page, rotation) || det == 0. || w <= 0. || h <= 0. {
             return Err("Invalid annotation recovery geometry".into());
         }
+        let clamp = self.valid();
+        let limit = |n: f64| if clamp { n.clamp(0., 1.) } else { n };
         let point = |left: f64, top: f64| {
-            let x = left.clamp(0., 1.) * w - e;
-            let y = top.clamp(0., 1.) * h - f;
+            let x = limit(left) * w - e;
+            let y = limit(top) * h - f;
             ((d * x - c * y) / det, (a * y - b * x) / det)
         };
         let (x0, y0) = point(self.left, self.top);

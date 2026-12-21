@@ -339,11 +339,18 @@ fn timestamps(entity: &Entity) -> (Value, Value) {
 pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     let rect = rect_of(entity.fields.get("rect"))
         .ok_or_else(|| Error::new("free-text", "A FreeText note has no rectangle"))?;
-    let rect = rect.pdf(page).map_err(|e| Error::new("free-text", e))?;
+    let rotation = entity
+        .fields
+        .get("rotation")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let rect = rect
+        .label_pdf(page, rotation as u16)
+        .map_err(|e| Error::new("free-text", e))?;
     let (created, modified) = timestamps(entity);
     let mut request = json!({
         "stableKey": entity.identity.id, "pageIndex": entity.page_index, "text": field(entity, "text"),
-        "rect": rect, "rotation": entity.fields.get("rotation").and_then(Value::as_u64).unwrap_or(0),
+        "rect": rect, "rotation": rotation,
         "fontSize": field(entity, "fontSize"),
         "color": rgb(entity.fields.get("color")).unwrap_or([17, 24, 39]),
         "author": entity.author, "createdAt": created, "modifiedAt": modified,

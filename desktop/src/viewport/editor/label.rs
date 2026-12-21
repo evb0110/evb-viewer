@@ -1,13 +1,15 @@
 //! A clicked label sizes itself to the field. Dragging chooses the wrap
-//! width instead. Both use marker space, including the page's own rotation.
+//! width instead. Size both in the displayed page, then undo the view turn.
 use super::{Action, Context, Field, NoteDraft, PageBox, Pixels, Point, Viewer, Window};
-use crate::pilot_edit::geometry::{Rect, marker_point};
+use crate::pilot_edit::geometry::{Rect, label_page, marker_point};
 use crate::pilot_edit::label_height;
 
 #[derive(Clone, Copy)]
 pub(super) struct Label {
     number: usize,
     page: PageBox,
+    displayed: PageBox,
+    rotation: u16,
     size: f64,
     press: Point<Pixels>,
     anchor: [f64; 2],
@@ -21,20 +23,25 @@ impl Label {
         pdf: [f64; 2],
         press: Point<Pixels>,
         size: f64,
+        view_rotation: u16,
     ) -> Self {
+        let rotation = (360 - view_rotation) % 360;
+        let displayed = label_page(page, rotation);
         Self {
             number,
             page,
+            displayed,
+            rotation,
             size,
             press,
-            anchor: marker_point(page, pdf),
+            anchor: marker_point(displayed, pdf),
             end_x: None,
         }
     }
 
     fn em(self) -> [f64; 2] {
         let (_, w, h) =
-            crate::layout::page_transform(self.page.view_box, 1., 1., self.page.rotation);
+            crate::layout::page_transform(self.page.view_box, 1., 1., self.displayed.rotation);
         [self.size / w, self.size / h]
     }
 
@@ -74,6 +81,15 @@ impl Label {
         rect
     }
 
+    pub(super) fn layout(self, displayed: Rect) -> Rect {
+        displayed.label_in(self.displayed, self.page)
+    }
+
+    fn preview(self, displayed: Rect) -> Option<(usize, Rect)> {
+        let pdf = displayed.pdf(self.displayed).ok()?;
+        Some((self.number, Rect::from_pdf(self.page, pdf).ok()?))
+    }
+
     pub(super) fn fit(self, field: &Field, window: &mut Window) -> Rect {
         // The PDF writer pads each side by 0.3 em.
         let (width, lines) = field.measure_note(window, self.available() / self.em()[0] - 0.6);
@@ -97,7 +113,7 @@ impl Viewer {
                 .as_ref()
                 .and_then(|doc| doc.text.pdf_point_on(label.number, position))
         {
-            label.end_x = Some(marker_point(label.page, pdf)[0].clamp(0., 1.));
+            label.end_x = Some(marker_point(label.displayed, pdf)[0].clamp(0., 1.));
         }
         true
     }
@@ -113,13 +129,14 @@ impl Viewer {
         }
         let label = self.editor.placing.take().unwrap();
         let color = self.tool_style(Action::TextBox, cx).0;
-        let note = label
-            .initial()
-            .pdf(label.page)
-            .map_err(|message| crate::engine::Error::new("free-text", message))
-            .and_then(|rect| NoteDraft::new(label.number as u32 - 1, label.page, rect, label.size))
-            .map(|note| note.colored(color));
-        self.open_draft(note, Some(label), window, cx)
+        let note = NoteDraft::label(
+            label.number as u32 - 1,
+            label.layout(label.initial()),
+            label.size,
+            label.rotation,
+        )
+        .colored(color);
+        self.open_draft(Ok(note), Some(label), window, cx)
     }
 
     pub(in crate::viewport) fn label_preview(
@@ -128,11 +145,11 @@ impl Viewer {
         cx: &gpui::App,
     ) -> Option<(usize, Rect)> {
         if let Some(label) = self.editor.placing {
-            return Some((label.number, label.initial()));
+            return label.preview(label.initial());
         }
         let draft = self.editor.draft.as_ref()?;
         let label = draft.label?;
-        Some((label.number, label.fit(draft.field.read(cx), window)))
+        label.preview(label.fit(draft.field.read(cx), window))
     }
 }
 
@@ -147,7 +164,60 @@ mod tests {
             user_unit: 1.,
             rotation: 0,
         };
-        Label::new(1, page, [100., 720.], point(px(50.), px(50.)), 22.)
+        Label::new(1, page, [100., 720.], point(px(50.), px(50.)), 22., 0)
+    }
+
+    #[gpui::test]
+    fn horizontal_label_drag_uses_the_width_in_the_turned_view(cx: &mut gpui::TestAppContext) {
+        use crate::selection::layer::Placement;
+        use crate::viewport::{editor::Tool, tab::tests::editable_tab};
+        let (dir, view, cx) = editable_tab("label-view-rotation", cx);
+        for rotation in [90, 270, 0, 180] {
+            for page_rotation in [0, 90] {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.rotation = rotation;
+                        let page = PageBox {
+                            view_box: [-15., 38., 597., 830.],
+                            user_unit: 1.,
+                            rotation: page_rotation,
+                        };
+                        let (matrix, w, h) = crate::layout::page_transform(
+                            page.view_box,
+                            1.,
+                            1.,
+                            (page_rotation + rotation) % 360,
+                        );
+                        let doc = viewer.document.as_mut().unwrap();
+                        doc.pages[0] = page;
+                        doc.text.place(std::iter::once(Placement {
+                            number: 1,
+                            view: page.view_box,
+                            matrix,
+                            bounds: gpui::Bounds::new(
+                                point(px(0.), px(0.)),
+                                gpui::size(px(w as f32), px(h as f32)),
+                            ),
+                        }));
+                        viewer.arm(Tool::Text, cx);
+                        assert!(viewer.note_pointer(point(px(200.), px(200.)), window, cx));
+                        assert!(viewer.finish_label(point(px(380.), px(200.)), window, cx));
+                        let draft = viewer.editor.note_draft(cx).unwrap();
+                        let width = draft.marker().unwrap().width * page.turned_size(0).0;
+                        assert_eq!(
+                            draft.annotation().fields["rotation"],
+                            (360 - rotation) % 360
+                        );
+                        assert!(
+                            (width - 180.).abs() < 0.01,
+                            "view {rotation}, page {page_rotation}, width {width}"
+                        );
+                        viewer.cancel_note(window, cx);
+                    })
+                });
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -174,7 +244,7 @@ mod tests {
                 user_unit: 1.,
                 rotation,
             };
-            let label = Label::new(1, tiny, [16., 31.], point(px(5.), px(5.)), 22.);
+            let label = Label::new(1, tiny, [16., 31.], point(px(5.), px(5.)), 22., 0);
             assert_eq!(label.initial().pdf(tiny).unwrap(), tiny.view_box);
             let page = PageBox {
                 view_box: [-35., -47., 500., 660.],
@@ -182,7 +252,7 @@ mod tests {
                 rotation,
             };
             for point in [[480., -46.], [15., 460.]] {
-                let label = Label::new(1, page, point, label.press, 22.);
+                let label = Label::new(1, page, point, label.press, 22., 0);
                 let [l, b, r, t] = label.sized(25., 11).pdf(page).unwrap();
                 assert!(l >= -35. && r <= 500. && b >= -47. && t <= 660.);
             }
