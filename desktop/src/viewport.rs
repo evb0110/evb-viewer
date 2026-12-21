@@ -184,6 +184,22 @@ struct Document {
     _pump: Task<()>,
     /// Background exact page-size resolution for large PDFs (V-R11).
     _sizes_task: Option<Task<()>>,
+    /// Bounded on-disk profile preview cache keyed by file content hash (D44).
+    preview_cache: Option<Arc<crate::preview_cache::DocCache>>,
+    /// 1-based pages known to be present in `preview_cache`.
+    preview_cached_pages: std::collections::HashSet<u32>,
+    /// Bounded in-memory compressed JPEG bytes (`<= 16 MiB`) preloaded from
+    /// `preview_cache` so Frame 1 of fast scrubbing decodes in ~0.1 ms with zero disk I/O.
+    preview_cached_jpegs: std::collections::HashMap<u32, Arc<[u8]>>,
+    preview_cached_jpeg_bytes: usize,
+    /// 1-based pages currently being read/decoded from `preview_cache`.
+    preview_loading_pages: std::collections::HashSet<u32>,
+    /// Active idle background preview render `(generation, page, width, height)`.
+    idle_preview_in_flight: Option<(u64, u32, u32, u32)>,
+    /// Background initialization (SHA-256 hash + directory scan + pruning).
+    _preview_init_task: Option<Task<()>>,
+    /// Low-priority idle preview warmer; cancelled immediately on user input.
+    _preview_warm_task: Option<Task<()>>,
     /// Printed labels from the reader's catalog (A15).
     labels: PageLabels,
 }
@@ -875,6 +891,9 @@ impl Viewer {
     fn input(&mut self, kind: &str, detail: Value) {
         self.last_input = Instant::now();
         self.rested = false;
+        if let Some(doc) = self.document.as_mut() {
+            doc._preview_warm_task = None;
+        }
         self.record(json!({"event": "input", "kind": kind, "detail": detail}));
     }
 
@@ -1042,6 +1061,48 @@ impl Viewer {
                     .clone(),
             )
         });
+        let preview_init_task = if matches!(source, Source::Pdf(_))
+            && pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
+            && self.ledger.policy().read_ahead
+            && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            && self.options.script.is_empty()
+            && self.options.cycles.is_none()
+            && !self.options.pilot
+        {
+            let doc_path = search_path.clone();
+            let page_count = pages.len();
+            Some(cx.spawn(async move |this, cx| {
+                let opened = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let root = crate::preview_cache::cache_root()?;
+                        crate::preview_cache::open_document(
+                            &root,
+                            &doc_path,
+                            page_count,
+                            crate::preview_cache::now_ms(),
+                        )
+                    })
+                    .await;
+                let Ok(opened) = opened else {
+                    return;
+                };
+                let _ = this.update(cx, |viewer, cx| {
+                    let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                        return;
+                    };
+                    doc.preview_cache = Some(Arc::new(opened.cache));
+                    doc.preview_cached_pages = opened.pages;
+                    doc.preview_cached_jpegs = opened.jpegs;
+                    doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
+                    if viewer.rested {
+                        viewer.schedule_preview_warm(crate::preview_cache::IDLE_DELAY, cx);
+                    }
+                });
+            }))
+        } else {
+            None
+        };
         self.document = Some(Document {
             grant,
             id,
@@ -1063,6 +1124,14 @@ impl Viewer {
             changed_pages: Default::default(),
             _pump: pump,
             _sizes_task: sizes_task,
+            preview_cache: None,
+            preview_cached_pages: std::collections::HashSet::new(),
+            preview_cached_jpegs: std::collections::HashMap::new(),
+            preview_cached_jpeg_bytes: 0,
+            preview_loading_pages: std::collections::HashSet::new(),
+            idle_preview_in_flight: None,
+            _preview_init_task: preview_init_task,
+            _preview_warm_task: None,
             labels: reader
                 .catalog
                 .as_ref()
@@ -1158,6 +1227,67 @@ impl Viewer {
             document.refresh_slices(None);
             self.editor
                 .feedback("The note preview failed. Your note is still available to save.");
+        }
+        // Intercept replies for low-priority idle preview cache warming (D44)
+        // before `Tiles` sees them: zero ledger impact, zero repaint churn.
+        match &reply {
+            Ok(Reply::Tile(tile))
+                if document
+                    .idle_preview_in_flight
+                    .is_some_and(|(gen_id, _, _, _)| gen_id == tile.generation) =>
+            {
+                let (_, page, _, _) = document.idle_preview_in_flight.take().expect("matched");
+                if let Some(cache) = document.preview_cache.clone() {
+                    let width = tile.width;
+                    let height = tile.height;
+                    let pixels = tile.pixels.clone();
+                    document.preview_cached_pages.insert(page);
+                    let doc_id = document.id;
+                    cx.spawn(async move |this, cx| {
+                        let written = cx
+                            .background_executor()
+                            .spawn(
+                                async move { cache.write_page_bgra(page, width, height, &pixels) },
+                            )
+                            .await;
+                        let Ok(jpeg) = written else {
+                            return;
+                        };
+                        let _ = this.update(cx, |viewer, _| {
+                            let Some(doc) = viewer.document.as_mut().filter(|d| d.id == doc_id)
+                            else {
+                                return;
+                            };
+                            if !doc.preview_cached_jpegs.contains_key(&page)
+                                && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
+                                    <= crate::preview_cache::MAX_IN_MEMORY_BYTES
+                            {
+                                doc.preview_cached_jpeg_bytes += jpeg.len();
+                                doc.preview_cached_jpegs.insert(page, jpeg);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                if self.can_warm_preview_cache() {
+                    self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
+                }
+                return;
+            }
+            Ok(Reply::Failed {
+                generation: Some(gen_id),
+                ..
+            }) if document
+                .idle_preview_in_flight
+                .is_some_and(|(idle_gen, _, _, _)| idle_gen == *gen_id) =>
+            {
+                document.idle_preview_in_flight = None;
+                if self.can_schedule_preview_warm() {
+                    self.schedule_preview_warm(Duration::from_millis(250), cx);
+                }
+                return;
+            }
+            _ => {}
         }
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
@@ -1831,6 +1961,9 @@ impl Viewer {
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
         self.rested = false;
+        if let Some(doc) = self.document.as_mut() {
+            doc._preview_warm_task = None;
+        }
     }
 
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -2269,7 +2402,7 @@ impl Viewer {
         if !settling {
             self.zoom_settles = None;
             self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor);
+            self.plan(&placed, viewport, scale_factor, cx);
             self.send_requests(cx);
         }
         let frame = self.frame(&placed, bounds, scale_factor);
@@ -2352,7 +2485,13 @@ impl Viewer {
         })
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+    fn plan(
+        &mut self,
+        placed: &[Placed],
+        viewport: (f64, f64),
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -2385,6 +2524,9 @@ impl Viewer {
         let fast_motion = self.fast_motion();
         let mut fast_motion_previews = Vec::new();
         let mut fast_motion_keep = Vec::new();
+        let mut ram_preview_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
+        let mut disk_preview_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
+            Vec::new();
         if fast_motion && let Some(document) = self.document.as_ref() {
             for page in placed {
                 if page.raster.0 <= FAST_MOTION_PREVIEW_MIN_RASTER_PX {
@@ -2418,6 +2560,30 @@ impl Viewer {
                     }
                     continue;
                 }
+                let page_num = page.page as u32;
+                if self.rotation == 0
+                    && !document.changed_pages.contains_key(&page_num)
+                    && let Some(disk_key) = self
+                        .thumbnail_key_for(page.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
+                {
+                    if let Some(jpeg) = document.preview_cached_jpegs.get(&page_num) {
+                        ram_preview_decodes.push((disk_key, jpeg.clone()));
+                        continue;
+                    }
+                    if let Some(cache) = document.preview_cache.as_ref()
+                        && document.preview_cached_pages.contains(&page_num)
+                    {
+                        if !document.preview_loading_pages.contains(&page_num) {
+                            disk_preview_loads.push((
+                                document.id,
+                                page_num,
+                                disk_key,
+                                cache.clone(),
+                            ));
+                        }
+                        continue;
+                    }
+                }
                 if let Some(preview_key) =
                     self.thumbnail_key_for(page.page - 1, FAST_MOTION_PREVIEW_WIDTH_PX)
                     && !fast_motion_previews.contains(&preview_key)
@@ -2425,6 +2591,32 @@ impl Viewer {
                     fast_motion_previews.push(preview_key);
                 }
             }
+        }
+        if !ram_preview_decodes.is_empty()
+            && let Some(document) = self.document.as_mut()
+        {
+            for (disk_key, jpeg) in ram_preview_decodes {
+                if let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg)
+                    && let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra)
+                {
+                    let key = TileKey {
+                        raster: (w, h),
+                        rect: [0, 0, w, h],
+                        ..disk_key
+                    };
+                    let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+                    if document
+                        .tiles
+                        .insert_cached_thumbnail(key.clone(), image, &mut self.ledger)
+                        && !fast_motion_keep.contains(&key)
+                    {
+                        fast_motion_keep.push(key);
+                    }
+                }
+            }
+        }
+        for (doc_id, page_num, disk_key, cache) in disk_preview_loads {
+            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
         }
         // Demand-first thumbnails: fast-motion previews first, then active
         // fast-motion thumbnail stand-ins (pinned against shedding until sharp
@@ -2789,6 +2981,178 @@ impl Viewer {
         }
     }
 
+    fn can_schedule_preview_warm(&self) -> bool {
+        self.can_schedule_preview_warm_for_tier(crate::jobs::host_tier())
+    }
+
+    fn can_schedule_preview_warm_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
+        if !self.rested
+            || !self.ledger.policy().read_ahead
+            || host_tier == crate::jobs::HostTier::Low
+            || !self.options.script.is_empty()
+            || self.options.cycles.is_some()
+            || self.options.pilot
+        {
+            return false;
+        }
+        let Some(doc) = self.document.as_ref() else {
+            return false;
+        };
+        matches!(doc.source, Source::Pdf(_))
+            && doc.changed_pages.is_empty()
+            && doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
+            && doc.preview_cache.is_some()
+            && doc.preview_cached_pages.len() < doc.pages.len()
+    }
+
+    fn can_warm_preview_cache(&self) -> bool {
+        self.can_warm_preview_cache_for_tier(crate::jobs::host_tier())
+    }
+
+    fn can_warm_preview_cache_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
+        !self.fast_motion() && self.can_schedule_preview_warm_for_tier(host_tier)
+    }
+
+    fn schedule_preview_warm(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if !self.can_schedule_preview_warm() {
+            return;
+        }
+        let Some(doc) = self.document.as_mut() else {
+            return;
+        };
+        if doc.idle_preview_in_flight.is_some() {
+            return;
+        }
+        let doc_id = doc.id;
+        doc._preview_warm_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.dispatch_next_idle_preview(doc_id, cx);
+            });
+        }));
+    }
+
+    fn dispatch_next_idle_preview(&mut self, doc_id: u64, cx: &mut Context<Self>) {
+        if !self.can_schedule_preview_warm() {
+            return;
+        }
+        if self.fast_motion() {
+            self.schedule_preview_warm(Duration::from_millis(250), cx);
+            return;
+        }
+        if let Some(remaining) =
+            crate::preview_cache::IDLE_DELAY.checked_sub(self.last_input.elapsed())
+            && !remaining.is_zero()
+        {
+            self.schedule_preview_warm(remaining, cx);
+            return;
+        }
+        let anchor = self.page;
+        let Some(document) = self.document.as_mut().filter(|d| d.id == doc_id) else {
+            return;
+        };
+        if document.idle_preview_in_flight.is_some() || document.session.process_id() == 0 {
+            return;
+        }
+        if document.tiles.in_flight_len() > 0 || document.tiles.rail_in_flight_len() > 0 {
+            self.schedule_preview_warm(Duration::from_millis(250), cx);
+            return;
+        }
+        let Source::Pdf(slice) = &document.source else {
+            return;
+        };
+        let Some(page) = crate::preview_cache::next_missing_page(
+            anchor,
+            document.pages.len(),
+            &document.preview_cached_pages,
+        ) else {
+            return;
+        };
+        let Some(page_box) = document.pages.get(page as usize - 1) else {
+            return;
+        };
+        let (natural_w, natural_h) = page_box.turned_size(0);
+        if natural_w <= 0.0 || natural_h <= 0.0 {
+            document.preview_cached_pages.insert(page);
+            return;
+        }
+        let width = crate::preview_cache::PREVIEW_WIDTH_PX;
+        let scale = f64::from(width) / natural_w;
+        let height = (natural_h * scale).round().clamp(1.0, 512.0) as u32;
+        let (matrix, _, _) = page_transform(page_box.view_box, page_box.user_unit, scale, 0);
+        let next_id = self.tile_request_id.wrapping_add(1);
+        self.tile_request_id = next_id;
+        let key = TileKey {
+            document: document.id,
+            revision: document.revision.clone(),
+            appearance: 0,
+            page,
+            rotation: page_box.rotation % 360,
+            scale: scale.to_bits(),
+            raster: (width, height),
+            rect: [0, 0, width, height],
+        };
+        let request = TileRequest {
+            generation: next_id,
+            page,
+            matrix,
+            width,
+            height,
+            slice: slice.clone(),
+        };
+        if document.session.render(key, request, Vec::new()).is_ok() {
+            document.idle_preview_in_flight = Some((next_id, page, width, height));
+        }
+    }
+
+    fn load_cached_disk_preview(
+        &mut self,
+        doc_id: u64,
+        page_num: u32,
+        disk_key: TileKey,
+        cache: Arc<crate::preview_cache::DocCache>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.document.as_mut().filter(|d| d.id == doc_id) else {
+            return;
+        };
+        if !doc.preview_loading_pages.insert(page_num) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { cache.read_page_bgra(page_num) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                let Some(doc) = viewer.document.as_mut().filter(|d| d.id == doc_id) else {
+                    return;
+                };
+                doc.preview_loading_pages.remove(&page_num);
+                let Ok((w, h, bgra)) = decoded else {
+                    doc.preview_cached_pages.remove(&page_num);
+                    return;
+                };
+                let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
+                    return;
+                };
+                let key = TileKey {
+                    raster: (w, h),
+                    rect: [0, 0, w, h],
+                    ..disk_key
+                };
+                let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+                if doc
+                    .tiles
+                    .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn fast_motion(&self) -> bool {
         self.motion().moving
             || matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)))
@@ -3037,9 +3401,9 @@ impl Viewer {
                     .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
             }
         }
-        let Some(document) = &self.document else {
+        if self.document.is_none() {
             return;
-        };
+        }
         // A first tile can be white margin. Dismiss the marker after the
         // visible plan has painted, and wait for that clean frame before
         // logging rest or update readiness. `check_rest` runs during paint,
@@ -3052,6 +3416,12 @@ impl Viewer {
         }
         self.rested = true;
         crate::application::update::page_ready(cx);
+        if self.can_schedule_preview_warm() {
+            self.schedule_preview_warm(crate::preview_cache::IDLE_DELAY, cx);
+        }
+        let Some(document) = &self.document else {
+            return;
+        };
         let sf = f64::from(self.scale_factor);
         let geometry = self.geometry.clone().expect("laid out");
         let placed = self.place(&geometry, self.scale_factor);
@@ -4457,6 +4827,110 @@ mod tests {
             // Re-planning with the preview cached requests no duplicate preview.
             viewer.prepare(bounds, 1.0, false, cx);
             assert!(viewer.fast_motion_previews.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn disk_preview_cache_serves_fast_motion_without_engine_and_skips_low_tier(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.appearance = tiles::digest(br#"{"intent":"display"}"#);
+            doc.pages = vec![page_box; 150];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("preview-cache");
+            let hash = format!("{:064x}", 0xdeadbeefu64);
+            let opened =
+                crate::preview_cache::open_document_with_hash(&root, &hash, 150, 1_000_000)
+                    .unwrap();
+            let bgra = vec![200u8; (128 * 166 * 4) as usize];
+            let jpeg80 = opened.cache.write_page_bgra(80, 128, 166, &bgra).unwrap();
+            let _ = opened.cache.write_page_bgra(81, 128, 166, &bgra).unwrap();
+            let cache = Arc::new(opened.cache);
+
+            doc.preview_cache = Some(cache.clone());
+            doc.preview_cached_pages.insert(80);
+            doc.preview_cached_pages.insert(81);
+            // Page 80 is preloaded in the bounded RAM JPEG map -> Frame-1 decode;
+            // page 81 is disk-only (simulating >16 MiB cap) -> async disk fallback.
+            doc.preview_cached_jpeg_bytes = jpeg80.len();
+            doc.preview_cached_jpegs.insert(80, jpeg80);
+
+            // Guardrails: warming dispatch is off while not rested or during fast motion,
+            // while scheduling the idle timer still arms right after a thumb-drag rest.
+            viewer.rested = false;
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
+            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
+            viewer.rested = true;
+            viewer.drag = Some(Drag::Thumb(10.0));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
+            assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
+            viewer.drag = None;
+            viewer.thumb_drag_tail = None;
+            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
+
+            // During fast motion on page 80 (preloaded from disk cache, 0 in-memory tiles),
+            // plan() decodes synchronously from RAM into B4's thumbnail cache on Frame 1
+            // without waking evb-engine, so frame() paints page 80 immediately (zero blank frame).
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer.jump(80);
+            viewer.drag = Some(Drag::Thumb(10.0));
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(
+                viewer.fast_motion_previews.is_empty(),
+                "cached page 80 should not wake evb-engine for a 256px preview"
+            );
+            let geometry = viewer.geometry.clone().expect("geometry");
+            let placed = viewer.place(&geometry, 1.0);
+            let frame = viewer.frame(&placed, bounds, 1.0);
+            assert!(
+                frame
+                    .images
+                    .iter()
+                    .any(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 80)),
+                "preloaded preview must paint on Frame 1 without waiting for a second frame"
+            );
+
+            // Page 81 (on disk only, not in RAM map) falls back to async disk load
+            // without waking evb-engine.
+            viewer.jump(81);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(
+                viewer.fast_motion_previews.is_empty(),
+                "disk-only cached page 81 should not wake evb-engine for a 256px preview"
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .preview_loading_pages
+                    .contains(&81),
+                "plan() must start async background disk preview load for disk-only page 81"
+            );
+
+            // Low-tier hosts and constrained ledgers never run background preview warming.
+            viewer.drag = None;
+            viewer.thumb_drag_tail = None;
+            viewer.rested = true;
+            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low));
+            if let Some(doc) = viewer.document.as_mut() {
+                doc.tiles.close(&mut viewer.ledger);
+            }
+            viewer.ledger = Ledger::new(crate::ledger::Policy::CONSTRAINED);
+            assert!(!viewer.ledger.policy().read_ahead);
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High));
         });
     }
 }

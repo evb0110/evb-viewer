@@ -856,6 +856,31 @@ impl<I> Tiles<I> {
         }
     }
 
+    /// Inserts a pre-decoded thumbnail from the on-disk preview cache directly
+    /// into B4's thumbnail cache under the ledger share (D44). Returns `false`
+    /// if a larger/equal thumbnail is already present or the ledger is full.
+    pub fn insert_cached_thumbnail(&mut self, key: TileKey, image: I, ledger: &mut Ledger) -> bool {
+        if self.has_exact_or_larger_thumbnail(&key) || self.entries.contains_key(&key) {
+            return false;
+        }
+        let Some(lease) = ledger.reserve(key.bytes()) else {
+            return false;
+        };
+        let frame = self.frame;
+        self.entries.insert(
+            key,
+            Entry {
+                state: State::UploadPending(image),
+                lease,
+                wanted: true,
+                ahead: false,
+                thumbnail: true,
+                painted: frame,
+            },
+        );
+        true
+    }
+
     /// The image to paint for a wanted key, if it has one.
     pub fn image(&self, key: &TileKey) -> Option<&I> {
         match &self.entries.get(key)?.state {
