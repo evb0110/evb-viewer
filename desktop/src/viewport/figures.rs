@@ -2,7 +2,7 @@
 //! ellipse in the dragged box, a line or an arrow from the press to the release. An image comes from a file
 //! or the clipboard and is placed on the page in view, centred, at its natural size up to half the page;
 //! its bytes stay with the annotation until Save writes them, so the source may go away.
-use super::{PilotEdit, Viewer, editor::Tool, styles::Setting};
+use super::{PilotEdit, Viewer, editor::Tool};
 use crate::{
     history::annotations::Kind, pilot_edit::geometry::marker_point, shell::commands::Action,
 };
@@ -118,13 +118,17 @@ impl Rasters {
 
 impl Viewer {
     /// The fields of the figure being dragged out, in the shape tools' current style.
-    pub(super) fn sketch_fields(&self, sketch: &Sketch) -> Value {
-        let (color, _) = self.tool_style(sketch.figure.action());
+    pub(super) fn sketch_fields(&self, sketch: &Sketch, cx: &gpui::App) -> Value {
+        let (color, opacity) = self.tool_style(sketch.figure.action(), cx);
+        let styles = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .annotation_styles;
         sketch.fields(
             color,
-            self.setting(Setting::ShapeStrokeWidth),
-            self.setting(Setting::ShapeOpacity),
-            self.editor.fill,
+            styles.shape_stroke_width,
+            opacity,
+            styles.shape_fill_color.as_deref(),
         )
     }
 
@@ -179,7 +183,11 @@ impl Viewer {
             return true;
         };
         edits.set_author(crate::shell::settings::Settings::author_name(cx));
-        match edits.create(Kind::Shape, sketch.page_index, self.sketch_fields(&sketch)) {
+        match edits.create(
+            Kind::Shape,
+            sketch.page_index,
+            self.sketch_fields(&sketch, cx),
+        ) {
             Ok(id) => {
                 self.commit_edits(edits, cx);
                 self.editor.select(Some(id));

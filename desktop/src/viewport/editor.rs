@@ -5,14 +5,14 @@ mod label;
 mod note;
 #[cfg(test)]
 mod save_tests;
-use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
+use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer};
 use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
         catalog::Command,
         commands::{Action, Focus, Origin},
-        settings::Settings,
+        settings::{PreferenceEdit, Settings},
         status,
         theme::{KeyboardControl, Theme},
     },
@@ -146,20 +146,6 @@ fn edge_crossing(inside: [f64; 2], outside: [f64; 2]) -> [f64; 2] {
     [0, 1].map(|i| (inside[i] + t * (outside[i] - inside[i])).clamp(0., 1.))
 }
 
-/// The predecessor's default style of each tool (`annotationDefaults.ts`): colour and opacity.
-pub(super) fn style(action: Action) -> (&'static str, f64) {
-    match action {
-        Action::Highlight => ("#ffd400", 0.35),
-        Action::Underline => ("#2563eb", 0.8),
-        Action::StrikeOut => ("#dc2626", 0.7),
-        Action::Squiggly => ("#16a34a", 0.7),
-        Action::Draw => ("#e11d48", 0.9),
-        Action::TextBox => ("#111827", 1.),
-        Action::Rectangle | Action::Circle | Action::Line | Action::Arrow => ("#2563eb", 1.),
-        _ => ("#f59e0b", 1.),
-    }
-}
-
 /// The predecessor's colour swatches (`ANNOTATION_COLOR_SWATCHES`).
 pub(super) const SWATCHES: [&str; 9] = [
     "#111827", "#ef4444", "#f59e0b", "#ffd400", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6",
@@ -169,12 +155,6 @@ pub(super) const SWATCHES: [&str; 9] = [
 #[derive(Default)]
 pub(super) struct Editor {
     tools: bool,
-    /// A swatch picked for the next creations, over each tool's default colour.
-    pub(super) color: Option<&'static str>,
-    /// Widths, sizes and opacities set for the next creations, over the defaults.
-    pub(super) settings: std::collections::HashMap<super::styles::Setting, f64>,
-    /// The fill of the next rectangles and ellipses; none by default.
-    pub(super) fill: Option<&'static str>,
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,
@@ -358,14 +338,51 @@ impl Viewer {
         Some((document, document.edits.clone()?))
     }
 
-    /// A tool's colour, the picked swatch first, and its default opacity.
-    pub(super) fn tool_style(&self, action: Action) -> (&'static str, f64) {
-        let (color, opacity) = style(action);
-        (self.editor.color.unwrap_or(color), opacity)
+    /// Markup, ink and shapes inherit the workspace colour until the tool gets its own.
+    pub(super) fn tool_style<'a>(&self, action: Action, cx: &'a gpui::App) -> (&'a str, f64) {
+        let prefs = &cx.global::<Settings>().active;
+        let styles = &prefs.annotation_styles;
+        let (color, opacity) = match action {
+            Action::Highlight => (&styles.highlight_color, styles.highlight_opacity),
+            Action::Underline => (&styles.underline_color, styles.underline_opacity),
+            Action::StrikeOut => (&styles.strikethrough_color, styles.strikethrough_opacity),
+            Action::Squiggly => (&styles.squiggly_color, styles.squiggly_opacity),
+            Action::Draw => (&styles.ink_color, styles.ink_opacity),
+            Action::TextBox => return (&styles.text_color, 1.),
+            Action::Rectangle | Action::Circle | Action::Line | Action::Arrow => {
+                (&styles.shape_color, styles.shape_opacity)
+            }
+            _ => return (&styles.note_color, 1.),
+        };
+        (
+            color.as_deref().unwrap_or(&prefs.default_annotation_color),
+            opacity,
+        )
     }
 
-    /// A swatch: recolours the selected annotation, else colours the next creations.
-    pub(super) fn pick_color(&mut self, color: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
+        if self.editor.selected.is_empty() {
+            return Some(match self.editor.tool {
+                Some(tool) => self.tool_style(tool.action(), cx).0,
+                None => &cx.global::<Settings>().active.default_annotation_color,
+            });
+        }
+        let edits = self.document.as_ref()?.edits.as_ref()?;
+        let mut colors = self.editor.selected.iter().map(|id| {
+            let entry = edits.get(id)?;
+            let field = if entry.kind == crate::history::annotations::Kind::Shape {
+                "strokeColor"
+            } else {
+                "color"
+            };
+            entry.fields.get(field)?.as_str()
+        });
+        let first = colors.next()??;
+        colors.all(|color| color == Some(first)).then_some(first)
+    }
+
+    /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
+    pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
@@ -388,7 +405,22 @@ impl Viewer {
                     Err(error) => self.editor.feedback(error.message),
                 }
             }
-            None => self.editor.color = Some(color),
+            None => match self.editor.tool {
+                Some(tool) => {
+                    let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                    match tool {
+                        Tool::Note => styles.note_color = color.into(),
+                        Tool::Text => styles.text_color = color.into(),
+                        Tool::Draw => styles.ink_color = Some(color.into()),
+                        Tool::Shape(_) => styles.shape_color = Some(color.into()),
+                    }
+                    Settings::set_annotation_styles(styles, cx);
+                }
+                None => Settings::set_preference(
+                    PreferenceEdit::DefaultAnnotationColor(color.into()),
+                    cx,
+                ),
+            },
         }
         cx.notify();
     }
@@ -460,7 +492,7 @@ impl Viewer {
             Action::Squiggly => "Squiggly",
             _ => "Highlight",
         };
-        let (color, opacity) = self.tool_style(action);
+        let (color, opacity) = self.tool_style(action, cx);
         let (doc, mut edits) = self.edit_snapshot()?;
         edits.set_author(Settings::author_name(cx));
         let selection = doc.text.selected();
@@ -614,9 +646,12 @@ impl Viewer {
             return true;
         };
         edits.set_author(Settings::author_name(cx));
-        let (color, _) = self.tool_style(Action::Draw);
-        let width = self.setting(Setting::InkThickness);
-        let opacity = self.setting(Setting::InkOpacity);
+        let (color, opacity) = self.tool_style(Action::Draw, cx);
+        let width = cx
+            .global::<Settings>()
+            .active
+            .annotation_styles
+            .ink_thickness;
         let page_index = stroke.page_index;
         let paths = stroke.finish();
         match edits.ink(page_index, &paths, color, width, opacity) {
@@ -645,7 +680,7 @@ impl Viewer {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy => tool,
             _ => return false,
         };
-        let text_size = self.setting(Setting::TextSize);
+        let text_size = cx.global::<Settings>().active.annotation_styles.text_size;
         let Some(doc) = &mut self.document else {
             return false;
         };
@@ -664,9 +699,7 @@ impl Viewer {
             number as u32 - 1,
             page,
             point,
-            self.editor
-                .color
-                .unwrap_or(style(Action::Reader(Command::QuickNote)).0),
+            self.tool_style(tool.action(), cx).0,
         );
         self.open_draft(placed, None, window, cx)
     }
@@ -1227,6 +1260,7 @@ impl Viewer {
             Action::Reader(Command::SaveAs),
         ];
         // Move the colours together when a split leaves too little room on the first line.
+        let current = self.current_color(cx);
         let palette = div()
             .flex()
             .flex_wrap()
@@ -1235,7 +1269,7 @@ impl Viewer {
             .gap_2()
             .children(SWATCHES.into_iter().map(|color| {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
-                let picked = self.editor.color == Some(color);
+                let picked = current == Some(color);
                 div()
                     .id(color)
                     .role(Role::Button)

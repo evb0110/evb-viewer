@@ -1,7 +1,6 @@
 //! Annotations (`createDocumentAgentAnnotations.ts` and its note actions): the live annotations of the
 //! shared history as stable-keyed summaries, and their edits through the same history calls the
 //! annotation tools make, each one undoable command of the shared document.
-use super::super::editor::style as editor_style;
 use super::{Run, Viewer, later};
 use crate::{
     history::annotations::{Entity, Kind},
@@ -504,8 +503,9 @@ impl Viewer {
                 let y = number_or(input, &["pageY", "y"]).clamp(0.0, 1.0);
                 let page = self.pages()[page_no - 1];
                 let at = geometry::pdf_point(page, [x, y]);
-                let color = self.editor.color.unwrap_or(
-                    editor_style(Action::Reader(crate::shell::catalog::Command::QuickNote)).0,
+                let (color, _) = self.tool_style(
+                    Action::Reader(crate::shell::catalog::Command::QuickNote),
+                    cx,
                 );
                 let draft = NoteDraft::sticky(page_no as u32 - 1, page, at, color)
                     .map_err(|e| e.message)?;
@@ -541,10 +541,11 @@ impl Viewer {
                         "annotation.create_text_markup found no text to mark on page {page_no}."
                     ));
                 }
-                let (color, opacity) = self.tool_style(action);
+                let (color, opacity) = self.tool_style(action, cx);
+                let color = color.to_owned();
                 let page = self.pages()[page_no - 1];
                 let id = self.agent_edit("highlight", cx, |edits| {
-                    edits.markup(subtype, page_no as u32 - 1, page, &quads, color, opacity)
+                    edits.markup(subtype, page_no as u32 - 1, page, &quads, &color, opacity)
                 })?;
                 done(
                     json!({"created": true, "markup": markup, "pageNumber": page_no,
@@ -601,12 +602,15 @@ impl Viewer {
                 .into_iter()
                 .map(|line| line.into_iter().map(clamp).collect())
                 .collect();
-            let (default_color, _) = self.tool_style(Action::Draw);
+            let (default_color, default_opacity) = self.tool_style(Action::Draw, cx);
             let color = color.unwrap_or_else(|| default_color.to_owned());
-            let width =
-                width.unwrap_or_else(|| self.setting(super::super::styles::Setting::InkThickness));
-            let opacity =
-                opacity.unwrap_or_else(|| self.setting(super::super::styles::Setting::InkOpacity));
+            let width = width.unwrap_or_else(|| {
+                cx.global::<crate::shell::settings::Settings>()
+                    .active
+                    .annotation_styles
+                    .ink_thickness
+            });
+            let opacity = opacity.unwrap_or(default_opacity);
             let ids = self.agent_edit("ink-added", cx, |edits| {
                 lines
                     .iter()
@@ -646,7 +650,7 @@ impl Viewer {
             start: clamp(start),
             end: clamp(end),
         };
-        let mut fields = self.sketch_fields(&sketch);
+        let mut fields = self.sketch_fields(&sketch, cx);
         if let Some(color) = color {
             fields["strokeColor"] = color.into();
         }

@@ -1,6 +1,6 @@
 //! A clicked label sizes itself to the field. Dragging chooses the wrap
 //! width instead. Both use marker space, including the page's own rotation.
-use super::{Action, Context, Field, NoteDraft, PageBox, Pixels, Point, Viewer, Window, style};
+use super::{Action, Context, Field, NoteDraft, PageBox, Pixels, Point, Viewer, Window};
 use crate::pilot_edit::geometry::{Rect, marker_point};
 use crate::pilot_edit::label_height;
 
@@ -112,7 +112,7 @@ impl Viewer {
             return false;
         }
         let label = self.editor.placing.take().unwrap();
-        let color = self.editor.color.unwrap_or(style(Action::TextBox).0);
+        let color = self.tool_style(Action::TextBox, cx).0;
         let note = label
             .initial()
             .pdf(label.page)
