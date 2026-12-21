@@ -16,6 +16,7 @@ export const MAIN_REF = 'refs/heads/main';
 const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-desktop-native-(?:debug-v2|win-release-v2)-(?<target>x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<shard>native-test-fast-v3|native-ci-linux-x64|scan-cleanup-catastrophe-v2)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?<shard>android-ndk-v1)-ndk-[0-9a-f]{12}-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<armShard>arm64-native-test-fast)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64|x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,

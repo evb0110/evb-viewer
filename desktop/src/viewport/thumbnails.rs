@@ -874,10 +874,10 @@ impl Viewer {
                     // T1: the command list, its page commands on this page or the selection holding it.
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |viewer, _: &MouseDownEvent, window, cx| {
+                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            viewer.page_menu(Some(page), window, cx);
+                            viewer.page_menu(Some(page), event.position, window, cx);
                         }),
                     )
                     .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {

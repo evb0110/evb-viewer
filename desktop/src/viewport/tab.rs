@@ -12,7 +12,11 @@ use crate::{
     layout::{Anchor, ViewMode},
     ledger::Tier,
     pilot_edit::NoteDraft,
-    shell::{commands::Action, settings::Settings, theme::Theme},
+    shell::{
+        commands::{Action, Origin},
+        settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
+        theme::{KeyboardControl, Theme},
+    },
     workspace::{
         checkpoint::TabState,
         close::{Changes, Scope},
@@ -23,13 +27,25 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Role, Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, AppContext, ClickEvent, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Role, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Instant};
 
-pub const SIDEBAR: f32 = 200.0;
+/// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
+/// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
+/// 548 px and above it docks beside the document canvas.
+pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
+const SIDEBAR_KEY_STEP: f32 = 16.0;
+const SIDEBAR_KEY_STEP_LARGE: f32 = 48.0;
+
+/// Whether a viewer pane of `pane_width` logical pixels shows the sidebar as
+/// an overlay instead of docking it beside the pages.
+pub fn sidebar_is_overlay(pane_width: f32) -> bool {
+    pane_width < SIDEBAR_DOCK_THRESHOLD
+}
 
 /// How a tab starts.
 #[derive(Default)]
@@ -245,9 +261,9 @@ pub(super) enum Panel {
 pub(super) struct Sidebar {
     pub open: bool,
     pub panel: Panel,
-    /// The Annotations tab's filter and its list, keyed by the rows it shows.
+    /// The Annotations tab's filter and its list, keyed by `(rows_hash, query)`.
     pub notes_query: Option<Entity<Field>>,
-    pub notes: Option<(gpui::ListState, u64)>,
+    pub notes: Option<(gpui::ListState, u64, String)>,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -256,6 +272,14 @@ pub(super) struct Sidebar {
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
+    /// Active pointer resize drag `(start_x, start_width)` (W34).
+    pub dragging: Option<(Pixels, f32)>,
+    /// Live logical width during a drag; persisted only on drag end.
+    pub live_width: Option<f32>,
+    /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
+    pub numbering_open: bool,
+    /// Last measured viewer body width (logical pixels) for the 548 px dock threshold.
+    pub pane_width: f32,
 }
 
 impl Sidebar {
@@ -271,6 +295,10 @@ impl Sidebar {
             found: None,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
+            dragging: None,
+            live_width: None,
+            numbering_open: false,
+            pane_width: 0.0,
         }
     }
 }
@@ -1259,13 +1287,364 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if let Some(sidebar) = self.tab.sidebar.as_mut()
+            && (sidebar.pane_width - width).abs() >= 1.0
+        {
+            let was_overlay = sidebar.pane_width > 0.0 && sidebar_is_overlay(sidebar.pane_width);
+            sidebar.pane_width = width;
+            if sidebar.open && was_overlay != sidebar_is_overlay(width) {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn sidebar_dragging(&self) -> bool {
+        self.tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.dragging.is_some())
+    }
+
+    pub(super) fn move_sidebar_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(sidebar) = self.tab.sidebar.as_mut() else {
+            return;
+        };
+        let Some((start_x, start_width)) = sidebar.dragging else {
+            return;
+        };
+        let scale = cx.global::<Settings>().active.scale().max(0.5);
+        let delta = f32::from(event.position.x - start_x) / scale;
+        let clamped =
+            (start_width + delta).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        if sidebar.live_width != Some(clamped) {
+            sidebar.live_width = Some(clamped);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(sidebar) = self.tab.sidebar.as_mut() else {
+            return;
+        };
+        let committed = sidebar
+            .dragging
+            .take()
+            .and_then(|(_, start)| sidebar.live_width.take().or(Some(start)));
+        if let Some(width) = committed {
+            let rounded = f64::from(width)
+                .round()
+                .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+            Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
+            self.record(json!({"event": "sidebar-width", "width": rounded}));
+            cx.notify();
+        }
+    }
+
+    fn sidebar_summary(&self, panel: Panel) -> Option<String> {
+        match panel {
+            Panel::Pages => {
+                let total = self.pages().len();
+                if total == 0 {
+                    return None;
+                }
+                let selected = self.rail.selection.pages.len();
+                if selected > 0 {
+                    Some(format!("{selected} / {total}"))
+                } else {
+                    Some(total.to_string())
+                }
+            }
+            Panel::Annotations => self
+                .live_annotation_count()
+                .filter(|&n| n > 0)
+                .map(|n| n.to_string()),
+            Panel::Bookmarks => self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .and_then(|edits| edits.metadata().bookmarks.as_ref())
+                .filter(|items| !items.is_empty())
+                .map(|items| items.len().to_string()),
+            Panel::Search => None,
+        }
+    }
+
+    fn number_pages_footer(&self, open: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let doc = self.document.as_ref()?;
+        if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let strings = active.strings.clone();
+        let opening_page = doc
+            .edits
+            .as_ref()
+            .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
+            .map(|zero_based| zero_based + 1);
+        let current_label = doc
+            .labels
+            .label(self.page)
+            .unwrap_or_else(|| self.page.to_string());
+        let primary_fg = gpui::rgba(if active.dark {
+            crate::ui::tokens::DARK.primary_fg
+        } else {
+            crate::ui::tokens::LIGHT.primary_fg
+        });
+        let total = doc.pages.len();
+        let can_number = doc
+            .edits
+            .as_ref()
+            .and_then(|edits| edits.metadata().labels.as_ref())
+            .is_some();
+
+        Some(
+            div()
+                .id("sidebar-number-pages")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.chrome)
+                .px_2()
+                .py_1p5()
+                .gap_1p5()
+                .child(
+                    div()
+                        .id("sidebar-number-pages-toggle")
+                        .role(Role::Button)
+                        .aria_label(strings.text("pageNumbering.numberPages").to_owned())
+                        .keyboard_control(theme)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .px_1p5()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.hover))
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
+                                let next_open = !sidebar.numbering_open;
+                                sidebar.numbering_open = next_open;
+                                viewer.record(json!({
+                                    "event": "sidebar-number-pages-toggle",
+                                    "open": next_open
+                                }));
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    gpui::svg()
+                                        .path("ph:hash")
+                                        .size(px(14.))
+                                        .text_color(if open { theme.primary } else { theme.muted }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if open { theme.primary } else { theme.text })
+                                        .truncate()
+                                        .child(
+                                            strings.text("pageNumbering.numberPages").to_owned(),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            gpui::svg()
+                                .path(if open { "ph:caret-down" } else { "ph:caret-up" })
+                                .size(px(12.))
+                                .text_color(theme.muted),
+                        ),
+                )
+                .when(open, |d| {
+                    d.child(
+                        div()
+                            .id("sidebar-number-pages-body")
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .px_1()
+                            .pb_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .truncate()
+                                    .child(format!(
+                                        "{} {current_label} / {total}",
+                                        strings.text("annotations.page")
+                                    )),
+                            )
+                            .when(can_number, |body| {
+                                body.child(
+                                    div()
+                                        .id("sidebar-number-pages-open")
+                                        .role(Role::Button)
+                                        .keyboard_control(theme)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme.primary)
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(primary_fg)
+                                        .cursor_pointer()
+                                        .child(
+                                            strings
+                                                .text("pageNumbering.applyNumbering")
+                                                .to_owned(),
+                                        )
+                                        .on_click(cx.listener(
+                                            |viewer, _: &ClickEvent, window, cx| {
+                                                viewer.run_action(
+                                                    Action::NumberPages,
+                                                    Origin::Toolbar,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .pt_1()
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted)
+                                                    .truncate()
+                                                    .child(match opening_page {
+                                                        Some(p) => format!(
+                                                            "{}: {p}",
+                                                            strings
+                                                                .text("pageNumbering.openingPage")
+                                                        ),
+                                                        None => strings
+                                                            .text("pageNumbering.openingPage")
+                                                            .to_owned(),
+                                                    }),
+                                            )
+                                            .when(opening_page.is_some(), |row| {
+                                                row.child(
+                                                    div()
+                                                        .id("sidebar-opening-page-reset")
+                                                        .role(Role::Button)
+                                                        .keyboard_control(theme)
+                                                        .text_xs()
+                                                        .text_color(theme.primary)
+                                                        .cursor_pointer()
+                                                        .child(
+                                                            strings
+                                                                .text(
+                                                                    "pageNumbering.resetOpeningPage",
+                                                                )
+                                                                .to_owned(),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            |viewer,
+                                                             _: &ClickEvent,
+                                                             window,
+                                                             cx| {
+                                                                viewer.run_action(
+                                                                    Action::ResetOpeningPage,
+                                                                    Origin::Toolbar,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sidebar-opening-page-set")
+                                            .role(Role::Button)
+                                            .keyboard_control(theme)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_xs()
+                                            .text_color(theme.text)
+                                            .hover(move |s| s.bg(theme.hover))
+                                            .cursor_pointer()
+                                            .child(format!(
+                                                "{} ({})",
+                                                strings.text("pageNumbering.openingPage"),
+                                                self.page
+                                            ))
+                                            .on_click(cx.listener(
+                                                |viewer, _: &ClickEvent, window, cx| {
+                                                    viewer.run_action(
+                                                        Action::SetOpeningPage,
+                                                        Origin::Toolbar,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Builds the sidebar shell as either `(Some(docked), None)` when the pane
+    /// is at least `SIDEBAR_DOCK_THRESHOLD` (548 px) wide, or `(None, Some(overlay))`
+    /// with a clickable scrim backdrop below 548 px.
+    pub(super) fn sidebar_elements(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
             self.clear_note_bounds();
-            return None;
+            return (None, None);
         };
         let panel = sidebar.panel;
+        let numbering_open = sidebar.numbering_open;
+        let pane_width = if sidebar.pane_width > 0.0 {
+            sidebar.pane_width
+        } else {
+            f32::from(window.viewport_size().width)
+        };
+        let overlay = sidebar_is_overlay(pane_width);
+        let live_width = sidebar.live_width;
+        let dragging = sidebar.dragging.is_some();
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
@@ -1273,13 +1652,31 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
         let scale = active.scale();
+        let persisted_width =
+            (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        let logical_width = live_width
+            .unwrap_or(persisted_width)
+            .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        let effective_width = if overlay {
+            (logical_width * scale).min((pane_width - 32.0).max(200.0))
+        } else {
+            logical_width * scale
+        };
+        let compact_tabs = effective_width < 380.0;
         let text = sidebar.text.clone();
         let query = sidebar
             .query
             .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
             .clone();
-        let tabs = self.sidebar_tabs(panel, cx);
-        let pages = (panel == Panel::Pages).then(|| self.rail_element(cx));
+        let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
+        let summary = self.sidebar_summary(panel);
+        let header = self.sidebar_header(panel, summary, theme, &strings);
+        let pages = (panel == Panel::Pages).then(|| {
+            (
+                self.rail_element(cx),
+                self.number_pages_footer(numbering_open, cx),
+            )
+        });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
             (query, self.results_element(cx))
@@ -1295,7 +1692,8 @@ impl Viewer {
         if panel != Panel::Annotations {
             self.clear_note_bounds();
         }
-        Some(
+
+        let shell =
             div()
                 .id("sidebar")
                 .role(Role::Complementary)
@@ -1303,9 +1701,7 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .gap_2()
-                .p_2()
-                .w(px(SIDEBAR * scale))
+                .w(px(effective_width))
                 .h_full()
                 .bg(theme.chrome)
                 .border_r_1()
@@ -1320,21 +1716,158 @@ impl Viewer {
                     viewer.cancel_search(window, cx)
                 }))
                 .child(tabs)
-                .when_some(pages, |d, body| d.children(body))
+                .child(header)
+                .when_some(pages, |d, (rail, footer)| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .px_2()
+                                    .pb_2()
+                                    .children(rail),
+                            )
+                            .children(footer),
+                    )
+                })
                 .when_some(search, |d, (query, body)| {
                     d.child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted)
-                            .child(strings.text("sidebar.search").to_owned()),
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .px_2()
+                            .pb_2()
+                            .child(query)
+                            .children(body),
                     )
-                    .child(query)
-                    .children(body)
                 })
-                .children(notes)
-                .children(outline)
-                .into_any_element(),
-        )
+                .when_some(notes, |d, notes| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .px_2()
+                            .pb_2()
+                            .child(notes),
+                    )
+                })
+                .when_some(outline, |d, outline| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .px_2()
+                            .pb_2()
+                            .child(outline),
+                    )
+                });
+
+        if overlay {
+            let scrim = div()
+                .id("sidebar-scrim")
+                .flex_1()
+                .h_full()
+                .bg(theme.scrim)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.toggle_sidebar(window, cx);
+                }));
+            let overlay_el = div()
+                .id("sidebar-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_row()
+                .occlude()
+                .child(shell.shadow_lg())
+                .child(scrim)
+                .into_any_element();
+            (None, Some(overlay_el))
+        } else {
+            let sash = div()
+                .id("sidebar-resize-sash")
+                .role(Role::Splitter)
+                .aria_label(strings.text("sidebar.panelLabel").to_owned())
+                .keyboard_control(theme)
+                .flex_none()
+                .w(px(6.))
+                .h_full()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .bg(if dragging {
+                    theme.primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .hover(move |s| s.bg(theme.hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
+                            sidebar.dragging = Some((event.position.x, logical_width));
+                            sidebar.live_width = Some(logical_width);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_key_down(cx.listener(move |viewer, event: &KeyDownEvent, _, cx| {
+                    let m = event.keystroke.modifiers;
+                    if m.control || m.alt || m.platform || m.function {
+                        return;
+                    }
+                    let step = if m.shift {
+                        SIDEBAR_KEY_STEP_LARGE
+                    } else {
+                        SIDEBAR_KEY_STEP
+                    };
+                    let current = cx.global::<Settings>().active.sidebar_width as f32;
+                    let next = match event.keystroke.key.as_str() {
+                        "left" => Some(current - step),
+                        "right" => Some(current + step),
+                        "home" => Some(SIDEBAR_WIDTH_MIN as f32),
+                        "end" => Some(SIDEBAR_WIDTH_MAX as f32),
+                        _ => None,
+                    };
+                    if let Some(next) = next {
+                        let clamped = f64::from(next)
+                            .round()
+                            .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                        Settings::set_preference(PreferenceEdit::SidebarWidth(clamped), cx);
+                        viewer.record(json!({"event": "sidebar-width", "width": clamped}));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }));
+            let docked = div()
+                .id("sidebar-docked")
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h_full()
+                .child(shell)
+                .child(sash)
+                .into_any_element();
+            (Some(docked), None)
+        }
     }
 }
 
@@ -2173,14 +2706,6 @@ pub(super) mod tests {
             .collect()
     }
 
-    pub(in crate::viewport) fn key(name: &'static str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(name).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        }
-    }
-
     fn toggle() -> gpui::Modifiers {
         if cfg!(target_os = "macos") {
             gpui::Modifiers {
@@ -2326,23 +2851,18 @@ pub(super) mod tests {
         let choose = |action: Action, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 a.update(cx, |viewer, cx| {
-                    let row = viewer
+                    let choice = viewer
                         .controls
-                        .choices()
-                        .iter()
-                        .position(|id| *id == action.descriptor().0)
-                        .expect("the command is listed");
-                    for _ in 0..row {
-                        viewer.shell_key(&key("down"), window, cx);
-                    }
-                    viewer.shell_key(&key("enter"), window, cx);
+                        .menu_choice(action, cx)
+                        .expect("the command is offered");
+                    viewer.chosen(choice, window, cx);
                 })
             })
         };
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
                 viewer.page = 4;
-                viewer.page_menu(Some(3), window, cx);
+                viewer.page_menu(Some(3), gpui::point(px(10.), px(10.)), window, cx);
                 // Momentum after the right-click scrolls on.
                 viewer.page = 2;
             })
@@ -2361,14 +2881,18 @@ pub(super) mod tests {
                 viewer.rail.selection.click(3, toggle());
                 assert_eq!(viewer.page_targets_at(3).pages, [0, 2]);
                 assert_eq!(viewer.page_targets_at(4).pages, [3]);
-                viewer.page_menu(Some(4), window, cx);
+                viewer.page_menu(Some(4), gpui::point(px(10.), px(10.)), window, cx);
             })
         });
         choose(Action::RotatePagesClockwise, cx);
         assert_eq!(operated(&log, "tab-a").last(), Some(&json!([4])));
         cx.run_until_parked();
         // The pages change while the list is open: its commands name the old places and are refused.
-        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.page_menu(Some(3), window, cx)));
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(3), gpui::point(px(10.), px(10.)), window, cx)
+            })
+        });
         let moved = crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap();
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
         choose(Action::DeletePages, cx);
@@ -2381,6 +2905,48 @@ pub(super) mod tests {
             Some(json!("stale"))
         );
         cx.run_until_parked();
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// C3: F10 opens the application menu anchored to its button, not a modal list, with the menu
+    /// bar's commands; a page's menu offers Stable's page commands for the page it opened on.
+    #[gpui::test]
+    fn menus_are_anchored_not_modal(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "anchored-menus");
+        let a = cx.update(|_, cx| linked.read(cx).a.clone());
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Menu,
+                    crate::shell::commands::Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                assert_eq!(viewer.controls.dialog_kind(), None, "no modal list");
+                assert!(viewer.controls.menu_open(cx));
+                let choices = viewer.controls.choices(cx);
+                for id in ["open-file", "delete-pages", "zoom", "fullscreen"] {
+                    assert!(choices.contains(&id), "{id} in {choices:?}");
+                }
+                viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                assert_eq!(viewer.controls.dialog_kind(), None);
+                assert_eq!(
+                    viewer.controls.choices(cx),
+                    [
+                        "delete-pages",
+                        "extract-pages",
+                        "rotate-pages-cw",
+                        "rotate-pages-ccw",
+                        "insert-pages-before",
+                        "insert-pages-after"
+                    ],
+                    "the opening page waits for the catalog the test document has none of"
+                );
+            })
+        });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
     }
@@ -2680,6 +3246,79 @@ pub(super) mod tests {
             });
         });
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sidebar_dock_threshold_matches_stable_548px() {
+        assert!(sidebar_is_overlay(547.9));
+        assert!(sidebar_is_overlay(400.0));
+        assert!(!sidebar_is_overlay(548.0));
+        assert!(!sidebar_is_overlay(1280.0));
+    }
+
+    #[gpui::test]
+    fn sidebar_resize_drag_persists_only_on_release_and_clamps_w34_bounds(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("sidebar-resize", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                assert_eq!(
+                    cx.global::<Settings>().active.sidebar_width,
+                    crate::shell::settings::SIDEBAR_WIDTH_DEFAULT
+                );
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                sidebar.dragging = Some((px(272.0), 272.0));
+                sidebar.live_width = Some(272.0);
+                // Dragging updates live_width without writing settings on every frame.
+                viewer.move_sidebar_drag(
+                    &MouseMoveEvent {
+                        position: gpui::point(px(360.0), px(120.0)),
+                        pressed_button: Some(gpui::MouseButton::Left),
+                        modifiers: Default::default(),
+                    },
+                    cx,
+                );
+                assert_eq!(viewer.tab.sidebar.as_ref().unwrap().live_width, Some(360.0));
+                assert_eq!(
+                    cx.global::<Settings>().active.sidebar_width,
+                    crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
+                    "drag motion must not persist per frame"
+                );
+                // Releasing persists the final clamped width.
+                viewer.finish_sidebar_drag(cx);
+                assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
+                assert!(viewer.tab.sidebar.as_ref().unwrap().live_width.is_none());
+
+                // Oversized drag clamps to SIDEBAR_WIDTH_MAX (520).
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                sidebar.dragging = Some((px(360.0), 360.0));
+                viewer.move_sidebar_drag(
+                    &MouseMoveEvent {
+                        position: gpui::point(px(1200.0), px(120.0)),
+                        pressed_button: Some(gpui::MouseButton::Left),
+                        modifiers: Default::default(),
+                    },
+                    cx,
+                );
+                viewer.finish_sidebar_drag(cx);
+                assert_eq!(
+                    cx.global::<Settings>().active.sidebar_width,
+                    SIDEBAR_WIDTH_MAX
+                );
+
+                // Docked vs overlay follows 548 px pane threshold.
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                sidebar.pane_width = 500.0;
+                let (docked, overlay) = viewer.sidebar_elements(window, cx);
+                assert!(docked.is_none() && overlay.is_some());
+
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                sidebar.pane_width = 600.0;
+                let (docked, overlay) = viewer.sidebar_elements(window, cx);
+                assert!(docked.is_some() && overlay.is_none());
+            });
+        });
         let _ = fs::remove_dir_all(&dir);
     }
 }

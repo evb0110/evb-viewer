@@ -75,6 +75,7 @@ const DEFAULT: &str = ${JSON.stringify(DEFAULT_LOCALE)};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command { ${variants.join(', ')} }
 impl Command {
+    #[cfg(test)]
     pub const ALL: &[Self] = &[${variants.map((name) => 'Self::' + name).join(', ')}];
     pub fn descriptor(self) -> (&'static str, &'static str, &'static str) {
         match self { ${info.join('\n')} }

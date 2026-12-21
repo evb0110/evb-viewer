@@ -181,6 +181,28 @@ export const STATES = [
         },
     },
     {
+        id: 'file-menu',
+        review: 'Check the dropdown surface, item rows, shortcuts, disabled rows and dividers against Next (C3).',
+        fixture: 'text',
+        show: async ({ page, messages }) => {
+            await button(page, messages.menu.file).click();
+            const menu = page.getByRole('menu').first();
+            await menu.waitFor();
+            return menu;
+        },
+    },
+    {
+        id: 'tab-menu',
+        review: 'Check the tab context menu: sections, icons and width against Next (C3).',
+        fixture: 'text',
+        show: async ({ page }) => {
+            await page.getByRole('tab').first().click({ button: 'right' });
+            const menu = page.getByRole('menu').first();
+            await menu.waitFor();
+            return menu;
+        },
+    },
+    {
         id: 'pages',
         review: 'Check thumbnail proportions, selected page and page action controls.',
         fixture: 'text',
