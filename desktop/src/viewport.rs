@@ -4971,7 +4971,9 @@ mod tests {
                         doc.text.request(viewer.generation, 1).is_some(),
                         "{label}: request page text"
                     );
-                    let received = doc.text.receive(viewer.generation, viewer.generation, payload);
+                    let received = doc
+                        .text
+                        .receive(viewer.generation, viewer.generation, payload);
                     assert_eq!(received, Some(1), "{label}: text reply received");
                     assert_eq!(doc.text.status(1), expected_status, "{label}: enum status");
                     assert_eq!(
