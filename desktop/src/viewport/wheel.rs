@@ -317,6 +317,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn opening_the_page_field_stops_a_wheel_tail_with_the_shortcut_modifier(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        use gpui::TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.on_wheel(&packet(-60., Started), cx);
+            let before = (viewer.zoom, viewer.scroll);
+            let target = viewer.document.as_ref().map(|doc| doc.id);
+            viewer.dispatch(
+                Action::Reader(Command::PageNavigation),
+                Origin::Keyboard,
+                target,
+                window,
+                cx,
+            );
+            // A packet received while Ctrl+G (Cmd+G on Mac) is still down
+            // must not zoom the page behind the newly opened field.
+            let mut tail = packet(-60., Moved);
+            tail.modifiers.platform = cfg!(target_os = "macos");
+            tail.modifiers.control = !tail.modifiers.platform;
+            viewer.on_wheel(&tail, cx);
+            assert_eq!((viewer.zoom, viewer.scroll), before);
+        });
+    }
+
+    #[gpui::test]
     fn a_flick_turns_one_fitted_page(cx: &mut gpui::TestAppContext) {
         use gpui::TouchPhase::{Moved, Started};
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {

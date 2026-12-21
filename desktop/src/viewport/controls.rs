@@ -567,6 +567,7 @@ impl Viewer {
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
             PreviousPage | NextPage => self.turn(action == NextPage),
             Reader(PageNavigation) => {
+                self.wheel.fence();
                 self.entry.clear();
                 let text = self.page_text();
                 let page = cx.new(|cx| Field::page(text, cx));
