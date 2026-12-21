@@ -23,6 +23,11 @@ on:
     # queued main runs short (~30s verified_tree, ~3.5m overlapping desktop).
     # The release cutter trusts only push runs, so a path filter would leave
     # commits it cannot release from.
+  schedule:
+    # Daily full cross-product run on main (ignores DESKTOP_FOCUS): verifies
+    # Android Build + AOSP E2E, Electron E2E, Browser Integration, Scan Cleanup
+    # Oracles, Windows Atomic PDF Replacement, WASM, Rust, and Desktop Native.
+    - cron: '15 3 * * *'
   workflow_dispatch:
 
 # The one required CI verdict: gates_ok. A release is cut from a commit whose
@@ -50,6 +55,14 @@ env:
   NODE_VERSION: '26.13.0'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   EVB_E2E_PRESERVE_ARTIFACTS: '0'
+  # EVB Viewer Next (GPUI) parity programme shortcut authorized by the owner
+  # (2026-12-21): per-push PR and main gating covers what EVB Viewer Next needs
+  # (desktop_native, native/ Rust tests, publication policy, docs, and touched
+  # TS lint/typecheck) without triggering Android, web/WASM, or Electron lanes
+  # on native/** changes. Android/web/Electron still run per push when their own
+  # sources change, daily on main via `schedule` + ci-nightly.yml, and in full
+  # before any Stable/Android release. Flip to 'false' to end the shortcut.
+  DESKTOP_FOCUS: 'true'
 
 jobs:
   publication_policy:
@@ -103,6 +116,7 @@ jobs:
       selected: ${{ steps.classify.outputs.selected }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
       desktop_only: ${{ steps.classify.outputs.desktop_only }}
+      desktop_focus: ${{ steps.classify.outputs.desktop_focus }}
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
       wasm_cache_hit: ${{ steps.classify.outputs.wasm_cache_hit }}
       wasm_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_cache_lookup.outputs.cache-primary-key || steps.wasm_pr_cache_lookup.outputs.cache-primary-key }}
@@ -240,6 +254,7 @@ jobs:
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
+          DESKTOP_FOCUS: ${{ env.DESKTOP_FOCUS }}
           WASM_CACHE_HIT: ${{ (((github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -288,7 +303,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --desktop-focus="$DESKTOP_FOCUS" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
   build_wasm:
     name: Build Browser WASM
@@ -2426,6 +2441,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          DESKTOP_FOCUS: ${{ env.DESKTOP_FOCUS }}
         run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates
 
       # Cross-run consumers (baseline reuse, promotion, nightly) verify this

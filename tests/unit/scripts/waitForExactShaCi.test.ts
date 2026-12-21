@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { listSuccessfulMainPushRuns, resolveTargetSha, waitForExactShaCiGates } from '@scripts/release/wait-for-exact-sha-ci.mjs';
+import {
+    isDesktopFocusEnabledAtCommit,
+    listSuccessfulMainPushRuns,
+    requireFullCiForDesktopFocus,
+    resolveTargetSha,
+    waitForExactShaCiGates,
+} from '@scripts/release/wait-for-exact-sha-ci.mjs';
 
 const TARGET_SHA = 'a'.repeat(40);
 const PARENT_SHA = 'b'.repeat(40);
@@ -288,5 +294,73 @@ describe('waitForExactShaCiGates', () => {
         expect(() => resolveTargetSha('weird-tag', () => 'refs/tags/weird-tag')).toThrow(
             /produced 'refs\/tags\/weird-tag', which is not a commit SHA/u,
         );
+    });
+
+    it('requires a green exact-SHA full ci.yml run for Stable/Electron/Android releases while DESKTOP_FOCUS is enabled', () => {
+        const disabledRunner = (command: string, args: string[]) => {
+            if (command === 'git' && args[0] === 'show') {
+                return "env:\n  DESKTOP_FOCUS: 'false'\n";
+            }
+            throw new Error(`Unexpected call: ${command} ${args.join(' ')}`);
+        };
+        expect(isDesktopFocusEnabledAtCommit(TARGET_SHA, disabledRunner)).toBe(false);
+        expect(requireFullCiForDesktopFocus(TARGET_SHA, disabledRunner)).toEqual({ required: false, run: null });
+
+        const pushOnlyRunner = (command: string, args: string[]) => {
+            if (command === 'git' && args[0] === 'show') {
+                return "env:\n  DESKTOP_FOCUS: 'true'\n";
+            }
+            if (args.join(' ').includes('workflows/ci.yml/runs')) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        {
+                            id: 101,
+                            event: 'push',
+                            head_branch: 'main',
+                            head_sha: TARGET_SHA,
+                            status: 'completed',
+                            conclusion: 'success',
+                            run_number: 10,
+                        },
+                    ],
+                });
+            }
+            throw new Error(`Unexpected call: ${command} ${args.join(' ')}`);
+        };
+        expect(isDesktopFocusEnabledAtCommit(TARGET_SHA, pushOnlyRunner)).toBe(true);
+        expect(() => requireFullCiForDesktopFocus(TARGET_SHA, pushOnlyRunner)).toThrow(
+            /DESKTOP_FOCUS is enabled.*require a completed green full ci\.yml run/u,
+        );
+
+        for (const fullEvent of ['workflow_dispatch', 'schedule'] as const) {
+            const fullRunRunner = (command: string, args: string[]) => {
+                if (command === 'git' && args[0] === 'show') {
+                    return "env:\n  DESKTOP_FOCUS: 'true'\n";
+                }
+                if (args.join(' ').includes('workflows/ci.yml/runs')) {
+                    return JSON.stringify({
+                        workflow_runs: [
+                            {
+                                id: 202,
+                                event: fullEvent,
+                                head_branch: 'main',
+                                head_sha: TARGET_SHA,
+                                status: 'completed',
+                                conclusion: 'success',
+                                run_number: 20,
+                            },
+                        ],
+                    });
+                }
+                if (args.join(' ').includes('/runs/202/jobs')) {
+                    return 'success';
+                }
+                throw new Error(`Unexpected call: ${command} ${args.join(' ')}`);
+            };
+            expect(requireFullCiForDesktopFocus(TARGET_SHA, fullRunRunner)).toEqual({
+                required: true,
+                run: expect.objectContaining({ id: 202, event: fullEvent }),
+            });
+        }
     });
 });

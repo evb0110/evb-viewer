@@ -30,6 +30,7 @@ const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs')
 
 interface IChangedAreaSelection {
     browser_specs: string[];
+    desktopFocus?: boolean;
     desktopOnly?: boolean;
     docsOnly: boolean;
     fallback_reasons: { file: string | null; pattern: string; selected: string }[];
@@ -123,6 +124,7 @@ interface IChangedAreaClassifierModule {
         options?: {
             event?: string;
             ref?: string;
+            desktopFocus?: boolean;
             fileExists?: (file: string) => boolean;
             readFile?: (file: string) => string | null;
             prBody?: string;
@@ -2336,6 +2338,7 @@ describe('changed-area classifier', () => {
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS.filter((job) => job !== 'android_build'))}`,
                 'docs_only=false',
                 'desktop_only=false',
+                'desktop_focus=false',
                 'verified_tree=false',
                 'wasm_cache_hit=false',
                 `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(['e2e-smoke']))}`,
@@ -3847,6 +3850,208 @@ exit 1
                 needs_windows_packaging: false,
                 selected_ci_jobs: ['publication_policy', 'lint'],
             });
+        });
+
+        it('scopes per-push native/** edits to Rust + policy under DESKTOP_FOCUS while preserving Android/web/Electron on their own sources and daily full schedule runs', () => {
+            const prFocus = { event: 'pull_request', desktopFocus: true, readFile: () => 'fn helper() {}' };
+            const mainFocus = { event: 'push', ref: 'refs/heads/main', desktopFocus: true, readFile: () => 'fn helper() {}' };
+
+            // Fixture list: pure native/** edits (engine, crates, Cargo.lock, rust-toolchain)
+            // run Rust (+ catastrophe when scan-cleanup affected) and publication_policy only.
+            for (const nativeFile of [
+                'native/evb-engine/src/main.rs',
+                'native/pdf-page-ops/src/incremental.rs',
+                'native/Cargo.lock',
+                'native/rust-toolchain.toml',
+            ]) {
+                const prResult = classifyChangedFiles([nativeFile], prFocus);
+                expect(prResult.desktopFocus, nativeFile).toBe(true);
+                expect(prResult.selected, nativeFile).toContain('publication_policy');
+                expect(prResult.selected, nativeFile).toContain('rust');
+                for (const skipped of [
+                    'lint',
+                    'typecheck',
+                    'unit_app',
+                    'unit',
+                    'build_wasm',
+                    'strict_build',
+                    'electron_e2e',
+                    'browser_integration',
+                    'native_pdf_integration',
+                    'windows_atomic_pdf_replacement',
+                    'scan_cleanup_oracles',
+                    'android_build',
+                    'android_e2e',
+                    'landing',
+                ]) {
+                    expect(prResult.selected, `${nativeFile} should skip ${skipped}`).not.toContain(skipped);
+                }
+
+                const mainResult = classifyChangedFiles([nativeFile], mainFocus);
+                expect(mainResult.desktopFocus, nativeFile).toBe(true);
+                expect(mainResult.selected, nativeFile).toEqual(['publication_policy', 'rust', 'scan_cleanup_catastrophe']);
+            }
+
+            // Combined desktop/** + native/** keeps #2716 platform scoping on PRs and full 3-OS on main.
+            const combinedPr = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], prFocus);
+            expect(combinedPr.selected).toEqual(['publication_policy', 'rust', 'desktop_native']);
+            expect(combinedPr.desktop_scope).toBe('neutral');
+            expect(combinedPr.desktop_windows_exe).toBe(false);
+
+            const combinedMain = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], mainFocus);
+            expect(combinedMain.selected).toEqual(['publication_policy', 'rust', 'desktop_native', 'scan_cleanup_catastrophe']);
+            expect(combinedMain.desktop_scope).toBe('full');
+            expect(combinedMain.desktop_windows_exe).toBe(true);
+
+            // Mixed native/** + touched TS script runs lint/typecheck/unit + rust without dragging in Android/web/Electron.
+            const mixedNativeTs = classifyChangedFiles(['native/scan-job/src/lib.rs', 'scripts/verify.mjs'], prFocus);
+            expect(mixedNativeTs.selected).toEqual(
+                expect.arrayContaining(['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'rust']),
+            );
+            expect(mixedNativeTs.selected).not.toContain('electron_e2e');
+            expect(mixedNativeTs.selected).not.toContain('browser_integration');
+            expect(mixedNativeTs.selected).not.toContain('scan_cleanup_oracles');
+            expect(mixedNativeTs.selected).not.toContain('android_build');
+
+            // Android, web/renderer, and Electron still run when their own sources change.
+            for (const androidFile of ['android/app/build.gradle', '.github/actions/setup-android/action.yml']) {
+                const androidRes = classifyChangedFiles([androidFile], prFocus);
+                expect(androidRes.selected, androidFile).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
+            }
+            expect(classifyChangedFiles(['app/app.vue'], prFocus).selected).toEqual(
+                expect.arrayContaining(['strict_build', 'electron_e2e', 'browser_integration']),
+            );
+            expect(classifyChangedFiles(['app/app.vue'], prFocus).selected).not.toContain('android_build');
+            expect(classifyChangedFiles(['electron/main.ts'], prFocus).selected).toEqual(
+                expect.arrayContaining(['strict_build', 'electron_e2e']),
+            );
+            expect(classifyChangedFiles(['electron/main.ts'], prFocus).selected).not.toContain('android_build');
+
+            // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.
+            for (const scopedWorkflow of [
+                '.github/workflows/release.yml',
+                '.github/workflows/cut-release.yml',
+                '.github/workflows/store-appx.yml',
+                '.github/workflows/warm-ci-caches.yml',
+                '.github/actions/setup-release-env/action.yml',
+                '.github/actions/setup-cargo-deny/action.yml',
+            ]) {
+                const res = classifyChangedFiles([scopedWorkflow], prFocus);
+                expect(res.selected, scopedWorkflow).toEqual(BASE_JOBS);
+                expect(res.selected, scopedWorkflow).not.toContain('android_build');
+            }
+
+            // Flipping DESKTOP_FOCUS off restores full cross-product gating for native/** immediately.
+            const restored = classifyChangedFiles(['native/evb-engine/src/main.rs'], { event: 'pull_request', desktopFocus: false });
+            expect(restored.selected).toEqual(expect.arrayContaining(['rust', 'strict_build', 'electron_e2e', 'browser_integration']));
+
+            // Scheduled and manually dispatched runs ALWAYS ignore DESKTOP_FOCUS and select ALL_GATED_JOBS.
+            for (const fullEvent of ['schedule', 'workflow_dispatch'] as const) {
+                const full = classifyChangedFiles(null, { event: fullEvent, desktopFocus: true });
+                expect(full.desktopFocus).toBeUndefined();
+                expect(full.selected).toEqual([...ALL_GATED_JOBS]);
+                expect(full.desktop_scope).toBe('full');
+                expect(full.desktop_windows_exe).toBe(true);
+            }
+
+            // Verified-tree main push for native/** skips build_wasm under DESKTOP_FOCUS.
+            const verifiedNative = classifyChangedFiles(['native/pdf-page-ops/src/incremental.rs'], {
+                event: 'push',
+                ref: 'refs/heads/main',
+                desktopFocus: true,
+                verifiedTree: true,
+                provedRust: {
+                    rustShards: classifyChangedFiles(['native/pdf-page-ops/src/incremental.rs'], prFocus).rust_shards,
+                    catastrophe: false,
+                },
+            });
+            expect(verifiedNative.selected).toEqual(['publication_policy']);
+
+            // requireWorkflowGates accepts native-only DESKTOP_FOCUS and rejects DESKTOP_FOCUS on schedule.
+            const nativeFocusPr = classifyChangedFiles(['native/pdf-page-ops/src/incremental.rs'], prFocus);
+            const focusOutputs = {
+                selected: JSON.stringify(nativeFocusPr.selected),
+                verified_tree: 'false',
+                docs_only: 'false',
+                desktop_only: 'false',
+                desktop_focus: 'true',
+                lanes: '[]',
+                browser_specs: '[]',
+                browser_esbuild_shards: '[]',
+                browser_nuxt_shards: '[]',
+                rust_crates: JSON.stringify(nativeFocusPr.rust_crates),
+                rust_shards: JSON.stringify(nativeFocusPr.rust_shards),
+                rust_proved_shards: '[]',
+                rust_catastrophe: String(nativeFocusPr.rust_catastrophe),
+                desktop_crates: '[]',
+                desktop_scope: 'none',
+                desktop_windows_exe: 'false',
+                desktop_matrix: '[]',
+                wasm_cache_hit: 'false',
+                native_cache_hit: 'false',
+            };
+            const skippedNeeds = Object.fromEntries(
+                [
+                    'build_wasm',
+                    'build_native_linux',
+                    'lint',
+                    'typecheck',
+                    'unit_app',
+                    'unit',
+                    'desktop_native',
+                    'desktop_native_windows_exe',
+                    'scan_cleanup_catastrophe',
+                    'strict_build',
+                    'native_pdf_integration',
+                    'windows_atomic_pdf_replacement',
+                    'browser_integration_esbuild',
+                    'browser_integration',
+                    'scan_cleanup_oracles',
+                    'landing',
+                    'electron_e2e',
+                    'android_build',
+                    'android_e2e',
+                ].map((job) => [job, { result: 'skipped' }]),
+            );
+            expect(() =>
+                requireWorkflowGates(
+                    {
+                        ...skippedNeeds,
+                        changed_areas: { result: 'success', outputs: focusOutputs },
+                        publication_policy: { result: 'success' },
+                        rust: { result: 'success' },
+                    },
+                    'pull_request',
+                ),
+            ).not.toThrow();
+            expect(() =>
+                requireWorkflowGates(
+                    {
+                        ...skippedNeeds,
+                        changed_areas: { result: 'success', outputs: focusOutputs },
+                        publication_policy: { result: 'skipped' },
+                        rust: { result: 'success' },
+                    },
+                    'schedule',
+                ),
+            ).toThrow(/Incomplete changed-area job selection/u);
+
+            // ci.yml exposes the single DESKTOP_FOCUS env switch and daily schedule trigger.
+            const ciWorkflow = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
+                on: { schedule?: Array<{ cron: string }> };
+                env: Record<string, string>;
+                jobs: Record<
+                    string,
+                    { outputs?: Record<string, string>; steps: Array<{ name?: string; run?: string; env?: Record<string, string> }> }
+                >;
+            };
+            expect(ciWorkflow.env.DESKTOP_FOCUS).toBe('true');
+            expect(ciWorkflow.on.schedule?.length ?? 0).toBeGreaterThanOrEqual(1);
+            expect(ciWorkflow.jobs.changed_areas?.outputs?.desktop_focus).toBe('${{ steps.classify.outputs.desktop_focus }}');
+            const classifyStep = ciWorkflow.jobs.changed_areas?.steps.find((step) => step.name === 'Classify changed areas');
+            expect(classifyStep?.run).toContain('--desktop-focus="$DESKTOP_FOCUS"');
+            const requireStep = ciWorkflow.jobs.gates_ok?.steps.find((step) => step.name === 'Require every applicable gate');
+            expect(requireStep?.env?.DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
         });
     });
 });

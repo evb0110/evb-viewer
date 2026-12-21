@@ -289,7 +289,10 @@ function defaultGhBuffer(endpoint) {
  * @param {string} headSha
  */
 function defaultClassifyMainMerge(headSha) {
-    return classifyChangedFiles(getChangedFiles({ base: `${headSha}^1`, head: headSha }), { event: 'pull_request' });
+    return classifyChangedFiles(getChangedFiles({ base: `${headSha}^1`, head: headSha }), {
+        event: 'pull_request',
+        desktopFocus: process.env.DESKTOP_FOCUS === 'true',
+    });
 }
 
 /**

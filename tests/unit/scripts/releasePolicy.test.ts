@@ -1251,5 +1251,11 @@ describe('release policy', () => {
         expect(attestSteps.map(({ jobName, step }) => `${jobName}: ${step.name}`)).toEqual(['finalize: Attest final release assets']);
         expect(attestSteps[0]?.step.with).toEqual({ 'subject-path': 'artifacts/*' });
         expect(finalize?.permissions).toMatchObject({ attestations: 'write', 'id-token': 'write' });
+
+        const gateResolveRun = releaseWorkflow.jobs.gate?.steps.find((step) => step.name === 'Resolve and validate tag')?.run ?? '';
+        expect(gateResolveRun).toContain('if [[ "$desktop" == electron && "$drill" != true ]]; then');
+        expect(gateResolveRun).toContain('requireFullCiForDesktopFocus');
+        const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
+        expect(cutSource).toContain('requireFullCiForDesktopFocus');
     });
 });

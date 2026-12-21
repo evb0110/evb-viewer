@@ -79,6 +79,7 @@ jobs:
           NEXT_VERSION: ${{ steps.plan.outputs.next_version }}
         run: |
           set -euo pipefail
+          node --input-type=module -e 'import {requireFullCiForDesktopFocus} from "./scripts/release/wait-for-exact-sha-ci.mjs"; requireFullCiForDesktopFocus(process.argv[1]);' "$CANDIDATE_SHA"
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f "candidate_sha=${CANDIDATE_SHA}" \
             -f "version=${NEXT_VERSION}"

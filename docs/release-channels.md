@@ -171,3 +171,30 @@ the endpoint no longer selects it and deliver a higher known-good Next build.
   `all-desktop-os` label or `[all-desktop-os]` body token for the full 3-OS
   matrix on a neutral PR, or dispatch `pnpm run ci:offload -- --lane desktop-build --target win-x64`
   from a pushed topic branch.
+
+### Desktop-focus CI shortcut (`DESKTOP_FOCUS`)
+
+During the EVB Viewer Next (GPUI) desktop parity programme, `.github/workflows/ci.yml`
+sets a single top-level switch: `DESKTOP_FOCUS: 'true'`.
+
+- **Per-push PR and `main` gating:** `desktop/**` edits run `desktop_native`
+  (platform-scoped on PRs per the rule above, full 3-OS + Windows Exe on `main`);
+  `native/**` edits run `publication_policy` and `rust` (+ `scan_cleanup_catastrophe`
+  when `evb-scan-cleanup` is affected) without pulling in Android, web/WASM, or
+  Electron lanes; `docs/**` edits run markdown link lint + publication policy;
+  touched TypeScript files run their own lint, typecheck, and unit suites.
+- **Android, web, and Electron lanes:** still run per push whenever their own
+  sources (`android/**`, `app/**`, shared web `packages/**`, `electron/**`) change,
+  run in full every day on `main` via `ci.yml`'s `schedule` trigger (which ignores
+  `DESKTOP_FOCUS`) alongside `ci-nightly.yml`, and always run in full before any
+  Stable, Electron Nightly, or Android release.
+- **Stable and Android release safety:** while `DESKTOP_FOCUS: 'true'` is set at
+  the candidate commit, `release.yml` (`gate` job) refuses live Stable, Electron
+  Nightly, and Android releases unless an exact-SHA full `ci.yml` run
+  (`workflow_dispatch` or `schedule`) passed `gates_ok` on that commit. EVB Viewer
+  Next (`publish_next=true`) and rehearsals keep using `main`'s exact-SHA push
+  `gates_ok` verdict directly. A red daily scheduled run blocks the next Stable
+  release, not Next desktop work.
+- **How to undo:** flip `DESKTOP_FOCUS: 'true'` to `DESKTOP_FOCUS: 'false'` in
+  `.github/workflows/ci.yml` (one line) to restore full cross-product gating on
+  `native/**` pushes and normal `push`-verdict Stable cutting.
