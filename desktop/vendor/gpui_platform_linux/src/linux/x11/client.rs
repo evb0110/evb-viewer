@@ -2479,10 +2479,20 @@ fn current_pointer_device_states(
     )
     .log_err()?;
 
+    let pointer_device_states = pointer_states(&devices_query_result.infos, scroll_values_to_preserve);
+    if pointer_device_states.is_empty() {
+        log::error!("Found no xinput mouse pointers.");
+    }
+    Some(pointer_device_states)
+}
+
+fn pointer_states(
+    devices: &[xinput::XIDeviceInfo],
+    scroll_values_to_preserve: &BTreeMap<xinput::DeviceId, PointerDeviceState>,
+) -> BTreeMap<xinput::DeviceId, PointerDeviceState> {
     let mut pointer_device_states = BTreeMap::new();
     pointer_device_states.extend(
-        devices_query_result
-            .infos
+        devices
             .iter()
             .filter(|info| is_pointer_device(info.type_))
             .filter_map(|info| {
@@ -2517,10 +2527,7 @@ fn current_pointer_device_states(
                 }
             }),
     );
-    if pointer_device_states.is_empty() {
-        log::error!("Found no xinput mouse pointers.");
-    }
-    Some(pointer_device_states)
+    pointer_device_states
 }
 
 /// Returns true if the device is a pointer device. Does not include pointer device groups.
@@ -2912,6 +2919,24 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tablet_devices_without_scroll_axes_keep_their_own_source() {
+        let device = |deviceid, name: &str| xinput::XIDeviceInfo {
+            deviceid,
+            type_: xinput::DeviceType::SLAVE_POINTER,
+            attachment: 2,
+            enabled: true,
+            name: name.as_bytes().to_vec(),
+            classes: vec![],
+        };
+        let devices = [
+            device(10, "xwayland-tablet stylus:10"),
+            device(11, "xwayland-tablet eraser:10"),
+        ];
+        let states = pointer_states(&devices, &BTreeMap::new());
+        assert!(states.contains_key(&10) && states.contains_key(&11));
+    }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {
         test_keymap_with_variant(layouts, "")
