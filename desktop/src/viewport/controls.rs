@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 mod combine;
 mod crop;
-mod numbering;
+pub(in crate::viewport) mod numbering;
 mod ocr;
 mod optimize;
 mod output;
@@ -122,8 +122,6 @@ enum Panel {
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
-    /// M18: printed page labels.
-    Numbering(numbering::NumberingDialog),
     Output(Box<output::OutputDialog>),
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
@@ -239,7 +237,6 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
-            Panel::Numbering(_) => "numbering",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
             Panel::ConfirmClose { .. } => "confirm-close",
@@ -254,7 +251,7 @@ impl Controls {
             || self.settings_page.is_some()
             || matches!(
                 self.dialog.as_ref().map(|d| &d.panel),
-                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::Numbering(_))
+                Some(Panel::Ocr(_) | Panel::Output(_))
             )
     }
 
@@ -1223,7 +1220,6 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
-            Panel::Numbering(_) => ("numbering", Vec::new()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
@@ -1681,22 +1677,7 @@ impl Viewer {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 self.move_pages_by(action == MovePagesDown, targets, cx)
             }
-            NumberPages => {
-                let labels = self
-                    .document
-                    .as_ref()
-                    .and_then(|doc| doc.edits.as_ref())
-                    .and_then(|edits| edits.metadata().labels.clone());
-                if let Some(labels) = labels {
-                    let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
-                    let total = self.pages().len() as u32;
-                    let generation = self.shown_generation();
-                    let dialog = numbering::NumberingDialog::new(
-                        &selected, self.page, total, labels, generation, cx,
-                    );
-                    self.show_panel(Panel::Numbering(dialog), window, cx);
-                }
-            }
+            NumberPages => self.open_number_pages(window, cx),
             SetOpeningPage => {
                 // A page menu's one page, else the current page.
                 let targets = pages.unwrap_or_else(|| Targets {
@@ -1780,7 +1761,6 @@ impl Viewer {
                 }
             }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
-            Panel::Numbering(_) => return self.numbering_row(index, delta, window, cx),
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -1859,7 +1839,6 @@ impl Viewer {
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
-                Panel::Numbering(_) => return self.numbering_key(event, window, cx),
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
