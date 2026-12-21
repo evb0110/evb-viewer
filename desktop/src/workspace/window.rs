@@ -209,7 +209,7 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
             eprintln!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    crate::application::shutdown::quit(cx);
                 } else {
                     session::show_error("errors.file.open", None, cx);
                 }
@@ -1209,7 +1209,8 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
+    /// Writes the checkpoint at once, unless it is unchanged since the last write.
+    pub(super) fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
         self.checkpoint_due = true;
         self.write_tagged(None, cx);
     }

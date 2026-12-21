@@ -130,10 +130,11 @@ impl Config {
     }
 }
 
+static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
+
 /// The process's supervisor, shared by every window: created, and its
 /// predecessors' scratch swept, on first use.
 pub fn app() -> io::Result<Supervisor> {
-    static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
     if let Some(supervisor) = APP.get() {
         return Ok(supervisor.clone());
     }
@@ -141,6 +142,11 @@ pub fn app() -> io::Result<Supervisor> {
     let supervisor = APP.get_or_init(|| created).clone();
     supervisor.sweep();
     Ok(supervisor)
+}
+
+/// The process's supervisor if a job ever used it; shutdown does not create one.
+pub fn existing_app() -> Option<Supervisor> {
+    APP.get().cloned()
 }
 
 /// Detects the host resource tier from logical cores and physical RAM,

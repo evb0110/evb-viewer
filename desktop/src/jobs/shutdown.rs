@@ -770,4 +770,105 @@ mod tests {
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
         assert_eq!(*cleaned.lock().unwrap(), 1);
     }
+    /// The app's end-session handlers can ask again (a second SIGTERM, a query
+    /// and then the end): the first request owns the shutdown.
+    #[test]
+    fn a_repeated_system_shutdown_preserves_once_and_exits_once() {
+        let preserved = Arc::new(Mutex::new(0));
+        let count = preserved.clone();
+        let run = run_with(
+            Clocks {
+                system: Duration::from_secs(5),
+                ..SCALED
+            },
+            move |_| {
+                *count.lock().unwrap() += 1;
+                vec![busy(Duration::from_millis(30))]
+            },
+            |_| Vec::new(),
+        );
+        for _ in 0..3 {
+            run.coordinator.request_system_shutdown();
+        }
+        assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        run.coordinator.request_system_shutdown();
+        run.coordinator.request_quit(Reason::Graceful, None, None);
+        assert!(run.exits.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(*preserved.lock().unwrap(), 1);
+    }
+
+    /// The last window can close after the system asked to end: that quit
+    /// joins the system shutdown and runs no relaunch.
+    #[test]
+    fn a_quit_during_a_system_shutdown_stays_final() {
+        let relaunched = Arc::new(Mutex::new(false));
+        let flag = relaunched.clone();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let contexts = seen.clone();
+        let run = run_with(
+            Clocks {
+                system: Duration::from_secs(5),
+                ..SCALED
+            },
+            |_| vec![busy(Duration::from_millis(30))],
+            move |context| {
+                contexts.lock().unwrap().push(context);
+                Vec::new()
+            },
+        );
+        run.coordinator.request_system_shutdown();
+        run.coordinator.request_quit(
+            Reason::RecoveryRelaunch,
+            Some(Box::new(move || *flag.lock().unwrap() = true)),
+            None,
+        );
+        assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert!(!*relaunched.lock().unwrap());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Context {
+                reason: Reason::SystemShutdown,
+                preserve_recovery_state: true
+            }]
+        );
+    }
+
+    /// A failed preservation step (a draft that could not be written) still
+    /// reaches cleanup, which the app takes as "preservation settled", and
+    /// the quit keeps recovery state.
+    #[test]
+    fn a_failed_preservation_step_keeps_recovery_state_and_still_cleans_up() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let contexts = seen.clone();
+        let run = run(
+            |_| {
+                vec![
+                    Step::new("workspace", || {
+                        Err(StepError::Failed("a draft was not written".into()))
+                    }),
+                    busy(Duration::from_millis(5)),
+                ]
+            },
+            move |context| {
+                contexts.lock().unwrap().push(context);
+                Vec::new()
+            },
+        );
+        run.coordinator.request_quit(Reason::Graceful, None, None);
+        assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Context {
+                reason: Reason::Graceful,
+                preserve_recovery_state: true
+            }]
+        );
+        assert!(
+            run.log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("workspace failed"))
+        );
+    }
 }

@@ -44,6 +44,8 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
+// EVB Viewer patch: the app answers AppKit termination requests (see `platform.rs`).
+pub use platform::{cancel_termination, on_termination_request};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

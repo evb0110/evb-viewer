@@ -455,7 +455,7 @@ fn run(job: Job, manual: bool, cx: &mut App) {
                 return;
             }
             if event == Event::Exit {
-                cx.quit();
+                super::shutdown::relaunch(cx);
                 return;
             }
             if let Some(cohort) = owner.updates.cohort().map(str::to_owned) {

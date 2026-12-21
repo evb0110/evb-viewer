@@ -77,6 +77,19 @@ struct Drafts {
     failure: Option<String>,
     /// What the directory holds: the history generation and the note.
     stored: Option<(u64, NoteDrafts)>,
+    /// Shutdown waits for the drafts to reach the directory (W42).
+    flushes: Vec<futures::channel::oneshot::Sender<bool>>,
+}
+
+impl Drafts {
+    /// A fresh state for a new owner of the directory, keeping the waiting flushes.
+    fn reset(&mut self) {
+        let flushes = std::mem::take(&mut self.flushes);
+        *self = Self {
+            flushes,
+            ..Self::default()
+        };
+    }
 }
 
 impl SharedDocument {
@@ -257,7 +270,8 @@ impl SharedDocument {
             return;
         }
         // Now, not on a worker: a quit that follows must not leave discarded work to come back.
-        self.drafts = Drafts::default();
+        self.drafts.reset();
+        self.settle_flushes();
         if let Some(edits) = &self.edits {
             self.working = None;
             if let Err(error) = edits.retire(discarded) {
@@ -341,7 +355,40 @@ impl SharedDocument {
         self.drafts.failure.as_deref()
     }
 
+    /// Unsaved edits or an open note, which a crash checkpoint keeps.
+    pub fn unsaved(&self) -> bool {
+        self.dirty() || !self.notes.is_empty()
+    }
+
+    /// Writes the drafts now, if they changed, and resolves once the directory holds the latest
+    /// edits and notes: true when they were written, false when the write failed (W42).
+    pub fn flush_drafts(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        self.drafts.flushes.push(sender);
+        self.persist_drafts(cx);
+        receiver
+    }
+
+    /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
+    fn settle_flushes(&mut self) {
+        if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
+            return;
+        }
+        let written = self.drafts.failure.is_none();
+        for flush in self.drafts.flushes.drain(..) {
+            let _ = flush.send(written);
+        }
+    }
+
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
+        self.write_drafts(cx);
+        self.settle_flushes();
+    }
+
+    fn write_drafts(&mut self, cx: &mut Context<Self>) {
         let Some(edits) = &self.edits else {
             return;
         };
@@ -395,8 +442,9 @@ impl SharedDocument {
                     }
                 }
                 if std::mem::take(&mut document.drafts.again) {
-                    document.persist_drafts(cx);
+                    document.write_drafts(cx);
                 }
+                document.settle_flushes();
                 // The directory may be new: the window checkpoints name it.
                 cx.notify();
             });
@@ -436,7 +484,7 @@ impl SharedDocument {
             .begin_save(save_as, revision, pages, repair);
         self.saving = ticket.is_ok();
         if self.saving {
-            self.drafts = Drafts::default();
+            self.drafts.reset();
         }
         cx.notify();
         Some(ticket)
