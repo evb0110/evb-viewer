@@ -82,6 +82,22 @@ impl<'a> Files<'a> {
         let source = self.inputs.first().ok_or(io::ErrorKind::InvalidInput)?;
         // fs::copy uses copy-on-write where available, including APFS.
         fs::copy(source, &path)?;
+        // The copy also inherited the source's permissions. Save As from a
+        // read-only PDF must still be able to append to its private output.
+        let mut permissions = fs::metadata(&path)?.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if permissions.mode() & 0o200 == 0 {
+                permissions.set_mode(permissions.mode() | 0o200);
+                fs::set_permissions(&path, permissions)?;
+            }
+        }
+        #[cfg(not(unix))]
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            fs::set_permissions(&path, permissions)?;
+        }
         Ok(Box::new(BufWriter::new(
             File::options().append(true).open(path)?,
         )))
@@ -125,4 +141,34 @@ impl<'a> Files<'a> {
             result => result,
         }
     }
+}
+
+#[test]
+fn edits_append_to_the_scratch_copy_of_a_read_only_source() {
+    let root = std::env::temp_dir().join(format!("evb-read-only-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let source = root.join("original.pdf");
+    let original = b"%PDF-1.7\n%%EOF\n";
+    fs::write(&source, original).unwrap();
+    let permissions = fs::metadata(&source).unwrap().permissions();
+    let mut locked = permissions.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&source, locked).unwrap();
+    let inputs = [source.to_str().unwrap().to_owned()];
+    let files = Files::new(&inputs, root.to_str().unwrap());
+    let appended = files.append_input().and_then(|mut file| {
+        file.write_all(b"% edit\n")?;
+        file.flush()
+    });
+    let unchanged = fs::metadata(&source).unwrap().permissions().readonly();
+    fs::set_permissions(&source, permissions).unwrap();
+    let output = root.join("output");
+    let writable = !fs::metadata(&output).unwrap().permissions().readonly();
+    let bytes = fs::read(&output).unwrap();
+    let before = fs::read(&source).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    appended.unwrap();
+    assert!(unchanged && writable);
+    assert_eq!(before, original);
+    assert_eq!(bytes, [original.as_slice(), b"% edit\n"].concat());
 }

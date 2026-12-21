@@ -303,6 +303,7 @@ fn a_held_destination_refuses_save_and_saves_after_release() {
         assert!(session.dirty(), "{share}");
         holder.kill().unwrap();
         holder.wait().unwrap();
+        assert_eq!(refused.code, "file-busy", "{share}");
     }
     assert_eq!(
         session.save(None, &revision, &[page()]).unwrap(),
