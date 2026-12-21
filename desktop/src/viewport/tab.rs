@@ -1808,7 +1808,7 @@ impl Viewer {
                     )
                     .icon(Some("ph:magnifying-glass"))
                     .clear_button(
-                        strings.text("common.clear").to_owned(),
+                        strings.text("search.clearSearchLabel").to_owned(),
                         move |window, cx| {
                             clear_query.update(cx, |field, cx| field.clear_text(cx));
                             let focus = clear_query.focus_handle(cx);
