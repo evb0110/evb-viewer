@@ -358,320 +358,39 @@ fn copy_transcript_text(owner: &DocumentTab, target: CopiedTarget, content: Stri
     cx.refresh_windows();
 }
 
-/// Structured Markdown blocks for assistant replies (W39).
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum MarkdownBlock {
-    Heading {
-        level: u8,
-        text: String,
-    },
-    CodeBlock {
-        language: Option<String>,
-        code: String,
-    },
-    ListItem {
-        marker: String,
-        text: String,
-    },
-    BlockQuote(String),
-    Paragraph(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum InlineSpan {
-    Plain(String),
-    Bold(String),
-    Code(String),
-}
-
-fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
-    let mut blocks = Vec::new();
-    let mut lines = input.lines().peekable();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            let language = rest.trim();
-            let language = (!language.is_empty()).then(|| language.to_owned());
-            let mut code_lines = Vec::new();
-            for next in lines.by_ref() {
-                if next.trim().starts_with("```") {
-                    break;
-                }
-                code_lines.push(next);
-            }
-            blocks.push(MarkdownBlock::CodeBlock {
-                language,
-                code: code_lines.join("\n"),
-            });
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("### ") {
-            blocks.push(MarkdownBlock::Heading {
-                level: 3,
-                text: rest.trim().to_owned(),
-            });
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("## ") {
-            blocks.push(MarkdownBlock::Heading {
-                level: 2,
-                text: rest.trim().to_owned(),
-            });
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            blocks.push(MarkdownBlock::Heading {
-                level: 1,
-                text: rest.trim().to_owned(),
-            });
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("> ") {
-            blocks.push(MarkdownBlock::BlockQuote(rest.to_owned()));
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            blocks.push(MarkdownBlock::ListItem {
-                marker: "•".into(),
-                text: rest.to_owned(),
-            });
-            continue;
-        }
-        if let Some((num, rest)) = trimmed.split_once(". ")
-            && !num.is_empty()
-            && num.bytes().all(|b| b.is_ascii_digit())
-        {
-            blocks.push(MarkdownBlock::ListItem {
-                marker: format!("{num}."),
-                text: rest.to_owned(),
-            });
-            continue;
-        }
-        let mut paragraph = vec![line.trim_end()];
-        while let Some(peek) = lines.peek() {
-            let p = peek.trim();
-            if p.is_empty()
-                || p.starts_with("```")
-                || p.starts_with("# ")
-                || p.starts_with("## ")
-                || p.starts_with("### ")
-                || p.starts_with("> ")
-                || p.starts_with("- ")
-                || p.starts_with("* ")
-            {
-                break;
-            }
-            if let Some(next) = lines.next() {
-                paragraph.push(next.trim_end());
-            }
-        }
-        blocks.push(MarkdownBlock::Paragraph(paragraph.join("\n")));
-    }
-    blocks
-}
-
-fn parse_inline_spans(text: &str) -> Vec<InlineSpan> {
-    let mut spans = Vec::new();
-    let mut rest = text;
-    let mut plain = String::new();
-    while !rest.is_empty() {
-        if let Some(after_code) = rest.strip_prefix('`')
-            && let Some(end) = after_code.find('`')
-        {
-            if !plain.is_empty() {
-                spans.push(InlineSpan::Plain(std::mem::take(&mut plain)));
-            }
-            spans.push(InlineSpan::Code(after_code[..end].to_owned()));
-            rest = &after_code[end + 1..];
-            continue;
-        }
-        if let Some(after_bold) = rest.strip_prefix("**")
-            && let Some(end) = after_bold.find("**")
-        {
-            if !plain.is_empty() {
-                spans.push(InlineSpan::Plain(std::mem::take(&mut plain)));
-            }
-            spans.push(InlineSpan::Bold(after_bold[..end].to_owned()));
-            rest = &after_bold[end + 2..];
-            continue;
-        }
-        let mut chars = rest.chars();
-        if let Some(ch) = chars.next() {
-            plain.push(ch);
-            rest = chars.as_str();
-        }
-    }
-    if !plain.is_empty() {
-        spans.push(InlineSpan::Plain(plain));
-    }
-    spans
-}
-
-fn render_inline(text: &str, theme: Theme) -> AnyElement {
-    let spans = parse_inline_spans(text);
-    if spans.len() <= 1 && matches!(spans.first(), None | Some(InlineSpan::Plain(_))) {
-        return div()
-            .text_sm()
-            .text_color(theme.text)
-            .whitespace_normal()
-            .child(text.to_owned())
-            .into_any_element();
-    }
-    let mut row = div()
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .gap_1()
-        .text_sm()
-        .text_color(theme.text);
-    for span in spans {
-        row = row.child(match span {
-            InlineSpan::Plain(s) => div().whitespace_normal().child(s).into_any_element(),
-            InlineSpan::Bold(s) => div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .whitespace_normal()
-                .child(s)
-                .into_any_element(),
-            InlineSpan::Code(s) => div()
-                .px_1()
-                .rounded_sm()
-                .bg(theme.overlay)
-                .font_family("monospace")
-                .text_xs()
-                .child(s)
-                .into_any_element(),
-        });
-    }
-    row.into_any_element()
-}
-
 fn render_markdown(
     owner: &DocumentTab,
     message_index: usize,
     body: &str,
     copied: Option<CopiedTarget>,
-    theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let blocks = parse_markdown(body);
-    if blocks.is_empty() {
-        return div()
-            .text_sm()
-            .text_color(theme.text)
-            .whitespace_normal()
-            .child(body.to_owned())
-            .into_any_element();
-    }
-    let mut col = div().flex().flex_col().gap_1();
-    let mut code_index = 0usize;
-    for block in blocks {
-        match block {
-            MarkdownBlock::Heading {
-                level,
-                text: heading,
-            } => {
-                let d = div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .whitespace_normal();
-                col = col.child(match level {
-                    1 => d.text_base().child(heading),
-                    _ => d.text_sm().child(heading),
-                });
-            }
-            MarkdownBlock::CodeBlock { language, code } => {
-                let this_code = code_index;
-                code_index += 1;
-                let is_copied = copied == Some(CopiedTarget::Code(message_index, this_code));
-                let copy_label = if is_copied {
-                    text(cx, "assistant.copyMessageCopied")
-                } else {
-                    text(cx, "assistant.copyCode")
-                };
-                let copy_owner = owner.clone();
-                let copy_value = code.clone();
-                col = col.child(
-                    div()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.overlay)
-                        .p_2()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .child(language.unwrap_or_default()),
-                                )
-                                .child(secret_control(
-                                    ("assistant-copy-code", message_index * 100 + this_code),
-                                    copy_label.clone(),
-                                    theme,
-                                    move |_, cx| {
-                                        copy_transcript_text(
-                                            &copy_owner,
-                                            CopiedTarget::Code(message_index, this_code),
-                                            copy_value.clone(),
-                                            cx,
-                                        );
-                                    },
-                                    copy_label,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .font_family("monospace")
-                                .text_xs()
-                                .text_color(theme.text)
-                                .whitespace_normal()
-                                .child(code),
-                        ),
-                );
-            }
-            MarkdownBlock::ListItem { marker, text: item } => {
-                col = col.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_1()
-                        .pl_2()
-                        .child(div().text_sm().text_color(theme.muted).child(marker))
-                        .child(div().flex_1().min_w_0().child(render_inline(&item, theme))),
-                );
-            }
-            MarkdownBlock::BlockQuote(quote) => {
-                col = col.child(
-                    div()
-                        .pl_2()
-                        .border_l_2()
-                        .border_color(theme.border)
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(quote),
-                );
-            }
-            MarkdownBlock::Paragraph(p) => {
-                col = col.child(render_inline(&p, theme));
-            }
-        }
-    }
-    col.into_any_element()
+    let copied_block = match copied {
+        Some(CopiedTarget::Code(msg, block)) if msg == message_index => Some(block),
+        _ => None,
+    };
+    let copy_owner = owner.clone();
+    let on_copy: crate::ui::CodeCopyHandler = std::sync::Arc::new(move |block_key, code, cx| {
+        copy_transcript_text(
+            &copy_owner,
+            CopiedTarget::Code(message_index, block_key),
+            code,
+            cx,
+        );
+    });
+    let labels = crate::ui::MarkdownLabels {
+        copy_code: text(cx, "assistant.copyCode").into(),
+        copied_code: text(cx, "assistant.copyMessageCopied").into(),
+    };
+    crate::ui::markdown(
+        ("assistant-markdown", message_index),
+        body.to_owned(),
+        labels,
+        copied_block,
+        Some(on_copy),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// The model, its efforts and its speed: only what the provider reports.
@@ -1619,7 +1338,7 @@ pub fn mount(
                 let copy_owner = owner.clone();
                 let copy_body = body.clone();
                 let rendered_body = if message.role == Role::Assistant {
-                    render_markdown(&owner, index, &body, panel_copied, theme, cx)
+                    render_markdown(&owner, index, &body, panel_copied, cx)
                 } else {
                     div()
                         .text_sm()
@@ -2189,42 +1908,39 @@ mod tests {
         );
     }
 
-    #[test]
-    fn markdown_blocks_parses_headings_lists_code_and_paragraphs() {
-        let md = "# Title\n\nIntro with **bold** and `code`.\n\n- Bullet one\n2. Numbered\n> Quoted\n\n```rust\nfn main() {}\n```";
-        let blocks = parse_markdown(md);
-        assert_eq!(
-            blocks,
-            vec![
-                MarkdownBlock::Heading {
-                    level: 1,
-                    text: "Title".into()
-                },
-                MarkdownBlock::Paragraph("Intro with **bold** and `code`.".into()),
-                MarkdownBlock::ListItem {
-                    marker: "•".into(),
-                    text: "Bullet one".into()
-                },
-                MarkdownBlock::ListItem {
-                    marker: "2.".into(),
-                    text: "Numbered".into()
-                },
-                MarkdownBlock::BlockQuote("Quoted".into()),
-                MarkdownBlock::CodeBlock {
-                    language: Some("rust".into()),
-                    code: "fn main() {}".into()
-                },
-            ]
-        );
-        assert_eq!(
-            parse_inline_spans("Use **bold** and `fn()`"),
-            vec![
-                InlineSpan::Plain("Use ".into()),
-                InlineSpan::Bold("bold".into()),
-                InlineSpan::Plain(" and ".into()),
-                InlineSpan::Code("fn()".into()),
-            ]
-        );
+    #[gpui::test]
+    fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-md".into(),
+            document: Some(1),
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        struct MarkdownHost {
+            owner: DocumentTab,
+        }
+        impl gpui::Render for MarkdownHost {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let md = "# Title\n\nIntro with **bold**, `code` and [link](https://example.org).\n\n- Bullet one\n2. Numbered\n> Quoted\n\n```rust\nfn main() {}\n```";
+                div().size_full().child(render_markdown(
+                    &self.owner,
+                    0,
+                    md,
+                    Some(CopiedTarget::Code(0, 0)),
+                    cx,
+                ))
+            }
+        }
+        let (_, visual) = cx.add_window_view(move |_, _| MarkdownHost { owner });
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
     }
 
     #[gpui::test]
