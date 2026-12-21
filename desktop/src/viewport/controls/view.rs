@@ -1514,7 +1514,7 @@ impl Viewer {
                     .id(("recent-reveal", index))
                     .role(Role::Button)
                     .aria_label(format!("{reveal_label}: {}", entry.file_name))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(reveal_tip.clone(), theme)).into())
+                    .tooltip(crate::ui::tooltip(reveal_tip.clone(), ""))
                     .w(px(28. * scale))
                     .h(px(24. * scale))
                     .flex()
