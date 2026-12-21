@@ -1337,6 +1337,7 @@ impl Viewer {
                 .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
             Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
             self.record(json!({"event": "sidebar-width", "width": rounded}));
+            self.rested = false;
             cx.notify();
         }
     }
@@ -1853,6 +1854,7 @@ impl Viewer {
                             .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
                         Settings::set_preference(PreferenceEdit::SidebarWidth(clamped), cx);
                         viewer.record(json!({"event": "sidebar-width", "width": clamped}));
+                        viewer.rested = false;
                         cx.stop_propagation();
                         cx.notify();
                     }

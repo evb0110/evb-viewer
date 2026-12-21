@@ -2852,7 +2852,9 @@ impl Viewer {
             "pages": pages,
             "tiles": document.tiles.len(),
             "missing": document.tiles.missing(),
-            "counts": {"requests": document.tiles.counts.requests, "delivered": document.tiles.counts.delivered,
+            "counts": {"requests": document.tiles.counts.requests,
+                "railRequests": document.tiles.counts.rail_requests,
+                "delivered": document.tiles.counts.delivered,
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
@@ -2897,6 +2899,7 @@ impl Viewer {
         });
         line["railScroll"] = json!(self.rail.scroll_top());
         line["railDropping"] = json!(self.rail.dropping_slot());
+        line["railBlankRows"] = json!(self.rail.blank_rows());
         if let Some(Document {
             source: Source::Djvu(view),
             session,
