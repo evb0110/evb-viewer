@@ -1,13 +1,31 @@
-# GPUI macOS menu backport
+# GPUI macOS backports
 
 This is the source, normalized Cargo manifest and Apache 2.0 license from
 [gpui_platform_macos 0.3.0](https://crates.io/crates/gpui_platform_macos/0.3.0)
 (SHA-256 `c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd`).
 
-Only `src/platform.rs` differs. It backports the action tables and tests from
+Only `src/platform.rs` and the export of its two termination functions in
+`src/gpui_platform_macos.rs` differ. They carry two patches.
+
+**Menu actions.** The action tables and tests from
 [GPUI #761](https://github.com/zed-industries/gpui/pull/761) for
 [issue #760](https://github.com/zed-industries/gpui/issues/760), including the
 [reserved AppKit tag range and unknown-tag handling](https://github.com/zed-industries/gpui/blob/0ca31732c30d6992615bc084acc6fcb2a7b36e8c/crates/gpui_platform_macos/src/platform.rs).
 Validation uses the 0.3 boolean callback. Rebuilding one menu releases its old
-actions while preserving the other menu's commands. Remove the patch and the
-local notice entry when the pinned release contains these changes.
+actions while preserving the other menu's commands.
+
+**Termination requests (EVB Viewer, W42).** GPUI 0.3.0 implements only
+`applicationWillTerminate:`, so Dock-menu Quit, logout, restart and shutdown
+ended the process without the app's quit flow. The delegate now implements
+`applicationShouldTerminate:`. An app that calls `on_termination_request`
+receives each termination GPUI did not start, and AppKit waits with
+`NSTerminateLater`. GPUI's next quit replies YES instead of sending
+`terminate:` again, and `cancel_termination` replies NO. GPUI's own quit, and
+an app without the hook, still terminate at once. No upstream issue tracks
+this yet; `termination_tests` covers the state and the registered delegate
+method without a window.
+
+Run the vendored tests from `desktop/` with
+`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests`.
+Remove each patch, and the local notice entry with the last one, when the
+pinned release contains it.

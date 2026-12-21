@@ -1593,6 +1593,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
+ "gpui_platform_macos",
  "image",
  "libc",
  "log",
