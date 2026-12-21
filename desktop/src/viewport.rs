@@ -1247,7 +1247,9 @@ impl Viewer {
         let Some(key) = uploaded else {
             return false;
         };
-        self.rail.wanted().contains(key) || document.tiles.raster_complete(key)
+        self.rail.wanted().contains(key)
+            || self.scan_rail_wants(key)
+            || document.tiles.raster_complete(key)
     }
 
     fn fault(&mut self, why: &str, cx: &mut Context<Self>) {

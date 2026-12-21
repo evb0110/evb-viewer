@@ -85,11 +85,20 @@ impl SharedDocument {
             return Ok(());
         };
         let options = self.scan.options.clone();
-        let total = pages
-            .as_ref()
-            .map_or(records.pages.len() as u32, |p| p.len() as u32);
+        let page_count = records.pages.len() as u32;
+        let run_pages: Vec<u32> = match &pages {
+            Some(subset) => subset
+                .iter()
+                .copied()
+                .filter(|&p| p >= 1 && p <= page_count && !options.page(p).excluded)
+                .collect(),
+            None => (1..=page_count)
+                .filter(|&p| !options.page(p).excluded)
+                .collect(),
+        };
+        let total = run_pages.len() as u32;
         let name = output::path(&self.destination(), pages.is_some());
-        let running = self.scan.begin_run(total);
+        let running = self.scan.begin_run(run_pages);
         let (serial, stop) = (running.serial, running.stop.clone());
         let owner = self.key;
         session::log(
