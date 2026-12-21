@@ -277,6 +277,24 @@ impl Viewer {
         cx.notify();
     }
 
+    fn apply_label_range(
+        &mut self,
+        total: u32,
+        first: u32,
+        last: u32,
+        replacement: &LabelRange,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, edits)) = self.edit_snapshot() else {
+            return;
+        };
+        let Some(current) = edits.metadata().labels.as_deref() else {
+            return;
+        };
+        let labels = metadata::replace(total, current, first, last, replacement);
+        self.set_labels("apply", labels, cx);
+    }
+
     /// The labels as edited, as one undoable metadata change; `name` is the log's.
     fn set_labels(&mut self, name: &'static str, labels: Vec<LabelRange>, cx: &mut Context<Self>) {
         let Some((_, mut edits)) = self.edit_snapshot() else {
@@ -320,17 +338,21 @@ impl Viewer {
         match index {
             SCOPE | STYLE | START => numbering.step(index, delta >= 0),
             APPLY => {
-                let Some(labels) = d
+                let Some((first, last)) = numbering.target() else {
+                    return;
+                };
+                let Some(replacement) = d
                     .prefix
                     .read(cx)
                     .entry()
-                    .and_then(|prefix| numbering.applied(prefix))
+                    .map(|prefix| numbering.replacement(prefix))
                 else {
                     return;
                 };
+                let total = numbering.total;
                 self.dismiss(window, cx);
                 if self.targets_current(generation, cx) {
-                    self.set_labels("apply", labels, cx);
+                    self.apply_label_range(total, first, last, &replacement, cx);
                 }
             }
             CLEAR => {
@@ -567,5 +589,98 @@ mod tests {
         all.start = "2".into();
         let labels = PageLabels::from_ranges(&all.applied("").unwrap(), 3);
         assert_eq!(labels.label(1).as_deref(), Some("ii"));
+    }
+
+    #[gpui::test]
+    fn concurrent_linked_number_pages_dialogs_preserve_disjoint_ranges(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::{Action, Origin};
+        let (linked, cx) = crate::viewport::tab::tests::linked(cx, "concurrent-numbering");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (
+                linked.shared.clone(),
+                linked.a.clone(),
+                linked.b.clone(),
+                linked.dir.clone(),
+            )
+        });
+        // Initialize editable page labels on the shared 4-page PDF.
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let edits = doc.edits.as_mut().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], 4));
+                edits.set_metadata(meta).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Open Number Pages in both linked views BEFORE either applies:
+        // A targets page 1 with "INTRO-"; B targets page 3 with "APP-".
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.rail.selection.toggle(1);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::NumberPages, Origin::Menu, target, window, cx);
+                let Some(Dialog {
+                    panel: Panel::Numbering(d),
+                    ..
+                }) = &viewer.controls.dialog
+                else {
+                    panic!("A numbering dialog open");
+                };
+                d.prefix
+                    .update(cx, |field, cx| field.set_text("INTRO-", window, cx));
+            });
+            b.update(cx, |viewer, cx| {
+                viewer.rail.selection.toggle(3);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::NumberPages, Origin::Menu, target, window, cx);
+                let Some(Dialog {
+                    panel: Panel::Numbering(d),
+                    ..
+                }) = &viewer.controls.dialog
+                else {
+                    panic!("B numbering dialog open");
+                };
+                d.prefix
+                    .update(cx, |field, cx| field.set_text("APP-", window, cx));
+            });
+        });
+
+        // Apply A, then apply B.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| viewer.numbering_row(APPLY, 1, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| viewer.numbering_row(APPLY, 1, window, cx));
+        });
+        cx.run_until_parked();
+
+        let ranges = cx.update(|_, cx| {
+            shared
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .labels
+                .clone()
+                .unwrap()
+        });
+        let labels = PageLabels::from_ranges(&ranges, 4);
+        assert_eq!(
+            labels.label(1).as_deref(),
+            Some("INTRO-1"),
+            "applying B on page 3 must preserve A's folio on page 1"
+        );
+        assert_eq!(labels.label(2).as_deref(), Some("2"));
+        assert_eq!(labels.label(3).as_deref(), Some("APP-1"));
+        assert_eq!(labels.label(4).as_deref(), Some("4"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

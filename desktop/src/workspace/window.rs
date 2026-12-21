@@ -2063,7 +2063,9 @@ impl WorkspaceWindow {
             }
         }
         for id in redundant {
-            self.remove_tab(&id, window, cx);
+            if self.try_close_tab(&id, &Confirmations::default(), window, cx) != Decision::Ready {
+                return;
+            }
         }
         let incoming: Vec<String> = self
             .model
@@ -2137,24 +2139,26 @@ impl WorkspaceWindow {
         answers: &Confirmations,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Decision {
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
-            return;
+            return Decision::Blocked;
         };
         // The only tab, empty: Close closes the window, as before tabs.
         if self.tabs.len() == 1 && viewer.read(cx).vacant() {
             if self.try_close(window, cx) {
                 window.remove_window();
+                return Decision::Ready;
             }
-            return;
+            return Decision::Blocked;
         }
         let survives = viewer
             .read(cx)
             .shared()
             .is_some_and(|shared| shared.read(cx).views() > 1);
-        match viewer.update(cx, |viewer, cx| {
+        let decision = viewer.update(cx, |viewer, cx| {
             viewer.may_close(Scope::Tab, survives, answers, window, cx)
-        }) {
+        });
+        match decision {
             Decision::Ready => self.remove_tab(tab, window, cx),
             Decision::Prompted => {
                 self.model.activate(tab);
@@ -2162,6 +2166,7 @@ impl WorkspaceWindow {
             }
             Decision::Blocked => {}
         }
+        decision
     }
 
     /// Takes a tab out; its view closes and lets its document go.
