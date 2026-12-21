@@ -7,14 +7,14 @@
 //! passes localized labels and optional `ph:` icon names, and handles updates
 //! in [`SegmentedControl::on_change`].
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, FONT_SIZE_SM, OPACITY_DISABLED,
-    SPACE_LG, SPACE_SM,
+    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
+    OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
-    App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, rgba, svg,
+    App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px, rgba, svg,
 };
 use std::rc::Rc;
 
@@ -58,6 +58,7 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     label: SharedString,
     options: Vec<SegmentOption<T>>,
     selected: T,
+    equal_widths: bool,
     disabled: bool,
     on_change: Option<ChangeHandler<T>>,
 }
@@ -74,9 +75,20 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             label: label.into(),
             options,
             selected,
+            equal_widths: false,
             disabled: false,
             on_change: None,
         }
+    }
+
+    /// Forces equal-width non-wrapping segments (`flex: 1 1 0%`, matching
+    /// Stable's `.settings-theme-options`). By default segments use
+    /// content-aware proportional sizing with wrapping (`flex: 1 0 auto`,
+    /// matching Stable's `.settings-choice-group`) so long translations never
+    /// overflow segment borders.
+    pub fn equal_widths(mut self, equal_widths: bool) -> Self {
+        self.equal_widths = equal_widths;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -131,8 +143,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .is_some_and(|settings| settings.active.dark);
         let theme = Theme::new(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
-        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let toned: gpui::Hsla = rgba(palette.text_toned).into();
+        let primary_fg: Hsla = rgba(palette.primary_fg).into();
+        let field_border: Hsla = rgba(palette.field_border).into();
+        let hover_tint: Hsla = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
         let group_disabled = self.disabled;
         let selected_ix = self
             .options
@@ -149,16 +162,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             })
             .collect();
 
+        let equal_widths = self.equal_widths;
         let mut row = div()
             .id(self.id.clone())
             .role(Role::RadioGroup)
             .aria_label(self.label)
             .flex()
+            .when(!equal_widths, |el| el.flex_wrap())
             .w_full()
             .min_h(px(CONTROL_HEIGHT_SM))
             .overflow_hidden()
             .border_1()
-            .border_color(theme.strong_border)
+            .border_color(field_border)
             .rounded(px(CONTROL_RADIUS))
             .bg(theme.chrome)
             .when(group_disabled, |el| el.opacity(OPACITY_DISABLED));
@@ -179,11 +194,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             let (bg, fg) = if is_selected && !item_disabled {
                 (theme.primary, primary_fg)
             } else if is_selected {
-                (theme.selected, toned)
+                (theme.selected, theme.muted)
             } else if item_disabled {
                 (gpui::transparent_black(), theme.muted)
             } else {
-                (gpui::transparent_black(), toned)
+                (gpui::transparent_black(), theme.text)
             };
 
             let mut segment = div()
@@ -197,43 +212,44 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     gpui::Toggled::False
                 })
                 .track_focus(&handle)
+                .relative()
                 .flex()
-                .flex_1()
-                .min_w_0()
+                .when(equal_widths, |el| el.flex_1().min_w_0().px(px(SPACE_LG)))
+                .when(!equal_widths, |el| {
+                    el.flex_grow(1.0)
+                        .flex_shrink_0()
+                        .min_h(px(CONTROL_HEIGHT_SM - 2.))
+                        .px(px(SPACE_3XL))
+                        .ml(px(-1.))
+                        .mt(px(-1.))
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(field_border)
+                })
                 .items_center()
                 .justify_center()
                 .gap(px(SPACE_LG))
-                .px(px(SPACE_LG))
                 .py(px(SPACE_SM))
                 .bg(bg)
                 .text_color(fg)
-                .text_size(px(FONT_SIZE_SM))
+                .text_size(px(TEXT_SIZE_BODY_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
-                .when(ix > 0, |el| {
-                    el.border_l_1().border_color(theme.strong_border)
+                .when(equal_widths && ix > 0, |el| {
+                    el.border_l_1().border_color(field_border)
                 })
                 .when(!item_disabled, |el| el.cursor_pointer())
                 .when(!is_selected && !item_disabled, |el| {
-                    let hover_bg = theme.hover;
                     let hover_fg = theme.text;
-                    el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    el.hover(move |s| s.bg(hover_tint).text_color(hover_fg))
                 })
-                .when(focused && !item_disabled, |el| {
-                    let ring = if is_selected {
-                        primary_fg
-                    } else {
-                        theme.primary
-                    };
-                    el.border_2().border_color(ring)
-                })
-                .when(ix == 0, |el| {
+                .when(equal_widths && ix == 0, |el| {
                     el.rounded_l(px((CONTROL_RADIUS - 1.).max(0.)))
                 })
-                .when(ix + 1 == option_count, |el| {
+                .when(equal_widths && ix + 1 == option_count, |el| {
                     el.rounded_r(px((CONTROL_RADIUS - 1.).max(0.)))
                 })
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                .on_click(move |_, window, cx| {
                     if item_disabled {
                         return;
                     }
@@ -273,6 +289,28 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 );
             }
             segment = segment.child(option.label.clone());
+            // Inset focus outline matching Stable (`main.css:1078-1094`): drawn as an
+            // overlay so keyboard focus never shifts the segment's inner content.
+            if focused && !item_disabled {
+                let (ring, inset) = if is_selected {
+                    (primary_fg, px(DROP_INDICATOR_HEIGHT))
+                } else {
+                    (theme.primary, px(0.))
+                };
+                segment = segment.child(
+                    div()
+                        .absolute()
+                        .inset(inset)
+                        .border(px(DROP_INDICATOR_HEIGHT))
+                        .border_color(ring)
+                        .when(ix == 0, |el| {
+                            el.rounded_l(px((CONTROL_RADIUS - 2.).max(0.)))
+                        })
+                        .when(ix + 1 == option_count, |el| {
+                            el.rounded_r(px((CONTROL_RADIUS - 2.).max(0.)))
+                        }),
+                );
+            }
             row = row.child(segment);
         }
 
@@ -344,5 +382,79 @@ mod tests {
         cx.simulate_keystrokes("left");
         cx.run_until_parked();
         assert_eq!(view.read_with(&cx, |h, _| h.selected), Choice::Light);
+    }
+
+    #[gpui::test]
+    fn segmented_control_click_and_proportional_spanish_layout(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, point};
+        use std::cell::Cell;
+
+        struct ScaleHarness {
+            selected: &'static str,
+            changes: Rc<Cell<usize>>,
+            equal: bool,
+        }
+
+        impl Render for ScaleHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let view = cx.entity();
+                let changes = self.changes.clone();
+                div().p(px(12.)).w(px(460.)).child(
+                    SegmentedControl::new(
+                        "scale-es",
+                        "Tamaño de la interfaz",
+                        vec![
+                            SegmentOption::new("auto", "Automático"),
+                            SegmentOption::new("compact", "Compacto"),
+                            SegmentOption::new("default", "Predeterminado"),
+                            SegmentOption::new("comfortable", "Cómodo"),
+                            SegmentOption::new("large", "Grande"),
+                        ],
+                        self.selected,
+                    )
+                    .equal_widths(self.equal)
+                    .on_change(move |next, _, cx| {
+                        changes.set(changes.get() + 1);
+                        view.update(cx, |this, cx| {
+                            this.selected = next;
+                            cx.notify();
+                        });
+                    }),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let changes = Rc::new(Cell::new(0));
+        let changes_init = changes.clone();
+        let handle = cx.open_window(size(px(500.), px(120.)), move |_, _| ScaleHarness {
+            selected: "auto",
+            changes: changes_init,
+            equal: false,
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Clicking near the right edge hits "Grande" via `on_click` exactly once.
+        cx.simulate_click(point(px(430.), px(28.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), "large");
+        assert_eq!(changes.get(), 1);
+
+        // Equal-width mode also renders and switches cleanly.
+        view.update(&mut cx, |h, cx| {
+            h.equal = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(40.), px(28.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), "auto");
+        assert_eq!(changes.get(), 2);
     }
 }

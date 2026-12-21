@@ -11,17 +11,17 @@
 //!   the same 32 px bordered frame, optional leading icon, placeholder, and
 //!   focus ring while keeping direct `Field` ownership.
 use super::tokens::{
-    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FONT_SIZE_SM,
-    OPACITY_DISABLED, SPACE_3XL, SPACE_6XL, SPACE_SM,
+    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+    FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_6XL, SPACE_SM,
 };
 use crate::{
     field::Field,
     shell::{settings::Settings, theme::Theme},
 };
 use gpui::{
-    App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
     prelude::FluentBuilder, px, svg,
 };
 use std::rc::Rc;
@@ -222,6 +222,15 @@ impl RenderOnce for FieldFrame {
             } else {
                 theme.strong_border
             })
+            .when(focused && !disabled, |el| {
+                el.shadow(vec![BoxShadow {
+                    color: theme.primary.opacity(0.25),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(FOCUS_RING_WIDTH),
+                    inset: false,
+                }])
+            })
             .when_some(self.width, |el, w| el.w(w))
             .when(self.width.is_none(), |el| el.w_full())
             .when(disabled, |el| el.opacity(OPACITY_DISABLED))
@@ -284,8 +293,13 @@ impl RenderOnce for FieldFrame {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(svg().path("ph:x").size(px(14.)).text_color(theme.dimmed))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        // Prevent the parent FieldFrame from stealing the mouse-down
+                        // before `on_click` completes; `on_click` owns the action so
+                        // AT-SPI / UIA / AX expose Press/Invoke without double firing.
                         cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
                         if let Some(handler) = &on_clear {
                             handler(window, cx);
                         } else {
