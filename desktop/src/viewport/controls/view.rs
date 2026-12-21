@@ -7,6 +7,7 @@ use crate::shell::{
     icons, status,
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::tokens;
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
@@ -68,20 +69,110 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
     }
 }
 
+/// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
+/// breakpoints so Page, Zoom and More tools stay visible at minimum width
+/// while secondary clusters collapse progressively into `More tools`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToolbarLayout {
+    edges: bool,
+    file: bool,
+    history: bool,
+    tasks: bool,
+    nav_history: bool,
+    interaction: bool,
+    fit: bool,
+    page_edges: bool,
+}
+
+impl ToolbarLayout {
+    fn for_width(width: f32) -> Self {
+        Self {
+            edges: width >= 540.0,
+            file: width >= 720.0,
+            page_edges: width >= 720.0,
+            history: width >= 792.0,
+            tasks: width >= 900.0,
+            nav_history: width >= 980.0,
+            interaction: width >= 1040.0,
+            fit: width >= 1120.0,
+        }
+    }
+}
+
+fn toolbar_separator(theme: Theme, scale: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(1.0))
+        .h(px(20.0 * scale))
+        .bg(theme.border)
+}
+
+fn segmented_divider(theme: Theme, scale: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(1.0))
+        .h(px(20.0 * scale))
+        .bg(theme.border.opacity(0.75))
+}
+
+fn toolbar_icon_color(selected: bool, theme: Theme) -> gpui::Hsla {
+    if selected {
+        theme.primary
+    } else {
+        theme.text.opacity(0.86)
+    }
+}
+
+fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) -> AnyElement {
+    let entity = cx.entity();
+    div()
+        .flex_none()
+        .on_children_prepainted(move |bounds, _, cx| {
+            if let Some(&rect) = bounds.first() {
+                entity.update(cx, |viewer, _| viewer.set_button_bounds(id, rect));
+            }
+        })
+        .child(el)
+        .into_any_element()
+}
+
+struct TaskTrigger {
+    id: &'static str,
+    label_key: &'static str,
+    icon: Option<&'static str>,
+    actions: &'static [Action],
+}
+
 impl Viewer {
-    fn control(&self, action: Action, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+    fn icon_control(
+        &self,
+        action: Action,
+        icon_override: Option<&'static str>,
+        segmented: bool,
+        focus: Focus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = action.state(focus);
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let (id, key, icon) = action.descriptor();
+        let (id, key, default_icon) = action.descriptor();
+        let icon = icon_override.unwrap_or(default_icon);
         let label = text(cx, key);
         let shortcut = action.hint();
-        let mut tip = if shortcut.is_empty() {
+        let tip = if shortcut.is_empty() {
             label.clone()
         } else {
             format!("{label}  {shortcut}")
         };
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let icon_size = tokens::TOOLBAR_ICON_SIZE * scale;
+        let radius = if segmented {
+            tokens::TOOLBAR_SEGMENTED_INNER_RADIUS
+        } else {
+            tokens::TOOLBAR_BUTTON_RADIUS
+        };
+        let ink = toolbar_icon_color(state.selected, theme);
         let mut button = div()
             .id(id)
             .role(Role::Button)
@@ -92,58 +183,18 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
-            .min_w(px(30. * scale))
-            .h(px(30. * scale))
-            .px_1()
-            .text_color(theme.primary)
+            .rounded(px(radius))
+            .min_w(px(control_h))
+            .h(px(control_h))
+            .px(px(tokens::TOOLBAR_BUTTON_PADDING * scale))
+            .text_color(ink)
             .when(state.selected, |item| item.bg(theme.selected))
             .when(!state.enabled, |item| {
-                item.opacity(0.45)
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
-        if action == Action::Reader(Command::PageNavigation) {
-            let count = self.pages().len();
-            let page = if self.entry.is_empty() {
-                self.page_text()
-            } else {
-                format!("{}▏", self.entry)
-            };
-            // A printed label also names the ordinal it stands for.
-            let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
-                format!(" ({})", self.page)
-            } else {
-                String::new()
-            };
-            let value = format!("{page}{ordinal} / {count}");
-            // Size the slot for the document. Roman numerals, offsets and
-            // edits must not move the adjacent zoom controls between pages.
-            let width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
-                176.
-            } else {
-                26. + 18. * count.to_string().len() as f32
-            };
-            tip.push('\n');
-            tip.push_str(&value);
-            button = button
-                .aria_description(value.clone())
-                .w(px(width * scale))
-                .flex_shrink(1.)
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_ellipsis_middle()
-                        .child(value),
-                );
-        } else if let Some(data) = icons::svg(icon) {
-            // GPUI only paints inline SVGs with a color on the SVG itself.
-            button = button.child(
-                svg()
-                    .data(data)
-                    .size(px(19. * scale))
-                    .text_color(theme.primary),
-            );
+        if let Some(data) = icons::svg(icon) {
+            button = button.child(svg().data(data).size(px(icon_size)).text_color(ink));
         } else {
             button = button.child(label);
         }
@@ -151,15 +202,507 @@ impl Viewer {
             button = button
                 .keyboard_control(theme)
                 .cursor_pointer()
-                .hover(move |s| s.bg(theme.selected))
+                .hover(move |s| {
+                    s.bg(if state.selected {
+                        theme.selected
+                    } else {
+                        theme.hover
+                    })
+                    .text_color(if state.selected {
+                        theme.primary
+                    } else {
+                        theme.text
+                    })
+                })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
                 }));
         }
-        button
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+        let diag = diagnostic_id(action);
+        track_button(
+            button.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into()),
+            diag,
+            cx,
+        )
+    }
+
+    fn control(&self, action: Action, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+        self.icon_control(action, None, false, focus, cx)
+    }
+
+    fn save_split_control(&self, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let save = Action::Reader(Command::Save);
+        let save_as = Action::Reader(Command::SaveAs);
+        let save_state = save.state(focus);
+        let save_as_state = save_as.state(focus);
+        let primary_enabled = save_state.enabled && !focus.saving;
+        let trigger_enabled = primary_enabled || save_as_state.enabled;
+
+        let save_label = if focus.save_failed {
+            text(cx, "status.saveFailed")
+        } else {
+            text(cx, "toolbar.save")
+        };
+        let save_shortcut = save.hint();
+        let save_tip = if save_shortcut.is_empty() {
+            save_label.clone()
+        } else {
+            format!("{save_label}  {save_shortcut}")
+        };
+        let options_label = text(cx, "toolbar.saveOptions");
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let primary_w = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round();
+        let trigger_w = (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
+        let icon_name = if focus.saving {
+            "ph:circle-notch"
+        } else {
+            "ph:floppy-disk"
+        };
+        let primary_ink = if focus.save_failed {
+            theme.error
+        } else if focus.dirty {
+            theme.primary
+        } else {
+            theme.text.opacity(0.86)
+        };
+        let mut primary = div()
+            .id("save")
+            .role(Role::Button)
+            .aria_label(save_label)
+            .aria_keyshortcuts(save_shortcut)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(primary_w))
+            .h(px(control_h))
+            .rounded_l(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .text_color(primary_ink)
+            .when(!primary_enabled, |item| {
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
+        if let Some(data) = icons::svg(icon_name) {
+            primary = primary.child(
+                svg()
+                    .data(data)
+                    .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                    .text_color(primary_ink),
+            );
+        }
+        if primary_enabled {
+            primary = primary
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
+                }));
+        }
+        let primary = track_button(
+            primary.tooltip(move |_, cx| cx.new(|_| Tip(save_tip.clone(), theme)).into()),
+            "save",
+            cx,
+        );
+
+        let trigger_ink = theme.text.opacity(0.86);
+        let mut trigger = div()
+            .id("save-options")
+            .role(Role::Button)
+            .aria_label(options_label.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(trigger_w))
+            .h(px(control_h))
+            .rounded_r(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .when(!primary_enabled, |item| {
+                item.rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            })
+            .text_color(trigger_ink)
+            .when(!trigger_enabled, |item| {
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
+        if let Some(data) = icons::svg("ph:caret-down") {
+            trigger = trigger.child(
+                svg()
+                    .data(data)
+                    .size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
+                    .text_color(trigger_ink),
+            );
+        }
+        if trigger_enabled {
+            trigger = trigger
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.open_command_menu(
+                        &[
+                            Action::Reader(Command::Save),
+                            Action::Reader(Command::SaveAs),
+                        ],
+                        window,
+                        cx,
+                    );
+                }));
+        }
+        let trigger =
+            trigger.tooltip(move |_, cx| cx.new(|_| Tip(options_label.clone(), theme)).into());
+
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .child(primary)
+            .child(trigger)
             .into_any_element()
+    }
+
+    fn edge_page_button(&self, last: bool, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let count = self.pages().len();
+        let enabled = focus.document.is_some()
+            && !focus.composing
+            && count > 0
+            && if last {
+                self.page < count
+            } else {
+                self.page > 1
+            };
+        let (id, key, icon) = if last {
+            (
+                "last-page",
+                "pageDropdown.lastPage",
+                "ph:caret-double-right",
+            )
+        } else {
+            (
+                "first-page",
+                "pageDropdown.firstPage",
+                "ph:caret-double-left",
+            )
+        };
+        let label = text(cx, key);
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let ink = theme.text.opacity(0.86);
+        let mut button = div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px((control_h * 0.85).round()))
+            .h(px(control_h))
+            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .text_color(ink)
+            .when(!enabled, |item| {
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
+        if let Some(data) = icons::svg(icon) {
+            button = button.child(svg().data(data).size(px(15.0 * scale)).text_color(ink));
+        }
+        if enabled {
+            button = button
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                    viewer.jump_edge(last, cx);
+                }));
+        }
+        button
+            .tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), theme)).into())
+            .into_any_element()
+    }
+
+    fn page_control_group(
+        &self,
+        show_edges: bool,
+        focus: Focus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+
+        let page_action = Action::Reader(Command::PageNavigation);
+        let page_state = page_action.state(focus);
+        let count = self.pages().len();
+        let page = if self.entry.is_empty() {
+            self.page_text()
+        } else {
+            format!("{}▏", self.entry)
+        };
+        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+            format!(" ({})", self.page)
+        } else {
+            String::new()
+        };
+        let value = format!("{page}{ordinal} / {count}");
+        let field_width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+            136.0
+        } else {
+            (40.0 + 16.0 * count.to_string().len() as f32).max(76.0)
+        };
+        let label = text(cx, page_action.descriptor().1);
+        let shortcut = page_action.hint();
+        let tip = if shortcut.is_empty() {
+            format!("{label}\n{value}")
+        } else {
+            format!("{label}  {shortcut}\n{value}")
+        };
+        let mut display = div()
+            .id("page-navigation")
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_keyshortcuts(shortcut)
+            .aria_description(value.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(control_h))
+            .w(px(field_width * scale))
+            .px(px(6.0 * scale))
+            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .text_color(theme.text)
+            .when(!page_state.enabled, |item| {
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(value),
+            );
+        if page_state.enabled {
+            display = display
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
+                }));
+        }
+        let display = track_button(
+            display.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into()),
+            "page-navigation",
+            cx,
+        );
+
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(px(tokens::TOOLBAR_SEGMENTED_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .when(show_edges, |group| {
+                group
+                    .child(self.edge_page_button(false, focus, cx))
+                    .child(segmented_divider(theme, scale))
+            })
+            .child(self.icon_control(Action::PreviousPage, Some("ph:caret-left"), true, focus, cx))
+            .child(segmented_divider(theme, scale))
+            .child(display)
+            .child(segmented_divider(theme, scale))
+            .child(self.icon_control(Action::NextPage, Some("ph:caret-right"), true, focus, cx))
+            .when(show_edges, |group| {
+                group
+                    .child(segmented_divider(theme, scale))
+                    .child(self.edge_page_button(true, focus, cx))
+            })
+            .into_any_element()
+    }
+
+    fn zoom_control_group(&self, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let enabled = focus.document.is_some();
+        let label = text(cx, "zoom.actualSize");
+        let tip = format!("{}  {}", text(cx, "zoom.zoomIn"), self.zoom_label());
+        let ink = theme.text;
+        let mut display = div()
+            .id("zoom-label")
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(3.0 * scale))
+            .min_w(px(68.0 * scale))
+            .h(px(control_h))
+            .px(px(6.0 * scale))
+            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .text_color(ink)
+            .child(self.zoom_label())
+            .when_some(icons::svg("ph:caret-down"), |el, data| {
+                el.child(
+                    svg()
+                        .data(data)
+                        .size(px(11.0 * scale))
+                        .text_color(theme.muted),
+                )
+            })
+            .when(!enabled, |item| {
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
+        if enabled {
+            display = display
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.open_command_menu(
+                        &[
+                            Action::Reader(Command::ActualSize),
+                            Action::Reader(Command::FitWidth),
+                            Action::Reader(Command::FitHeight),
+                            Action::ZoomToArea,
+                            Action::Reader(Command::ContinuousScroll),
+                            Action::ViewModeSingle,
+                            Action::ViewModeFacing,
+                            Action::ViewModeFacingFirstSingle,
+                            Action::RotateLeft,
+                            Action::RotateRight,
+                        ],
+                        window,
+                        cx,
+                    );
+                }));
+        }
+        let display = track_button(
+            display.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into()),
+            "actual-size",
+            cx,
+        );
+
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(px(tokens::TOOLBAR_SEGMENTED_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .child(self.icon_control(Action::ZoomOut, Some("ph:minus"), true, focus, cx))
+            .child(segmented_divider(theme, scale))
+            .child(display)
+            .child(segmented_divider(theme, scale))
+            .child(self.icon_control(
+                Action::Reader(Command::Zoom),
+                Some("ph:plus"),
+                true,
+                focus,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn task_menu_trigger(
+        &self,
+        trigger: TaskTrigger,
+        active_state: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let label = text(cx, trigger.label_key);
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let ink = toolbar_icon_color(active_state, theme);
+        let mut btn = div()
+            .id(trigger.id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_selected(active_state)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.0 * scale))
+            .h(px(control_h))
+            .px(px(8.0 * scale))
+            .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .text_color(ink)
+            .when(active_state, |item| item.bg(theme.selected))
+            .when(!enabled, |item| {
+                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
+        if let Some(icon) = trigger.icon
+            && let Some(data) = icons::svg(icon)
+        {
+            btn = btn.child(svg().data(data).size(px(16.0 * scale)).text_color(ink));
+        }
+        btn = btn.child(div().whitespace_nowrap().child(label.clone()));
+        if let Some(data) = icons::svg("ph:caret-down") {
+            btn = btn.child(
+                svg()
+                    .data(data)
+                    .size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
+                    .text_color(theme.muted),
+            );
+        }
+        if enabled {
+            let actions = trigger.actions;
+            btn = btn
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if active_state {
+                        theme.selected
+                    } else {
+                        theme.hover
+                    })
+                    .text_color(if active_state {
+                        theme.primary
+                    } else {
+                        theme.text
+                    })
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.open_command_menu(actions, window, cx);
+                }));
+        }
+        track_button(
+            btn.tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), theme)).into()),
+            trigger.id,
+            cx,
+        )
+    }
+
+    fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
+        if let Some((_, existing)) = self.buttons.iter_mut().find(|(k, _)| *k == id) {
+            *existing = rect;
+        } else {
+            self.buttons.push((id, rect));
+        }
     }
 
     pub(in crate::viewport) fn header(
@@ -167,135 +710,265 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use Action::{
-            Edit, Menu, NextPage, PreviousPage, Reader, RotateLeft, RotateRight, ZoomOut,
-        };
+        use Action::*;
         use Command::*;
+        const ANNOTATE_MENU: &[Action] = &[
+            Edit,
+            Reader(QuickNote),
+            Highlight,
+            Underline,
+            StrikeOut,
+            Squiggly,
+            TextBox,
+            Draw,
+            Rectangle,
+            Circle,
+            Line,
+            Arrow,
+            Image,
+            PasteImage,
+            PenTabletMode,
+        ];
+        const SCAN_OCR_MENU: &[Action] = &[
+            Reader(Ocr),
+            Reader(ToggleTextReview),
+            Reader(ScanCleanup),
+            Reader(Crop),
+            NumberPages,
+            Reader(OptimizePdfForInteraction),
+            RepairAndSave,
+            Reader(ExportDocx),
+            ExportImages,
+            ExportTiff,
+            ConvertDjvu,
+        ];
+
         let focus = self.focus_state(window, cx);
-        // A split pane owns its toolbar. Its full width includes the sidebar,
-        // so neither the window nor the page canvas gives the right measure.
         let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let width = f32::from(*pane_width.read(cx)) / scale;
-        // Leave room for the full printed label before adding secondary controls.
-        let available = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
-            width - 100.
-        } else {
-            width
-        };
-        let mut bar = div()
+        let layout = ToolbarLayout::for_width(width);
+        let has_document = focus.document.is_some();
+
+        let bar = div()
+            .id("reader-toolbar")
+            .role(Role::Toolbar)
+            .aria_label(text(cx, "toolbar.readerToolbar"))
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .px_2()
+            .justify_between()
+            .gap(px(tokens::TOOLBAR_SECTION_GAP * scale))
+            .px(px(10.0 * scale))
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
             .h(px((crate::viewport::TOOLBAR * scale).round()))
-            .text_size(px(14. * scale));
-        let mut ids = Vec::new();
-        let actions = [
-            (Reader(OpenFile), 0.),
-            (Reader(Save), 550.),
-            (PreviousPage, 340.),
-            (Reader(PageNavigation), 0.),
-            (NextPage, 340.),
-            (ZoomOut, 460.),
-            (Reader(ActualSize), 460.),
-            (Reader(Zoom), 460.),
-            (Reader(FitWidth), 630.),
-            (Reader(FitHeight), 670.),
-            (RotateLeft, 710.),
-            (RotateRight, 750.),
-            (Reader(ContinuousScroll), 790.),
-            (Reader(ViewMode), 830.),
-            (Reader(DragMode), 870.),
-            (Edit, 520.),
-            (Reader(Print), 960.),
-            (Reader(CaptureRegion), 1000.),
-        ];
-        for (action, minimum) in actions {
-            if available < minimum || !action.state(focus).visible {
-                continue;
-            }
-            ids.push(diagnostic_id(action));
-            if action == Reader(ActualSize) {
-                let state = action.state(focus);
-                let label = text(cx, action.descriptor().1);
-                bar = bar.child(
+            .text_size(px(13.0 * scale));
+
+        let bar = if !has_document {
+            bar.child(
+                div()
+                    .id("title")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(text(cx, "app.title")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                    .child(self.control(Reader(OpenFile), focus, cx))
+                    .when(focus.assistant_enabled, |row| {
+                        row.child(self.control(ToggleAssistant, focus, cx))
+                    })
+                    .child(self.control(Reader(Settings), focus, cx))
+                    .child(self.icon_control(Menu, Some("ph:dots-three"), false, focus, cx)),
+            )
+        } else {
+            let mut left = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
+
+            if layout.edges {
+                left = left.child(
                     div()
-                        .id("zoom-label")
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .min_w(px(45. * scale))
-                        .text_center()
-                        .rounded_md()
-                        .child(self.zoom_label())
-                        .when(!state.enabled, |item| {
-                            item.opacity(0.45)
-                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        })
-                        .when(state.enabled, |button| {
-                            button
-                                .keyboard_control(theme)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                                    viewer.dispatch(
-                                        action,
-                                        Origin::Toolbar,
-                                        state.target,
-                                        window,
-                                        cx,
-                                    )
-                                }))
-                        }),
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .child(self.control(Reader(ToggleSidebar), focus, cx))
+                        .child(self.control(Find, focus, cx)),
                 );
-            } else {
-                bar = bar.child(self.control(action, focus, cx));
             }
-        }
-        // The document's name, as its tab shows it: a working revision's file is the store's, not
-        // the reader's (`r3.pdf` after a page operation or OCR).
-        let title = self.title(cx);
-        let title = format!("\u{2068}{title}\u{2069}");
-        ids.push("");
-        bar = bar.child(
-            div()
-                .id("title")
+            if layout.file {
+                left = left.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .when(Reader(Save).state(focus).visible, |cluster| {
+                            cluster.child(self.save_split_control(focus, cx))
+                        })
+                        .child(self.control(Reader(Print), focus, cx)),
+                );
+            }
+            if layout.history && Reader(Undo).state(focus).visible {
+                left = left.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .child(self.control(Reader(Undo), focus, cx))
+                        .child(self.control(Reader(Redo), focus, cx)),
+                );
+            }
+
+            let mut center = div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(theme.muted)
-                .child(title),
-        );
-        if focus.dirty || focus.composing {
-            ids.push("");
-            bar = bar.child(
-                div()
-                    .id("unsaved")
-                    .role(Role::Status)
-                    .text_color(theme.warning)
-                    .aria_label(text(cx, "tabs.unsavedChanges"))
-                    .child("●"),
-            );
-        }
-        for action in [Reader(Fullscreen), Reader(Settings), Menu] {
-            ids.push(diagnostic_id(action));
-            bar = bar.child(self.control(action, focus, cx));
-        }
-        let entity = cx.entity();
-        let bar = bar.on_children_prepainted(move |bounds, _, cx| {
-            entity.update(cx, |viewer, _| {
-                viewer.buttons = ids.iter().copied().zip(bounds).collect()
-            });
-        });
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
+
+            if layout.nav_history {
+                center = center.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded(px(tokens::TOOLBAR_SEGMENTED_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(self.icon_control(Reader(NavigateBack), None, true, focus, cx))
+                        .child(segmented_divider(theme, scale))
+                        .child(self.icon_control(Reader(NavigateForward), None, true, focus, cx)),
+                );
+            }
+
+            center = center
+                .child(self.page_control_group(layout.page_edges, focus, cx))
+                .child(self.zoom_control_group(focus, cx));
+
+            if layout.fit {
+                center = center.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .child(self.control(Reader(FitWidth), focus, cx))
+                        .child(self.control(Reader(FitHeight), focus, cx)),
+                );
+            }
+
+            let mut right = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
+
+            if layout.interaction {
+                right = right
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .child(self.control(Reader(DragMode), focus, cx))
+                            .child(self.icon_control(
+                                Reader(TextSelect),
+                                Some("ph:cursor-text"),
+                                false,
+                                focus,
+                                cx,
+                            ))
+                            .when(focus.pdf, |cluster| {
+                                cluster.child(self.icon_control(
+                                    Reader(QuickNote),
+                                    Some("ph:note"),
+                                    false,
+                                    focus,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(toolbar_separator(theme, scale));
+            }
+
+            if layout.tasks {
+                right = right
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .when(focus.pdf, |cluster| {
+                                cluster.child(self.task_menu_trigger(
+                                    TaskTrigger {
+                                        id: "toolbar-annotate",
+                                        label_key: "menu.annotate",
+                                        icon: Some("ph:pen-nib"),
+                                        actions: ANNOTATE_MENU,
+                                    },
+                                    focus.tool.is_some(),
+                                    focus.editable && !focus.composing,
+                                    cx,
+                                ))
+                            })
+                            .child(self.task_menu_trigger(
+                                TaskTrigger {
+                                    id: "toolbar-scan-ocr",
+                                    label_key: "toolbar.scanAndOcr",
+                                    icon: None,
+                                    actions: SCAN_OCR_MENU,
+                                },
+                                focus.scan || focus.review,
+                                !focus.composing,
+                                cx,
+                            )),
+                    )
+                    .child(toolbar_separator(theme, scale));
+            }
+
+            let fullscreen_icon = if focus.fullscreen {
+                Some("ph:corners-in")
+            } else {
+                Some("ph:corners-out")
+            };
+            let mut edges = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
+            if layout.edges {
+                edges = edges
+                    .child(self.icon_control(Reader(Fullscreen), fullscreen_icon, false, focus, cx))
+                    .when(focus.assistant_enabled, |cluster| {
+                        cluster.child(self.control(ToggleAssistant, focus, cx))
+                    })
+                    .child(self.control(Reader(Settings), focus, cx));
+            }
+            edges = edges.child(self.icon_control(Menu, Some("ph:dots-three"), false, focus, cx));
+            right = right.child(edges);
+
+            bar.child(left).child(center).child(right)
+        };
+
         div()
             .flex()
             .flex_col()
@@ -307,7 +980,7 @@ impl Viewer {
                     pane_width.write(cx, bar.size.width);
                 }
             })
-            .child(bar.id("reader-toolbar").role(Role::Toolbar))
+            .child(bar)
             .children(self.edit_header(focus, cx))
             .into_any_element()
     }
@@ -1485,5 +2158,44 @@ impl Viewer {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolbarLayout;
+
+    #[test]
+    fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
+        let wide = ToolbarLayout::for_width(1920.0);
+        assert!(wide.edges);
+        assert!(wide.file);
+        assert!(wide.history);
+        assert!(wide.nav_history);
+        assert!(wide.tasks);
+        assert!(wide.interaction);
+        assert!(wide.fit);
+        assert!(wide.page_edges);
+
+        // At 1280 px, Undo/Redo, Back/Forward, tasks, interaction and fit are all inline.
+        let standard = ToolbarLayout::for_width(1280.0);
+        assert_eq!(standard, wide);
+
+        // At minimum width (~480 px), secondary clusters collapse while Page, Zoom and More stay.
+        let min = ToolbarLayout::for_width(480.0);
+        assert!(!min.edges);
+        assert!(!min.file);
+        assert!(!min.history);
+        assert!(!min.nav_history);
+        assert!(!min.tasks);
+        assert!(!min.interaction);
+        assert!(!min.fit);
+        assert!(!min.page_edges);
+
+        // Progressive collapse order: fit -> interaction -> nav_history -> tasks -> history -> file -> edges.
+        let w1060 = ToolbarLayout::for_width(1060.0);
+        assert!(!w1060.fit && w1060.interaction && w1060.nav_history);
+        let w840 = ToolbarLayout::for_width(840.0);
+        assert!(!w840.tasks && w840.history && w840.file);
     }
 }
