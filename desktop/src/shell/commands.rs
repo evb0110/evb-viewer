@@ -307,14 +307,18 @@ impl Action {
                 "menu.rotateViewClockwise",
                 "ph:arrow-clockwise",
             ),
-            Self::ViewModeSingle => ("view-mode-single", "menu.singlePage", ""),
-            Self::ViewModeFacing => ("view-mode-facing", "menu.facingPages", ""),
+            Self::ViewModeSingle => ("view-mode-single", "menu.singlePage", "ph:file"),
+            Self::ViewModeFacing => ("view-mode-facing", "menu.facingPages", "ph:book-open"),
             Self::ViewModeFacingFirstSingle => (
                 "view-mode-facing-first-single",
                 "menu.facingWithFirstSingle",
-                "",
+                "ph:book-open",
             ),
-            Self::EqualizePageWidths => ("equalize-page-widths", "zoom.equalizePageWidths", ""),
+            Self::EqualizePageWidths => (
+                "equalize-page-widths",
+                "zoom.equalizePageWidths",
+                "ph:arrows-out-line-horizontal",
+            ),
             Self::Highlight => ("highlight", "annotations.highlight", "ph:highlighter"),
             Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
             Self::Underline => ("underline", "annotations.underline", "ph:text-underline"),
@@ -325,20 +329,24 @@ impl Action {
             ),
             Self::Squiggly => ("squiggly", "annotations.squiggly", "ph:wave-sine"),
             Self::TextBox => ("text-box", "annotations.text", "ph:text-t"),
-            Self::Draw => ("draw", "annotations.draw", "ph:scribble"),
+            Self::Draw => ("draw", "annotations.draw", "ph:pen-nib"),
             Self::Rectangle => ("rectangle", "annotations.rectangle", "ph:rectangle"),
             Self::Circle => ("circle", "annotations.circle", "ph:circle"),
             Self::Line => ("line", "annotations.line", "ph:line-segment"),
             Self::Arrow => ("arrow", "annotations.arrow", "ph:arrow-up-right"),
             Self::Image => ("image", "annotations.imageLabel", "ph:image"),
-            Self::PasteImage => ("paste-image", "menu.pasteImageFromClipboard", ""),
+            Self::PasteImage => (
+                "paste-image",
+                "menu.pasteImageFromClipboard",
+                "ph:clipboard-text",
+            ),
             Self::Close => ("close", "common.close", "ph:x"),
             Self::CloseWindow => ("close-window", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
-            Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", ""),
+            Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", "ph:trash"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
-            Self::SelectAll => ("select-all", "menu.selectAll", ""),
+            Self::SelectAll => ("select-all", "menu.selectAll", "ph:selection-all"),
             Self::Find => (
                 "search",
                 "documentSourceSidebar.searchPlaceholder",
@@ -346,104 +354,186 @@ impl Action {
             ),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
-            Self::RotatePagesClockwise => ("rotate-pages-cw", "pageOps.rotateCw", ""),
-            Self::RotatePagesCounterclockwise => ("rotate-pages-ccw", "pageOps.rotateCcw", ""),
-            Self::DeletePages => ("delete-pages", "pageOps.deletePages", ""),
-            Self::ExportImages => ("export-images", "menu.exportImages", "ph:image"),
-            Self::ExportTiff => ("export-multi-page-tiff", "menu.exportMultiPageTiff", ""),
-            Self::ConvertDjvu => ("convert-djvu", "menu.convertToPdf", ""),
-            Self::ExtractPages => ("extract-pages", "pageOps.extractPages", ""),
-            Self::InsertPagesBefore => ("insert-pages-before", "pageOps.insertBefore", ""),
-            Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", ""),
-            Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", ""),
-            Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", ""),
-            Self::NumberPages => ("number-pages", "pageNumbering.numberPages", ""),
-            Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", ""),
-            Self::ResetOpeningPage => ("reset-opening-page", "pageOps.resetOpeningPage", ""),
-            Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", ""),
-            Self::CombineFiles => ("combine-files", "menu.combineFiles", ""),
+            Self::RotatePagesClockwise => {
+                ("rotate-pages-cw", "pageOps.rotateCw", "ph:arrow-clockwise")
+            }
+            Self::RotatePagesCounterclockwise => (
+                "rotate-pages-ccw",
+                "pageOps.rotateCcw",
+                "ph:arrow-counter-clockwise",
+            ),
+            Self::DeletePages => ("delete-pages", "pageOps.deletePages", "ph:trash"),
+            Self::ExportImages => ("export-images", "menu.exportImages", "ph:images"),
+            Self::ExportTiff => (
+                "export-multi-page-tiff",
+                "menu.exportMultiPageTiff",
+                "ph:images",
+            ),
+            Self::ConvertDjvu => ("convert-djvu", "menu.convertToPdf", "ph:file-pdf"),
+            Self::ExtractPages => ("extract-pages", "pageOps.extractPages", "ph:export"),
+            Self::InsertPagesBefore => (
+                "insert-pages-before",
+                "pageOps.insertBefore",
+                "ph:file-plus",
+            ),
+            Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
+            Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", "ph:arrow-up"),
+            Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", "ph:arrow-down"),
+            Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
+            Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", "ph:book-open"),
+            Self::ResetOpeningPage => (
+                "reset-opening-page",
+                "pageOps.resetOpeningPage",
+                "ph:arrow-u-up-left",
+            ),
+            Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
+            Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
-            Self::NextTab => ("next-tab", "menu.newTab", ""),
-            Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
-            Self::NewPaneRight => ("new-pane-right", "menu.newPaneRight", ""),
-            Self::NewPaneDown => ("new-pane-down", "menu.newPaneDown", ""),
-            Self::SplitRight => ("split-right", "menu.splitEditorRight", ""),
-            Self::SplitDown => ("split-down", "menu.splitEditorDown", ""),
+            Self::NextTab => ("next-tab", "menu.newTab", "ph:arrow-right"),
+            Self::PreviousTab => ("previous-tab", "menu.newTab", "ph:arrow-left"),
+            Self::NewPaneRight => (
+                "new-pane-right",
+                "menu.newPaneRight",
+                "ph:square-split-horizontal",
+            ),
+            Self::NewPaneDown => (
+                "new-pane-down",
+                "menu.newPaneDown",
+                "ph:square-split-vertical",
+            ),
+            Self::SplitRight => (
+                "split-right",
+                "menu.splitEditorRight",
+                "ph:square-split-horizontal",
+            ),
+            Self::SplitDown => (
+                "split-down",
+                "menu.splitEditorDown",
+                "ph:square-split-vertical",
+            ),
             Self::MoveTabToNewWindow => (
                 "move-tab-to-new-window",
                 "menu.moveActiveTabToNewWindow",
-                "",
+                "ph:arrow-square-out",
             ),
-            Self::MergeWindows => ("merge-window-into", "menu.mergeWindowInto", ""),
+            Self::MergeWindows => ("merge-window-into", "menu.mergeWindowInto", "ph:browsers"),
             Self::ToggleAssistant => ("toggle-assistant", "menu.assistant", "ph:chat-circle-dots"),
-            Self::MaximizePane => ("maximize-pane", "menu.maximizePane", ""),
-            Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", ""),
+            Self::MaximizePane => ("maximize-pane", "menu.maximizePane", "ph:arrows-out"),
+            Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", "ph:pen-nib"),
             Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", "ph:scribble"),
-            Self::Quit => ("quit", "menu.quit", ""),
+            Self::Quit => ("quit", "menu.quit", "ph:x"),
         }
     }
 
     pub fn hint(self) -> String {
+        self.hint_for_platform(cfg!(target_os = "macos"))
+    }
+
+    /// Formats this action's keyboard shortcut using platform conventions:
+    /// - macOS: `⌃⌥⇧⌘` order with no separators (e.g. `⇧⌘N`, `⌃⇧⇥`), matching
+    ///   Stable's `app/constants/shortcuts.ts`.
+    /// - Windows/Linux: `Ctrl+Alt+Shift+Key` with `+` separators (e.g. `Ctrl+Shift+N`).
+    pub(crate) fn hint_for_platform(self, is_mac: bool) -> String {
         use Action::Reader;
         use Command::*;
-        let prefix = if cfg!(target_os = "macos") {
-            "⌘"
-        } else {
-            "Ctrl+"
+        let mod_key = |shift: bool, key: &str| -> String {
+            if is_mac {
+                if shift {
+                    format!("⇧⌘{key}")
+                } else {
+                    format!("⌘{key}")
+                }
+            } else if shift {
+                format!("Ctrl+Shift+{key}")
+            } else {
+                format!("Ctrl+{key}")
+            }
         };
-        let key = match self {
-            Reader(NavigateBack) if cfg!(target_os = "macos") => "[",
-            Reader(NavigateForward) if cfg!(target_os = "macos") => "]",
-            Reader(NavigateBack) => return "Alt+←".into(),
-            Reader(NavigateForward) => return "Alt+→".into(),
-            Reader(ToggleSidebar) => "B",
-            Action::NewTab => "T",
-            Action::NewPaneRight => "\\",
-            Action::NextTab => return "Ctrl+Tab".into(),
-            Action::PreviousTab => return "Ctrl+Shift+Tab".into(),
-            Action::ToggleAssistant => "Shift+A",
+        match self {
+            Reader(NavigateBack) => {
+                if is_mac {
+                    "⌘[".into()
+                } else {
+                    "Alt+←".into()
+                }
+            }
+            Reader(NavigateForward) => {
+                if is_mac {
+                    "⌘]".into()
+                } else {
+                    "Alt+→".into()
+                }
+            }
+            Reader(ToggleSidebar) => mod_key(false, "B"),
+            Action::NewTab => mod_key(false, "T"),
+            Action::NewPaneRight => mod_key(false, "\\"),
+            Action::NextTab => {
+                if is_mac {
+                    "⌃⇥".into()
+                } else {
+                    "Ctrl+Tab".into()
+                }
+            }
+            Action::PreviousTab => {
+                if is_mac {
+                    "⌃⇧⇥".into()
+                } else {
+                    "Ctrl+Shift+Tab".into()
+                }
+            }
+            Action::ToggleAssistant => mod_key(true, "A"),
             Action::MaximizePane => {
-                return if cfg!(target_os = "macos") {
+                if is_mac {
                     "⇧⌘↩".into()
                 } else {
                     "Ctrl+Shift+Enter".into()
-                };
+                }
             }
-            Action::CloseWindow if !cfg!(target_os = "macos") => "Shift+W",
-            Action::PenTabletMode => "Shift+D",
-            Action::NewWhiteboard => "Shift+B",
-            Action::Quit => "Q",
-            Reader(OpenFile) => "O",
-            Reader(Print) => "P",
-            Reader(PageNavigation) => "G",
-            Action::PreviousPage => return "PageUp".into(),
-            Action::NextPage => return "PageDown".into(),
-            Reader(Settings) => ",",
-            Reader(Fullscreen) => return "F11".into(),
-            Reader(Save) => "S",
-            Reader(SaveAs) => "Shift+S",
-            Reader(QuickNote) => "Shift+N",
-            Reader(ExportDocx) => "Shift+E",
-            Reader(Undo) => "Z",
-            Reader(Redo) if cfg!(target_os = "macos") => "Shift+Z",
-            Reader(Redo) => "Y",
-            Reader(Zoom) => "=",
-            Action::ZoomOut => "−",
-            Reader(ActualSize) => "0",
-            Reader(FitWidth) => "1",
-            Reader(FitHeight) => "2",
-            Action::Close => "W",
-            Action::Copy => "C",
-            Action::SelectAll => "A",
-            Action::Find => "F",
-            Action::Highlight => "Shift+H",
-            Action::DeleteAnnotation => return "Del".into(),
-            Action::Image => "Shift+I",
-            Action::PasteImage => "Shift+V",
-            Action::Menu => return "F10".into(),
-            _ => return String::new(),
-        };
-        format!("{prefix}{key}")
+            Action::CloseWindow if !is_mac => mod_key(true, "W"),
+            Action::PenTabletMode => mod_key(true, "D"),
+            Action::NewWhiteboard => mod_key(true, "B"),
+            Action::Quit => mod_key(false, "Q"),
+            Reader(OpenFile) => mod_key(false, "O"),
+            Reader(Print) => mod_key(false, "P"),
+            Reader(PageNavigation) => mod_key(false, "G"),
+            Action::PreviousPage => "PageUp".into(),
+            Action::NextPage => "PageDown".into(),
+            Reader(Settings) => mod_key(false, ","),
+            Reader(Fullscreen) => "F11".into(),
+            Reader(Save) => mod_key(false, "S"),
+            Reader(SaveAs) => mod_key(true, "S"),
+            Reader(QuickNote) => mod_key(true, "N"),
+            Reader(ExportDocx) => mod_key(true, "E"),
+            Reader(Undo) => mod_key(false, "Z"),
+            Reader(Redo) => {
+                if is_mac {
+                    mod_key(true, "Z")
+                } else {
+                    mod_key(false, "Y")
+                }
+            }
+            Reader(Zoom) => mod_key(false, "="),
+            Action::ZoomOut => mod_key(false, "−"),
+            Reader(ActualSize) => mod_key(false, "0"),
+            Reader(FitWidth) => mod_key(false, "1"),
+            Reader(FitHeight) => mod_key(false, "2"),
+            Action::Close => mod_key(false, "W"),
+            Action::Copy => mod_key(false, "C"),
+            Action::SelectAll => mod_key(false, "A"),
+            Action::Find => mod_key(false, "F"),
+            Action::Highlight => mod_key(true, "H"),
+            Action::DeleteAnnotation => {
+                if is_mac {
+                    "⌫".into()
+                } else {
+                    "Del".into()
+                }
+            }
+            Action::Image => mod_key(true, "I"),
+            Action::PasteImage => mod_key(true, "V"),
+            Action::Menu => "F10".into(),
+            _ => String::new(),
+        }
     }
 
     /// What stays available while the scan cleanup workspace stands in for the pages: leaving it,

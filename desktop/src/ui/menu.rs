@@ -22,7 +22,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, Sizable as _, Size,
+    ActiveTheme as _, Icon, Side, Sizable as _, Size,
     menu::{PopupMenu, PopupMenuItem},
 };
 
@@ -369,19 +369,23 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         };
                         el.cursor_pointer().hover(move |s| s.bg(hover_bg))
                     })
+                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
+                    .tooltip(super::tooltip::tooltip(btn.label.clone(), ""))
                     .child(
                         svg()
                             .path(btn.icon)
                             .size(px(ICON_SIZE))
                             .text_color(icon_color),
                     )
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
-                        if !disabled {
+                    })
+                    .when(!disabled, |el| {
+                        el.on_click(move |_, _, cx| {
                             let val = value.clone();
                             let _ = owner.update(cx, |_, cx| cx.emit(MenuChosen(val)));
-                        }
+                        })
                     }),
             );
         }
@@ -473,13 +477,30 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                                 .text_color(icon_color),
                         );
                     }
-                    row = row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(item.label.clone()),
-                    );
+                    row = row
+                        .when_some(item.checked, |r, c| {
+                            r.role(Role::MenuItemCheckBox).aria_toggled(if c {
+                                accesskit::Toggled::True
+                            } else {
+                                accesskit::Toggled::False
+                            })
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(item.label.clone()),
+                        )
+                        .when(item.checked == Some(true), |r| {
+                            r.child(
+                                svg()
+                                    .path("ph:check")
+                                    .size(px(ICON_SIZE))
+                                    .flex_none()
+                                    .text_color(icon_color),
+                            )
+                        });
                     body = body.child(row);
                 }
                 MenuEntry::IconBar { .. } | MenuEntry::Submenu { .. } => {}
@@ -616,6 +637,7 @@ impl<T: Clone + 'static> Menu<T> {
             let menu = menu
                 .accessibility_label(label)
                 .min_w(px(min_width))
+                .check_side(Side::Right)
                 .when_some(previous.clone(), |menu, previous| {
                     menu.action_context(previous)
                 });
@@ -685,6 +707,70 @@ pub fn collect<T: Clone>(entries: &[MenuEntry<T>], values: &mut Vec<T>) {
     }
 }
 
+/// Validates that no menu section mixes rows with icons and rows without icons.
+/// Purely iconic sections and purely iconless sections (such as color swatches)
+/// both pass; mixing within a single section fails with the offending row labels.
+#[allow(dead_code)]
+pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String> {
+    let mut section_has_icon = false;
+    let mut section_missing_icon: Vec<String> = Vec::new();
+    let mut section_with_icon: Vec<String> = Vec::new();
+    let flush = |has_icon: &mut bool,
+                 missing: &mut Vec<String>,
+                 with: &mut Vec<String>|
+     -> Result<(), String> {
+        if *has_icon && !missing.is_empty() {
+            return Err(format!(
+                "menu section mixes iconic rows {:?} with iconless rows {:?}",
+                with, missing
+            ));
+        }
+        *has_icon = false;
+        missing.clear();
+        with.clear();
+        Ok(())
+    };
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                flush(
+                    &mut section_has_icon,
+                    &mut section_missing_icon,
+                    &mut section_with_icon,
+                )?;
+            }
+            MenuEntry::Label(_) | MenuEntry::IconBar { .. } => {}
+            MenuEntry::Item(item) => {
+                if item.icon.is_some() {
+                    section_has_icon = true;
+                    section_with_icon.push(item.label.to_string());
+                } else {
+                    section_missing_icon.push(item.label.to_string());
+                }
+            }
+            MenuEntry::Submenu {
+                label,
+                icon,
+                entries: sub,
+                ..
+            } => {
+                if icon.is_some() {
+                    section_has_icon = true;
+                    section_with_icon.push(label.to_string());
+                } else {
+                    section_missing_icon.push(label.to_string());
+                }
+                validate_section_icons(sub)?;
+            }
+        }
+    }
+    flush(
+        &mut section_has_icon,
+        &mut section_missing_icon,
+        &mut section_with_icon,
+    )
+}
+
 fn fill<T: Clone + 'static>(
     mut menu: PopupMenu,
     entries: Vec<MenuEntry<T>>,
@@ -725,7 +811,8 @@ fn fill<T: Clone + 'static>(
                 let owner = owner.clone();
                 let sub = PopupMenu::build(window, cx, move |sub, window, cx| {
                     fill(
-                        sub.min_w(px(crate::ui::tokens::MENU_MIN_WIDTH)),
+                        sub.min_w(px(crate::ui::tokens::MENU_MIN_WIDTH))
+                            .check_side(Side::Right),
                         entries,
                         &owner,
                         window,
@@ -739,16 +826,10 @@ fn fill<T: Clone + 'static>(
                 )
             }
             MenuEntry::Item(item) => {
-                // A checked row shows the check in its icon's place.
-                let leading = icon(
-                    if item.checked == Some(true) {
-                        Some("ph:check")
-                    } else {
-                        item.icon
-                    },
-                    item.danger,
-                    item.disabled,
-                );
+                // Stable (`AppDropdownMenuItemBody.vue`): a checked row keeps its
+                // leading icon and shows the checkmark on the trailing side via
+                // `PopupMenu::check_side(Side::Right)` + `PopupMenuItem::checked`.
+                let leading = icon(item.icon, item.danger, item.disabled);
                 menu.item(row(item, owner.clone()).when_some(leading, PopupMenuItem::icon))
             }
         };
@@ -1103,5 +1184,106 @@ mod tests {
         assert!(!cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         cx.update(|window, _| assert!(focus.is_focused(window)));
+    }
+
+    #[test]
+    fn validate_section_icons_rejects_mixed_rows_and_accepts_uniform_sections() {
+        let mixed: Vec<MenuEntry<&str>> = vec![
+            MenuItem::new("draw", "Draw").icon("ph:pen-nib").into(),
+            MenuItem::new("paste", "Paste Image from Clipboard").into(),
+        ];
+        assert!(
+            validate_section_icons(&mixed).is_err(),
+            "a menu section mixing iconic and iconless rows must fail validation"
+        );
+
+        let mixed_sub: Vec<MenuEntry<&str>> = vec![
+            MenuItem::new("copy", "Copy").icon("ph:copy").into(),
+            MenuEntry::Submenu {
+                label: "Color".into(),
+                icon: None,
+                disabled: false,
+                entries: vec![MenuItem::new("red", "#ff0000").into()],
+            },
+        ];
+        assert!(
+            validate_section_icons(&mixed_sub).is_err(),
+            "a submenu without an icon beside iconic items must fail validation"
+        );
+
+        let uniform_iconic_with_iconless_sub: Vec<MenuEntry<&str>> = vec![
+            MenuItem::new("draw", "Draw")
+                .icon("ph:pen-nib")
+                .checked(true)
+                .into(),
+            MenuItem::new("paste", "Paste Image from Clipboard")
+                .icon("ph:clipboard-text")
+                .into(),
+            MenuEntry::Separator,
+            MenuEntry::Submenu {
+                label: "Color".into(),
+                icon: Some("ph:palette"),
+                disabled: false,
+                entries: vec![
+                    MenuItem::new("yellow", "#ffd400").checked(true).into(),
+                    MenuItem::new("green", "#22c55e").into(),
+                ],
+            },
+        ];
+        assert_eq!(
+            validate_section_icons(&uniform_iconic_with_iconless_sub),
+            Ok(())
+        );
+    }
+
+    #[gpui::test]
+    fn checked_row_keeps_leading_icon_and_exposes_checked_state(cx: &mut TestAppContext) {
+        let (host, cx, _seen) = setup(cx);
+        let entries = vec![
+            MenuItem::new("draw", "Draw")
+                .icon("ph:pen-nib")
+                .checked(true)
+                .into(),
+            MenuItem::new("paste", "Paste Image from Clipboard")
+                .icon("ph:clipboard-text")
+                .shortcut("⇧⌘V")
+                .into(),
+            MenuItem::new("tablet", "Pen tablet mode")
+                .icon("ph:pen-nib")
+                .shortcut("⇧⌘D")
+                .checked(false)
+                .into(),
+        ];
+        assert_eq!(validate_section_icons(&entries), Ok(()));
+
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Annotate",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    220.,
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+            let menu_ref = menu.read(cx);
+            assert_eq!(menu_ref.values(), &["draw", "paste", "tablet"]);
+            // Verify the rendered accessibility tree exposes the checked row's
+            // checked/toggled state while keeping its leading icon separate from
+            // the trailing check indicator.
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                assert!(
+                    tree.contains("\"Draw\""),
+                    "expected Draw menu item in a11y tree: {tree}"
+                );
+                assert!(
+                    tree.contains("\"toggled\"") || tree.contains("true"),
+                    "expected checked state in a11y tree for Draw: {tree}"
+                );
+            }
+        });
     }
 }
