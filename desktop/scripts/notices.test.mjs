@@ -83,6 +83,7 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
         );
     }
     for (const needle of [
+        'desktop/vendor/gpui_platform_linux: GPUI #848 and XI2 tablet input)',
         'desktop/vendor/gpui_platform_macos: GPUI #761, applicationShouldTerminate:, native menu helpers and scroll momentum)',
         'desktop/vendor/gpui_platform_windows: GPUI #4598)',
         'MIT AND BSD-3-Clause',

@@ -1,4 +1,4 @@
-# GPUI X11 visual backport
+# GPUI Linux patches
 
 This is the source, normalized Cargo manifest and Apache 2.0 license from
 [gpui_platform_linux 0.3.0](https://crates.io/crates/gpui_platform_linux/0.3.0)
@@ -15,5 +15,11 @@ On X11 without a compositing manager, prefer an opaque visual so Mesa
 screen has a compositing manager. This does not address the composited case
 in [GPUI #192](https://github.com/zed-industries/gpui/issues/192).
 
-Remove this patch and the local notice entry when the pinned release contains
-the fix.
+**XI2 tablet input (EVB Viewer, ED-05).** `src/linux/x11/client.rs` retains
+non-scrolling tablet devices. The XI2 source id distinguishes stylus, eraser
+and direct touch from mouse and touchpad input. Each motion reaches GPUI
+separately. Run `cargo test --locked -p evb-desktop -p gpui_platform_linux --lib -- tablet_devices`
+from `desktop/` on Linux.
+
+Remove each patch, and the local notice entry with the last one, when the
+pinned release contains it.

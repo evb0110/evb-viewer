@@ -17,7 +17,7 @@ const read = (...parts) =>
         .trim();
 const key = (pkg) => `${pkg.name} ${pkg.version}`;
 const vendoredGpui = new Map([
-    ['gpui_platform_linux 0.3.0', 'GPUI #848'],
+    ['gpui_platform_linux 0.3.0', 'GPUI #848 and XI2 tablet input'],
     ['gpui_platform_macos 0.3.0', 'GPUI #761, applicationShouldTerminate:, native menu helpers and scroll momentum'],
     ['gpui_platform_windows 0.3.0', 'GPUI #4598'],
 ]);
