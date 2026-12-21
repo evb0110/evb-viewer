@@ -4,7 +4,7 @@
 //! Settings, flat hairline-divided sections with serif display headings, two-column label/control
 //! rows, and Stable's shared `ui::` controls (`SearchField`, `SegmentedControl`, `Select`,
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
-use super::{Viewer, status_bar::settings_page_vertical_insets};
+use super::{super::editor::SWATCHES, Viewer, status_bar::settings_page_vertical_insets};
 use crate::{
     application::update,
     assistant,
@@ -12,8 +12,8 @@ use crate::{
     shell::{
         catalog::LANGUAGES,
         settings::{
-            DEFAULT_ANNOTATION_COLOR, PenPressure, PerformanceMode, PreferenceEdit, Settings,
-            TabMemoryPolicy, ViewMode, ZOOMS,
+            PenPressure, PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode,
+            ZOOMS,
         },
         theme::{KeyboardControl, Theme},
     },
@@ -21,14 +21,10 @@ use crate::{
     workspace::session,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
-    SharedString, Subscription, Window, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
+    relative, rgba, svg,
 };
-
-/// Stable's default annotation color swatches (`app/constants/pdfColors.ts`).
-pub(super) const ANNOTATION_SWATCHES: [&str; 6] = [
-    "#ffd400", "#a3e635", "#38bdf8", "#f472b6", "#fb923c", "#c084fc",
-];
 
 const UI_SCALE_KEYS: [&str; 5] = [
     "settings.uiScaleAuto",
@@ -37,6 +33,14 @@ const UI_SCALE_KEYS: [&str; 5] = [
     "settings.uiScaleComfortable",
     "settings.uiScaleLarge",
 ];
+
+/// Stable's `.empty-state { padding: 2rem 1rem }` (`main.css`).
+const START_PANE_PADDING: (f32, f32) = (32.0, 16.0);
+
+/// Stable's `clamp(--app-space-9xl, 2vw, --app-space-16xl)` shell side padding.
+fn start_shell_padding(viewport_width: f32, scale: f32) -> f32 {
+    (viewport_width * 0.02).clamp(tokens::SPACE_9XL * scale, tokens::SPACE_16XL * scale)
+}
 
 /// Stable's `--app-start-shell-rail-width: 15rem` (`PdfEmptyState.vue:484`).
 const START_RAIL_WIDTH: f32 = 240.0;
@@ -69,10 +73,11 @@ pub(super) struct StartLayout {
 /// `settings-panel-shared.css` (`34rem` = `544px`).
 pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
     let side_rail = viewport_width >= START_RAIL_COLLAPSE_WIDTH * scale;
+    let padding = 2.0 * (START_PANE_PADDING.1 * scale + start_shell_padding(viewport_width, scale));
     let rail_overhead = if side_rail {
-        (START_RAIL_WIDTH + tokens::SPACE_16XL * 3.0) * scale
+        padding + (START_RAIL_WIDTH + tokens::SPACE_16XL) * scale
     } else {
-        (tokens::SPACE_9XL * 2.0) * scale
+        padding
     };
     let main_width = (viewport_width - rail_overhead).max(0.0);
     StartLayout {
@@ -197,6 +202,8 @@ pub(super) struct SettingsPage {
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
     pub pen_pressure: Entity<ui::Select<PenPressure>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
+    /// One focus handle per annotation colour, for the radio group's arrow keys.
+    swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     synced_language: usize,
     last_author: String,
@@ -314,6 +321,7 @@ impl SettingsPage {
             tab_memory,
             pen_pressure,
             performance_mode,
+            swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
             synced_language: lang_idx,
             last_author: author_text,
@@ -417,7 +425,12 @@ impl Viewer {
         let Some(page) = self.controls.settings_page.as_mut() else {
             return;
         };
-        let value = page.author.read(cx).text().to_owned();
+        let author = page.author.read(cx);
+        // An IME preedit is provisional; only committed text is saved.
+        if author.is_composing() {
+            return;
+        }
+        let value = author.text().to_owned();
         if value == page.last_author {
             return;
         }
@@ -562,6 +575,7 @@ impl Viewer {
 
         let rail = div()
             .id("start-rail")
+            .debug_selector(|| "start-rail".into())
             .role(Role::Navigation)
             .aria_label(text(cx, "emptyState.start"))
             .flex()
@@ -591,15 +605,12 @@ impl Viewer {
             .id("start-shell")
             .flex()
             .when(layout.side_rail, |d| {
-                d.flex_row()
-                    .gap(px(tokens::SPACE_16XL * scale))
-                    .px(px(tokens::SPACE_16XL * scale))
+                d.flex_row().gap(px(tokens::SPACE_16XL * scale))
             })
             .when(!layout.side_rail, |d| {
-                d.flex_col()
-                    .gap(px(tokens::SPACE_9XL * scale))
-                    .px(px(tokens::SPACE_9XL * scale))
+                d.flex_col().gap(px(tokens::SPACE_9XL * scale))
             })
+            .px(px(start_shell_padding(viewport_width, scale)))
             .w_full()
             .max_w(px(START_SHELL_MAX_WIDTH * scale))
             .h_full()
@@ -627,6 +638,8 @@ impl Viewer {
             .top(px(top_inset))
             .bottom(px(bottom_inset))
             .overflow_hidden()
+            .py(px(START_PANE_PADDING.0 * scale))
+            .px(px(START_PANE_PADDING.1 * scale))
             .bg(start_bg(dark))
             .child(shell)
             .into_any_element()
@@ -938,48 +951,94 @@ impl Viewer {
 
         let color_label = t("settings.defaultAnnotationColor");
         if matches_query(&query, &[&viewer_title, &color_label]) {
+            let selected_ix = SWATCHES
+                .iter()
+                .position(|swatch| active.default_annotation_color.eq_ignore_ascii_case(swatch));
+            let ring = if settings.active.dark {
+                tokens::DARK.pdf_color_swatch_border
+            } else {
+                tokens::LIGHT.pdf_color_swatch_border
+            };
             let mut row = div()
+                .id("settings-colors")
+                .role(Role::RadioGroup)
+                .aria_label(color_label.clone())
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .gap(px(tokens::SPACE_3XL * scale));
-            for swatch in ANNOTATION_SWATCHES {
-                let selected = active.default_annotation_color.eq_ignore_ascii_case(swatch)
-                    || (swatch == DEFAULT_ANNOTATION_COLOR
-                        && active.default_annotation_color.is_empty());
-                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0xffd400);
+                .gap(px(tokens::SPACE_3XL * scale))
+                // Room for the selected ring, which the scroller would clip.
+                .p(px(4.));
+            for (ix, swatch) in SWATCHES.into_iter().enumerate() {
+                let selected = selected_ix == Some(ix);
+                let handle = page.swatches[ix]
+                    .clone()
+                    .tab_stop(ix == selected_ix.unwrap_or(0));
+                let focused = handle.is_focused(window) && window.last_input_was_keyboard();
+                let handles = page.swatches.clone();
+                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
-                let swatch_str = swatch.to_owned();
+                let choose = move |ix: usize, cx: &mut App| {
+                    if can_edit_settings(cx) {
+                        Settings::set_preference(
+                            PreferenceEdit::DefaultAnnotationColor(SWATCHES[ix].to_owned()),
+                            cx,
+                        );
+                    }
+                };
                 row = row.child(
                     div()
                         .id(SharedString::from(format!(
                             "settings-color-{}",
                             &swatch[1..]
                         )))
-                        .role(Role::Button)
+                        .role(Role::RadioButton)
                         .aria_label(aria)
                         .aria_selected(selected)
-                        .keyboard_swatch(theme)
+                        .aria_toggled(if selected {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .track_focus(&handle)
+                        .relative()
                         .w(px(tokens::SPACE_16XL * scale))
                         .h(px(tokens::SPACE_16XL * scale))
                         .rounded_full()
                         .bg(gpui::rgb(hex_val))
-                        .border_2()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
+                        .border_1()
+                        .border_color(rgba(ring))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            if can_edit_settings(cx) {
-                                Settings::set_preference(
-                                    PreferenceEdit::DefaultAnnotationColor(swatch_str.clone()),
-                                    cx,
-                                );
-                            }
-                        })),
+                        // Stable's 2px surface gap and 2px primary ring.
+                        .when(selected || focused, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("color-mark-{}", &swatch[1..]))
+                                    .absolute()
+                                    .top(px(-5.))
+                                    .left(px(-5.))
+                                    .right(px(-5.))
+                                    .bottom(px(-5.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(theme.primary),
+                            )
+                        })
+                        .on_click(move |_: &ClickEvent, _, cx| choose(ix, cx))
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            let len = SWATCHES.len();
+                            let next = match event.keystroke.key.as_str() {
+                                "right" | "down" => (ix + 1) % len,
+                                "left" | "up" => (ix + len - 1) % len,
+                                "home" => 0,
+                                "end" => len - 1,
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            window.focus(&handles[next], cx);
+                            choose(next, cx);
+                        }),
                 );
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
@@ -1469,6 +1528,109 @@ mod tests {
                 "closing Settings returns to the unified Start page shell"
             );
         });
+    }
+
+    fn open_on_empty_tab(view: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_settings_page(window, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_ime_preedit_is_not_saved_as_the_author_name(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("author-ime", cx);
+        open_on_empty_tab(&view, cx);
+        let author = cx.update(|_, cx| {
+            let page = view.read(cx).controls.settings_page.as_ref();
+            page.unwrap().author.clone()
+        });
+        cx.update(|window, cx| {
+            author.update(cx, |field, cx| {
+                field.select_everything(window, cx);
+                field.replace_text_in_range(None, "Ada", window, cx);
+            })
+        });
+        let saved = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Settings>().active.author_name.clone())
+        };
+        assert_eq!(saved(cx), "Ada");
+        cx.update(|window, cx| {
+            author.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            })
+        });
+        assert_eq!(saved(cx), "Ada", "a preedit is provisional");
+        cx.update(|window, cx| {
+            author.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "\u{4f60}", window, cx);
+            })
+        });
+        assert_eq!(saved(cx), "Ada\u{4f60}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn start_shell_keeps_stables_outer_padding(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-padding", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(684.)));
+        open_on_empty_tab(&view, cx);
+        let rail = cx.debug_bounds("start-rail").unwrap();
+        let (top, _) = settings_page_vertical_insets(1.0);
+        // `.empty-state` adds 32px 16px, then `.start-shell` pads by 2vw.
+        assert!(
+            (f32::from(rail.left()) - (16. + 20.48)).abs() < 1.,
+            "{rail:?}"
+        );
+        assert!(
+            (f32::from(rail.top()) - (top + 32. + tokens::SPACE_10XL)).abs() < 1.,
+            "{rail:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_colours_are_one_radio_group_with_a_visible_choice(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("swatches", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(900.)));
+        open_on_empty_tab(&view, cx);
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::DefaultAnnotationColor("#3b82f6".into()), cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("color-mark-3b82f6").is_some());
+        let handles = cx.update(|_, cx| {
+            let page = view.read(cx).controls.settings_page.as_ref();
+            page.unwrap().swatches.clone()
+        });
+        cx.update(|window, cx| window.focus(&handles[6], cx));
+        cx.run_until_parked();
+        let saved = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.global::<Settings>()
+                    .active
+                    .default_annotation_color
+                    .clone()
+            })
+        };
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(saved(cx), "#8b5cf6");
+        assert!(cx.update(|window, _| handles[7].is_focused(window)));
+        cx.simulate_keystrokes("end right");
+        cx.run_until_parked();
+        assert_eq!(saved(cx), "#111827");
+        // Tab leaves the group instead of stepping through its colours.
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(!handles.iter().any(|handle| handle.is_focused(window)));
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
