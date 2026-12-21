@@ -139,6 +139,7 @@ interface IChangedAreaClassifierModule {
     ) => IChangedAreaSelection;
     expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
     expandDesktopNativeMatrix: (desktopSelected: boolean, desktopScope: 'none' | 'neutral' | 'full') => IDesktopNativeMatrixEntry[];
+    needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
     expandSplitBrowserIntegrationShards: (browserSpecs: readonly string[]) => {
         esbuild: IBrowserShardEntry[];
         nuxt: IBrowserShardEntry[];
@@ -341,6 +342,7 @@ const {
     classifyChangedFiles,
     expandBrowserIntegrationShardMatrix,
     expandDesktopNativeMatrix,
+    needsDesktopIntegrationTestsForOs,
     expandSplitBrowserIntegrationShards,
     expandRustShardMatrix,
     expandUnitAppShardMatrix,
@@ -1759,8 +1761,18 @@ describe('changed-area classifier', () => {
             const updaterChange = makeNeeds(['desktop/updater/src/lib.rs']);
             expect(JSON.parse(updaterChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
 
+            const versionChange = makeNeeds(['desktop/src/version.rs'], 'push');
+            expect(JSON.parse(versionChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
+
             const pushDesktop = makeNeeds(['desktop/src/main.rs'], 'push');
-            expect(JSON.parse(pushDesktop.changed_areas.outputs.desktop_crates!)).toEqual([]);
+            expect(JSON.parse(pushDesktop.changed_areas.outputs.desktop_crates!)).toEqual(['evb-desktop']);
+            expect(() => requireWorkflowGates(pushDesktop, 'push')).not.toThrow();
+
+            const pushUpdater = makeNeeds(['desktop/updater/src/lib.rs'], 'push');
+            expect(JSON.parse(pushUpdater.changed_areas.outputs.desktop_crates!)).toEqual([]);
+
+            const dispatchDesktop = makeNeeds(['desktop/src/main.rs'], 'workflow_dispatch');
+            expect(JSON.parse(dispatchDesktop.changed_areas.outputs.desktop_crates!)).toEqual([]);
 
             const undeclared = makeNeeds(['desktop/src/main.rs']);
             undeclared.changed_areas.outputs.desktop_only = 'false';
@@ -1843,7 +1855,7 @@ describe('changed-area classifier', () => {
                     label: 'Desktop Native (x86_64-unknown-linux-gnu)',
                 },
                 {
-                    os: 'windows-2022',
+                    os: 'windows-2025',
                     target: 'x86_64-pc-windows-msvc',
                     mode: 'check',
                     label: 'Desktop Native Check (x86_64-pc-windows-msvc)',
@@ -4060,8 +4072,59 @@ exit 1
             const requireStep = ciWorkflow.jobs.gates_ok?.steps.find((step) => step.name === 'Require every applicable gate');
             expect(requireStep?.env?.EVB_CI_DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
             expect(ciWorkflow.jobs.notify_scheduled_failure?.if).toContain("github.event_name == 'schedule'");
-            expect(ciWorkflow.jobs.notify_scheduled_failure?.if).toContain("needs.gates_ok.result != 'success'");
             expect(ciWorkflow.jobs.notify_scheduled_failure?.permissions?.issues).toBe('write');
+            const syncStep = ciWorkflow.jobs.notify_scheduled_failure?.steps.find(
+                (step) => step.name === 'Sync daily full-CI status issue',
+            );
+            expect(syncStep?.run).toContain('gh issue close');
+            expect(syncStep?.run).toContain('gh issue create');
+        });
+
+        it('detects whether evb-desktop has non-Linux integration tests and switches back automatically', () => {
+            // Current repository: desktop/tests/startup.rs is Linux-only.
+            const realDesktopDir = resolve(process.cwd(), 'desktop');
+            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Linux')).toBe(true);
+            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'macOS')).toBe(false);
+            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Windows')).toBe(false);
+
+            const tmpDesktop = mkdtempSync(join(tmpdir(), 'evb-desktop-tests-'));
+            try {
+                mkdirSync(join(tmpDesktop, 'tests'), { recursive: true });
+                writeFileSync(join(tmpDesktop, 'Cargo.toml'), '[package]\nname = "evb-desktop"\n');
+                writeFileSync(
+                    join(tmpDesktop, 'tests', 'startup.rs'),
+                    '//! Doc comment\n/* nested /* block */ comment */\n#![allow(dead_code)]\n#![cfg(target_os = "linux")]\n#[test]\nfn ok() {}\n',
+                );
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Linux')).toBe(true);
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(false);
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(false);
+
+                // Adding any non-Linux top-level integration test automatically re-enables full tests.
+                const crossPlatformTest = join(tmpDesktop, 'tests', 'pilot_edit.rs');
+                writeFileSync(crossPlatformTest, '#[test]\nfn runs_everywhere() {}\n');
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(true);
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
+                rmSync(crossPlatformTest);
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(false);
+
+                // Adding a subdirectory integration test (`tests/<name>/main.rs`) also re-enables full tests.
+                mkdirSync(join(tmpDesktop, 'tests', 'roundtrip_suite'), { recursive: true });
+                writeFileSync(join(tmpDesktop, 'tests', 'roundtrip_suite', 'main.rs'), '#[test]\nfn works() {}\n');
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(true);
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
+                rmSync(join(tmpDesktop, 'tests', 'roundtrip_suite'), { recursive: true, force: true });
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(false);
+
+                // Explicit [[test]] targets in Cargo.toml fail open.
+                writeFileSync(
+                    join(tmpDesktop, 'Cargo.toml'),
+                    '[package]\nname = "evb-desktop"\n[[test]]\nname = "custom"\npath = "custom.rs"\n',
+                );
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(true);
+                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
+            } finally {
+                rmSync(tmpDesktop, { recursive: true, force: true });
+            }
         });
     });
 });

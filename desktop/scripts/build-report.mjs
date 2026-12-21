@@ -118,15 +118,20 @@ function runtimeLibraries() {
 }
 const libraries = [...new Set(runtimeLibraries())].sort();
 
+const leafOptLevel = process.env.EVB_DESKTOP_RELEASE_OPT_LEVEL;
 const ciFastProfile =
     process.env.CARGO_PROFILE_RELEASE_LTO === 'off' ||
-    (process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL !== undefined && process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL !== '3');
+    (process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL !== undefined && process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL !== '3') ||
+    (leafOptLevel !== undefined && leafOptLevel !== '3');
+const optSummary = leafOptLevel
+    ? `evb-desktop opt-level=${leafOptLevel}, deps opt-level=${process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL ?? 'default'}`
+    : `opt-level=${process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL ?? 'default'}`;
 const binaryLine =
     size === null
         ? []
         : ciFastProfile
           ? [
-                `- Binary (CI fast profile: LTO=${process.env.CARGO_PROFILE_RELEASE_LTO ?? 'default'}, opt-level=${process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL ?? 'default'} — size not comparable to shipped release baselines): ${size} bytes (${(size / 1048576).toFixed(2)} MiB)`,
+                `- Binary (CI fast profile: LTO=${process.env.CARGO_PROFILE_RELEASE_LTO ?? 'default'}, ${optSummary} — size not comparable to shipped release baselines): ${size} bytes (${(size / 1048576).toFixed(2)} MiB)`,
             ]
           : [`- Binary: ${size} bytes (${(size / 1048576).toFixed(2)} MiB)`];
 

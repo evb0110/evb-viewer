@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { appendFileSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -595,6 +595,7 @@ function isUniqueSubset(values, allowed) {
 
 const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
     'desktop/updater/**',
+    'desktop/src/version.rs',
     'desktop/Cargo.toml',
     'desktop/Cargo.lock',
     'desktop/.cargo/**',
@@ -626,7 +627,7 @@ const DESKTOP_NATIVE_FULL_MATRIX = Object.freeze([
         label: 'Desktop Native (aarch64-apple-darwin)',
     }),
     Object.freeze({
-        os: 'windows-2022',
+        os: 'windows-2025',
         target: 'x86_64-pc-windows-msvc',
         mode: /** @type {'full'} */ ('full'),
         label: 'Desktop Native (x86_64-pc-windows-msvc)',
@@ -641,7 +642,7 @@ const DESKTOP_NATIVE_NEUTRAL_MATRIX = Object.freeze([
         label: 'Desktop Native (x86_64-unknown-linux-gnu)',
     }),
     Object.freeze({
-        os: 'windows-2022',
+        os: 'windows-2025',
         target: 'x86_64-pc-windows-msvc',
         mode: /** @type {'check'} */ ('check'),
         label: 'Desktop Native Check (x86_64-pc-windows-msvc)',
@@ -743,10 +744,157 @@ export function selectDesktopScope(
 }
 
 /**
- * Selects which desktop workspace crates need clippy and test coverage on a PR.
- * Returns `[]` (full desktop workspace) on push/dispatch, null file lists, or
- * any change touching `desktop/updater/**`, desktop Cargo manifests/toolchain,
- * vendored crates, or unclassified fallback files.
+ * Strips leading BOM, whitespace, and Rust line/block comments, then checks
+ * whether a Rust integration test file declares a top-level
+ * `#![cfg(target_os = "linux")]` inner attribute. Returns `false` on any
+ * ambiguity so callers fail open.
+ * @param {string} source
+ * @returns {boolean}
+ */
+function isLinuxOnlyRustIntegrationTest(source) {
+    let i = source.startsWith('\uFEFF') ? 1 : 0;
+    const len = source.length;
+    const skipTrivia = () => {
+        while (i < len) {
+            if (/\s/u.test(source[i] ?? '')) {
+                i += 1;
+                continue;
+            }
+            if (source.startsWith('//', i)) {
+                const nl = source.indexOf('\n', i + 2);
+                i = nl === -1 ? len : nl + 1;
+                continue;
+            }
+            if (source.startsWith('/*', i)) {
+                let depth = 1;
+                i += 2;
+                while (i < len && depth > 0) {
+                    if (source.startsWith('/*', i)) {
+                        depth += 1;
+                        i += 2;
+                    } else if (source.startsWith('*/', i)) {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if (depth > 0) {
+                    return false;
+                }
+                continue;
+            }
+            break;
+        }
+        return true;
+    };
+
+    while (i < len) {
+        if (!skipTrivia()) {
+            return false;
+        }
+        if (!source.startsWith('#![', i)) {
+            break;
+        }
+        const start = i;
+        i += 3;
+        let depth = 1;
+        let inString = false;
+        while (i < len && depth > 0) {
+            const ch = source[i] ?? '';
+            if (inString) {
+                if (ch === '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (ch === '"') {
+                    inString = false;
+                }
+                i += 1;
+                continue;
+            }
+            if (ch === '"') {
+                inString = true;
+                i += 1;
+                continue;
+            }
+            if (ch === '[') {
+                depth += 1;
+            } else if (ch === ']') {
+                depth -= 1;
+            }
+            i += 1;
+        }
+        if (depth !== 0) {
+            return false;
+        }
+        const attr = source.slice(start, i);
+        if (/^#!\[\s*cfg\s*\(\s*target_os\s*=\s*"linux"\s*\)\s*\]$/u.test(attr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Reports whether `evb-desktop` has any Cargo integration test target that can
+ * run on `runnerOs`. On non-Linux hosts, running `--lib --bins` when every
+ * integration test under `desktop/tests/` is `#![cfg(target_os = "linux")]`
+ * avoids compiling and linking the non-test `evb-viewer-next` binary solely to
+ * populate `CARGO_BIN_EXE_evb-viewer-next` for an empty test binary. Always
+ * fails open (`true`) on Linux, explicit `[[test]]` manifest targets, read
+ * errors, or any non-Linux integration test target.
+ * @param {string} desktopDir
+ * @param {string} runnerOs
+ * @returns {boolean}
+ */
+export function needsDesktopIntegrationTestsForOs(desktopDir, runnerOs) {
+    if (String(runnerOs).toLowerCase() === 'linux') {
+        return true;
+    }
+    try {
+        const cargoTomlPath = path.join(desktopDir, 'Cargo.toml');
+        if (existsSync(cargoTomlPath)) {
+            const cargoToml = readFileSync(cargoTomlPath, 'utf8');
+            if (/^\s*\[\[test\]\]/mu.test(cargoToml)) {
+                return true;
+            }
+        }
+        const testsDir = path.join(desktopDir, 'tests');
+        if (!existsSync(testsDir)) {
+            return false;
+        }
+        const entries = readdirSync(testsDir, { withFileTypes: true });
+        /** @type {string[]} */
+        const testEntrypoints = [];
+        for (const entry of entries) {
+            if (entry.isFile() && entry.name.endsWith('.rs')) {
+                testEntrypoints.push(path.join(testsDir, entry.name));
+            } else if (entry.isDirectory()) {
+                const nestedMain = path.join(testsDir, entry.name, 'main.rs');
+                if (existsSync(nestedMain)) {
+                    testEntrypoints.push(nestedMain);
+                }
+            }
+        }
+        for (const testFile of testEntrypoints) {
+            const content = readFileSync(testFile, 'utf8');
+            if (!isLinuxOnlyRustIntegrationTest(content)) {
+                return true;
+            }
+        }
+        return false;
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * Selects which desktop workspace crates need clippy and test coverage on a PR
+ * or main push. Returns `[]` (full desktop workspace) on dispatch/schedule,
+ * null file lists, or any change touching `desktop/updater/**`,
+ * `desktop/src/version.rs`, desktop Cargo manifests/toolchain, vendored crates,
+ * or unclassified fallback files.
  * @param {string[] | null} files
  * @param {string} event
  * @param {boolean} desktopSelected
@@ -754,7 +902,13 @@ export function selectDesktopScope(
  * @returns {string[]}
  */
 function selectDesktopCrates(files, event, desktopSelected, fellBackToAll) {
-    if (!desktopSelected || event !== 'pull_request' || !Array.isArray(files) || files.length === 0 || fellBackToAll) {
+    if (
+        !desktopSelected ||
+        (event !== 'pull_request' && event !== 'push') ||
+        !Array.isArray(files) ||
+        files.length === 0 ||
+        fellBackToAll
+    ) {
         return [];
     }
     if (files.some((file) => matchesAny(file, DESKTOP_FULL_WORKSPACE_PATTERNS))) {
@@ -1157,7 +1311,7 @@ export function requireWorkflowGates(needs, event) {
         const desktopCrates = JSON.parse(outputs.desktop_crates);
         if (
             !isUniqueSubset(desktopCrates, CANONICAL_DESKTOP_CRATES) ||
-            (desktopCrates.length > 0 && (event !== 'pull_request' || !jobs.has('desktop_native')))
+            (desktopCrates.length > 0 && ((event !== 'pull_request' && event !== 'push') || !jobs.has('desktop_native')))
         ) {
             throw new Error('Invalid desktop_native crate selection');
         }
