@@ -70,6 +70,23 @@ const WIDTH_MORE: (&str, &str) = ("style-width-more", "annotations.increaseWidth
 const TURN_LEFT: (&str, &str) = ("style-turn-left", "annotations.rotateCounterclockwise");
 const TURN_RIGHT: (&str, &str) = ("style-turn-right", "annotations.rotateClockwise");
 
+/// Stable's presets change two properties. The active preset follows the edited values.
+const DRAW_PRESETS: [(&str, &str, f64, f64); 3] = [
+    ("style-pen", "annotations.pen", 2., 0.95),
+    ("style-pencil", "annotations.pencil", 1., 0.55),
+    ("style-marker", "annotations.marker", 6., 0.42),
+];
+
+fn draw_preset(width: f64, opacity: f64) -> &'static str {
+    if width >= 5. || opacity <= 0.45 {
+        "style-marker"
+    } else if width <= 1.5 || opacity < 0.75 {
+        "style-pencil"
+    } else {
+        "style-pen"
+    }
+}
+
 /// `ANNOTATION_PROPERTY_RANGES.inkThickness`.
 const INK_WIDTH: Stepper = Stepper {
     field: "strokeWidth",
@@ -395,6 +412,49 @@ impl Viewer {
                 .children(children)
         };
         let mut groups = Vec::new();
+        if matches!(controls.target, Target::Tool) && self.editor.tool == Some(Tool::Draw) {
+            let active = draw_preset(
+                self.setting(Setting::InkThickness),
+                self.setting(Setting::InkOpacity),
+            );
+            let mut ids = vec![""];
+            let mut buttons = vec![
+                div()
+                    .text_color(theme.muted)
+                    .child(labels.text("annotations.penType").to_owned())
+                    .into_any_element(),
+            ];
+            for (id, key, width, opacity) in DRAW_PRESETS {
+                ids.push(id);
+                let label = labels.text(key).to_owned();
+                buttons.push(
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(label.clone())
+                        .aria_selected(active == id)
+                        .when(active == id, |button| {
+                            button.bg(theme.selected).text_color(theme.primary)
+                        })
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.editor.settings.extend([
+                                (Setting::InkThickness, width),
+                                (Setting::InkOpacity, opacity),
+                            ]);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            groups.push(group(ids, buttons));
+        }
         let step = |(id, label): (&'static str, &'static str),
                     glyph: &'static str,
                     cx: &mut Context<Self>| {

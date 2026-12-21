@@ -491,6 +491,47 @@ fn a_drag_hides_the_saved_square_until_escape_then_selection_clears(cx: &mut gpu
 }
 
 #[gpui::test]
+fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("draw-presets", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.run_until_parked();
+    for (id, width, opacity) in [
+        ("style-pen", 2., 0.95),
+        ("style-pencil", 1., 0.55),
+        ("style-marker", 6., 0.42),
+    ] {
+        let button = cx
+            .read(|cx| {
+                view.read(cx)
+                    .style_buttons
+                    .iter()
+                    .find(|(name, _)| *name == id)
+                    .map(|(_, rect)| rect.center())
+            })
+            .expect("draw preset button");
+        cx.simulate_click(button, Modifiers::none());
+        clean(&view, cx);
+        let p = at(&view, cx, 0.2, 0.2);
+        let q = p + point(px(80.), px(12.));
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        cx.simulate_mouse_move(q, Left, Modifiers::none());
+        cx.simulate_mouse_up(q, Left, Modifiers::none());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let ink = edits.live().next().unwrap();
+                assert_eq!(ink.fields["strokeWidth"], width, "{id}");
+                assert_eq!(ink.fields["opacity"], opacity, "{id}");
+                assert!(edits.undo() && !edits.dirty());
+                viewer.commit_edits(edits, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn escape_peels_the_stroke_then_the_tool_and_keeps_styles(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("ink-escape", cx);
     cx.update(|_, cx| {
