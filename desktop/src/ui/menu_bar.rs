@@ -14,10 +14,10 @@
 use super::chrome;
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
-    anchored, deferred, div, prelude::FluentBuilder, px, svg, Anchor, App, Context, DismissEvent,
-    Entity, FocusHandle, Focusable, Font, FontWeight, Global, InteractiveElement, IntoElement,
-    MouseButton, OwnedMenu, OwnedMenuItem, ParentElement, Pixels, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, TextRun, WeakEntity, Window, WindowId,
+    Anchor, App, Context, DismissEvent, Entity, FocusHandle, Focusable, Font, FontWeight, Global,
+    InteractiveElement, IntoElement, MouseButton, OwnedMenu, OwnedMenuItem, ParentElement, Pixels,
+    Render, Role, StatefulInteractiveElement, Styled, Subscription, TextRun, WeakEntity, Window,
+    WindowId, anchored, deferred, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use std::collections::HashMap;
@@ -320,11 +320,7 @@ impl InWindowMenuBar {
             return;
         }
         let next = if forward {
-            if selected + 1 >= len {
-                0
-            } else {
-                selected + 1
-            }
+            if selected + 1 >= len { 0 } else { selected + 1 }
         } else if selected == 0 {
             len - 1
         } else {
@@ -572,7 +568,7 @@ mod tests {
     use super::*;
     use crate::shell::settings::Settings;
     use gpui::{
-        size, Menu, MenuItem, Modifiers, ModifiersChangedEvent, TestAppContext, VisualTestContext,
+        Menu, MenuItem, Modifiers, ModifiersChangedEvent, TestAppContext, VisualTestContext, size,
     };
 
     gpui::actions!(menu_bar_test, [TestPing]);
