@@ -1166,6 +1166,24 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(crate) fn open_updates_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return false;
+        };
+        viewer.update(cx, |viewer, cx| viewer.open_updates_dialog(window, cx))
+    }
+
+    pub(crate) fn close_updates_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewers: Vec<_> = self.tabs.values().cloned().collect();
+        for viewer in viewers {
+            viewer.update(cx, |viewer, cx| viewer.close_updates_dialog(window, cx));
+        }
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()
@@ -1279,7 +1297,11 @@ impl WorkspaceWindow {
                 items.extend(viewer.read(cx).collect_toasts(tab, viewer, cx));
             }
         }
-        if let Some(update) = Viewer::update_toast(self.active_viewer().cloned(), cx) {
+        let updates_dialog_open = self
+            .tabs
+            .values()
+            .any(|viewer| viewer.read(cx).updates_dialog_open());
+        if let Some(update) = Viewer::update_toast(updates_dialog_open, cx) {
             items.push(update);
         }
         self.toasts.update(cx, |host, cx| {
@@ -1609,7 +1631,7 @@ impl WorkspaceWindow {
                     Ok(path) => {
                         let has_doc = self.active_viewer().is_some_and(|v| {
                             let v = v.read(cx);
-                            !v.vacant() && !v.is_settings_page()
+                            !v.vacant() && !v.is_settings_page() && !v.is_combine_page()
                         });
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
@@ -1623,6 +1645,40 @@ impl WorkspaceWindow {
                     Err(error) => {
                         eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
                     }
+                }
+            }
+            Action::CombineFiles => {
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).is_combine_page())
+                {
+                    self.activate(&tab, window, cx);
+                    return;
+                }
+                if let Some(viewer) = self.active_viewer().cloned()
+                    && viewer.read(cx).vacant()
+                {
+                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
+                    return;
+                }
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).vacant())
+                {
+                    self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
+                    }
+                    return;
+                }
+                let id = self.add(Seed::blank(), false, window, cx);
+                self.activate(&id, window, cx);
+                if let Some(viewer) = self.tabs.get(&id).cloned() {
+                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
                 }
             }
             Action::Reader(crate::shell::catalog::Command::Settings) => {

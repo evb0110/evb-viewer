@@ -45,6 +45,7 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 # D32: the component layer, used only through src/ui/. Never enable gpui-fast.
 gpui-component = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+jiff = "0.2.46"
 log = "0.4"
 regex = "1"
 regex-syntax = "0.8"

@@ -11,6 +11,8 @@ use crate::{
         docx::{Outcome, Request},
     },
     shell::{
+        catalog::Command,
+        commands::Action,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
@@ -24,7 +26,7 @@ use std::path::{Path, PathBuf};
 struct ExportOutcome {
     line: String,
     warn: bool,
-    retry_djvu: bool,
+    retry: Option<Action>,
     /// Output file to reveal in the file manager for this outcome (W44).
     reveal: Option<PathBuf>,
 }
@@ -32,7 +34,7 @@ struct ExportOutcome {
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
-    /// The outcome line, whether it warns, whether it offers DjVu Retry, and its reveal path.
+    /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     outcome: Option<ExportOutcome>,
     _task: Option<Task<()>>,
 }
@@ -198,7 +200,7 @@ impl Viewer {
                                 )
                             ),
                             false,
-                            false,
+                            None,
                         )),
                     ),
                     Ok(Outcome::Saved { unavailable }) => {
@@ -221,13 +223,13 @@ impl Viewer {
                                     )
                                 ),
                                 true,
-                                false,
+                                None,
                             )),
                         )
                     }
                     Ok(Outcome::NoText) => (
                         "no-text",
-                        Some((strings.text("errors.ocr.noText").to_owned(), true, false)),
+                        Some((strings.text("errors.ocr.noText").to_owned(), true, None)),
                     ),
                     Ok(Outcome::Cancelled) => (
                         "cancelled",
@@ -238,17 +240,20 @@ impl Viewer {
                                 strings.text("annotations.replyStatus.cancelled")
                             ),
                             false,
-                            false,
+                            None,
                         )),
                     ),
-                    Err(message) => ("failed", Some((message, true, false))),
+                    Err(message) => (
+                        "failed",
+                        Some((message, true, Some(Action::Reader(Command::ExportDocx)))),
+                    ),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
                 let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
-                viewer.export.outcome = outcome.map(|(line, warn, retry_djvu)| ExportOutcome {
+                viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
                     line,
                     warn,
-                    retry_djvu,
+                    retry,
                     reveal,
                 });
                 cx.notify();
@@ -318,7 +323,7 @@ impl Viewer {
         let ExportOutcome {
             line,
             warn,
-            retry_djvu,
+            retry,
             reveal,
         } = self.export.outcome.as_ref()?;
         let mut item = ToastItem::new(
@@ -332,26 +337,42 @@ impl Viewer {
         )
         .lifetime(if *warn {
             ToastLifetime::Failure
+        } else if reveal.is_some() {
+            ToastLifetime::SavedFile
         } else {
             ToastLifetime::Default
         });
         if *warn {
             item = item.details(line.clone()).copy_text(line.clone());
         }
-        if *retry_djvu {
+        if let Some(retry) = *retry {
             let retry_label = strings.text("common.retry").to_owned();
             let retry_viewer = weak.clone();
             item = item.action(
-                ToastAction::new("djvu-retry-convert", retry_label, move |window, cx| {
+                ToastAction::new("export-retry", retry_label, move |window, cx| {
                     let _ = retry_viewer.update(cx, |viewer, cx| {
                         viewer.export.outcome = None;
-                        viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
+                        viewer.open_output(retry, window, cx);
                     });
                 })
                 .primary(),
             );
         }
         if let Some(path) = reveal.clone() {
+            // A converted DjVu is already open here.
+            if path.extension().is_none_or(|extension| extension != "pdf") {
+                let open_path = path.clone();
+                item = item.action(
+                    ToastAction::new(
+                        "export-open",
+                        strings.text("textReview.open").to_owned(),
+                        move |_, cx| {
+                            let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
+                        },
+                    )
+                    .primary(),
+                );
+            }
             let reveal_label = strings.text("status.showInFolder").to_owned();
             item = item.action(ToastAction::new(
                 "export-reveal-in-folder",
@@ -705,19 +726,22 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("djvu.sourceTextOmitted"));
                         }
-                        ("saved", Some((summary, omitted, false)), first)
+                        ("saved", Some((summary, omitted, None)), first)
                     }
-                    output::Outcome::Warning(message) => (
-                        "failed",
-                        Some((message, true, format == output::Format::Pdf)),
-                        None,
-                    ),
+                    output::Outcome::Warning(message) => {
+                        let retry = match format {
+                            output::Format::Pdf => Action::ConvertDjvu,
+                            output::Format::MultipageTiff => Action::ExportTiff,
+                            _ => Action::ExportImages,
+                        };
+                        ("failed", Some((message, true, Some(retry))), None)
+                    }
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
-                viewer.export.outcome = notice.map(|(line, warn, retry_djvu)| ExportOutcome {
+                viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
                     line,
                     warn,
-                    retry_djvu,
+                    retry,
                     reveal,
                 });
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
@@ -825,7 +849,7 @@ impl Viewer {
                         viewer.export.outcome = Some(ExportOutcome {
                             line: cx.global::<Settings>().active.strings.text(key).to_owned(),
                             warn: unconfirmed,
-                            retry_djvu: false,
+                            retry: None,
                             reveal: None,
                         });
                         cx.notify();
@@ -848,7 +872,7 @@ impl Viewer {
                 .text("print.cancelled")
                 .to_owned(),
             warn: false,
-            retry_djvu: false,
+            retry: None,
             reveal: None,
         });
         cx.notify();
@@ -869,7 +893,7 @@ impl Viewer {
         self.export.outcome = Some(ExportOutcome {
             line: message,
             warn: true,
-            retry_djvu: false,
+            retry: None,
             reveal: None,
         });
         cx.notify();
@@ -884,7 +908,23 @@ mod tests {
         commands::{Action, Origin},
     };
     use crate::viewport::tab::tests::editable_tab;
-    use std::fs;
+    use std::{fs, time::Duration};
+
+    #[gpui::test]
+    fn finished_export_offers_open_and_folder_for_eight_seconds(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.export.outcome = Some(ExportOutcome {
+                line: "Saved".into(),
+                warn: false,
+                retry: None,
+                reveal: Some(std::env::temp_dir().join("page.png")),
+            });
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            let ids: Vec<_> = toast.actions.iter().map(|a| a.id.to_string()).collect();
+            assert_eq!(ids, ["export-open", "export-reveal-in-folder"]);
+            assert_eq!(toast.lifetime.duration(), Some(Duration::from_secs(8)));
+        });
+    }
 
     #[gpui::test]
     fn export_docx_command_while_running_cancels_instead_of_opening_dialog(
@@ -928,7 +968,7 @@ mod tests {
                 viewer.export.outcome = Some(ExportOutcome {
                     line: "Exported".into(),
                     warn: false,
-                    retry_djvu: false,
+                    retry: None,
                     reveal: Some(exported.clone()),
                 });
                 let first = viewer
@@ -951,8 +991,9 @@ mod tests {
                     !second
                         .actions
                         .iter()
-                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
-                    "later print result must not offer Show in Folder for an older exported file"
+                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"
+                            || a.id.as_ref() == "export-open"),
+                    "later print result must not offer file actions for an older exported file"
                 );
             });
         });

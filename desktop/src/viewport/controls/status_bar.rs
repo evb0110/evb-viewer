@@ -186,14 +186,14 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
 
-        let is_settings = self.is_settings_page();
-        let has_document = !is_settings && self.document.is_some();
+        let is_start_tool = self.is_settings_page() || self.is_combine_page();
+        let has_document = !is_start_tool && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
 
-        let file_path = (!is_settings).then(|| self.file(cx)).flatten();
+        let file_path = (!is_start_tool).then(|| self.file(cx)).flatten();
         let can_show_in_folder = file_path.as_deref().is_some_and(|p| p.is_absolute());
         let title = self.title(cx);
-        let display_name = status_file_label(file_path.as_deref(), is_settings, &title, &strings);
+        let display_name = status_file_label(file_path.as_deref(), is_start_tool, &title, &strings);
         let full_path = file_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
@@ -374,57 +374,107 @@ impl Viewer {
             has_metric = true;
         }
 
-        // Update version pill (`AppUpdateStatusItem.vue`)
-        let update_supported = update::supported(cx);
-        let update_notice = update::notice(cx);
-        if update_supported || update_notice.is_some() {
+        // Update status slot (`AppUpdateStatusItem.vue`): projected purely from
+        // ongoing update state inside a fixed reserved width so document metrics
+        // never shift when checks or downloads start.
+        if let Some(status) = update::status_presentation(cx) {
             if has_metric {
                 metrics = metrics.child(divider(theme, scale));
             }
-            let version_label = format!("v{}", evb_updater::APP_VERSION);
-            let check_tip = strings.text("settings.checkForUpdates").to_owned();
-            let (pill_label, pill_tip, pill_icon, pill_tint) =
-                if let Some((message, error, _percent)) = update_notice {
-                    (
-                        message.clone(),
-                        message,
-                        if error {
-                            "ph:warning-circle"
-                        } else {
-                            "ph:arrows-clockwise"
-                        },
-                        if error { theme.error } else { theme.primary },
-                    )
-                } else {
-                    (version_label, check_tip, "ph:arrows-clockwise", theme.muted)
-                };
-            let mut pill = div()
+            let tint = match status.tone {
+                update::StatusTone::Muted => theme.muted,
+                update::StatusTone::Primary => theme.primary,
+                update::StatusTone::Warning => theme.warning,
+            };
+            let is_idle = status.kind == update::StatusKind::Idle;
+            let focus = self.controls.update_status_focus.clone();
+            let tooltip = status.tooltip.clone();
+            let label_el = div().min_w_0().truncate().child(status.label.clone());
+            let icon_el = icon_svg(status.icon, 12.5 * scale, tint).map(|s| s.flex_none());
+
+            let mut control = div()
                 .id("status-update")
-                .role(Role::Button)
-                .aria_label(SharedString::from(pill_tip.clone()))
-                .flex_none()
+                .track_focus(&focus)
                 .flex()
                 .items_center()
                 .gap(px(4. * scale))
+                .max_w_full()
                 .h(px(tokens::STATUSBAR_ACTION_SIZE * scale))
                 .px(px(6. * scale))
                 .rounded(px(tokens::RADIUS_SM))
-                .text_color(pill_tint)
-                .child(div().whitespace_nowrap().child(pill_label))
-                .children(icon_svg(pill_icon, 12.5 * scale, pill_tint));
-            if update_supported {
-                pill = pill
+                .text_color(tint);
+
+            if is_idle {
+                let version_desc = strings
+                    .text("about.version")
+                    .replace("{version}", evb_updater::APP_VERSION);
+                control = control
+                    .aria_description(version_desc)
+                    .child(label_el)
+                    .children(icon_el);
+            } else {
+                control = control.children(icon_el).child(label_el);
+                if let Some(percent) = status.percent_label {
+                    control = control.child(
+                        div()
+                            .flex_none()
+                            .min_w(px(30. * scale))
+                            .text_right()
+                            .whitespace_nowrap()
+                            .child(percent),
+                    );
+                }
+            }
+
+            if let Some(action) = status.action {
+                control = control
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(status.tooltip))
                     .keyboard_control(theme)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                    .hover(move |s| {
+                        s.bg(theme.hover)
+                            .text_color(if is_idle { theme.text } else { tint })
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(|_: &ClickEvent, window, cx| {
-                        window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
-                    });
+                    .on_click(cx.listener(
+                        move |viewer, _: &ClickEvent, window, cx| match action {
+                            update::StatusAction::Check => {
+                                window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
+                            }
+                            update::StatusAction::Download => {
+                                update::perform(update::Command::Download, cx);
+                            }
+                            update::StatusAction::OpenReady => {
+                                viewer.open_updates_dialog(window, cx);
+                            }
+                        },
+                    ));
+            } else {
+                // Non-interactive status (checking / preparing / downloading /
+                // restarting): keeps the same FocusHandle with tab_stop(false)
+                // so focus stays anchored without entering the tab order, and
+                // announces stage transitions only (never per percent tick).
+                control = control
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(
+                        status.announcement.unwrap_or(status.label),
+                    ))
+                    .tab_stop(false);
             }
-            metrics = metrics.child(
-                pill.tooltip(move |_, cx| cx.new(|_| StatusTip(pill_tip.clone(), theme)).into()),
-            );
+
+            let slot = div()
+                .id("status-update-slot")
+                .flex_none()
+                .w(px(216. * scale))
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(
+                    control
+                        .tooltip(move |_, cx| cx.new(|_| StatusTip(tooltip.clone(), theme)).into()),
+                );
+            metrics = metrics.child(slot);
         }
 
         div()
@@ -563,5 +613,113 @@ mod tests {
             assert_eq!(save_dot_tint(SaveDotState::Dirty, theme), theme.primary);
             assert_eq!(save_dot_tint(SaveDotState::Failed, theme), theme.error);
         }
+    }
+
+    #[gpui::test]
+    fn status_bar_renders_all_update_states_and_preserves_focus(cx: &mut gpui::TestAppContext) {
+        use crate::application::update::{Origin, StateSummary, test_support};
+
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            // Focus the update status control while Idle.
+            let focus = viewer.controls.update_status_focus.clone();
+            window.focus(&focus, cx);
+            let _ = viewer.status_bar(window, cx);
+            assert!(focus.is_focused(window));
+
+            // Walk every state: focus handle stays valid and status_bar renders without panic.
+            let states = [
+                (StateSummary::Checking, Origin::Auto, false, false),
+                (StateSummary::Checking, Origin::Manual, false, false),
+                (
+                    StateSummary::Available {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (
+                    StateSummary::Available {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    true,
+                    false,
+                ),
+                (
+                    StateSummary::Downloading {
+                        version: "0.1.638".into(),
+                        percent: 0,
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (
+                    StateSummary::Downloading {
+                        version: "0.1.638".into(),
+                        percent: 42,
+                    },
+                    Origin::Manual,
+                    false,
+                    true,
+                ),
+                (
+                    StateSummary::Ready {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (
+                    StateSummary::Held {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (
+                    StateSummary::Preserving {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (
+                    StateSummary::Rechecking {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (
+                    StateSummary::Exiting {
+                        version: "0.1.638".into(),
+                    },
+                    Origin::Manual,
+                    false,
+                    false,
+                ),
+                (StateSummary::Suppressed, Origin::Manual, false, false),
+                (StateSummary::Disabled, Origin::Manual, false, false),
+            ];
+            for (state, origin, download_failed, progress_seen) in states {
+                test_support::set_state(state, cx);
+                test_support::set_check_origin(origin, cx);
+                test_support::set_download_failed(download_failed, cx);
+                test_support::set_download_progress_seen(progress_seen, cx);
+                let _ = viewer.status_bar(window, cx);
+                assert!(
+                    focus.is_focused(window),
+                    "update status focus must survive state transitions"
+                );
+            }
+        });
     }
 }

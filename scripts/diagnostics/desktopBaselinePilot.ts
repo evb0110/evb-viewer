@@ -94,6 +94,34 @@ interface IPair {
     readonly candidate: IRunRecord;
 }
 
+export interface INativeGraphicsObservation {
+    readonly backend: string | null;
+    readonly adapter: string | null;
+    readonly software: boolean | null;
+}
+
+export function collectNativeGraphics(runs: readonly IRunRecord[]): INativeGraphicsObservation[] {
+    const seen = new Set<string>();
+    const observations: INativeGraphicsObservation[] = [];
+    for (const run of runs) {
+        if (run.app !== 'evb-viewer-next') {
+            continue;
+        }
+        const backend = typeof run.environment.backend === 'string' ? run.environment.backend : null;
+        const adapter = typeof run.environment.adapter === 'string' ? run.environment.adapter : null;
+        const software = typeof run.environment.software === 'boolean' ? run.environment.software : null;
+        if (backend === null && adapter === null && software === null) {
+            continue;
+        }
+        const key = JSON.stringify([backend, adapter, software]);
+        if (!seen.has(key)) {
+            seen.add(key);
+            observations.push({ backend, adapter, software });
+        }
+    }
+    return observations;
+}
+
 export function invalidObservation(run: IRunRecord, target: TPilotLane) {
     if (run.failure) {
         return run.failure;
@@ -198,7 +226,8 @@ export function comparePilotPairs(pairs: readonly IPair[], target: TPilotLane) {
             },
         ];
     });
-    return { caseId, attempts: counted.length, failures, metrics };
+    const nativeGraphics = collectNativeGraphics(counted.map(({ candidate }) => candidate));
+    return { caseId, attempts: counted.length, failures, nativeGraphics, metrics };
 }
 
 export function formatPilotTable(lane: string, cases: readonly ReturnType<typeof comparePilotPairs>[]) {

@@ -212,7 +212,7 @@ impl Viewer {
                 self.tab.id
             ));
         }
-        self.dispatch(action, Origin::Platform, state.target, window, cx);
+        self.dispatch(action, Origin::Agent, state.target, window, cx);
         Ok(())
     }
 

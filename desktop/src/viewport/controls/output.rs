@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, div, prelude::*, px,
+    Role, SharedString, Window, div, prelude::*, px,
 };
 use std::collections::BTreeSet;
 
@@ -56,6 +56,8 @@ pub(super) struct OutputDialog {
     scope: Row,
     total: u32,
     current: u32,
+    /// The current page as the choice and summary name it.
+    current_caption: String,
     selection: Vec<u32>,
     /// The generation of the bytes the pages above were chosen on (T3).
     generation: u64,
@@ -66,9 +68,8 @@ pub(super) struct OutputDialog {
     has_bookmarks: bool,
     file_name: String,
     source_dpi: Option<u32>,
-    error: bool,
     _range_change: gpui::Subscription,
-    _range_focus: Option<gpui::Subscription>,
+    _range_focus: gpui::Subscription,
 }
 
 /// Parses a typed physical page range matching Stable `parsePrintPageRangeInput`:
@@ -210,7 +211,7 @@ impl OutputDialog {
                 } else {
                     "export.scopeCurrent"
                 })
-                .replace("{page}", &self.current.to_string()),
+                .replace("{page}", &self.current_caption),
             Row::Selected => s
                 .text(if print {
                     "print.scopeSelected"
@@ -273,12 +274,10 @@ impl OutputDialog {
         }
     }
 
-    fn range_is_empty(&self, cx: &App) -> bool {
-        self.scope == Row::Range && self.field.read(cx).text().trim().is_empty()
-    }
-
     fn range_has_syntax_error(&self, cx: &App) -> bool {
-        self.scope == Row::Range && !self.range_is_empty(cx) && self.pages(cx).is_none()
+        self.scope == Row::Range
+            && !self.field.read(cx).text().trim().is_empty()
+            && self.pages(cx).is_none()
     }
 
     fn print_options(
@@ -387,7 +386,7 @@ impl OutputDialog {
                 .replace("{count}", &self.total.to_string()),
             Row::Current => s
                 .text("export.summaryCurrent")
-                .replace("{page}", &self.current.to_string()),
+                .replace("{page}", &self.current_caption),
             Row::Selected => s
                 .text("export.summarySelected")
                 .replace("{count}", &self.selection.len().to_string()),
@@ -444,40 +443,20 @@ impl Viewer {
                 "export.scopeRange"
             })
             .to_owned();
-        let field = cx.new(|cx| {
-            let field = Field::range(label, cx);
-            if print {
-                field.with_inline_style()
-            } else {
-                field
-            }
-        });
-        // Print exposes the input before Range is selected. Like PdfPageScopeRadioGroup,
+        let field = cx.new(|cx| Field::range(label, cx).with_inline_style());
+        // The input is there before Range is selected. Like PdfPageScopeRadioGroup,
         // choose Range on focus, including focus received through accessibility.
-        let range_focus = print.then(|| {
-            cx.on_focus(&field.focus_handle(cx), window, |viewer, window, cx| {
-                if let Some(Dialog {
-                    panel: Panel::Output(d),
-                    ..
-                }) = &viewer.controls.dialog
-                    && d.scope != Row::Range
-                {
-                    viewer.choose_row(Row::Range, 1, window, cx);
-                }
-            })
-        });
-        let range_change = cx.observe(&field, |viewer, _, cx| {
+        let range_focus = cx.on_focus(&field.focus_handle(cx), window, |viewer, window, cx| {
             if let Some(Dialog {
-                panel: Panel::Output(dialog),
+                panel: Panel::Output(d),
                 ..
-            }) = &mut viewer.controls.dialog
+            }) = &viewer.controls.dialog
+                && d.scope != Row::Range
             {
-                if dialog.error && (dialog.pages(cx).is_some() || dialog.range_is_empty(cx)) {
-                    dialog.error = false;
-                }
-                cx.notify();
+                viewer.choose_row(Row::Range, 1, window, cx);
             }
         });
+        let range_change = cx.observe(&field, |_, _, cx| cx.notify());
         let scope = if matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
             Row::All
         } else {
@@ -497,6 +476,18 @@ impl Viewer {
                     .text("djvu.documentFallback")
                     .to_owned()
             });
+        let current = self.page.clamp(1, total as usize) as u32;
+        // PdfExportScopeDialog names the printed label beside the PDF page; Print does not.
+        let printed = self.page_text();
+        let current_caption = if print || printed == current.to_string() {
+            current.to_string()
+        } else {
+            let strings = &cx.global::<Settings>().active.strings;
+            let physical = strings
+                .text("common.pdfPage")
+                .replace("{page}", &current.to_string());
+            format!("{printed} · {physical}")
+        };
         let dialog = OutputDialog {
             target,
             scope,
@@ -504,14 +495,14 @@ impl Viewer {
             generation: self.shown_generation(),
             field,
             total,
-            current: self.page.clamp(1, total as usize) as u32,
+            current,
+            current_caption,
             conversion: Conversion::default(),
             advanced_open: false,
             bookmarks: has_bookmarks,
             has_bookmarks,
             file_name,
             source_dpi,
-            error: false,
             _range_change: range_change,
             _range_focus: range_focus,
         };
@@ -572,7 +563,6 @@ impl Viewer {
             return;
         };
         *selected = index;
-        d.error = false;
         window.focus(focus, cx);
         match row {
             Row::All | Row::Current | Row::Selected | Row::Range => {
@@ -641,7 +631,6 @@ impl Viewer {
             Row::Close | Row::Cancel => self.dismiss(window, cx),
             Row::Apply => {
                 let Some(pages) = d.pages(cx) else {
-                    d.error = true;
                     if d.scope == Row::Range {
                         window.focus(&d.field.focus_handle(cx), cx);
                     }
@@ -725,7 +714,7 @@ impl Viewer {
         let djvu = matches!(d.target, Target::File(Format::Pdf));
         let selected_pages = d.pages(cx);
         let can_apply = selected_pages.is_some();
-        let show_range_error = d.error || d.range_has_syntax_error(cx);
+        let show_range_error = d.range_has_syntax_error(cx);
 
         let max_body_height = (f32::from(window.viewport_size().height) - 180.0).max(160.0);
         let mut body = div()
@@ -791,91 +780,122 @@ impl Viewer {
         }
 
         let rows = d.rows();
+        let scale = settings.active.scale();
+        let pad = |value: f32| px(value * scale);
         let active_row = dialog
             .focus
             .is_focused(window)
             .then(|| rows.get(dialog.selected).copied())
             .flatten();
-        if let Target::Print(options) = d.target {
-            let scale = settings.active.scale();
-            let pad = |value: f32| px(value * scale);
-            let scope_rows: Vec<Row> = rows
-                .iter()
-                .copied()
-                .filter(|row| matches!(row, Row::All | Row::Current | Row::Selected | Row::Range))
-                .collect();
-            let cursor =
-                active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
-            let mut scope = ui::RadioGroup::new(
-                "output-scope-group",
-                s.text("print.scopeLabel").to_owned(),
-                cursor,
-            );
-            for (index, row) in scope_rows.iter().copied().enumerate() {
-                let entity = cx.entity();
-                scope = scope.option(ui::ChoiceRow::new(
-                    ("output-row", index),
-                    d.caption(row, &s),
-                    d.scope == row,
-                    move |window, cx| {
-                        entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
-                    },
-                ));
-            }
-
-            // The field stays under the last radio. A validation error replaces
-            // the summary so choosing a range never moves the option groups.
-            let range = div()
-                .debug_selector(|| "print-range".into())
-                .flex_none()
-                .ml(pad(tokens::SPACE_16XL))
-                .max_w(pad(tokens::CONTENT_WIDTH_XS))
-                .child(ui::text_field(
-                    &d.field,
-                    "print-range-input",
-                    s.text("print.rangePlaceholder").to_owned(),
-                    cx,
-                ));
-            let (id, role, color, summary) = if show_range_error {
-                (
-                    "output-error",
-                    Role::Alert,
-                    theme.error,
-                    s.text("print.invalidRange").to_owned(),
-                )
+        let scope_rows: Vec<Row> = rows
+            .iter()
+            .copied()
+            .filter(|row| matches!(row, Row::All | Row::Current | Row::Selected | Row::Range))
+            .collect();
+        let cursor = if print {
+            active_row.and_then(|active| scope_rows.iter().position(|row| *row == active))
+        } else {
+            (dialog.selected != 0)
+                .then(|| {
+                    active_row.and_then(|active| scope_rows.iter().position(|row| *row == active))
+                })
+                .flatten()
+        };
+        let mut scope = ui::RadioGroup::new(
+            "output-scope-group",
+            s.text(if print {
+                "print.scopeLabel"
             } else {
-                (
-                    "print-summary",
-                    Role::Status,
-                    theme.text,
-                    print_summary(&s, options, selected_pages.as_ref().map_or(0, Vec::len)),
+                "export.scopeLabel"
+            })
+            .to_owned(),
+            cursor,
+        );
+        for (index, row) in scope_rows.iter().copied().enumerate() {
+            let entity = cx.entity();
+            scope = scope.option(ui::ChoiceRow::new(
+                ("output-row", index),
+                d.caption(row, &s),
+                d.scope == row,
+                move |window, cx| {
+                    entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
+                },
+            ));
+        }
+
+        // The field stays under the last radio. A validation error replaces
+        // the summary so choosing a range never moves what follows.
+        let range = div()
+            .debug_selector(|| "scope-range".into())
+            .flex_none()
+            .ml(pad(tokens::SPACE_16XL))
+            .max_w(pad(tokens::CONTENT_WIDTH_XS))
+            .child(
+                ui::text_field(
+                    &d.field,
+                    "output-range-input",
+                    s.text(if print {
+                        "print.rangePlaceholder"
+                    } else {
+                        "export.rangePlaceholder"
+                    })
+                    .to_owned(),
+                    cx,
                 )
-            };
+                .invalid(show_range_error),
+            );
+        let (id, role, color, summary) = if show_range_error {
+            (
+                "output-error",
+                Role::Alert,
+                theme.error,
+                s.text(if print {
+                    "print.invalidRange"
+                } else {
+                    "export.invalidRange"
+                })
+                .to_owned(),
+            )
+        } else if let Target::Print(options) = d.target {
+            (
+                "print-summary",
+                Role::Status,
+                theme.text,
+                print_summary(&s, options, selected_pages.as_ref().map_or(0, Vec::len)),
+            )
+        } else {
+            (
+                "export-summary",
+                Role::Status,
+                theme.muted,
+                d.export_summary(&s, cx),
+            )
+        };
+        let summary = div()
+            .id(id)
+            .debug_selector(|| id.to_owned())
+            .role(role)
+            .aria_label(SharedString::from(summary.clone()))
+            .flex_none()
+            .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+            .text_color(color)
+            .whitespace_normal()
+            .child(summary);
+        body = body.gap(pad(tokens::SPACE_12XL)).child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(pad(tokens::SPACE_3XL))
+                .child(scope)
+                .child(range),
+        );
+        let mut summary = Some(summary);
+        if let Target::Print(options) = d.target {
             body = body
-                .gap(pad(tokens::SPACE_12XL))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap(pad(tokens::SPACE_3XL))
-                        .child(scope)
-                        .child(range),
-                )
                 .child(OutputDialog::print_options(options, active_row, window, cx))
-                .child(
-                    div()
-                        .id(id)
-                        .debug_selector(|| id.to_owned())
-                        .role(role)
-                        .aria_label(SharedString::from(summary.clone()))
-                        .flex_none()
-                        .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
-                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
-                        .text_color(color)
-                        .whitespace_normal()
-                        .child(summary),
-                )
+                .children(summary.take())
                 .child(
                     div()
                         .flex_none()
@@ -885,87 +905,9 @@ impl Viewer {
                         .whitespace_normal()
                         .child(s.text("print.systemDialogHint").to_owned()),
                 );
-        } else {
-            // Page scope radio group (All / Current / Selected / Range).
-            let scope_label = s.text("export.scopeLabel").to_owned();
-            let mut scope_group = div()
-                .id("output-scope-group")
-                .role(Role::Group)
-                .aria_label(SharedString::from(scope_label.clone()))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted)
-                        .child(scope_label),
-                );
-            for row in [Row::All, Row::Current, Row::Selected, Row::Range] {
-                let Some(i) = rows.iter().position(|r| *r == row) else {
-                    continue;
-                };
-                let checked = d.scope == row;
-                let label = d.caption(row, &s);
-                let button = div()
-                    .id(("output-row", i))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(label.clone()))
-                    .aria_selected(checked)
-                    .when(dialog.selected == i, |el| {
-                        el.bg(theme.selected).aria_active_descendant()
-                    })
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .rounded_md()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(theme.selected))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.choose_row(row, 1, window, cx)
-                    }))
-                    .child(div().min_w_0().whitespace_normal().child(label))
-                    .child(
-                        div()
-                            .text_color(theme.primary)
-                            .child(if checked { "✓" } else { "" }),
-                    );
-                scope_group = scope_group.child(button);
-                if row == Row::Range && d.scope == Row::Range {
-                    scope_group = scope_group
-                        .child(div().flex_none().pl_3().child(d.field.clone()))
-                        .child(
-                            div()
-                                .pl_3()
-                                .text_sm()
-                                .text_color(theme.muted)
-                                .child(s.text("export.rangePlaceholder").to_owned()),
-                        );
-                    if show_range_error {
-                        let error = s.text("export.invalidRange").to_owned();
-                        scope_group = scope_group.child(
-                            div()
-                                .id("output-error")
-                                .role(Role::Alert)
-                                .aria_label(SharedString::from(error.clone()))
-                                .pl_3()
-                                .text_sm()
-                                .text_color(theme.warning)
-                                .whitespace_normal()
-                                .child(error),
-                        );
-                    }
-                }
-            }
-            body = body.child(scope_group);
+        } else if djvu && show_range_error {
+            // DjVu conversion has no summary line, only the range error.
+            body = body.children(summary.take());
         }
 
         // DjVu Convert dialog: 3 compact presets + Recommended badge, collapsible Advanced raster,
@@ -1215,18 +1157,8 @@ impl Viewer {
                     .child(div().text_color(theme.primary).child("›")),
             );
         }
-        if !print && !djvu {
-            let summary = d.export_summary(&s, cx);
-            body = body.child(
-                div()
-                    .id("export-summary")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(summary.clone()))
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .whitespace_normal()
-                    .child(summary),
-            );
+        if !djvu {
+            body = body.children(summary.take());
         }
 
         // The footer cursor follows the existing output keyboard order.
@@ -1259,7 +1191,7 @@ impl Viewer {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             })
         })
-        .disabled(!can_apply);
+        .disabled(!can_apply && (print || d.scope != Row::Range));
         ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
@@ -1341,7 +1273,7 @@ mod tests {
         });
         cx.run_until_parked();
         let field = cx
-            .debug_bounds("print-range")
+            .debug_bounds("scope-range")
             .expect("range field below All pages");
         let radio = cx.debug_bounds("output-row-0-indicator").unwrap();
         let choices = cx.debug_bounds("print-layout-option-0").unwrap();
@@ -1387,7 +1319,7 @@ mod tests {
         cx.simulate_click(radio.center(), Modifiers::none());
         cx.run_until_parked();
         cx.read(|cx| check(cx, Row::All));
-        assert_eq!(cx.debug_bounds("print-range"), Some(field));
+        assert_eq!(cx.debug_bounds("scope-range"), Some(field));
         assert_eq!(cx.debug_bounds("print-layout-option-0"), Some(choices));
 
         // AccessKit can focus the input without dispatching a pointer event.
@@ -1523,6 +1455,75 @@ mod tests {
         }
         assert!(logged(&log, "tab-a", "print-started").is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_range_field_is_always_there_and_nothing_below_it_moves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, size};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("export-range", cx);
+        cx.simulate_resize(size(px(1024.), px(684.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::ExportImages, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        let field = cx.debug_bounds("scope-range").expect("field before Range");
+        let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+        cx.simulate_click(field.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input("9");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
+        assert_eq!(cx.debug_bounds("scope-range"), Some(field));
+        assert_eq!(cx.debug_bounds("dialog-button-0"), Some(cancel));
+        // Submit stays clickable and keeps the dialog with its error.
+        let apply = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(apply.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("output-error").is_some());
+        cx.read(|cx| {
+            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("export")
+            };
+            assert_eq!(output.scope, Row::Range);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_names_the_printed_label_beside_the_pdf_page(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.document.as_mut().unwrap().labels = crate::page_labels::PageLabels::from_ranges(
+                &[crate::history::metadata::LabelRange {
+                    start_page: 1,
+                    style: Some("r".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                }],
+                viewer.pages().len(),
+            );
+            viewer.open_output(Action::ExportImages, window, cx);
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &mut viewer.controls.dialog
+            else {
+                panic!("export dialog");
+            };
+            dialog.scope = Row::Current;
+            let s = Strings::default();
+            assert_eq!(
+                dialog.caption(Row::Current, &s),
+                "Current page (i · PDF page 1)"
+            );
+            assert!(dialog.export_summary(&s, cx).contains("(i · PDF page 1)"));
+        });
     }
 
     /// Job 2 (C3 ui::Dialog): Output, OCR, and Optimize dialogs all render via `ui::Dialog`

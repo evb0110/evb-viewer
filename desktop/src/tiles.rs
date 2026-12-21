@@ -1040,7 +1040,10 @@ impl<I> Tiles<I> {
         let mut best_group: Option<(Group<'a>, Rank)> = None;
         for (key, entry) in &self.entries {
             if entry.thumbnail
-                || !matches!(entry.state, State::Retained(_) | State::Visible(_))
+                || !matches!(
+                    entry.state,
+                    State::Retained(_) | State::Visible(_) | State::UploadPending(_)
+                )
                 || key.document != page.document
                 || key.page != page.page
                 || key.same_raster(page)
@@ -1076,7 +1079,8 @@ impl<I> Tiles<I> {
                 if entry.thumbnail {
                     continue;
                 }
-                if let State::Retained(image) | State::Visible(image) = &entry.state
+                if let State::Retained(image) | State::Visible(image) | State::UploadPending(image) =
+                    &entry.state
                     && key.document == page.document
                     && key.page == page.page
                     && key.revision.as_ref() == rev
@@ -1090,6 +1094,84 @@ impl<I> Tiles<I> {
             }
         }
         tiles.into_iter()
+    }
+
+    /// Snapshots painted non-thumbnail tiles covering pages currently in `plan`
+    /// plus immediate neighbours (read-ahead / retained pages within ±2 pages)
+    /// so a split or moved tab—even when narrowing exposes the next page—paints
+    /// real content on Frame 1 without waiting for a round-trip to the engine.
+    pub fn snapshot_visible_tiles(&self) -> Vec<(TileKey, &I)> {
+        let mut nearby_pages = std::collections::HashSet::new();
+        for key in &self.plan {
+            let start = key.page.saturating_sub(2).max(1);
+            let end = key.page.saturating_add(2);
+            for p in start..=end {
+                nearby_pages.insert(p);
+            }
+        }
+        let mut out = Vec::new();
+        let mut covered_pages = std::collections::HashSet::new();
+        for key in &self.plan {
+            if let Some(entry) = self.entries.get(key)
+                && !entry.thumbnail
+                && let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
+                    &entry.state
+            {
+                out.push((key.clone(), image));
+                covered_pages.insert(key.page);
+            }
+        }
+        for (key, entry) in &self.entries {
+            if entry.thumbnail
+                || !nearby_pages.contains(&key.page)
+                || covered_pages.contains(&key.page)
+            {
+                continue;
+            }
+            if let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
+                &entry.state
+            {
+                out.push((key.clone(), image));
+            }
+        }
+        out
+    }
+
+    /// Seeds cloned painted tiles from an existing pane into this fresh cache
+    /// so Frame 1 of a split or moved tab paints immediately (either as exact
+    /// tiles when the scale matches, or as scaled stand-ins while sharp tiles
+    /// decode). Each tile gets its own CPU lease and charges GPU on first paint.
+    pub fn seed_stand_ins(
+        &mut self,
+        stand_ins: Vec<(TileKey, I)>,
+        new_document: u64,
+        ledger: &mut Ledger,
+    ) -> usize {
+        self.frame = self.frame.max(1);
+        let frame = self.frame;
+        let mut seeded = 0;
+        for (mut key, image) in stand_ins {
+            key.document = new_document;
+            if self.entries.contains_key(&key) {
+                continue;
+            }
+            let Some(lease) = ledger.reserve(key.bytes()) else {
+                continue;
+            };
+            self.entries.insert(
+                key,
+                Entry {
+                    state: State::UploadPending(image),
+                    lease,
+                    wanted: false,
+                    ahead: false,
+                    thumbnail: false,
+                    painted: frame,
+                },
+            );
+            seeded += 1;
+        }
+        seeded
     }
 
     /// Adopts painted viewport tiles from a closed/reopened `previous` cache
@@ -1190,7 +1272,11 @@ impl<I> Tiles<I> {
         entry.state = match std::mem::replace(&mut entry.state, State::Reserved) {
             State::UploadPending(image) => {
                 ledger.charge_gpu(&mut entry.lease, key.bytes());
-                State::Visible(image)
+                if entry.wanted {
+                    State::Visible(image)
+                } else {
+                    State::Retained(image)
+                }
             }
             State::Retained(image) if entry.wanted => State::Visible(image),
             state => state,

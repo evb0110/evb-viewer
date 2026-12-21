@@ -135,6 +135,7 @@ pub fn search_field(
         })),
         width: None,
         disabled: false,
+        invalid: false,
     }
 }
 
@@ -156,6 +157,7 @@ pub fn text_field(
         on_clear: None,
         width: None,
         disabled: false,
+        invalid: false,
     }
 }
 
@@ -172,6 +174,7 @@ pub struct FieldFrame {
     on_clear: Option<ClearHandler>,
     width: Option<Pixels>,
     disabled: bool,
+    invalid: bool,
 }
 
 impl FieldFrame {
@@ -189,6 +192,12 @@ impl FieldFrame {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Draws the frame and focus ring in the error tone.
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
         self
     }
 }
@@ -217,14 +226,21 @@ impl RenderOnce for FieldFrame {
             .rounded(px(CONTROL_RADIUS))
             .bg(theme.chrome)
             .border_1()
-            .border_color(if focused && !disabled {
+            .border_color(if self.invalid {
+                theme.error
+            } else if focused && !disabled {
                 theme.primary
             } else {
                 theme.strong_border
             })
             .when(focused && !disabled, |el| {
                 el.shadow(vec![BoxShadow {
-                    color: theme.primary.opacity(0.25),
+                    color: if self.invalid {
+                        theme.error
+                    } else {
+                        theme.primary
+                    }
+                    .opacity(0.25),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(FOCUS_RING_WIDTH),

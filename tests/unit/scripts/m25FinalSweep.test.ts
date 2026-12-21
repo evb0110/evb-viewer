@@ -1,4 +1,8 @@
+import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
+import { scanLocalInstallers } from '@scripts/diagnostics/m25FinalSweep';
 import {
     buildM25SweepPlan,
     evaluateM25Targets,
@@ -251,5 +255,154 @@ describe('M25 final sweep plan and evaluation', () => {
         }
         expect(md).toContain('Section 18 Hardware & Owner Gates');
         expect(md).toContain('process-safety-platform.yml');
+    });
+
+    it('matches installers strictly by target architecture so ARM64 never masks Windows x64 or Linux amd64 (G01)', async () => {
+        const dir = await createTestTemporaryDirectory('evb-g01-');
+        const makeSized = (name: string, size: number) => {
+            const full = join(dir, name);
+            writeFileSync(full, '');
+            truncateSync(full, size);
+        };
+        makeSized('EVB-Viewer-Next-0.1.637-nightly.20261221.6-arm64-setup.exe', 29_585_559);
+        makeSized('EVB-Viewer-Next-0.1.637-nightly.20261221.6-x64-setup.exe', 50_000_001);
+        makeSized('EVB-Viewer-Next-0.1.637-nightly.20261221.6-arm64.deb', 28_000_000);
+        makeSized('EVB-Viewer-Next-0.1.637-nightly.20261221.6-amd64.deb', 33_355_880);
+        makeSized('EVB-Viewer-Next-0.1.637-nightly.20261221.6-arm64.dmg', 37_722_065);
+        makeSized('evb-windows-job-launcher.exe', 400_000);
+
+        const scanned = scanLocalInstallers(dir);
+        expect(scanned).toEqual({
+            nativeWindowsX64Bytes: 50_000_001,
+            nativeMacosArm64Bytes: 37_722_065,
+            nativeLinuxX64Bytes: 33_355_880,
+        });
+
+        const targets = evaluateM25Targets({
+            lane: 'windows-x64',
+            mode: 'full',
+            steps: [],
+            pairedCases: null,
+            singleCases: null,
+            softwareCases: null,
+            g09: null,
+            installers: {
+                stableRelease: 'v0.1.637',
+                stableWindowsX64Bytes: 137_560_711,
+                ...scanned,
+            },
+            pressureScenarios: null,
+        });
+        expect(targets.find((t) => t.id === 'G01')?.status).toBe('fail');
+
+        const armOnlyDir = join(dir, 'arm-only');
+        mkdirSync(armOnlyDir);
+        writeFileSync(join(armOnlyDir, 'EVB-Viewer-Next-0.1.637-nightly.20261221.6-arm64-setup.exe'), 'arm');
+        writeFileSync(join(armOnlyDir, 'EVB-Viewer-Next-0.1.637-nightly.20261221.6-arm64.deb'), 'arm');
+        expect(scanLocalInstallers(armOnlyDir)).toEqual({
+            nativeWindowsX64Bytes: null,
+            nativeMacosArm64Bytes: null,
+            nativeLinuxX64Bytes: null,
+        });
+    });
+
+    it('reports P10 and G09 pressure as unrun (not run) when no cgroup memory limit was applied', () => {
+        const unconstrained = ['unconstrained_default', 'cgroup_180M_default', 'cgroup_80M_default', 'cgroup_80M_le2g'].map((scenario) => ({
+            scenario,
+            memoryHigh: null,
+            zeroMissingRestMs: 12.5,
+            visibilityProbeMs: null,
+            hiddenReleasedCount: 0,
+            maxTrimMs: null,
+            cgroupHighEvents: 0,
+            cgroupOomEvents: 0,
+            stallsOrFailures: 0,
+        }));
+        const input: IM25EvaluationInput = {
+            lane: 'linux-x64',
+            mode: 'full',
+            steps: [
+                {
+                    id: 'native-job-check',
+                    kind: 'native-job-check',
+                    title: 'M19 --job-check',
+                    status: 'pass',
+                    durationMs: 100,
+                    outputPath: '/tmp/job-check.jsonl',
+                    summary: 'ok',
+                    error: null,
+                },
+                {
+                    id: 'linux-cgroup-pressure',
+                    kind: 'linux-cgroup-pressure',
+                    title: 'P10 pressure',
+                    status: 'pass',
+                    durationMs: 100,
+                    outputPath: '/tmp/p10.json',
+                    summary: 'ok',
+                    error: null,
+                },
+            ],
+            pairedCases: null,
+            singleCases: null,
+            softwareCases: null,
+            g09: null,
+            installers: null,
+            pressureScenarios: unconstrained,
+        };
+        const p10 = evaluateM25Workloads(input).find((w) => w.id === 'P10');
+        expect(p10?.status).toBe('unrun');
+        expect(p10?.evidence.toLowerCase()).toContain('not run');
+
+        const g09 = evaluateM25Targets(input).find((t) => t.id === 'G09');
+        expect(g09?.status).toBe('unrun');
+    });
+
+    it('never reports Windows G06 as WARP pass when P02 did not run or ran on a hardware GPU', () => {
+        const base: IM25EvaluationInput = {
+            lane: 'windows-x64',
+            mode: 'full',
+            steps: [],
+            pairedCases: null,
+            singleCases: null,
+            softwareCases: null,
+            g09: null,
+            installers: null,
+            pressureScenarios: null,
+        };
+
+        // Missing P02 must report unrun, never WARP pass.
+        const missingP02 = evaluateM25Targets(base).find((t) => t.id === 'G06');
+        expect(missingP02?.status).toBe('unrun');
+
+        // Hardware GPU P02 must report unrun, never WARP pass.
+        const hardwareP02 = evaluateM25Targets({
+            ...base,
+            pairedCases: [
+                {
+                    caseId: 'P02',
+                    failureCount: 0,
+                    nativeGraphics: [{ backend: 'd3d11', adapter: 'Intel UHD Graphics 630', software: false }],
+                    metrics: [],
+                },
+            ],
+        }).find((t) => t.id === 'G06');
+        expect(hardwareP02?.status).toBe('unrun');
+        expect(hardwareP02?.observed).not.toContain('D3D11 WARP software device');
+
+        // Confirmed WARP software device with 0 failures passes G06.
+        const warpP02 = evaluateM25Targets({
+            ...base,
+            pairedCases: [
+                {
+                    caseId: 'P02',
+                    failureCount: 0,
+                    nativeGraphics: [{ backend: 'd3d11', adapter: 'Microsoft Basic Render Driver', software: true }],
+                    metrics: [],
+                },
+            ],
+        }).find((t) => t.id === 'G06');
+        expect(warpP02?.status).toBe('pass');
+        expect(warpP02?.observed).toContain('Microsoft Basic Render Driver');
     });
 });
