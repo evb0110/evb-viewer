@@ -1,6 +1,6 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
-use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, application};
+use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::shell::{
     commands::Focus,
@@ -675,16 +675,26 @@ impl Viewer {
         )
     }
 
-    fn start_recent(&self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn start_recent(&mut self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+        let search = self
+            .controls
+            .recent_search
+            .get_or_insert_with(|| cx.new(|cx| crate::field::Field::search("", cx)))
+            .clone();
+        let query = search.read(cx).text().to_owned();
         let entries = session::recent_entries(cx);
-        if entries.is_empty() {
-            return None;
-        }
+        let load_failed = session::recent_load_failed(cx);
+        let filtered = crate::workspace::recent::filter_entries(entries, &query);
+        let strings = &cx.global::<Settings>().active.strings;
+        let now_ms = crate::workspace::recent::current_time_ms();
+
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
+        let search_label = text(cx, "emptyState.searchRecentFiles");
         let header = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_2()
@@ -697,100 +707,266 @@ impl Viewer {
                     .id("recent-title")
                     .role(Role::Heading)
                     .aria_label(title.clone())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
                     .child(title),
             )
             .child(
                 div()
-                    .id("clear-history")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(clear.clone())
-                    .text_sm()
-                    .text_color(theme.primary)
-                    .cursor_pointer()
-                    .child(clear)
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
-                    })),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("recent-search-wrap")
+                            .aria_label(search_label)
+                            .w(px(200. * scale))
+                            .child(search),
+                    )
+                    .when(!entries.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("clear-history")
+                                .role(Role::Button)
+                                .keyboard_control(theme)
+                                .aria_label(clear.clone())
+                                .text_sm()
+                                .text_color(theme.primary)
+                                .cursor_pointer()
+                                .child(clear)
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    viewer.dispatch(
+                                        Action::ClearRecent,
+                                        Origin::Toolbar,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
             );
-        let mut list = div()
-            .id("recent-files")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .overflow_y_scroll();
-        for (index, entry) in entries.iter().enumerate() {
-            let location = entry.location(entries);
-            let name = recent_name(entry, cx);
-            let tip = entry.original_path.clone();
-            let path = std::path::PathBuf::from(&tip);
-            let row = div()
-                .id(("recent-file", index))
-                .role(Role::Button)
-                .keyboard_control(theme)
-                .aria_label(format!("{name}  ·  {location}"))
-                .aria_description(tip.clone())
-                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+
+        let body: AnyElement = if load_failed && entries.is_empty() {
+            let err_text = text(cx, "errors.recent.load");
+            let retry_text = text(cx, "common.retry");
+            div()
+                .id("recent-load-error")
+                .role(Role::Alert)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .p_4()
+                .text_sm()
+                .text_color(theme.warning)
+                .child(err_text)
+                .child(
+                    div()
+                        .id("recent-retry")
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(retry_text.clone())
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.selected))
+                        .child(retry_text)
+                        .on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx)),
+                )
+                .into_any_element()
+        } else if filtered.is_empty() {
+            let empty_key = if entries.is_empty() {
+                "emptyState.noRecentFiles"
+            } else {
+                "emptyState.noSearchResults"
+            };
+            div()
+                .id("recent-empty")
+                .role(Role::Status)
+                .p_4()
+                .text_sm()
+                .text_color(theme.muted)
+                .child(text(cx, empty_key))
+                .into_any_element()
+        } else {
+            let col_head = div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap_3()
-                .py_2()
                 .px_3()
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.selected))
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.muted)
                 .child(
                     div()
-                        .min_w_0()
                         .flex_1()
-                        .truncate()
-                        .text_color(theme.text)
-                        .child(format!("\u{2068}{}\u{2069}", entry.file_name)),
+                        .min_w_0()
+                        .child(text(cx, "emptyState.columnName")),
                 )
-                .when(entry.unavailable, |row| {
-                    row.child(
+                .child(
+                    div()
+                        .w(px(150. * scale))
+                        .child(text(cx, "emptyState.columnLocation")),
+                )
+                .child(
+                    div()
+                        .w(px(100. * scale))
+                        .child(text(cx, "emptyState.columnOpened")),
+                )
+                .child(div().w(px(28. * scale)));
+
+            let remove_label = text(cx, "emptyState.removeFromRecent");
+            let mut list = div()
+                .id("recent-files")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(col_head);
+
+            for (index, entry) in filtered.iter().enumerate() {
+                let location = entry.location(entries);
+                let name = recent_name(entry, cx);
+                let opened = crate::workspace::recent::format_relative_time(
+                    entry.timestamp(),
+                    now_ms,
+                    strings,
+                );
+                let tip = entry.original_path.clone();
+                let open_path = std::path::PathBuf::from(&tip);
+                let remove_path = open_path.clone();
+                let row = div()
+                    .id(("recent-file", index))
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
+                    .aria_description(tip.clone())
+                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .px_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.selected))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(format!("\u{2068}{}\u{2069}", entry.file_name)),
+                    )
+                    .when(entry.unavailable, |row| {
+                        row.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.warning)
+                                .child(text(cx, "emptyState.fileUnavailable")),
+                        )
+                    })
+                    .child(
                         div()
                             .text_sm()
-                            .text_color(theme.warning)
-                            .child(text(cx, "emptyState.fileUnavailable")),
+                            .w(px(150. * scale))
+                            .truncate()
+                            .text_color(theme.muted)
+                            .child(format!("\u{2068}{location}\u{2069}")),
                     )
-                })
-                .child(
-                    div()
-                        .text_sm()
-                        .max_w(px(180. * scale))
-                        .truncate()
-                        .text_color(theme.muted)
-                        .child(format!("\u{2068}{location}\u{2069}")),
-                )
-                .on_click(move |_, _, cx| session::open_recent(path.clone(), cx));
-            list = list.child(row);
-        }
-        Some(
+                    .child(
+                        div()
+                            .text_xs()
+                            .w(px(100. * scale))
+                            .truncate()
+                            .text_color(theme.muted)
+                            .child(opened),
+                    )
+                    .child(
+                        div()
+                            .id(("recent-remove", index))
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(format!("{remove_label}: {}", entry.file_name))
+                            .w(px(28. * scale))
+                            .h(px(24. * scale))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                            .child("×")
+                            .on_click(move |_: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                session::remove_recent(remove_path.clone(), cx);
+                            }),
+                    )
+                    .on_click(move |_, _, cx| session::open_recent(open_path.clone(), cx));
+                list = list.child(row);
+            }
+
+            let count_label = strings.count("emptyState.itemsCount", filtered.len());
             div()
                 .flex()
                 .flex_col()
-                .w_full()
                 .min_h_0()
-                .rounded_lg()
-                .overflow_hidden()
-                .bg(theme.overlay)
-                .border_1()
-                .border_color(theme.border)
-                .child(header)
                 .child(list)
-                .into_any_element(),
-        )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(count_label),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_h_0()
+            .rounded_lg()
+            .overflow_hidden()
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border)
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 
     pub(in crate::viewport) fn overlay(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let scale = settings.active.scale();
+        if let Some(page) = &self.controls.settings_page {
+            // If an explicit dialog (e.g. Updates) is open on top of Settings, render the dialog.
+            if self.controls.dialog.is_none() {
+                return Some(self.settings_page_element(page, theme, scale, cx));
+            }
+        }
         let Some(dialog) = &self.controls.dialog else {
             if self.document.is_some()
                 || !matches!(self.status, Status::Empty)
@@ -801,6 +977,9 @@ impl Viewer {
             }
             let action = Action::Reader(Command::OpenFile);
             let label = text(cx, action.descriptor().1);
+            let settings_label = text(cx, "toolbar.settings");
+            let combine_label = text(cx, "menu.combineFiles");
+            let recent = self.start_recent(theme, scale, cx);
             return Some(
                 div()
                     .absolute()
@@ -815,7 +994,7 @@ impl Viewer {
                             .flex_col()
                             .gap_3()
                             .w_full()
-                            .max_w(px(540. * scale))
+                            .max_w(px(680. * scale))
                             .max_h_full()
                             .p_4()
                             .items_center()
@@ -823,35 +1002,93 @@ impl Viewer {
                             .child(div().text_lg().child(text(cx, "status.noFileOpen")))
                             .child(
                                 div()
-                                    .id("open-document")
-                                    .role(Role::Button)
-                                    .keyboard_control(theme)
-                                    .aria_label(label.clone())
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap_3()
-                                    .rounded_lg()
-                                    .px_4()
-                                    .py_2()
-                                    .bg(theme.primary)
-                                    .text_color(theme.chrome)
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.9))
-                                    .child(label)
-                                    .child(action.hint())
-                                    .on_click(cx.listener(
-                                        move |viewer, _: &ClickEvent, window, cx| {
-                                            viewer.dispatch(
-                                                action,
-                                                Origin::Toolbar,
-                                                None,
-                                                window,
-                                                cx,
-                                            )
-                                        },
-                                    )),
+                                    .justify_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("open-document")
+                                            .role(Role::Button)
+                                            .keyboard_control(theme)
+                                            .aria_label(label.clone())
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .rounded_lg()
+                                            .px_4()
+                                            .py_2()
+                                            .bg(theme.primary)
+                                            .text_color(theme.chrome)
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .child(label)
+                                            .child(action.hint())
+                                            .on_click(cx.listener(
+                                                move |viewer, _: &ClickEvent, window, cx| {
+                                                    viewer.dispatch(
+                                                        action,
+                                                        Origin::Toolbar,
+                                                        None,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("start-combine")
+                                            .role(Role::Button)
+                                            .keyboard_control(theme)
+                                            .aria_label(combine_label.clone())
+                                            .rounded_lg()
+                                            .px_3()
+                                            .py_2()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .bg(theme.overlay)
+                                            .text_color(theme.text)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(theme.selected))
+                                            .child(combine_label)
+                                            .on_click(cx.listener(
+                                                |viewer, _: &ClickEvent, window, cx| {
+                                                    viewer.dispatch(
+                                                        Action::CombineFiles,
+                                                        Origin::Toolbar,
+                                                        None,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("start-settings")
+                                            .role(Role::Button)
+                                            .keyboard_control(theme)
+                                            .aria_label(settings_label.clone())
+                                            .rounded_lg()
+                                            .px_3()
+                                            .py_2()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .bg(theme.overlay)
+                                            .text_color(theme.text)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(theme.selected))
+                                            .child(settings_label)
+                                            .on_click(cx.listener(
+                                                |viewer, _: &ClickEvent, window, cx| {
+                                                    viewer.open_settings_page(window, cx);
+                                                },
+                                            )),
+                                    ),
                             )
-                            .children(self.start_recent(theme, scale, cx)),
+                            .child(recent),
                     )
                     .into_any_element(),
             );
@@ -880,20 +1117,6 @@ impl Viewer {
             return Some(self.sheet_overlay(dialog, sheet, window, cx));
         }
         let (title, rows) = match &dialog.panel {
-            Panel::Settings => {
-                let mut rows = LABELS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, key)| (text(cx, key), settings.active.value(i).to_owned()))
-                    .collect::<Vec<_>>();
-                if update::supported(cx) {
-                    rows.insert(
-                        LABELS.len() - 1,
-                        (text(cx, "settings.updates"), "›".to_owned()),
-                    );
-                }
-                ("toolbar.settings", rows)
-            }
             Panel::Updates => {
                 let mut rows = update::Command::ALL
                     .into_iter()
@@ -1071,18 +1294,6 @@ impl Viewer {
                     .text_color(theme.muted)
                     .whitespace_normal()
                     .child(text(cx, description)),
-            );
-        }
-        if matches!(dialog.panel, Panel::Settings)
-            && let Some(key) = settings.error
-        {
-            panel = panel.child(
-                div()
-                    .id("settings-error")
-                    .role(Role::Alert)
-                    .text_color(theme.warning)
-                    .whitespace_normal()
-                    .child(text(cx, key)),
             );
         }
         match &dialog.panel {

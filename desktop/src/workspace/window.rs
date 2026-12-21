@@ -1025,6 +1025,28 @@ impl WorkspaceWindow {
                 let id = self.add(Seed::blank(), false, window, cx);
                 self.activate(&id, window, cx);
             }
+            Action::Reader(crate::shell::catalog::Command::Settings) => {
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).is_settings_page())
+                {
+                    self.activate(&tab, window, cx);
+                    return;
+                }
+                if let Some(viewer) = self.active_viewer().cloned()
+                    && viewer.read(cx).vacant()
+                {
+                    viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
+                    return;
+                }
+                let id = self.add(Seed::blank(), false, window, cx);
+                self.activate(&id, window, cx);
+                if let Some(viewer) = self.tabs.get(&id).cloned() {
+                    viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
+                }
+            }
             Action::NextTab | Action::PreviousTab => {
                 let delta = if action == Action::NextTab { 1 } else { -1 };
                 if let Some(tab) = self.model.cycle(delta) {

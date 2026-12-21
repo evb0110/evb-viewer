@@ -12,7 +12,7 @@ mod history;
 mod tests;
 pub use history::{
     clear_recent, open_recent, opened_file, reading_view, recent_entries, recent_files,
-    remember_view,
+    recent_load_failed, remember_view, remove_recent, retry_recent,
 };
 
 use super::{

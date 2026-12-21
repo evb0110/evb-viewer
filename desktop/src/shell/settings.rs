@@ -15,6 +15,7 @@ const VERSION: u64 = 2;
 const MAX_SETTINGS: u64 = 4 << 20;
 const MAX_AUTHOR_NAME_LENGTH: usize = 256;
 pub const DEFAULT_ANNOTATION_COLOR: &str = "#ffd400";
+#[cfg(test)]
 pub const LABELS: &[&str] = &[
     "settings.language",
     "settings.theme",
@@ -510,6 +511,7 @@ fn os_username() -> String {
     String::new()
 }
 
+#[cfg(test)]
 fn next(value: usize, delta: isize, len: usize) -> usize {
     (value as isize + delta).rem_euclid(len as isize) as usize
 }
@@ -588,6 +590,7 @@ impl Preferences {
         ZOOMS[self.zoom]
     }
 
+    #[cfg(test)]
     pub fn value(&self, row: usize) -> &str {
         let key = match row {
             0 => return LANGUAGES[self.strings.language].1,
@@ -612,6 +615,7 @@ impl Preferences {
         self.strings.text(key)
     }
 
+    #[cfg(test)]
     fn change(&mut self, row: usize, delta: isize) {
         match row {
             0 => self.strings = Strings::new(next(self.strings.language, delta, LANGUAGES.len())),
@@ -640,6 +644,7 @@ impl Preferences {
         data["version"] = VERSION.into();
     }
 
+    #[cfg(test)]
     fn patch(&self, data: &mut Value, row: usize) {
         Self::migrate(data);
         match row {
@@ -928,7 +933,8 @@ impl Settings {
         }
         store.active.agent_mcp = enabled;
         if store.writable && store.path.is_some() {
-            store.active.patch(&mut store.data, 7);
+            Preferences::migrate(&mut store.data);
+            store.data["agentMcpEnabled"] = enabled.into();
             store.pending = true;
         }
         Self::flush(cx);
@@ -1106,6 +1112,7 @@ impl Settings {
         Some(result)
     }
 
+    #[cfg(test)]
     pub fn change(row: usize, delta: isize, cx: &mut App) {
         let store = cx.global_mut::<Self>();
         if !store.writable || row >= LABELS.len() - 1 {
