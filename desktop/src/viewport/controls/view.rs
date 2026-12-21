@@ -2018,6 +2018,10 @@ impl Viewer {
         // The view's keys drive the selection (`shell_key`), so the Close question keeps E018's
         // deferred Undo and Redo.
         let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
+            .when(
+                matches!(dialog.panel, Panel::Page(_) | Panel::PrintConfirm { .. }),
+                |modal| modal.panel_layout(),
+            )
             .keyboard(false)
             .on_dismiss(text(cx, "common.close"), dismiss)
             .on_bounds({

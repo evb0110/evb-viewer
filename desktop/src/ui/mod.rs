@@ -1,6 +1,11 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Print consumes the choices in the next PR")
+)]
+pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
@@ -16,6 +21,11 @@ pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "Print consumes the choices in the next PR")
+)]
+pub use choice::{ChoiceRow, RadioGroup};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
 };
