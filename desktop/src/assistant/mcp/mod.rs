@@ -4,6 +4,10 @@
 //! prompt and instruction comes from it. Each capability is dispatched here
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
+pub mod bookmarks;
+mod input;
+mod markup;
+pub(crate) use input::page_number;
 mod pages;
 mod schema;
 
@@ -19,19 +23,50 @@ const MAX_CHARS_PER_PAGE: usize = 6000;
 const MAX_CHARS_CAP: usize = 30_000;
 const MAX_SEARCH_RESULTS: usize = 200;
 
-/// The capabilities this build runs. Every other one is listed as unavailable.
-const NATIVE: &[&str] = &[
-    "workspace.snapshot",
-    "document.open_documents",
-    "document.readiness",
-    "document.search",
-    "document.read_pages",
-    "page_labels.read",
-    "view.activate_tab",
-    "view.go_to_page",
-    "file.save",
+/// Capabilities this build cannot run, each with the reason a client is given.
+const UNAVAILABLE: &[(&str, &str)] = &[];
+
+/// Read actions that never bring their tab to the front (`useAgentWorkspaceSnapshot` `passive`).
+pub(crate) const PASSIVE: &[&str] = &[
+    "ocr.status",
+    "bookmarks.preview_tree",
+    "page_labels.preview",
+    "document.read_opening_page",
+    "toc.read",
+    "bookmarks.read",
+    "annotation.list",
+    "annotation.list_notes",
 ];
-const NOT_YET: &str = "Not available in this EVB Viewer build yet.";
+
+/// An embedded turn runs these only while its tab is the active one, so their dialog can show.
+pub(crate) const DIALOG: &[&str] = &[
+    "export.images",
+    "export.multi_page_tiff",
+    "page_ops.convert_to_pdf",
+    "file.print",
+];
+
+/// An embedded turn runs these only while its tab is shown in a pane; it never takes the focus.
+pub(crate) const VISUAL: &[&str] = &[
+    "document.capture_page_image",
+    "ui.close_popups",
+    "ocr.open_popup",
+    "annotation.open_note",
+    "annotation.focus",
+    "annotation.create_note",
+    "annotation.select_tool",
+    "annotation.create_text_markup",
+    "page_ops.insert_pages",
+    "file.save_as",
+    "file.print_current_page",
+];
+
+fn unavailable(id: &str) -> Option<&'static str> {
+    UNAVAILABLE
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, reason)| *reason)
+}
 
 pub struct Contract {
     pub protocol_version: String,
@@ -269,10 +304,7 @@ impl Context<'_> {
     /// embedded turn's own committed successor becomes its new grant.
     fn run(&self, params: &Value, command: Command) -> Result<Value, String> {
         let binding = self.caller.binding()?;
-        let target = match &command {
-            Command::ActivateTab { tab_id } => Some(tab_id.clone()),
-            Command::GoToPage { tab_id, .. } | Command::Save { tab_id } => tab_id.clone(),
-        };
+        let target = command.tab().map(str::to_owned);
         if let Some(binding) = &binding {
             binding.check_tab_id(target.as_deref())?;
         }
@@ -303,6 +335,122 @@ impl Context<'_> {
         }
         cancelled(self.cancel)?;
         Ok(result)
+    }
+
+    /// A capability of the tab's view: guarded, run on the UI thread, answered as `runCommand` does.
+    fn tab_action(
+        &self,
+        params: &Value,
+        id: &str,
+        input: Value,
+        dry_run: bool,
+    ) -> Result<Value, String> {
+        let (_, tab) = self.target(params)?;
+        let mut target = params.clone();
+        target["tabId"] = tab.tab_id.clone().into();
+        self.run(
+            &target,
+            Command::Action {
+                tab_id: Some(tab.tab_id),
+                id: id.into(),
+                input,
+                dry_run,
+                scoped: matches!(self.caller, Caller::Internal { .. }),
+            },
+        )
+    }
+
+    /// Finds the text a markup covers on its page, then adds the markup over exactly those quads.
+    fn text_markup(&self, params: &Value, mut input: Value) -> Result<Value, String> {
+        let id = "annotation.create_text_markup";
+        let (_, tab) = self.target(params)?;
+        require_pdf(&tab)?;
+        let object = input.as_object().cloned().unwrap_or_default();
+        let total = tab.total_pages.unwrap_or(0);
+        let page = input::page_number(
+            input::number(&object, "page")
+                .or_else(|| input::number(&object, "pageNumber"))
+                .or(tab.current_page.map(|p| p as f64)),
+            total,
+            id,
+        )?;
+        let text = ["text", "query", "selectionText"]
+            .iter()
+            .find_map(|k| input::string(&object, k))
+            .ok_or("annotation.create_text_markup requires input.text.")?
+            .to_owned();
+        let flag =
+            |a: &str, b: &str| input::boolean(&object, a).or_else(|| input::boolean(&object, b));
+        let occurrence = input::number(&object, "occurrence")
+            .or_else(|| input::number(&object, "matchIndex"))
+            .map_or(1, |n| n.trunc().max(1.0) as usize);
+        let data = self.workspace.read_page_data(&tab, page, self.cancel)?;
+        cancelled(self.cancel)?;
+        let found = markup::find(
+            data,
+            &text,
+            occurrence,
+            flag("caseSensitive", "matchCase") == Some(true),
+            input::boolean(&object, "wholeWord") == Some(true),
+        )?
+        .ok_or_else(|| {
+            format!("{id} could not find occurrence {occurrence} of \"{text}\" on page {page}.")
+        })?;
+        input["page"] = page.into();
+        input["occurrence"] = occurrence.into();
+        input["quads"] = json!(found.quads);
+        input["matchedText"] = found.text.into();
+        self.tab_action(params, id, input, false)
+    }
+
+    /// `inspectAgentDocumentText`: the searchable text of every page, at the tab's revision.
+    fn inspect_text(&self, params: &Value) -> Result<Value, String> {
+        let (_, tab) = self.target(params)?;
+        require_pdf(&tab)?;
+        let total = tab.total_pages.unwrap_or(0);
+        let pages: Vec<u64> = (1..=total).collect();
+        let mut missing = Vec::new();
+        let mut with_text = 0u64;
+        for chunk in pages.chunks(pages::MAX_PAGES) {
+            for (page, text) in self.workspace.read_pages(&tab, chunk, 256, self.cancel)? {
+                if text.trim().is_empty() {
+                    missing.push(page);
+                } else {
+                    with_text += 1;
+                }
+            }
+            cancelled(self.cancel)?;
+        }
+        let status = match (total, with_text) {
+            (0, _) => "unknown",
+            (_, 0) => "none",
+            (t, w) if t == w => "complete",
+            _ => "partial",
+        };
+        let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let recommendations = match status {
+            "none" | "partial" => vec![json!({"id": "ocr_all_pages", "title": "OCR all pages",
+                "reason": if status == "none" {
+                    "No searchable page text was found, so document search and page reading will be unreliable until OCR is run."
+                } else {
+                    "Some text could not be searched. OCR can recover text from page images."
+                },
+                "toolName": "ocr.start"})],
+            _ => Vec::new(),
+        };
+        Ok(json!({
+            "tabId": tab.tab_id, "fileName": tab.file_name, "originalPath": path,
+            "requestedPath": path, "resolvedPdfPath": path,
+            "textStatus": {
+                "status": status, "pageCount": total, "textPageCount": with_text,
+                "missingTextPageCount": missing.len(),
+                "missingTextPageSample": missing.iter().take(80).collect::<Vec<_>>(),
+                "scanComplete": true, "pagesScanned": total,
+                "coverage": if total > 0 { with_text as f64 / total as f64 } else { 0.0 },
+                "coverageScope": "document",
+            },
+            "recommendations": recommendations,
+        }))
     }
 
     fn page_labels(&self, params: &Value) -> Result<Value, String> {
@@ -455,8 +603,8 @@ fn require_pdf(tab: &TabView) -> Result<(), String> {
 fn availability(template: &Value, tab: Option<&TabView>) -> Value {
     let id = template["id"].as_str().unwrap_or_default();
     let kind = template["availabilityKind"].as_str().unwrap_or_default();
-    if !NATIVE.contains(&id) {
-        return json!({"available": false, "reason": NOT_YET});
+    if let Some(reason) = unavailable(id) {
+        return json!({"available": false, "reason": reason});
     }
     if kind == "always" {
         return json!({"available": true});
@@ -606,10 +754,8 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
         }
     }
     let dry_run = params.get("dryRun") == Some(&Value::Bool(true));
-    if !NATIVE.contains(&id) {
-        return Err(format!(
-            "Capability {id} is not available in this EVB Viewer build yet."
-        ));
+    if let Some(reason) = unavailable(id) {
+        return Err(format!("Capability {id} is unavailable: {reason}"));
     }
     if dry_run && matches!(id, "view.activate_tab" | "view.go_to_page") {
         let (_, tab) = cx.target(&action)?;
@@ -624,6 +770,7 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
         "workspace.snapshot" => Ok(cx.view(window_of(&action))?.to_json()),
         "document.open_documents" => Ok(open_documents(&cx.view(window_of(&action))?)),
         "document.readiness" => Ok(readiness(&cx.view(window_of(&action))?, tab_of(&action))),
+        "document.inspect_text" => cx.inspect_text(&action),
         "document.search" => cx.search(&action),
         "document.read_pages" => cx.read_pages(&action),
         "page_labels.read" => cx.page_labels(&action),
@@ -655,9 +802,8 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
                 },
             )
         }
-        _ => Err(format!(
-            "Capability {id} is not available in this EVB Viewer build yet."
-        )),
+        "annotation.create_text_markup" if !dry_run => cx.text_markup(&action, input),
+        _ => cx.tab_action(&action, id, input, dry_run),
     }
 }
 
@@ -706,10 +852,10 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                         .to_owned();
                     Ok(text("text/plain", body))
                 }
-                ("text-status" | "ocr-status", []) => Err(
-                    "resources/read text-status is not available in this EVB Viewer MCP session."
-                        .into(),
-                ),
+                ("text-status" | "ocr-status", []) => Ok(text(
+                    "application/json",
+                    serde_json::to_string_pretty(&cx.inspect_text(&target)?).unwrap_or_default(),
+                )),
                 ("page-labels" | "page-numbering", []) => {
                     let mut data = cx.page_labels(&target)?;
                     data["uri"] = uri.into();
@@ -718,9 +864,17 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                     Ok(text("application/json", data.to_string()))
                 }
                 ("annotations" | "notes" | "toc" | "bookmarks" | "opening-page", []) => {
-                    cx.target(&target)?;
-                    Err(format!(
-                        "The {kind} resource is not available in this EVB Viewer build yet."
+                    let id = match kind.as_str() {
+                        "annotations" => "annotation.list",
+                        "notes" => "annotation.list_notes",
+                        "toc" => "toc.read",
+                        "bookmarks" => "bookmarks.read",
+                        _ => "document.read_opening_page",
+                    };
+                    let data = cx.tab_action(&target, id, json!({"uri": uri}), false)?;
+                    Ok(text(
+                        "application/json",
+                        serde_json::to_string_pretty(&data).unwrap_or_default(),
                     ))
                 }
                 _ => Err(format!("Unknown EVB document resource kind: {kind}")),
@@ -827,12 +981,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
         "evb_workspace_snapshot" => cx.view(window)?.to_json(),
         "evb_viewer_open_documents" => open_documents(&cx.view(window)?),
         "evb_document_readiness" => readiness(&cx.view(window)?, tab_of(params)),
-        "evb_inspect_document_text" => {
-            cx.target(params)?;
-            return Err(
-                "evb_inspect_document_text is not available in this EVB Viewer MCP session.".into(),
-            );
-        }
+        "evb_inspect_document_text" => cx.inspect_text(params)?,
         "evb_search_document" | "evb_viewer_search_open_document" => cx.search(params)?,
         "evb_read_document_pages" => cx.read_pages(params)?,
         "evb_activate_tab" => {

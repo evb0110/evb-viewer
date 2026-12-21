@@ -97,6 +97,24 @@ impl Controls {
         self.picker = open;
     }
 
+    pub(super) fn picking(&self) -> bool {
+        self.picker
+    }
+
+    /// The kind of the open dialog, as the diagnostic log names it (M23).
+    pub(super) fn dialog_kind(&self) -> Option<&'static str> {
+        Some(match &self.dialog.as_ref()?.panel {
+            Panel::Ocr(_) => "ocr",
+            Panel::Crop(_) => "crop",
+            Panel::Numbering(_) => "numbering",
+            Panel::Output(_) => "output",
+            Panel::Optimize(_) => "optimize",
+            Panel::Combine(_) => "combine",
+            Panel::ConfirmClose { .. } => "confirm-close",
+            _ => "other",
+        })
+    }
+
     pub(super) fn entering_page(&self) -> bool {
         // Typed text belongs to the dialog's field.
         matches!(
@@ -190,7 +208,7 @@ impl Viewer {
         }
     }
 
-    fn focus_state(&self, window: &Window, cx: &App) -> Focus {
+    pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());

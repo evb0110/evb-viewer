@@ -365,6 +365,14 @@ impl MetadataStore {
         self.current.labels != self.saved.labels
     }
 
+    pub fn bookmarks_dirty(&self) -> bool {
+        self.current.bookmarks != self.saved.bookmarks
+    }
+
+    pub fn opening_dirty(&self) -> bool {
+        self.current.opening != self.saved.opening
+    }
+
     /// What a write must add to the working bytes.
     pub fn pending(&self, total: u32, untitled: &str) -> Map<String, Value> {
         self.current.mutations(&self.working, total, untitled)

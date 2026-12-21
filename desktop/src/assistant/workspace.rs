@@ -249,9 +249,38 @@ impl Guard {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    ActivateTab { tab_id: String },
-    GoToPage { tab_id: Option<String>, page: u64 },
-    Save { tab_id: Option<String> },
+    ActivateTab {
+        tab_id: String,
+    },
+    GoToPage {
+        tab_id: Option<String>,
+        page: u64,
+    },
+    Save {
+        tab_id: Option<String>,
+    },
+    /// One capability of the tab's view, as `runAgentAction` runs it: its input is parsed, a dry run
+    /// stops there, and the effect goes through the command a user would run.
+    Action {
+        tab_id: Option<String>,
+        id: String,
+        input: Value,
+        dry_run: bool,
+        /// An embedded turn's: it never brings the tab to the front.
+        scoped: bool,
+    },
+}
+
+impl Command {
+    /// The tab the command names; `None` means the active one.
+    pub fn tab(&self) -> Option<&str> {
+        match self {
+            Self::ActivateTab { tab_id } => Some(tab_id),
+            Self::GoToPage { tab_id, .. } | Self::Save { tab_id } | Self::Action { tab_id, .. } => {
+                tab_id.as_deref()
+            }
+        }
+    }
 }
 
 /// A command's answer, and the revision it committed when it changed the
@@ -280,6 +309,8 @@ pub trait Workspace: Send + Sync {
         max_chars: usize,
         cancel: &Cancel,
     ) -> Result<Vec<(u64, String)>, String>;
+    /// The engine's text-layer reply for one one-based page, at the tab's revision.
+    fn read_page_data(&self, tab: &TabView, page: u64, cancel: &Cancel) -> Result<Value, String>;
 }
 
 #[cfg(test)]
@@ -295,6 +326,8 @@ pub mod double {
         /// Runs between the guard's planning and its check: the user's action.
         pub interleave: Interleave,
         pub applied: Mutex<Vec<Command>>,
+        /// The text layer every page reads as.
+        pub page_data: Mutex<Option<Value>>,
     }
 
     pub fn tab(id: &str, name: &str, revision: &str) -> TabView {
@@ -317,6 +350,13 @@ pub mod double {
     }
 
     impl Fake {
+        /// The capabilities the double treats as document edits.
+        const WRITES: &[&str] = &[
+            "bookmarks.update",
+            "annotation.create_note_at_point",
+            "history.undo",
+        ];
+
         pub fn new(tabs: Vec<TabView>) -> Self {
             Self {
                 view: Mutex::new(WorkspaceView {
@@ -333,6 +373,7 @@ pub mod double {
                 }),
                 interleave: Mutex::new(None),
                 applied: Mutex::new(Vec::new()),
+                page_data: Mutex::new(None),
             }
         }
     }
@@ -356,11 +397,10 @@ pub mod double {
             if cancel.is_cancelled() {
                 return Err("MCP request cancelled.".into());
             }
-            let target = match &command {
-                Command::ActivateTab { tab_id } => Some(tab_id.clone()),
-                Command::GoToPage { tab_id, .. } | Command::Save { tab_id } => tab_id.clone(),
-            }
-            .or_else(|| view.active_tab.clone());
+            let target = command
+                .tab()
+                .map(str::to_owned)
+                .or_else(|| view.active_tab.clone());
             if let Some(guard) = &guard {
                 guard.check(target.as_deref().and_then(|id| view.tab(id)))?;
             }
@@ -395,6 +435,25 @@ pub mod double {
                         successor: Some(tab.guard()),
                     }
                 }
+                // A write changes the revision as an edit does; a read or a dry run does not.
+                Command::Action { id, dry_run, .. } => {
+                    let writes = !dry_run && Fake::WRITES.contains(&id.as_str());
+                    if writes {
+                        let next = format!("{}+{id}", tab.revision.clone().unwrap_or_default());
+                        tab.revision = Some(next);
+                        tab.dirty = true;
+                    }
+                    let mut result = json!({"ok": true, "actionId": id, "tabId": tab.tab_id,
+                        "currentPage": tab.current_page, "totalPages": tab.total_pages});
+                    if dry_run {
+                        result["dryRun"] = true.into();
+                        result["wouldRun"] = true.into();
+                    }
+                    Outcome {
+                        result,
+                        successor: writes.then(|| tab.guard()),
+                    }
+                }
             })
         }
 
@@ -418,6 +477,14 @@ pub mod double {
                     )
                 })
                 .collect())
+        }
+
+        fn read_page_data(&self, _: &TabView, page: u64, _: &Cancel) -> Result<Value, String> {
+            self.page_data
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| format!("Page {page} has no readable text."))
         }
     }
 }

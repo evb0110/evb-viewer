@@ -52,6 +52,14 @@ impl PilotEdit {
         self.history.metadata().labels_dirty()
     }
 
+    pub fn bookmarks_dirty(&self) -> bool {
+        self.history.metadata().bookmarks_dirty()
+    }
+
+    pub fn opening_dirty(&self) -> bool {
+        self.history.metadata().opening_dirty()
+    }
+
     /// The title a bookmark without one is written with.
     pub fn set_untitled(&mut self, untitled: &str) {
         self.untitled = Arc::from(untitled);

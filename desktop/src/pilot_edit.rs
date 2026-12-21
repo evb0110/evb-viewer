@@ -308,6 +308,11 @@ impl NoteDraft {
     pub fn page(&self) -> usize {
         self.base.page_index as usize + 1
     }
+
+    /// The annotation the draft adds or edits.
+    pub fn id(&self) -> &str {
+        &self.base.identity.id
+    }
 }
 
 /// Compositions belong to the stable tab, including through a transfer.
