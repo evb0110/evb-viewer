@@ -42,6 +42,12 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('v0-rust-arm64-native-test-fast-Linux-arm64-0dd2f6ac-3f846d66')).toBe(
             'native-arm64:arm64-native-test-fast',
         );
+        expect(classifyMainRustCacheFamily('v0-rust-release-deps-v1-mac-arm64-Darwin-arm64-0dd2f6ac-3f846d66')).toBe(
+            'release-deps:release-deps-v1-mac-arm64-Darwin-arm64',
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-release-deps-v1-win-x64-Windows_NT-x64-0dd2f6ac-3f846d66')).toBe(
+            'release-deps:release-deps-v1-win-x64-Windows_NT-x64',
+        );
         expect(
             classifyMainRustCacheFamily(
                 'v3-rust-wasm-6e920e18bd86871b05a92eac61198170df7c8a17633d7c950e8ad0abd2de8c33-Linux-x64-0dd2f6ac-a6b332cc',

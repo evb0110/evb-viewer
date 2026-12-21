@@ -639,6 +639,10 @@ describe('release policy', () => {
         expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
+        const rustCacheStep = native.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
+        expect(rustCacheStep?.with?.['shared-key']).toBe('release-deps-v1-${{ matrix.platform }}-${{ matrix.arch }}');
+        expect(String(rustCacheStep?.with?.['cache-all-crates'])).toBe('false');
+        expect(String(rustCacheStep?.with?.['save-if'])).toContain("github.ref == 'refs/heads/main' && github.ref_protected");
         expect(native.steps.some((step) => step.run?.includes('scripts/release/rehearsal/nativeDrill.ts'))).toBe(true);
         expect(native.if).toContain("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
         expect(native.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
