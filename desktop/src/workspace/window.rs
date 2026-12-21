@@ -385,7 +385,8 @@ pub struct WorkspaceWindow {
     /// Width of the optional Windows/Linux in-window menu bar in this frame.
     menu_bar_width: Pixels,
     /// The assistant panel takes the title row's end in this frame.
-    assistant_shown: bool,
+    /// Width of the mounted right-side assistant column (panel + sash, collapsed rail, or 0).
+    assistant_reserve: Pixels,
     tab_menu: Option<OpenTabMenu>,
     maximized_pane: Option<String>,
     menu_snapshot: MenuSnapshot,
@@ -395,6 +396,22 @@ pub struct WorkspaceWindow {
     _split_menu_chosen: Subscription,
     _split_menu_closed: Subscription,
     _restore_focus: Subscription,
+}
+
+/// Minimum logical window size that keeps the collapsed desktop toolbar (`ToolbarLayout::for_width(480)`),
+/// status bar, and Linux CSD inset free of clipping or overlap.
+const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
+
+fn pane_title_row_reserve_end(
+    right_edge: bool,
+    frame_reserve_end: Pixels,
+    assistant_reserve: Pixels,
+) -> Pixels {
+    if right_edge {
+        (frame_reserve_end - assistant_reserve.max(px(0.))).max(px(0.))
+    } else {
+        px(0.)
+    }
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -407,7 +424,7 @@ fn window_options(frame: Frame, cx: &App) -> WindowOptions {
                 size(px(width), px(height)),
                 cx,
             ))),
-            window_min_size: Some(size(px(440.), px(280.))),
+            window_min_size: Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))),
             ..Default::default()
         },
     )
@@ -557,7 +574,7 @@ impl WorkspaceWindow {
             frame: Frame::System,
             title_drag: Rc::default(),
             menu_bar_width: px(0.),
-            assistant_shown: false,
+            assistant_reserve: px(0.),
             tab_menu: None,
             maximized_pane: None,
             menu_snapshot: MenuSnapshot::default(),
@@ -2702,11 +2719,8 @@ impl WorkspaceWindow {
             (px(0.), px(0.))
         };
         let reserve_start = if left_edge { reserve_start } else { px(0.) };
-        let reserve_end = if right_edge && !self.assistant_shown {
-            reserve_end
-        } else {
-            px(0.)
-        };
+        let reserve_end =
+            pane_title_row_reserve_end(right_edge, reserve_end, self.assistant_reserve);
         let row = (chrome::ROW * scale).max(if title_row { chrome::ROW } else { 0. });
         // Only the front pane's shown tab joins the toolbar at full contrast (`split-inactive`).
         let quiet = self.model.panes.len() > 1 && !active_pane;
@@ -3474,8 +3488,8 @@ impl Render for WorkspaceWindow {
             window,
             cx,
         );
-        self.assistant_shown = assistant.is_some();
-        let assistant = assistant.map(|panel| {
+        self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
+        let assistant = assistant.map(|(panel, _)| {
             let (_, end) = self.frame.reserve(window, self.menu_bar_width);
             div()
                 .flex()
@@ -3736,7 +3750,8 @@ impl Render for WorkspaceWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::window_title;
+    use super::{MIN_WINDOW_SIZE, pane_title_row_reserve_end, window_title};
+    use gpui::px;
 
     /// `appWindowTitle.test.ts`: the file name alone, trimmed, cut at whole
     /// characters to 60 UTF-16 units with an ellipsis; the product without one.
@@ -3757,5 +3772,32 @@ mod tests {
         // Space before the cut is not kept before the ellipsis.
         let spaced = format!("{} {}", "d".repeat(58), "e".repeat(10));
         assert_eq!(window_title(&spaced), format!("{}…", "d".repeat(58)));
+    }
+
+    #[test]
+    fn pane_title_row_reserve_end_accounts_for_assistant_column_width() {
+        // Without the assistant, the right-edge pane reserves the full end space.
+        assert_eq!(pane_title_row_reserve_end(true, px(680.), px(0.)), px(680.));
+        // With the assistant collapsed to its 36 px rail, the pane still clears the menu bar.
+        assert_eq!(
+            pane_title_row_reserve_end(true, px(680.), px(36.)),
+            px(644.)
+        );
+        // With the assistant expanded (388 px) under a wide DE/FR/RU menu bar (680 px),
+        // the pane reserves the remaining 292 px so split/sidebar buttons never cover the bar.
+        assert_eq!(
+            pane_title_row_reserve_end(true, px(680.), px(388.)),
+            px(292.)
+        );
+        // On macOS (48 px end drag space < 388 px assistant), reservation clamps at 0.
+        assert_eq!(pane_title_row_reserve_end(true, px(48.), px(388.)), px(0.));
+        // Non-right-edge panes never reserve end space.
+        assert_eq!(pane_title_row_reserve_end(false, px(680.), px(0.)), px(0.));
+    }
+
+    #[test]
+    fn minimum_window_width_accommodates_collapsed_toolbar() {
+        assert!(MIN_WINDOW_SIZE.0 >= 480.);
+        assert!(MIN_WINDOW_SIZE.1 >= 280.);
     }
 }
