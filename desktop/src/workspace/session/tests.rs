@@ -533,3 +533,163 @@ fn windows_are_named_by_their_active_document(cx: &mut gpui::TestAppContext) {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Three synthetic PDFs in one window's pane, the last in front.
+fn three_tabs(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Vec<String>) {
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let seeds = ["One.pdf", "Two.pdf", "Three.pdf"]
+            .into_iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            })
+            .collect();
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let tabs = handle
+        .update(cx, |w, _, _| {
+            w.agent_tabs().1.into_iter().map(|t| t.0.clone()).collect()
+        })
+        .unwrap();
+    (handle, tabs)
+}
+
+fn shown(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) -> (Option<String>, usize) {
+    handle
+        .update(cx, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            (active.cloned(), tabs.len())
+        })
+        .unwrap()
+}
+
+/// W17: opening an inactive tab's menu changes nothing; the chosen command brings that tab to the
+/// front and acts on it. The keys walk Stable's rows: New Tab, Close Tab, Close Others.
+#[gpui::test]
+fn a_tab_menu_acts_on_its_tab_only_when_a_command_is_chosen(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-menu");
+    let (handle, tabs) = three_tabs(&root, cx);
+    assert_eq!(shown(handle, cx), (Some(tabs[2].clone()), 3));
+    let open_menu = |cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |w, window, cx| w.tab_menu(&tabs[1], window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    open_menu(cx);
+    assert_eq!(
+        shown(handle, cx),
+        (Some(tabs[2].clone()), 3),
+        "opening activated"
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    assert_eq!(
+        shown(handle, cx),
+        (Some(tabs[2].clone()), 3),
+        "dismissing acted"
+    );
+    open_menu(cx);
+    cx.simulate_keystrokes(handle.window(), "down down enter");
+    cx.run_until_parked();
+    assert_eq!(shown(handle, cx), (Some(tabs[1].clone()), 1));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// W17: Close Tabs to the Right keeps the tab and those before it, and a tab's menu names the other
+/// windows by title; choosing one moves the tab there.
+#[gpui::test]
+fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-menu-move");
+    let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
+    let (sender, writes) = mpsc::channel();
+    let (handle, tabs) = three_tabs(&root, cx);
+    cx.update(|cx| {
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+    });
+    // New Tab, Close Tab, Close Others, Close Tabs to the Right.
+    handle
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[0], window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), "down down down enter");
+    cx.run_until_parked();
+    assert_eq!(shown(handle, cx), (Some(tabs[0].clone()), 1));
+
+    let options = cx.read(|cx| cx.global::<Session>().options.clone());
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let other = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|w| w.window_id() != handle.window_id())
+            .unwrap()
+    });
+    // One tab: New Tab, Close Tab, Split Right, Split Down, Show in Folder, Copy Path, then the
+    // other window by its title.
+    handle
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[0], window, cx))
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), "up enter");
+    // Every checkpoint write succeeds.
+    for _ in 0..4 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            match job {
+                Job::Write {
+                    written: Some(written),
+                    ..
+                } => {
+                    let _ = written.send(true);
+                }
+                Job::Barrier(done) => {
+                    let _ = done.send(true);
+                }
+                _ => {}
+            }
+        }
+    }
+    cx.run_until_parked();
+    assert!(
+        !cx.read(workspaces).contains(&handle),
+        "the emptied window closed"
+    );
+    assert_eq!(shown(other, cx).0, Some(tabs[0].clone()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The BGK lane's finding: Move Tab to New Window in a session with no checkpoint store (a
+/// diagnostic `--log` run) rolled back, because the destination waited for a checkpoint write
+/// that never came. With nothing to write, the move completes.
+#[gpui::test]
+fn a_tab_moves_to_a_new_window_without_a_checkpoint_store(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-menu-new-window");
+    let (handle, tabs) = three_tabs(&root, cx);
+    assert!(cx.read(|cx| cx.global::<Session>().writer.is_none()));
+    handle
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[1], window, cx))
+        .unwrap();
+    // Move Tab to New Window is the last row.
+    cx.simulate_keystrokes(handle.window(), "up enter");
+    cx.run_until_parked();
+    let windows = cx.read(workspaces);
+    assert_eq!(windows.len(), 2, "the tab opened in a second window");
+    let destination = windows.into_iter().find(|w| *w != handle).unwrap();
+    assert_eq!(shown(destination, cx), (Some(tabs[1].clone()), 1));
+    assert_eq!(shown(handle, cx).1, 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
