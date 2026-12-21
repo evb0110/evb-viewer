@@ -685,6 +685,11 @@ impl PilotEdit {
         patch.insert("opacity".into(), opacity.into());
         patch.insert("contents".into(), contents.into());
         patch.insert("quadPoints".into(), json!(union));
+        if connected.len() == 1 {
+            // An unchanged highlight must not register a command and drop Redo.
+            self.update(&canonical, patch)?;
+            return Ok(canonical);
+        }
         let mut edits = vec![(canonical.clone(), patch, false)];
         edits.extend(
             connected[1..]
