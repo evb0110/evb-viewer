@@ -1,11 +1,15 @@
-//! A colour picker for arbitrary `#rrggbb` annotation colours on the component
-//! library's [`ColorPickerState`], [`Input`] and [`Slider`] primitives.
+//! A colour picker for arbitrary `#rrggbb` annotation colours built on Next's
+//! own [`Field`] (`desktop/src/field.rs`), [`crate::ui::Slider`] HSL controls,
+//! and a curated palette swatch grid (D35: one owner per text-field mechanism,
+//! avoiding `gpui_component::input` and its Windows `NativeMenu` / GDI+ dependency).
 //!
 //! Feature code keeps an `Entity<ColorPicker>`, renders it with [`color_picker`]
 //! using localized [`ColorPickerLabels`], and subscribes to [`ColorChanged`] for
 //! live preview updates, [`ColorCommitted`] for the single undoable commit, and
 //! [`ColorCancelled`] for Escape / Cancel dismissal.
 
+use crate::field::{CancelSearch, CommitSearch, Field};
+use crate::ui::slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider_over_track};
 use crate::ui::tokens::{
     ANNOTATION_COLOR_CONTROL_SIZE, CONTROL_RADIUS, RADIUS_SM, SPACE_2XL, SPACE_3XS, SPACE_SM,
     SPACE_XL, SPACE_XS,
@@ -17,12 +21,7 @@ use gpui::{
     Subscription, Window, div, hsla, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::{
-    ActiveTheme as _, Colorize as _, Sizable as _,
-    color_picker::ColorPickerState,
-    input::{Input, InputEvent},
-    slider::{Slider, SliderEvent, SliderState},
-};
+use gpui_component::{ActiveTheme as _, Colorize as _};
 
 /// Live `#rrggbb` preview update while typing a valid hex colour, hovering a
 /// palette swatch, or dragging an HSL slider.
@@ -30,7 +29,7 @@ use gpui_component::{
 pub struct ColorChanged(pub String);
 
 /// Single undoable commit of a lowercase `#rrggbb` colour (swatch activation,
-/// valid hex Enter/Apply, or slider release).
+/// valid hex Enter/Apply/blur, or slider release).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColorCommitted(pub String);
 
@@ -45,6 +44,12 @@ pub struct ColorPickerLabels {
     pub apply: SharedString,
     pub cancel: SharedString,
 }
+
+const UNIT_RANGE: SliderRange = SliderRange {
+    min: 0.0,
+    max: 1.0,
+    step: 0.01,
+};
 
 /// Parses a strict `#rrggbb` string (leading `#` + 6 hex digits) into lowercase `#rrggbb`.
 pub fn normalize_rrggbb(raw: &str) -> Option<String> {
@@ -101,10 +106,15 @@ fn palette_rows() -> Vec<Vec<Hsla>> {
 
 pub struct ColorPicker {
     focus: FocusHandle,
-    state: Entity<ColorPickerState>,
+    hex_field: Entity<Field>,
+    hue: Entity<Slider>,
+    saturation: Entity<Slider>,
+    lightness: Entity<Slider>,
     value: Option<String>,
     preview: Option<String>,
     invalid: bool,
+    cancelled: bool,
+    syncing_field: bool,
     /// Currently highlighted `(col, row)` in the swatch grid for keyboard navigation.
     swatch_cursor: Option<(usize, usize)>,
     _subscriptions: Vec<Subscription>,
@@ -123,77 +133,80 @@ impl Focusable for ColorPicker {
 impl ColorPicker {
     pub fn new(initial: Option<&str>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let initial_hex = initial.and_then(normalize_rrggbb);
-        let initial_hsla = initial_hex.as_deref().and_then(parse_rrggbb);
+        let initial_hsla = initial_hex
+            .as_deref()
+            .and_then(parse_rrggbb)
+            .unwrap_or_else(|| hsla(0.0, 0.0, 0.0, 1.0));
         cx.new(|cx| {
             let focus = cx.focus_handle();
-            let state = cx.new(|cx| {
-                let mut base = ColorPickerState::new(window, cx);
-                if let Some(color) = initial_hsla {
-                    base = base.default_value(color);
-                }
-                base
-            });
-            state.update(cx, |s, cx| s.sync_pending_value(window, cx));
-            let hex_input = state.read(cx).hex_input().clone();
-            if let Some(hex) = &initial_hex {
-                hex_input.update(cx, |input, cx| input.set_value(hex.clone(), window, cx));
-            }
-            let sliders = state.read(cx).sliders().clone();
+            let hex_field =
+                cx.new(|cx| Field::hex(initial_hex.as_deref().unwrap_or(""), "#rrggbb".into(), cx));
+            let hue = Slider::new(UNIT_RANGE, initial_hsla.h, cx);
+            let saturation = Slider::new(UNIT_RANGE, initial_hsla.s, cx);
+            let lightness = Slider::new(UNIT_RANGE, initial_hsla.l, cx);
 
-            let mut subscriptions = vec![cx.subscribe_in(
-                &hex_input,
-                window,
-                |this: &mut Self, input, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => {
-                        let text = input.read(cx).value().to_string();
-                        if let Some(hex) = normalize_rrggbb(&text) {
-                            this.invalid = false;
-                            if this.preview.as_deref() != Some(hex.as_str()) {
-                                this.preview = Some(hex.clone());
-                                cx.emit(ColorChanged(hex));
+            let hex_focus = hex_field.focus_handle(cx);
+            let mut subscriptions = vec![
+                cx.observe_in(&hex_field, window, |this: &mut Self, field, window, cx| {
+                    if this.syncing_field {
+                        return;
+                    }
+                    let text = field.read(cx).text().to_owned();
+                    if let Some(hex) = normalize_rrggbb(&text) {
+                        this.invalid = false;
+                        if this.preview.as_deref() != Some(hex.as_str()) {
+                            this.preview = Some(hex.clone());
+                            if let Some(color) = parse_rrggbb(&hex) {
+                                this.sync_sliders(color, window, cx);
                             }
-                            cx.notify();
-                        } else if this.invalid && text.is_empty() {
-                            this.invalid = false;
-                            cx.notify();
+                            cx.emit(ColorChanged(hex));
                         }
+                        cx.notify();
+                    } else if this.invalid && text.is_empty() {
+                        this.invalid = false;
+                        cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => {
-                        this.commit_hex_input(window, cx);
+                }),
+                cx.on_blur(&hex_focus, window, |this: &mut Self, window, cx| {
+                    if this.cancelled {
+                        return;
                     }
-                    _ => {}
-                },
-            )];
+                    let raw = this.hex_field.read(cx).text().to_owned();
+                    if let Some(hex) = normalize_rrggbb(&raw)
+                        && this.value.as_deref() != Some(hex.as_str())
+                        && let Some(color) = parse_rrggbb(&hex)
+                    {
+                        this.commit_color(color, hex, window, cx);
+                    }
+                }),
+            ];
 
-            for slider in [
-                sliders.hue().clone(),
-                sliders.saturation().clone(),
-                sliders.lightness().clone(),
-            ] {
+            for slider in [&hue, &saturation, &lightness] {
                 subscriptions.push(cx.subscribe_in(
-                    &slider,
+                    slider,
                     window,
-                    |this: &mut Self, _, event: &SliderEvent, window, cx| {
+                    |this: &mut Self, _, _: &SliderChanged, window, cx| {
                         let color = this.read_hsl_color(cx);
                         let hex = format_rrggbb(color);
                         this.invalid = false;
                         this.preview = Some(hex.clone());
-                        let hex_input = this.state.read(cx).hex_input().clone();
-                        hex_input.update(cx, |input, cx| {
-                            if input.value().as_str() != hex {
-                                input.set_value(hex.clone(), window, cx);
-                            }
-                        });
-                        match event {
-                            SliderEvent::Change(_) => {
-                                cx.emit(ColorChanged(hex));
-                            }
-                            SliderEvent::Release(_) => {
-                                this.value = Some(hex.clone());
-                                cx.emit(ColorChanged(hex.clone()));
-                                cx.emit(ColorCommitted(hex));
-                            }
-                        }
+                        this.sync_hex_field(&hex, window, cx);
+                        cx.emit(ColorChanged(hex));
+                        cx.notify();
+                    },
+                ));
+                subscriptions.push(cx.subscribe_in(
+                    slider,
+                    window,
+                    |this: &mut Self, _, _: &SliderReleased, window, cx| {
+                        let color = this.read_hsl_color(cx);
+                        let hex = format_rrggbb(color);
+                        this.invalid = false;
+                        this.value = Some(hex.clone());
+                        this.preview = Some(hex.clone());
+                        this.sync_hex_field(&hex, window, cx);
+                        cx.emit(ColorChanged(hex.clone()));
+                        cx.emit(ColorCommitted(hex));
                         cx.notify();
                     },
                 ));
@@ -201,10 +214,15 @@ impl ColorPicker {
 
             Self {
                 focus,
-                state,
+                hex_field,
+                hue,
+                saturation,
+                lightness,
                 value: initial_hex.clone(),
                 preview: initial_hex,
                 invalid: false,
+                cancelled: false,
+                syncing_field: false,
                 swatch_cursor: None,
                 _subscriptions: subscriptions,
             }
@@ -216,23 +234,24 @@ impl ColorPicker {
         self.preview.as_deref().or(self.value.as_deref())
     }
 
-    /// Focuses the `#rrggbb` text input and selects its current contents so typing
+    /// Focuses the `#rrggbb` text field and selects its current contents so typing
     /// replaces it immediately.
     pub fn focus_hex_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.state.read(cx).hex_input().clone();
-        input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
+        self.cancelled = false;
+        let focus = self.hex_field.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.hex_field.update(cx, |field, cx| {
+            field.select_everything(window, cx);
         });
     }
 
     /// Attempts to commit the current hex input; returns `true` on valid `#rrggbb`.
     pub fn commit_hex_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let raw = self.state.read(cx).hex_input().read(cx).value().to_string();
+        let raw = self.hex_field.read(cx).text().to_owned();
         let Some(hex) = normalize_rrggbb(&raw) else {
             self.invalid = true;
-            let input = self.state.read(cx).hex_input().clone();
-            input.update(cx, |input, cx| input.select_all(window, cx));
+            self.hex_field
+                .update(cx, |field, cx| field.select_everything(window, cx));
             cx.notify();
             return false;
         };
@@ -241,11 +260,32 @@ impl ColorPicker {
         true
     }
 
-    /// Dismisses without committing.
+    /// Dismisses without committing, restoring preview state to the baseline value.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancelled = true;
         self.invalid = false;
+        self.preview = self.value.clone();
         cx.emit(ColorCancelled);
         cx.notify();
+    }
+
+    fn sync_hex_field(&mut self, hex: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hex_field.read(cx).text() == hex {
+            return;
+        }
+        self.syncing_field = true;
+        self.hex_field
+            .update(cx, |field, cx| field.set_text(hex, window, cx));
+        self.syncing_field = false;
+    }
+
+    fn sync_sliders(&self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        self.hue
+            .update(cx, |slider, cx| slider.set_value(color.h, window, cx));
+        self.saturation
+            .update(cx, |slider, cx| slider.set_value(color.s, window, cx));
+        self.lightness
+            .update(cx, |slider, cx| slider.set_value(color.l, window, cx));
     }
 
     fn commit_color(
@@ -255,13 +295,12 @@ impl ColorPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancelled = false;
         self.invalid = false;
         self.value = Some(hex.clone());
         self.preview = Some(hex.clone());
-        self.state
-            .update(cx, |state, cx| state.set_value(color, window, cx));
-        let hex_input = self.state.read(cx).hex_input().clone();
-        hex_input.update(cx, |input, cx| input.set_value(hex.clone(), window, cx));
+        self.sync_sliders(color, window, cx);
+        self.sync_hex_field(&hex, window, cx);
         cx.emit(ColorChanged(hex.clone()));
         cx.emit(ColorCommitted(hex));
         cx.notify();
@@ -274,20 +313,17 @@ impl ColorPicker {
         }
         self.invalid = false;
         self.preview = Some(hex.clone());
-        self.state
-            .update(cx, |state, cx| state.preview_color(color, window, cx));
-        let hex_input = self.state.read(cx).hex_input().clone();
-        hex_input.update(cx, |input, cx| input.set_value(hex.clone(), window, cx));
+        self.sync_sliders(color, window, cx);
+        self.sync_hex_field(&hex, window, cx);
         cx.emit(ColorChanged(hex));
         cx.notify();
     }
 
     fn read_hsl_color(&self, cx: &App) -> Hsla {
-        let sliders = self.state.read(cx).sliders();
         hsla(
-            sliders.hue().read(cx).value().end(),
-            sliders.saturation().read(cx).value().end(),
-            sliders.lightness().read(cx).value().end(),
+            self.hue.read(cx).value(cx),
+            self.saturation.read(cx).value(cx),
+            self.lightness.read(cx).value(cx),
             1.0,
         )
     }
@@ -312,13 +348,7 @@ impl ColorPicker {
         if m.control || m.platform || m.alt {
             return;
         }
-        let hex_focused = self
-            .state
-            .read(cx)
-            .hex_input()
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
+        let hex_focused = self.hex_field.focus_handle(cx).is_focused(window);
         match event.keystroke.key.as_str() {
             "escape" if !m.shift => {
                 cx.stop_propagation();
@@ -378,7 +408,7 @@ fn slider_track(stops: Vec<Hsla>, border: Hsla) -> impl IntoElement {
 
 fn hsl_slider_row(
     tag: &'static str,
-    slider_state: &Entity<SliderState>,
+    slider: &Entity<Slider>,
     stops: Vec<Hsla>,
     readout: String,
     label: SharedString,
@@ -387,7 +417,6 @@ fn hsl_slider_row(
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let border = theme.border;
-    let transparent = theme.transparent;
     let thumb = theme.foreground;
 
     div()
@@ -403,19 +432,13 @@ fn hsl_slider_row(
                 .flex_1()
                 .h(px(ANNOTATION_COLOR_CONTROL_SIZE))
                 .child(slider_track(stops, border))
-                .child(
-                    Slider::new(slider_state)
-                        .accessibility_label(label)
-                        .flex_1()
-                        .bg(transparent)
-                        .text_color(thumb),
-                ),
+                .child(slider_over_track(slider, label, thumb, cx)),
         )
         .child(div().w(px(34.0)).text_xs().text_color(muted).child(readout))
 }
 
-/// Renders the `#rrggbb` colour picker panel with live preview, hex field,
-/// palette swatch grid, HSL sliders, and caller-supplied localized actions.
+/// Renders the `#rrggbb` colour picker panel with live preview, Next's hex field,
+/// palette swatch grid, `ui::Slider` HSL sliders, and caller-supplied localized actions.
 pub fn color_picker(
     picker: &Entity<ColorPicker>,
     labels: ColorPickerLabels,
@@ -439,8 +462,10 @@ pub fn color_picker(
         .and_then(parse_rrggbb)
         .unwrap_or_else(|| hsla(0.0, 0.0, 0.0, 1.0));
     let swatch_cursor = read.swatch_cursor;
-    let hex_input = read.state.read(cx).hex_input().clone();
-    let sliders = read.state.read(cx).sliders().clone();
+    let hex_field = read.hex_field.clone();
+    let hue = read.hue.clone();
+    let saturation = read.saturation.clone();
+    let lightness = read.lightness.clone();
 
     let rows = palette_rows();
     let depth = rows.first().map_or(0, Vec::len);
@@ -457,6 +482,8 @@ pub fn color_picker(
         .collect();
 
     let picker_key = picker.clone();
+    let picker_commit = picker.clone();
+    let picker_cancel_action = picker.clone();
     let picker_cancel = picker.clone();
     let picker_apply = picker.clone();
 
@@ -509,6 +536,14 @@ pub fn color_picker(
         .role(Role::Group)
         .aria_label(labels.label.clone())
         .track_focus(&focus)
+        .on_action(move |_: &CommitSearch, window, cx| {
+            picker_commit.update(cx, |p, cx| {
+                p.commit_hex_input(window, cx);
+            });
+        })
+        .on_action(move |_: &CancelSearch, _, cx| {
+            picker_cancel_action.update(cx, |p, cx| p.cancel(cx));
+        })
         .capture_key_down(move |event: &KeyDownEvent, window, cx| {
             picker_key.update(cx, |p, cx| p.handle_key(event, window, cx));
         })
@@ -522,7 +557,7 @@ pub fn color_picker(
         .border_color(border)
         .text_color(fg)
         .text_sm()
-        // Top row: label, swatch preview, #rrggbb input, Cancel, Apply
+        // Top row: label, swatch preview, #rrggbb field, Cancel, Apply
         .child(
             div()
                 .flex()
@@ -543,10 +578,9 @@ pub fn color_picker(
                 )
                 .child(
                     div()
-                        .w(px(96.0))
                         .rounded(px(CONTROL_RADIUS))
                         .when(invalid, |s| s.border_1().border_color(danger))
-                        .child(Input::new(&hex_input).small()),
+                        .child(hex_field),
                 )
                 .child(
                     div()
@@ -590,7 +624,7 @@ pub fn color_picker(
         )
         // Palette swatch grid
         .child(grid)
-        // Compact HSL sliders
+        // Compact HSL sliders on ui::Slider
         .child(
             div()
                 .flex()
@@ -598,7 +632,7 @@ pub fn color_picker(
                 .gap(px(SPACE_3XS))
                 .child(hsl_slider_row(
                     "H",
-                    sliders.hue(),
+                    &hue,
                     hue_stops,
                     format!("{:.0}°", preview_hsla.h * 360.0),
                     SharedString::from(format!("{} H", labels.label)),
@@ -606,7 +640,7 @@ pub fn color_picker(
                 ))
                 .child(hsl_slider_row(
                     "S",
-                    sliders.saturation(),
+                    &saturation,
                     sat_stops,
                     format!("{:.0}%", preview_hsla.s * 100.0),
                     SharedString::from(format!("{} S", labels.label)),
@@ -614,7 +648,7 @@ pub fn color_picker(
                 ))
                 .child(hsl_slider_row(
                     "L",
-                    sliders.lightness(),
+                    &lightness,
                     lit_stops,
                     format!("{:.0}%", preview_hsla.l * 100.0),
                     SharedString::from(format!("{} L", labels.label)),
@@ -632,19 +666,26 @@ mod tests {
 
     struct Host {
         picker: Entity<ColorPicker>,
+        other_focus: FocusHandle,
     }
 
     impl gpui::Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().child(color_picker(
-                &self.picker,
-                ColorPickerLabels {
-                    label: "Fill color".into(),
-                    apply: "Done".into(),
-                    cancel: "Cancel".into(),
-                },
-                cx,
-            ))
+            div()
+                .child(
+                    div()
+                        .id("other-focus-target")
+                        .track_focus(&self.other_focus),
+                )
+                .child(color_picker(
+                    &self.picker,
+                    ColorPickerLabels {
+                        label: "Fill color".into(),
+                        apply: "Done".into(),
+                        cancel: "Cancel".into(),
+                    },
+                    cx,
+                ))
         }
     }
 
@@ -658,6 +699,7 @@ mod tests {
     ) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
+            crate::field::install(cx);
             crate::ui::install(cx);
         });
         let seen = Rc::new(RefCell::new(Vec::new()));
@@ -679,8 +721,12 @@ mod tests {
                 s3.borrow_mut().push("cancelled".into());
             })
             .detach();
-            Host { picker }
+            Host {
+                picker,
+                other_focus: cx.focus_handle(),
+            }
         });
+        cx.update(|window, _| window.activate_window());
         (host, cx, seen)
     }
 
@@ -741,23 +787,72 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["cancelled"]);
+        // Blurring after Escape must not commit.
+        cx.update(|window, cx| {
+            let other = host.read(cx).other_focus.clone();
+            window.focus(&other, cx);
+        });
+        redraw(cx);
+        cx.run_until_parked();
+        assert!(seen.borrow().iter().all(|e| !e.starts_with("committed:")));
+    }
+
+    #[gpui::test]
+    fn hex_input_commits_valid_change_on_blur_and_rejects_invalid_on_blur(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(Some("#3b82f6"), cx);
+        cx.update(|window, cx| {
+            let picker = host.read(cx).picker.clone();
+            picker.update(cx, |p, cx| p.focus_hex_input(window, cx));
+        });
+        redraw(cx);
+        cx.simulate_input("#11aa22");
+        redraw(cx);
+        assert!(
+            seen.borrow().iter().any(|e| e == "changed:#11aa22"),
+            "expected live ColorChanged while typing valid hex: {:?}",
+            *seen.borrow()
+        );
+        cx.update(|window, cx| {
+            let other = host.read(cx).other_focus.clone();
+            window.focus(&other, cx);
+        });
+        redraw(cx);
+        cx.run_until_parked();
+        assert!(
+            seen.borrow()
+                .iter()
+                .filter(|e| e.starts_with("committed:"))
+                .eq(["committed:#11aa22"])
+        );
+
+        // Invalid hex on blur is rejected without committing.
+        seen.borrow_mut().clear();
+        cx.update(|window, cx| {
+            let picker = host.read(cx).picker.clone();
+            picker.update(cx, |p, cx| p.focus_hex_input(window, cx));
+        });
+        redraw(cx);
+        cx.simulate_input("#bad");
+        redraw(cx);
+        cx.update(|window, cx| {
+            let other = host.read(cx).other_focus.clone();
+            window.focus(&other, cx);
+        });
+        redraw(cx);
+        cx.run_until_parked();
+        assert!(seen.borrow().iter().all(|e| !e.starts_with("committed:")));
+        assert_eq!(
+            cx.read(|cx| host.read(cx).picker.read(cx).value.clone()),
+            Some("#11aa22".into())
+        );
     }
 
     #[gpui::test]
     fn slider_step_emits_live_change_and_single_commit_on_release(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(Some("#ff0000"), cx);
-        let hue = cx.read(|cx| {
-            host.read(cx)
-                .picker
-                .read(cx)
-                .state
-                .read(cx)
-                .sliders()
-                .hue()
-                .clone()
-        });
+        let hue = cx.read(|cx| host.read(cx).picker.read(cx).hue.clone());
         cx.update(|window, cx| {
-            hue.update(cx, |s, cx| s.step_thumb(false, 0.25, window, cx));
+            hue.update(cx, |s, cx| s.step_for_test(0.25, window, cx));
         });
         cx.run_until_parked();
         let events = seen.borrow().clone();

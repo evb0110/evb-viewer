@@ -257,6 +257,15 @@ impl Field {
         }
     }
 
+    /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`].
+    pub(crate) fn hex(initial: &str, label: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            label: Some(label),
+            width: 112.,
+            ..Self::search(initial, cx)
+        }
+    }
+
     /// A search field that fits the sidebar: its 200 logical pixels less the padding and the field's frame.
     pub fn sidebar(text: &str, cx: &mut Context<Self>) -> Self {
         Self {
