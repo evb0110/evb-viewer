@@ -2368,6 +2368,11 @@ export default {
                 'Dit bestand is geen DjVu-document. Controleer het bestandstype of download het document opnieuw van de oorspronkelijke bron.',
             invalidDjvu: 'Dit DjVu-document is onvolledig of beschadigd. Download of kopieer het volledige document opnieuw.',
 
+            openPermissionDenied: 'Het systeem heeft de toegang tot ‘{name}’ geweigerd.',
+            openLimit: plural({
+                one: 'Je kunt maximaal {limit} bestanden tegelijk openen. Er is {count} bestand overgeslagen.',
+                other: 'Je kunt maximaal {limit} bestanden tegelijk openen. Er zijn {count} bestanden overgeslagen.',
+            }),
             openNotFound: '"{name}" kon niet worden geopend. Het bestand is mogelijk verplaatst, verwijderd, of de opslag is gewist.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor "{name}" in om deze PDF te openen.',
@@ -2530,6 +2535,10 @@ export default {
             loadTitle: 'Kan de documentwerkruimte niet laden',
             loadDescriptionWithMessage: 'Probeer de werkruimte opnieuw te laden. ({message})',
             sessionRestoreTitle: 'Vorige sessie niet hersteld',
+            panicRecovery: plural({
+                one: 'De app is onverwacht gesloten. Er is {count} tabblad hersteld.',
+                other: 'De app is onverwacht gesloten. Er zijn {count} tabbladen hersteld.',
+            }),
             sessionRestoreDescription:
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',

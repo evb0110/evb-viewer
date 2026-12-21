@@ -32,6 +32,21 @@ const MAX_FILES: usize = 64;
 const PARALLEL: usize = 4;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
 
+/// Only the process that claimed this Next profile can leave a crash marker.
+/// A panic hook must not borrow GPUI state or copy error details to disk.
+const PANIC_FILE: &str = ".last-panic";
+static PANIC_MARKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(super) fn record_panic() {
+    if let Some(marker) = PANIC_MARKER.get() {
+        let _ = std::fs::File::create_new(marker);
+    }
+}
+
+pub(crate) fn take_panic(profile: &Path) -> bool {
+    std::fs::remove_file(profile.join(PANIC_FILE)).is_ok()
+}
+
 enum Activation {
     Urls(Vec<String>),
     Reopen,
@@ -316,6 +331,7 @@ pub fn run(
         let Some(instance) = instance::Instance::claim(&dir, &paths, tx.clone())? else {
             return Ok(());
         };
+        let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
         profile = Some(dir);
         owner = Some(instance);
     }
@@ -412,6 +428,12 @@ pub fn run(
                 None
             };
             session::start(options, initial, cx).await;
+            if !diagnostic
+                && crate::store::drill::fault() == Some("panic-after-start")
+                && cx.update(session::preserve).await
+            {
+                panic!("panic-after-start");
+            }
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
@@ -442,33 +464,6 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn open_and_recovery_notices_use_the_registered_language_and_counts() {
-        use crate::shell::catalog::{LANGUAGES, Strings};
-        for (index, (locale, _)) in LANGUAGES.iter().enumerate() {
-            let strings = Strings::new(index);
-            assert!(
-                strings
-                    .text("errors.file.openPermissionDenied")
-                    .contains("{name}"),
-                "{locale}"
-            );
-            for count in [0, 1, 2, 15] {
-                let restored = strings.count("errors.workspace.panicRecovery", count);
-                assert!(
-                    restored.contains(&count.to_string()),
-                    "{locale}: {restored}"
-                );
-                let skipped = strings.count("errors.file.openLimit", count);
-                assert!(
-                    skipped.contains(&count.to_string()) && skipped.contains("{limit}"),
-                    "{locale}: {skipped}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn stalled_probe_skips_once_then_delivers_once_without_stealing_other_grants() {
         let mut queue = Queue {
@@ -572,5 +567,31 @@ mod tests {
         );
         assert!(should_quit_when_last_window_closes(true, false));
         assert!(should_quit_when_last_window_closes(false, true));
+    }
+
+    #[test]
+    fn open_and_recovery_notices_use_the_registered_language_and_counts() {
+        use crate::shell::catalog::{LANGUAGES, Strings};
+        for (index, (locale, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            assert!(
+                strings
+                    .text("errors.file.openPermissionDenied")
+                    .contains("{name}"),
+                "{locale}"
+            );
+            for count in [0, 1, 2, 15] {
+                let restored = strings.count("errors.workspace.panicRecovery", count);
+                assert!(
+                    restored.contains(&count.to_string()),
+                    "{locale}: {restored}"
+                );
+                let skipped = strings.count("errors.file.openLimit", count);
+                assert!(
+                    skipped.contains(&count.to_string()) && skipped.contains("{limit}"),
+                    "{locale}: {skipped}"
+                );
+            }
+        }
     }
 }

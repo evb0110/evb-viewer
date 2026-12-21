@@ -283,8 +283,6 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// W08: unreadable recovery data (a corrupt workspace checkpoint) is reported at startup instead
-/// of opening a silent empty window.
 #[gpui::test]
 fn startup_reports_a_previous_panic_once_even_without_a_checkpoint(cx: &mut gpui::TestAppContext) {
     let profile = crate::store::testing::scratch("panic-notice");
@@ -311,6 +309,8 @@ fn startup_reports_a_previous_panic_once_even_without_a_checkpoint(cx: &mut gpui
     std::fs::remove_dir_all(profile).unwrap();
 }
 
+/// W08: unreadable recovery data (a corrupt workspace checkpoint) is reported at startup instead
+/// of opening a silent empty window.
 #[gpui::test]
 fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w08-unreadable");
