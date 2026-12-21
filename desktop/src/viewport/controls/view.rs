@@ -572,6 +572,7 @@ impl Viewer {
                             Action::Reader(Command::ActualSize),
                             Action::Reader(Command::FitWidth),
                             Action::Reader(Command::FitHeight),
+                            Action::EqualizePageWidths,
                             Action::ZoomToArea,
                             Action::Reader(Command::ContinuousScroll),
                             Action::ViewModeSingle,

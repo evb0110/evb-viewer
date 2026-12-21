@@ -53,6 +53,7 @@ actions!(
         ActualSize,
         FitWidth,
         FitHeight,
+        EqualizePageWidths,
         ZoomToArea,
         ContinuousScroll,
         CycleViewMode,
@@ -129,6 +130,7 @@ pub enum Action {
     ViewModeSingle,
     ViewModeFacing,
     ViewModeFacingFirstSingle,
+    EqualizePageWidths,
     Highlight,
     /// Text markups over the selected text (M17).
     Underline,
@@ -231,6 +233,7 @@ pub struct Focus {
     pub actual_size: bool,
     pub fit_width: bool,
     pub fit_height: bool,
+    pub equalize_widths: bool,
     pub view_mode: ViewMode,
     /// The hand tool pans instead of selecting text.
     pub hand: bool,
@@ -311,6 +314,7 @@ impl Action {
                 "menu.facingWithFirstSingle",
                 "",
             ),
+            Self::EqualizePageWidths => ("equalize-page-widths", "zoom.equalizePageWidths", ""),
             Self::Highlight => ("highlight", "annotations.highlight", "ph:highlighter"),
             Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
             Self::Underline => ("underline", "annotations.underline", "ph:text-underline"),
@@ -489,6 +493,7 @@ impl Action {
             ViewModeFacingFirstSingle => {
                 focus.view_mode == crate::layout::ViewMode::FacingFirstSingle
             }
+            EqualizePageWidths => focus.equalize_widths,
             ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
             Reader(ToggleTextReview) => focus.review,
@@ -506,7 +511,9 @@ impl Action {
             PreviousPage => (open, focus.has_previous_page && !focus.composing),
             NextPage => (open, focus.has_next_page && !focus.composing),
             // Zoom changes the view without ending the note or editing its text.
-            Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut => (open, true),
+            Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
+                (open, true)
+            }
             Reader(ContinuousScroll | PageNavigation | DragMode | ViewMode | TextSelect)
             | ViewModeSingle
             | ViewModeFacing
@@ -648,6 +655,7 @@ impl Action {
             Self::ViewModeSingle => Box::new(ViewModeSingle),
             Self::ViewModeFacing => Box::new(ViewModeFacing),
             Self::ViewModeFacingFirstSingle => Box::new(ViewModeFacingFirstSingle),
+            Self::EqualizePageWidths => Box::new(EqualizePageWidths),
             Self::Highlight => Box::new(Highlight),
             Self::Underline => Box::new(Underline),
             Self::StrikeOut => Box::new(StrikeOut),
@@ -785,6 +793,8 @@ impl Action {
             Some(Self::ViewModeFacing)
         } else if any.is::<ViewModeFacingFirstSingle>() {
             Some(Self::ViewModeFacingFirstSingle)
+        } else if any.is::<EqualizePageWidths>() {
+            Some(Self::EqualizePageWidths)
         } else if any.is::<Highlight>() {
             Some(Self::Highlight)
         } else if any.is::<Underline>() {
