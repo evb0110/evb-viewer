@@ -10,7 +10,11 @@ export type DjvuDocFileReport = { id: string, name: string, title: string, type:
 
 export type DjvuDocInfoReport = { pageCount: number, docType: 'single' | 'bundled' | 'indirect' | 'old-bundled' | 'old-indexed' | 'unknown', hasOutline: boolean, files: Array<DjvuDocFileReport>, sourceDpi: number, };
 
-export type DjvuOptions = { components?: Array<string>, pageNumbers?: Array<number>, pdfStrategy?: 'direct' | 'auto' | 'compact-djvu-aware', subsample?: number, preserveBookmarks?: boolean, reportSourceText?: boolean, maxOutputBytes?: number, };
+export type DjvuOptions = { components?: Array<string>, pageNumbers?: Array<number>, pdfStrategy?: 'direct' | 'auto' | 'compact-djvu-aware', subsample?: number, preserveBookmarks?: boolean, reportSourceText?: boolean, maxOutputBytes?: number,
+/**
+ * False for a job that will never be resumed. Absent means true.
+ */
+resumable?: boolean, };
 
 export type DjvuOutlineItemReport = { title: string, url: string, children: Array<DjvuOutlineItemReport>, };
 

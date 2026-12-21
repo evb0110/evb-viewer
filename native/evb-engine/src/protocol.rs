@@ -82,6 +82,10 @@ pub struct DjvuOptions {
     pub report_source_text: Option<bool>,
     #[cfg_attr(test, ts(optional))]
     pub max_output_bytes: Option<u64>,
+    /// False for a job that will never be resumed. Absent means true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub resumable: Option<bool>,
 }
 
 #[derive(Serialize)]

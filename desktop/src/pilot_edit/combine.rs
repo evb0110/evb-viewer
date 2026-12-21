@@ -113,7 +113,7 @@ fn expand_indirect(inputs: &[PathBuf], scratch: &Scratch) -> Result<Vec<PathBuf>
         let result = engine::run(
             &files,
             &part,
-            json!({"kind": "djvu-to-pdf", "options": {"components": ids}}),
+            json!({"kind": "djvu-to-pdf", "options": {"components": ids, "resumable": false}}),
         )?;
         let output = result
             .output

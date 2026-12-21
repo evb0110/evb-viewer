@@ -215,6 +215,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
                 max_output_bytes: options
                     .max_output_bytes
                     .unwrap_or(defaults.max_output_bytes),
+                resumable: options.resumable.unwrap_or(defaults.resumable),
             };
             let result = evb_djvu::convert_job(&host, &conversion, components)?;
             Outcome::DjvuToPdf(protocol::DjvuReport {
