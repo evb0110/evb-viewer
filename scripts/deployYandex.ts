@@ -135,6 +135,8 @@ function storage(credentials: NodeJS.ProcessEnv) {
             body: method === 'PUT' ? body : null,
             signal: AbortSignal.timeout(120_000),
             redirect: 'error',
+        }).catch((error: unknown) => {
+            throw new Error(`Yandex ${method} ${key}: ${getCliErrorMessage(error)}`, { cause: error });
         });
         const createConflict = headers['if-none-match'] === '*' && [409, 412].includes(response.status);
         if (!response.ok && !createConflict && !(response.status === 404 && ['GET', 'HEAD'].includes(method))) {
@@ -285,6 +287,8 @@ async function publicResponse(url: string) {
         signal: AbortSignal.timeout(120_000),
         cache: 'no-store',
         redirect: 'error',
+    }).catch((error: unknown) => {
+        throw new Error(`Mirror verification ${url}: ${getCliErrorMessage(error)}`, { cause: error });
     });
     if (!response.ok) {
         await response.body?.cancel();
