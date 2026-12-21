@@ -35,9 +35,10 @@ export function stageLegacyLauncher(app, source, version, plist) {
 
 export function macDmgOptions(shipping, artwork) {
     // Finder takes its window size from the background. Keep Stable's layout
-    // together without inheriting its volume icon or updater settings.
-    const { format, contents, iconSize } = shipping.dmg;
-    return { format, contents, iconSize, background: path.join(artwork, 'dmg-background.png'), writeUpdateInfo: false };
+    // together without inheriting its volume icon or updater settings. ULMO
+    // (LZMA) opens on macOS 10.15 and later, below the app's own minimum.
+    const { contents, iconSize } = shipping.dmg;
+    return { format: 'ULMO', contents, iconSize, background: path.join(artwork, 'dmg-background.png'), writeUpdateInfo: false };
 }
 
 export function macBundleInfo(plan, shipping) {
