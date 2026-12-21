@@ -610,7 +610,15 @@ impl Viewer {
             let ids = self.agent_edit("ink-added", cx, |edits| {
                 lines
                     .iter()
-                    .map(|line| edits.ink(page_index, line, &color, width, opacity))
+                    .map(|line| {
+                        edits.ink(
+                            page_index,
+                            std::slice::from_ref(line),
+                            &color,
+                            width,
+                            opacity,
+                        )
+                    })
                     .collect::<Result<Vec<_>, _>>()
             })?;
             let shape = ids.last().map_or(Value::Null, |id| self.agent_summary(id));

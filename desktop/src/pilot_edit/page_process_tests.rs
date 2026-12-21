@@ -141,7 +141,7 @@ fn heavy_ink_saves_and_reopens_every_stroke_across_the_mutation_limit() {
                 ]
             })
             .collect();
-        let id = doc.edits.ink(0, &points, "#06b6d4", 2., 1.).unwrap();
+        let id = doc.edits.ink(0, &[points], "#06b6d4", 2., 1.).unwrap();
         expected.push((id, count));
     }
     let pages = boxes(&doc);

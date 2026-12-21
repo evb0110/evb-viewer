@@ -895,33 +895,39 @@ impl PilotEdit {
         )
     }
 
-    /// One freehand stroke on `page_index` as an ink annotation, in marker space.
+    /// One freehand stroke on `page_index` as an ink annotation, in marker space: one `/InkList`
+    /// path per entry of `paths`.
     pub fn ink(
         &mut self,
         page_index: u32,
-        points: &[[f64; 2]],
+        paths: &[Vec<[f64; 2]>],
         color: &str,
         width: f64,
         opacity: f64,
     ) -> Result<String, Error> {
-        if points.len() < 2 || points.len() > 100_000 {
+        let count: usize = paths.iter().map(Vec::len).sum();
+        if paths.is_empty() || paths.iter().any(|path| path.len() < 2) || count > 100_000 {
             return Err(Error::new("ink", "Draw a longer stroke"));
         }
         let (mut left, mut top, mut right, mut bottom) = (1f64, 1f64, 0f64, 0f64);
-        for &[x, y] in points {
+        for &[x, y] in paths.iter().flatten() {
             left = left.min(x);
             top = top.min(y);
             right = right.max(x);
             bottom = bottom.max(y);
         }
-        let stroke: Vec<Value> = points
+        let strokes: Vec<Vec<Value>> = paths
             .iter()
-            .map(|&[x, y]| json!({"x": x.clamp(0., 1.), "y": y.clamp(0., 1.)}))
+            .map(|path| {
+                path.iter()
+                    .map(|&[x, y]| json!({"x": x.clamp(0., 1.), "y": y.clamp(0., 1.)}))
+                    .collect()
+            })
             .collect();
         self.create(
             Kind::Shape,
             page_index,
-            json!({"tool": "draw", "strokes": [stroke], "strokeColor": color, "strokeWidth": width,
+            json!({"tool": "draw", "strokes": strokes, "strokeColor": color, "strokeWidth": width,
                 "fill": null, "opacity": opacity,
                 "rect": {"left": left.max(0.), "top": top.max(0.),
                     "width": (right.min(1.) - left.max(0.)).max(0.), "height": (bottom.min(1.) - top.max(0.)).max(0.)}}),
