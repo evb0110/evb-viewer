@@ -287,6 +287,51 @@ fn a20_save_refuses_a_file_changed_elsewhere_and_keeps_the_edit() {
     assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
 }
 
+/// E130: the output changes after staging, without a change in length.
+#[test]
+fn same_size_staging_drift_never_replaces_the_original() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let fixture = Fixture::new("stage-drift");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let folder = fixture.files.clone();
+    hooks::on("s3-staged", move || {
+        let stage = fs::read_dir(&folder)?
+            .filter_map(Result::ok)
+            .find(|entry| replace::is_sibling_temp_name(&entry.file_name().to_string_lossy()))
+            .expect("staged PDF");
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(stage.path())?;
+        let mut byte = [0];
+        file.seek(SeekFrom::Start(8))?;
+        file.read_exact(&mut byte)?;
+        file.seek(SeekFrom::Start(8))?;
+        file.write_all(&[byte[0] ^ 1])?;
+        file.sync_all()
+    });
+    let result = save(&mut doc);
+    hooks::clear();
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert!(matches!(
+        result,
+        SaveResult::Conflict {
+            kept_original: None,
+            ..
+        }
+    ));
+    assert!(doc.state().dirty);
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert!(doc.state().dirty);
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
 /// A20, race: another program rewrites the file after the check accepted it and before the replacement.
 /// Its bytes are kept beside the file as "(original)" and the result names that file.
 #[test]

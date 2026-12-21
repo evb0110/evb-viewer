@@ -302,32 +302,31 @@ pub fn publish(
         (journal.stage)(&fact)?;
         drill::point("s3-staged")?;
         let mut checked: Option<Checked> = None;
-        let replaced = match expected {
-            None => replace::atomic_replace(&temp, destination, None, &mut || {
-                assert_writable(destination)
-            }),
-            Some(expected) => {
-                let backup = displaced_path(destination);
-                replace::atomic_replace(&temp, destination, Some(&backup), &mut || {
-                    // Opened before the check reads the metadata, so the accepted file's bytes stay readable
-                    // after a rename that renumbers it.
-                    let held = File::open(destination).ok();
-                    let fact = witness::path_fact(destination)?;
-                    let Some(fact) = fact.filter(|fact| witness::same(Some(fact), Some(expected)))
-                    else {
-                        return Err(replace::changed());
-                    };
-                    let opened = held
-                        .as_ref()
-                        .and_then(|held| witness::metadata_fact(held).ok());
-                    let held = held.filter(|_| opened.as_deref() == Some(fact.as_str()));
-                    assert_writable(destination)?;
-                    drill::point("s4-accepted")?;
-                    checked = Some(Checked { fact, held });
-                    Ok(())
-                })
+        let backup = expected.map(|_| displaced_path(destination));
+        let replaced = replace::atomic_replace(&temp, destination, backup.as_deref(), &mut || {
+            // Check the journaled copy at the same boundary as the destination, including retries.
+            if witness::path_fact(&temp)?.as_ref() != Some(&fact) {
+                return Err(replace::changed());
             }
-        };
+            let Some(expected) = expected else {
+                return assert_writable(destination);
+            };
+            // Opened before the check reads the metadata, so the accepted file's bytes stay readable
+            // after a rename that renumbers it.
+            let held = File::open(destination).ok();
+            let fact = witness::path_fact(destination)?;
+            let Some(fact) = fact.filter(|fact| witness::same(Some(fact), Some(expected))) else {
+                return Err(replace::changed());
+            };
+            let opened = held
+                .as_ref()
+                .and_then(|held| witness::metadata_fact(held).ok());
+            let held = held.filter(|_| opened.as_deref() == Some(fact.as_str()));
+            assert_writable(destination)?;
+            drill::point("s4-accepted")?;
+            checked = Some(Checked { fact, held });
+            Ok(())
+        });
         match replaced {
             Err(error) if replace::is_changed(&error) => {
                 return Ok(Outcome::Conflict {
