@@ -1,7 +1,7 @@
 //! One list dialog for Combine and Optimize (M18 piece 3b): a title, a description, keyboard rows with a
 //! value each and an optional status line. Every row is reachable with Tab, Up and Down and activated with
 //! Enter, Space or a click, as in the crop dialog.
-use super::{Dialog, Viewer};
+use super::{Dialog, Viewer, text};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, Role, SharedString, Window, div,
@@ -26,7 +26,7 @@ impl Viewer {
         &self,
         dialog: &Dialog,
         sheet: Sheet,
-        window: &Window,
+        _: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
@@ -40,8 +40,7 @@ impl Viewer {
             .gap_1()
             .max_h(px(420. * scale))
             .overflow_y_scroll()
-            .track_scroll(&dialog.scroll)
-            .track_focus(&dialog.focus);
+            .track_scroll(&dialog.scroll);
         for (index, (label, value)) in sheet.rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             list = list.child(
@@ -73,38 +72,17 @@ impl Viewer {
                     })),
             );
         }
-        let mut panel = div()
-            .id(&dialog.focus)
-            .role(Role::Dialog)
-            .aria_label(SharedString::from(sheet.title.clone()))
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .shadow_lg()
-            .gap_2()
-            .p_3()
-            .text_size(px(14. * scale))
-            .w(px(
-                (sheet.width * scale).min(f32::from(window.viewport_size().width) - 24.)
-            ))
-            // Never taller than the window: a long sheet scrolls inside itself.
-            .max_h(px(f32::from(window.viewport_size().height) - 24.))
-            .overflow_y_scroll()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_lg().child(sheet.title))
-            .child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(theme.muted)
-                    .child(sheet.description),
-            )
+        let entity = cx.entity();
+        let mut modal = crate::ui::Dialog::new(&dialog.focus, sheet.title)
+            .description(sheet.description)
+            .width(sheet.width)
+            .keyboard(false)
+            .on_dismiss(text(cx, "common.close"), move |window, cx| {
+                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            })
             .child(list);
         if let Some((line, warning)) = sheet.status {
-            panel = panel.child(
+            modal = modal.child(
                 div()
                     .id("sheet-status")
                     .role(if warning { Role::Alert } else { Role::Status })
@@ -114,25 +92,6 @@ impl Viewer {
                     .child(line),
             );
         }
-        if let Some(extra) = sheet.extra {
-            panel = panel.child(extra);
-        }
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.dismiss(window, cx);
-                }),
-            )
-            .child(panel)
-            .into_any_element()
+        modal.children(sheet.extra).into_any_element()
     }
 }

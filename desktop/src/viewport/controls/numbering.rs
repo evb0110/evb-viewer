@@ -15,7 +15,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, div, prelude::*, px,
+    MouseDownEvent, Role, SharedString, Window, div, prelude::*,
 };
 use serde_json::json;
 
@@ -393,7 +393,7 @@ impl Viewer {
     pub(super) fn numbering_overlay(
         &self,
         dialog: &Dialog,
-        window: &Window,
+        _: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Panel::Numbering(d) = &dialog.panel else {
@@ -402,7 +402,6 @@ impl Viewer {
         let numbering = &d.values;
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
         let title = text(cx, "pageNumbering.numberPages");
         let scope = match numbering.scope {
             Scope::Selection => text(cx, "pageNumbering.scopeSelection"),
@@ -441,8 +440,7 @@ impl Viewer {
             .role(Role::Group)
             .flex()
             .flex_col()
-            .gap_1()
-            .track_focus(&dialog.focus);
+            .gap_1();
         for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             if index == PREFIX {
@@ -513,25 +511,12 @@ impl Viewer {
             );
         }
         let summary = numbering.summary(d.prefix.read(cx).text(), cx);
-        let panel = div()
-            .id(&dialog.focus)
-            .role(Role::Dialog)
-            .aria_label(SharedString::from(title.clone()))
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .shadow_lg()
-            .gap_2()
-            .p_3()
-            .text_size(px(14. * scale))
-            .w(px(
-                (440. * scale).min(f32::from(window.viewport_size().width) - 24.)
-            ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_lg().child(title))
+        let entity = cx.entity();
+        crate::ui::Dialog::new(&dialog.focus, title)
+            .keyboard(false)
+            .on_dismiss(text(cx, "common.close"), move |window, cx| {
+                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            })
             .child(list)
             .child(
                 div()
@@ -546,23 +531,7 @@ impl Viewer {
                         theme.warning
                     })
                     .child(summary),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.dismiss(window, cx);
-                }),
             )
-            .child(panel)
             .into_any_element()
     }
 }
