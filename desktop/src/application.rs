@@ -444,6 +444,24 @@ pub fn profile_root() -> std::io::Result<PathBuf> {
         .ok_or_else(|| std::io::Error::other("missing configuration folder"))
 }
 
+#[cfg(target_os = "macos")]
+fn match_stable_font_smoothing() {
+    use objc2_foundation::{
+        NSArgumentDomain, NSMutableCopying, NSNumber, NSUserDefaults, ns_string,
+    };
+
+    // gpui_platform_apple 0.3.0 caches this CFNumber on the first glyph. Match
+    // Stable's antialiased text without thickening light glyphs on dark surfaces.
+    // The argument domain takes precedence over user defaults and lives only in this process.
+    let defaults = NSUserDefaults::standardUserDefaults();
+    // SAFETY: Foundation exports the name of the argument domain as a constant.
+    let domain = unsafe { NSArgumentDomain };
+    let arguments = defaults.volatileDomainForName(domain).mutableCopy();
+    arguments.insert(ns_string!("AppleFontSmoothing"), &NSNumber::new_i32(0));
+    // SAFETY: The copy retains the original types and adds a string key with a numeric value.
+    unsafe { defaults.setVolatileDomain_forName(&arguments, domain) };
+}
+
 pub fn run(
     mut options: Options,
     window_size: (f32, f32),
@@ -483,6 +501,8 @@ pub fn run(
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
         None => None,
     };
+    #[cfg(target_os = "macos")]
+    match_stable_font_smoothing();
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
@@ -772,6 +792,38 @@ mod tests {
         assert!(file_url("https://example.com/a.pdf").is_none());
         assert!(file_url("file://example.com/a.pdf").is_none());
         assert!(file_url("file:///a.pdf?q=1").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_startup_disables_glyph_dilation_and_keeps_other_argument_defaults() {
+        use objc2_core_foundation::{
+            CFNumber, CFPreferencesCopyAppValue, CFString, kCFPreferencesCurrentApplication,
+        };
+        use objc2_foundation::{
+            NSArgumentDomain, NSMutableCopying, NSNumber, NSUserDefaults, ns_string,
+        };
+
+        let defaults = NSUserDefaults::standardUserDefaults();
+        // SAFETY: Foundation exports these domain identifiers as immutable constants.
+        let (domain, app) = unsafe { (NSArgumentDomain, kCFPreferencesCurrentApplication) };
+        let original = defaults.volatileDomainForName(domain);
+        let arguments = original.mutableCopy();
+        arguments.insert(ns_string!("AppleFontSmoothing"), &NSNumber::new_i32(2));
+        arguments.insert(ns_string!("EVBTestOtherDefault"), &NSNumber::new_i32(37));
+        // SAFETY: Both additions are string keys with property-list values.
+        unsafe { defaults.setVolatileDomain_forName(&arguments, domain) };
+
+        match_stable_font_smoothing();
+        let number = |key| {
+            CFPreferencesCopyAppValue(&CFString::from_str(key), app)?
+                .downcast_ref::<CFNumber>()?
+                .as_i64()
+        };
+        let result = (number("AppleFontSmoothing"), number("EVBTestOtherDefault"));
+        // SAFETY: Restore the unmodified dictionary obtained from this domain.
+        unsafe { defaults.setVolatileDomain_forName(&original, domain) };
+        assert_eq!(result, (Some(0), Some(37)));
     }
 
     #[test]
