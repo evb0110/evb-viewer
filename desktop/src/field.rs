@@ -21,6 +21,8 @@ actions!(
         CancelNote,
         CommitPage,
         CancelPage,
+        CommitZoom,
+        CancelZoom,
         CommitSearch,
         PreviousSearch,
         CancelSearch,
@@ -103,6 +105,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("enter", Newline, context),
         KeyBinding::new("enter", CommitPage, Some("PageNumber")),
         KeyBinding::new("escape", CancelPage, Some("PageNumber")),
+        KeyBinding::new("enter", CommitZoom, Some("ZoomLevel")),
+        KeyBinding::new("escape", CancelZoom, Some("ZoomLevel")),
         KeyBinding::new("enter", CommitSearch, Some("SearchQuery")),
         KeyBinding::new("shift-enter", PreviousSearch, Some("SearchQuery")),
         KeyBinding::new("escape", CancelSearch, Some("SearchQuery")),
@@ -129,13 +133,14 @@ pub fn install(cx: &mut App) {
 }
 
 /// The FreeText faces of `native/pdf-page-ops` `text_box_font.rs`: script
-/// faces claim their own ranges, DejaVu Sans the rest, and the platform
-/// falls back for anything none of them covers.
-fn family_for(character: char) -> &'static str {
+/// faces claim their own ranges, DejaVu Sans (or an explicit UI override such
+/// as monospace for inline numeric inputs) the rest, and the platform falls
+/// back for anything none of them covers.
+fn family_for(character: char, fallback: Option<&'static str>) -> &'static str {
     match character {
         '\u{0590}'..='\u{05ff}' | '\u{fb1d}'..='\u{fb4f}' => "Noto Sans Hebrew",
         '\u{0700}'..='\u{074f}' | '\u{0860}'..='\u{086f}' => "Noto Sans Syriac",
-        _ => "DejaVu Sans",
+        _ => fallback.unwrap_or("DejaVu Sans"),
     }
 }
 
@@ -157,6 +162,8 @@ struct Composition {
 enum Mode {
     Probe,
     Page,
+    /// Inline custom zoom percentage inside the zoom popover (`PdfZoomDropdown`).
+    Zoom,
     /// A single-line query: the sidebar's search (M14).
     Search,
     Prefix,
@@ -201,15 +208,76 @@ pub struct Field {
     bare: bool,
     font_size: f32,
     line_height: f32,
+    align: TextAlign,
+    font_family: Option<&'static str>,
 }
 
 impl Field {
-    /// A page field holding `text`: the current page's label or ordinal.
-    pub fn page(text: String, cx: &mut Context<Self>) -> Self {
-        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Page, 136.0);
+    /// An inline toolbar page field (`PdfPageDropdown.vue`) holding `text`
+    /// (the current page's printed label or ordinal), right-aligned in the
+    /// toolbar's monospace face with all text selected on open.
+    pub fn inline_page(
+        text: String,
+        label: String,
+        align: TextAlign,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Page, 10_000.0);
+        field.label = Some(label);
         field.text = text;
+        field.anchor = 0;
         field.head = field.text.len();
+        field.bare = true;
+        field.font_size = tokens::TEXT_SIZE_BODY * scale;
+        field.line_height = 20.0 * scale;
+        field.align = align;
+        field.font_family = Some(tokens::FONT_MONO[0]);
         field
+    }
+
+    /// An inline custom zoom percentage field inside the zoom popover
+    /// (`PdfZoomDropdown.vue`), centered with all text selected on open.
+    pub fn inline_zoom(text: String, label: String, scale: f32, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Zoom, 10_000.0);
+        field.label = Some(label);
+        field.text = text;
+        field.anchor = 0;
+        field.head = field.text.len();
+        field.bare = true;
+        field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
+        field.line_height = 20.0 * scale;
+        field.align = TextAlign::Center;
+        field
+    }
+
+    /// Replaces the field's text without pushing an undo step (for external
+    /// page/zoom resyncs or resetting an invalid custom zoom value).
+    pub(crate) fn sync_text(
+        &mut self,
+        text: &str,
+        select_all: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.text = text.to_owned();
+        self.composition = None;
+        self.anchor = if select_all { 0 } else { self.text.len() };
+        self.head = self.text.len();
+        self.affinity = Affinity::Downstream;
+        self.goal_x = None;
+        self.typing = false;
+        if let Some(window) = window {
+            window.notify_text_input_changed(&self.focus_handle);
+            window.invalidate_character_coordinates();
+        }
+        cx.notify();
+    }
+
+    /// Selects the entire field text (used on focus of inline numeric fields).
+    pub(crate) fn select_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.set_caret(self.text.len(), Affinity::Downstream, true, window, cx);
     }
 
     /// The committed text, none while a composition is open.
@@ -349,6 +417,8 @@ impl Field {
             bare: false,
             font_size: FONT_SIZE,
             line_height: LINE_HEIGHT,
+            align: TextAlign::Left,
+            font_family: None,
         }
     }
 
@@ -395,6 +465,8 @@ impl Field {
             bare: self.bare,
             font_size: self.font_size,
             line_height: self.line_height,
+            align: self.align,
+            font_family: self.font_family,
             ..Self::new(self.focus_handle.clone(), self.mode, self.width)
         };
     }
@@ -413,6 +485,18 @@ impl Field {
     /// Escape applies to the innermost transaction first. Some platforms
     /// consume it in the IME before GPUI dispatches an action.
     fn cancel_note(&mut self, _: &CancelNote, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_composition(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn cancel_page(&mut self, _: &CancelPage, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_composition(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn cancel_zoom(&mut self, _: &CancelZoom, window: &mut Window, cx: &mut Context<Self>) {
         if !self.cancel_composition(window, cx) {
             cx.propagate();
         }
@@ -453,12 +537,17 @@ impl Field {
     }
 
     fn accepts_replacement(&self, range: &Range<usize>, value: &str) -> bool {
-        self.mode != Mode::Prefix
-            || (!value.contains(['\n', '\r'])
-                && self.text[..range.start].chars().count()
-                    + value.chars().count()
-                    + self.text[range.end..].chars().count()
-                    <= 64)
+        match self.mode {
+            Mode::Prefix => {
+                !value.contains(['\n', '\r'])
+                    && self.text[..range.start].chars().count()
+                        + value.chars().count()
+                        + self.text[range.end..].chars().count()
+                        <= 64
+            }
+            Mode::Page | Mode::Zoom => !value.contains(['\n', '\r']),
+            _ => true,
+        }
     }
 
     /// Replaces `range` with `new_text` and records one undo step, merging
@@ -752,6 +841,18 @@ impl Field {
             return 0.0;
         }
         let visible = f32::from(bounds.size.width).max(1.0);
+        let line_w = layout
+            .lines
+            .first()
+            .and_then(|line| line.clusters.last().map(|c| c.right))
+            .unwrap_or(0.0);
+        if line_w <= visible - 2.0 {
+            return match self.align {
+                TextAlign::Left => 0.0,
+                TextAlign::Center => -((visible - line_w) / 2.0).max(0.0),
+                TextAlign::Right => -(visible - line_w - 2.0).max(0.0),
+            };
+        }
         let caret_x = layout.caret(self.head, self.affinity).1;
         if caret_x > visible - 4.0 {
             caret_x - (visible - 4.0)
@@ -829,6 +930,7 @@ impl Field {
             None,
             self.ink,
             FONT_SIZE,
+            None,
         );
         let widest = layout
             .lines
@@ -847,6 +949,7 @@ impl Field {
             self.marked(),
             self.ink,
             self.font_size,
+            self.font_family,
         )
     }
 
@@ -1176,6 +1279,7 @@ impl Render for Field {
         let (id, label, context) = match self.mode {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
+            Mode::Zoom => ("zoom-custom-field", "zoom.custom", "TextField ZoomLevel"),
             Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
             Mode::Prefix => (
                 "label-prefix",
@@ -1189,7 +1293,10 @@ impl Render for Field {
         };
         let label = if let Some(own) = &self.label {
             own.as_str()
-        } else if matches!(self.mode, Mode::Page | Mode::Search | Mode::Composer) {
+        } else if matches!(
+            self.mode,
+            Mode::Page | Mode::Zoom | Mode::Search | Mode::Composer
+        ) {
             cx.global::<Settings>().active.strings.text(label)
         } else {
             label
@@ -1203,7 +1310,10 @@ impl Render for Field {
         div()
             .id(id)
             .role(
-                if matches!(self.mode, Mode::Page | Mode::Search | Mode::Prefix) {
+                if matches!(
+                    self.mode,
+                    Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
+                ) {
                     Role::TextInput
                 } else {
                     Role::MultilineTextInput
@@ -1216,6 +1326,8 @@ impl Render for Field {
             .when_some(access.clone(), |input, access| access.attach(input, cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::cancel_note))
+            .on_action(cx.listener(Self::cancel_page))
+            .on_action(cx.listener(Self::cancel_zoom))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1301,12 +1413,13 @@ fn text_runs(
     range: Range<usize>,
     marked: Option<&Range<usize>>,
     color: Hsla,
+    fallback_family: Option<&'static str>,
 ) -> Vec<TextRun> {
     let mut runs: Vec<TextRun> = Vec::new();
     for (offset, grapheme) in text[range.clone()].grapheme_indices(true) {
         let start = range.start + offset;
         let marked = marked.is_some_and(|marked| marked.contains(&start));
-        let family = family_for(grapheme.chars().next().unwrap_or(' '));
+        let family = family_for(grapheme.chars().next().unwrap_or(' '), fallback_family);
         match runs.last_mut() {
             Some(run) if run.font.family == family && run.underline.is_some() == marked => {
                 run.len += grapheme.len();
@@ -1329,6 +1442,7 @@ fn text_runs(
 }
 
 /// Lays out `text` with GPUI shaping each directional run one face at a time.
+#[allow(clippy::too_many_arguments)]
 fn lay_out(
     text_system: &WindowTextSystem,
     text: &str,
@@ -1337,6 +1451,7 @@ fn lay_out(
     marked: Option<&Range<usize>>,
     color: Hsla,
     font_size: f32,
+    fallback_family: Option<&'static str>,
 ) -> Layout<Piece> {
     text_layout::layout(text, width, direction, &mut |text, range, rtl| {
         // One shape per face, ordered here: GPUI's Linux shaper puts the faces
@@ -1344,10 +1459,13 @@ fn lay_out(
         let mut faces: Vec<Range<usize>> = Vec::new();
         for (offset, grapheme) in text[range.clone()].grapheme_indices(true) {
             let start = range.start + offset;
-            let family = family_for(grapheme.chars().next().unwrap_or(' '));
+            let family = family_for(grapheme.chars().next().unwrap_or(' '), fallback_family);
             match faces.last_mut() {
                 Some(face)
-                    if family_for(text[face.start..].chars().next().unwrap_or(' ')) == family =>
+                    if family_for(
+                        text[face.start..].chars().next().unwrap_or(' '),
+                        fallback_family,
+                    ) == family =>
                 {
                     face.end = start + grapheme.len();
                 }
@@ -1357,7 +1475,7 @@ fn lay_out(
         let mut advances = Vec::new();
         let mut shaped: Vec<(usize, f32, ShapedLine)> = Vec::new();
         for face in faces {
-            let mut runs = text_runs(text, face.clone(), marked, color);
+            let mut runs = text_runs(text, face.clone(), marked, color, fallback_family);
             let piece = &text[face.clone()];
             // Platform shapers run their own bidi pass. Marks on both sides
             // keep a right-to-left piece right-to-left there, which a piece of
@@ -1540,7 +1658,10 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        let lines = if matches!(field.mode, Mode::Page | Mode::Search | Mode::Prefix) {
+        let lines = if matches!(
+            field.mode,
+            Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
+        ) {
             1
         } else {
             VISIBLE_LINES
@@ -1860,6 +1981,7 @@ mod tests {
                         None,
                         gpui::black(),
                         FONT_SIZE,
+                        None,
                     );
                     let (outside, worst) = glyph_outside(&layout);
                     assert!(outside < 0.5, "{name}, {width} px, {direction:?}: {worst}");
@@ -1875,6 +1997,7 @@ mod tests {
             None,
             gpui::black(),
             FONT_SIZE,
+            None,
         );
         let first_line = &layout.lines[0];
         let rightmost = first_line
