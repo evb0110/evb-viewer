@@ -1004,6 +1004,11 @@ impl Settings {
     pub fn set_preference(edit: PreferenceEdit, cx: &mut App) {
         let store = cx.global_mut::<Self>();
         if !store.writable {
+            let key = store.error.unwrap_or("errors.settings.save");
+            store.error = Some(key);
+            let notice = store.active.strings.text(key).to_owned();
+            crate::workspace::session::add_notice(notice, cx);
+            cx.refresh_windows();
             return;
         }
         let mut rebuild_menus = false;
@@ -1643,5 +1648,35 @@ mod tests {
         let clamped = Settings::load(Some(dir.path()));
         assert_eq!(clamped.active.sidebar_width, SIDEBAR_WIDTH_MIN);
         assert_eq!(clamped.active.assistant_width, ASSISTANT_WIDTH_MIN);
+    }
+
+    #[gpui::test]
+    fn unwritable_set_preference_surfaces_error_instead_of_silently_dropping(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at settings.json makes settings non-writable.
+        std::fs::create_dir(dir.path().join("settings.json")).unwrap();
+        let initial = Settings::load(Some(dir.path()));
+        assert!(!initial.writable);
+        assert_eq!(initial.error, Some("errors.settings.storageUnavailable"));
+
+        cx.update(|cx| {
+            cx.set_global(initial);
+            // Editing a read-only store must keep error visible and not mutate active state.
+            let was_dark = cx.global::<Settings>().active.dark;
+            Settings::set_preference(PreferenceEdit::Dark(!was_dark), cx);
+            let store = cx.global::<Settings>();
+            assert_eq!(store.active.dark, was_dark);
+            assert_eq!(store.error, Some("errors.settings.storageUnavailable"));
+        });
+
+        // A non-writable store with no prior error sets errors.settings.save.
+        cx.update(|cx| {
+            let store = cx.global_mut::<Settings>();
+            store.error = None;
+            Settings::set_preference(PreferenceEdit::Dark(true), cx);
+            assert_eq!(cx.global::<Settings>().error, Some("errors.settings.save"));
+        });
     }
 }
