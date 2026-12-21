@@ -1266,7 +1266,7 @@ jobs:
           while IFS= read -r crate; do
             [ -n "$crate" ] && crates+=("$crate")
           done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
-          needs_desktop_integration="$(node --input-type=module -e "import { needsDesktopIntegrationTestsForOs } from '../scripts/ci/classify-changed-areas.mjs'; process.stdout.write(needsDesktopIntegrationTestsForOs(process.cwd(), process.env.RUNNER_OS || '') ? 'true' : 'false');")"
+          needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
           if [ "$needs_desktop_integration" = "false" ]; then
             if ((${#crates[@]} == 0)); then
               cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
