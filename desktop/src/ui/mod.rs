@@ -31,7 +31,7 @@ pub use color_picker::{
 };
 pub use dialog::{Dialog, DialogButton};
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
-pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
+pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
