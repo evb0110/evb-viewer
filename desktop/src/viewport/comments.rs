@@ -20,8 +20,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, Pixels, Role, StyledText, canvas, div, list,
-    prelude::*, px, rgba,
+    ListState, Pixels, Role, StyledText, canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 use std::{
@@ -737,27 +736,18 @@ impl Viewer {
                 );
             }
             let delete = row.deletable.then(|| {
-                div()
-                    .id(("note-delete", ix))
-                    .role(Role::Button)
-                    .aria_label(format!("{delete_label} · {heading}"))
-                    .keyboard_control(theme)
-                    .flex_none()
-                    .px_1()
-                    .cursor_pointer()
-                    .child(
-                        gpui::svg()
-                            .path("ph:trash")
-                            .size(px(14.))
-                            .text_color(theme.muted),
-                    )
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        delete_entity.update(cx, |viewer, cx| viewer.delete_note(&delete_id, cx));
-                    })
+                crate::ui::IconButton::new(
+                    ("note-delete", ix),
+                    "ph:trash",
+                    format!("{delete_label} · {heading}"),
+                )
+                .size(px(24.))
+                .icon_size(px(14.))
+                .icon_color(theme.muted)
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    delete_entity.update(cx, |viewer, cx| viewer.delete_note(&delete_id, cx));
+                })
             });
             div()
                 .pb_1()
@@ -867,6 +857,10 @@ impl Viewer {
                 } else {
                     theme.muted
                 }))
+                .when(compact, |d| {
+                    d.tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+                        .tooltip(crate::ui::tooltip(label.clone(), ""))
+                })
                 .when(!compact, |d| d.child(div().truncate().child(label)))
                 .when(on, |d| {
                     d.child(
@@ -1014,10 +1008,16 @@ impl Viewer {
             }
             Panel::Search => {
                 let text = sidebar.text.clone();
+                let label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("sidebar.search")
+                    .to_owned();
                 Some(
                     sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
                         .clone(),
                 )
             }

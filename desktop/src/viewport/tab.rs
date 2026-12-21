@@ -1234,9 +1234,15 @@ impl Viewer {
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
                 Panel::Search => {
                     let text = sidebar.text.clone();
+                    let label = cx
+                        .global::<Settings>()
+                        .active
+                        .strings
+                        .text("sidebar.search")
+                        .to_owned();
                     let query = sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
                         .clone();
                     window.focus(&query.focus_handle(cx), cx);
                 }
@@ -1318,9 +1324,15 @@ impl Viewer {
         }
         if let Some(sidebar) = self.tab.sidebar.as_mut() {
             let text = sidebar.text.clone();
+            let label = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("sidebar.search")
+                .to_owned();
             let query = sidebar
                 .query
-                .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
                 .clone();
             window.focus(&query.focus_handle(cx), cx);
             query.update(cx, |field, cx| field.select_everything(window, cx));
@@ -1709,9 +1721,10 @@ impl Viewer {
         };
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
+        let search_label = strings.text("sidebar.search").to_owned();
         let query = sidebar
             .query
-            .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+            .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, search_label, cx)))
             .clone();
         let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
@@ -1783,6 +1796,31 @@ impl Viewer {
                     )
                 })
                 .when_some(search, |d, (query, body)| {
+                    let entity = cx.entity();
+                    let clear_query = query.clone();
+                    let search_input = crate::ui::text_field(
+                        &query,
+                        "sidebar-search-input",
+                        strings
+                            .text("documentSourceSidebar.searchPlaceholder")
+                            .to_owned(),
+                        cx,
+                    )
+                    .icon(Some("ph:magnifying-glass"))
+                    .clear_button(
+                        strings.text("common.clear").to_owned(),
+                        move |window, cx| {
+                            clear_query.update(cx, |field, cx| field.clear_text(cx));
+                            let focus = clear_query.focus_handle(cx);
+                            window.focus(&focus, cx);
+                            entity.update(cx, |viewer, cx| {
+                                if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
+                                    sidebar.text.clear();
+                                }
+                                viewer.run_search("", cx);
+                            });
+                        },
+                    );
                     d.child(
                         div()
                             .flex()
@@ -1792,7 +1830,7 @@ impl Viewer {
                             .gap_2()
                             .px_2()
                             .pb_2()
-                            .child(query)
+                            .child(search_input)
                             .children(body),
                     )
                 })
