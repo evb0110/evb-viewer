@@ -144,22 +144,32 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');
     });
 
-    it('judges second-window teardown by after-close growth and by what the last close kept', () => {
+    it('judges second-window teardown after cycle-1 warmup by after-close growth and what the last close kept', () => {
         const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
             mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
             memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
         });
+        // Cycle 1 adds a one-time +20 warmup (idle 100 -> closed 120); cycles 2..10 open to 160 and close back to 130 (kept 10/40 = 0.25).
         const samples = [
             sample('idle', 0, 100),
-            ...Array.from({ length: 10 }, (_, index) => [sample('open', index + 1, 140), sample('closed', index + 1, 110)]).flat(),
+            sample('open', 1, 140),
+            sample('closed', 1, 120),
+            ...Array.from({ length: 9 }, (_, index) => [sample('open', index + 2, 160), sample('closed', index + 2, 130)]).flat(),
         ];
-        expect(evaluateTeardown(samples)).toMatchObject({ growthPercent: 0, keptFraction: 0.25, investigate: false });
-        samples[20]!.memory.bytes = 125;
+        expect(evaluateTeardown(samples)).toMatchObject({
+            idleBytes: 100,
+            warmupClosedBytes: 120,
+            warmupDeltaBytes: 20,
+            growthPercent: 0,
+            keptFraction: 0.25,
+            investigate: false,
+        });
+        samples[20]!.memory.bytes = 145;
         expect(evaluateTeardown(samples)).toMatchObject({ investigate: true });
-        samples[20]!.memory.bytes = 121;
+        samples[20]!.memory.bytes = 141;
         expect(evaluateTeardown(samples).keptFraction).toBeCloseTo(0.525);
         expect(evaluateTeardown(samples).investigate).toBe(true);
-        samples[20]!.memory.bytes = 110;
+        samples[20]!.memory.bytes = 130;
         samples[4]!.mark.windows = 2;
         expect(() => evaluateTeardown(samples)).toThrow('one window left');
         samples[4]!.mark.windows = 1;

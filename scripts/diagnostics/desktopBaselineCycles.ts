@@ -68,8 +68,9 @@ export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cy
 /**
  * Memory returns when closing the second window gives back what opening it
  * took, cycle after cycle: the after-close samples follow the G09 rule of
- * `cycleGrowth` and the last close keeps at most half of the last open's
- * increase over the idle start.
+ * `cycleGrowth` (cycles 2–4 vs 8–10, skipping cycle 1's one-time swapchain and
+ * driver/LLVM warmup) and the last close keeps at most half of what the last
+ * open added above the post-warmup closed baseline (cycle 1).
  */
 export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[], reader = false) {
     const expected = [
@@ -88,11 +89,14 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
     }
     const bytes = (phase: 'open' | 'closed', cycle: number) => samples[phase === 'open' ? 2 * cycle - 1 : 2 * cycle]!.memory.bytes;
     const idle = samples[0]!.memory.bytes;
+    const warmupClosed = bytes('closed', 1);
     const { growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
-    const keptFraction = (bytes('closed', CYCLES) - idle) / Math.max(1, bytes('open', CYCLES) - idle);
+    const keptFraction = (bytes('closed', CYCLES) - warmupClosed) / Math.max(1, bytes('open', CYCLES) - warmupClosed);
     const retained = reader ? checkReaders(samples) : [];
     return {
         idleBytes: idle,
+        warmupClosedBytes: warmupClosed,
+        warmupDeltaBytes: warmupClosed - idle,
         perCycle: Array.from({ length: CYCLES }, (_, i) => ({
             cycle: i + 1,
             openedBytes: bytes('open', i + 1) - idle,
