@@ -120,8 +120,16 @@ fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     assert!(edits.undo());
     let moved = edits.get(&shape).unwrap();
     assert_eq!(moved.fields["rect"]["left"], 0.1);
-    // A new edit discards the redo tail.
+    // Re-applying the same highlight leaves the edit history untouched.
+    let before = edits.generation();
     edits.highlight(0, page(), &quad).unwrap();
+    assert_eq!(edits.generation(), before);
+    assert!(edits.redo());
+    assert!(edits.undo());
+    // A new edit discards the redo tail.
+    edits
+        .highlight(0, page(), &[[30., 80., 110., 80., 30., 70., 110., 70.]])
+        .unwrap();
     assert!(!edits.redo());
 }
 

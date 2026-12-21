@@ -5,7 +5,7 @@ mod label;
 use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
 use crate::{
     field::Field,
-    pilot_edit::NoteDraft,
+    pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
         catalog::Command,
         commands::{Action, Focus},
@@ -186,8 +186,8 @@ pub(super) struct Editor {
     message: String,
     /// A notice from the locale catalogue, shown in place of `message`.
     notice: Option<&'static str>,
-    /// The annotation the next Delete, arrow key or carry acts on.
-    selected: Option<String>,
+    /// In selection order. The last member is focused for Enter and the sidebar.
+    pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
 }
@@ -239,11 +239,20 @@ impl Editor {
         if id.is_none() {
             self.carry = None;
         }
-        self.selected = id;
+        self.selected.clear();
+        self.selected.extend(id);
     }
 
     pub(super) fn selected(&self) -> Option<&str> {
-        self.selected.as_deref()
+        self.selected.last().map(String::as_str)
+    }
+
+    pub(super) fn toggle(&mut self, id: String) {
+        if let Some(index) = self.selected.iter().position(|other| *other == id) {
+            self.selected.remove(index);
+        } else {
+            self.selected.push(id);
+        }
     }
 
     pub(super) fn feedback(&mut self, message: impl Into<String>) {
@@ -353,12 +362,17 @@ impl Viewer {
         if self.editor.blocked() {
             return;
         }
-        match self.editor.selected().map(str::to_owned) {
-            Some(id) => {
+        match self.editor.selected() {
+            Some(_) => {
                 let Some((_, mut edits)) = self.edit_snapshot() else {
                     return;
                 };
-                match edits.recolor(&id, color) {
+                match edits.change_selection(
+                    self.editor
+                        .selected
+                        .iter()
+                        .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+                ) {
                     Ok(true) => {
                         self.commit_edits(edits, cx);
                         self.record(json!({"event":"annotation-recolored","color":color}));

@@ -138,7 +138,12 @@ impl Viewer {
                 } else {
                     event.modifiers.control
                 };
-                if viewer.area_armed || modifier {
+                if !viewer.area_armed
+                    && (event.modifiers.shift || modifier)
+                    && viewer.toggle_annotation(event.position, cx)
+                {
+                    viewer.input("annotation-toggle", json!({}));
+                } else if viewer.area_armed || modifier {
                     viewer.input("area-start", json!({}));
                     viewer.drag = Some(Drag::Area(event.position, event.position));
                 } else if viewer.hand {

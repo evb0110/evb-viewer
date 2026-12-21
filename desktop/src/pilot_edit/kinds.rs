@@ -529,12 +529,37 @@ fn shift(value: &Value, dx: f64, dy: f64) -> Value {
     }
 }
 
-/// The fields that move a movable annotation by `dx`, `dy` of its page, kept on the page.
-pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Value>> {
-    if !movable(entity) {
+pub(crate) fn style_patch(entity: &Entity, key: &str, value: &Value) -> Option<Map<String, Value>> {
+    let tool = entity.fields.get("tool").and_then(Value::as_str);
+    let takes = match (entity.kind, key) {
+        (Kind::Shape, "strokeColor" | "strokeWidth" | "opacity")
+        | (Kind::TextMarkup, "color" | "opacity")
+        | (Kind::Note, "color")
+        | (Kind::TextBox, "color" | "fontSize") => true,
+        (Kind::Shape, "fill") => matches!(tool, Some("rectangle" | "circle")),
+        _ => false,
+    };
+    (takes && entity.fields.get(key) != Some(value))
+        .then(|| Map::from_iter([(key.into(), value.clone())]))
+}
+
+/// An explicit selection carries every highlight line with the group.
+pub(crate) fn translated(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Value>> {
+    if entity.kind != Kind::TextMarkup {
+        return moved(entity, dx, dy);
+    }
+    if dx == 0. && dy == 0. {
         return None;
     }
-    let bounds = bounds(entity)?;
+    let lines: Vec<Rect> = serde_json::from_value(entity.fields["quadPoints"].clone()).ok()?;
+    let moved: Vec<_> = lines
+        .into_iter()
+        .map(|rect| rect.translated(dx, dy))
+        .collect();
+    Some(Map::from_iter([("quadPoints".into(), json!(moved))]))
+}
+
+pub(crate) fn clamp_delta(bounds: Rect, (dx, dy): (f64, f64)) -> (f64, f64) {
     let dx = dx.clamp(
         -bounds.left,
         (1. - bounds.left - bounds.width).max(-bounds.left),
@@ -543,6 +568,16 @@ pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Val
         -bounds.top,
         (1. - bounds.top - bounds.height).max(-bounds.top),
     );
+    (dx, dy)
+}
+
+/// The fields that move a movable annotation by `dx`, `dy` of its page, kept on the page.
+pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Value>> {
+    if !movable(entity) {
+        return None;
+    }
+    let bounds = bounds(entity)?;
+    let (dx, dy) = clamp_delta(bounds, (dx, dy));
     if dx == 0. && dy == 0. {
         return None;
     }
