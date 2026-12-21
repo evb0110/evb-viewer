@@ -194,6 +194,7 @@ pub(crate) enum AnnotationEdit<'a> {
     Move(f64, f64),
     Color(&'a str),
     Style(&'a str, &'a Value),
+    Turn(&'a [PageBox], f64),
     Delete,
 }
 
@@ -749,10 +750,10 @@ impl PilotEdit {
         }
     }
 
-    /// Moves a resizable annotation's bottom right corner to marker point `corner`, as one command.
-    pub fn resize(&mut self, id: &str, corner: [f64; 2]) -> Result<bool, Error> {
+    /// Resize an annotation with its points as one command.
+    pub fn resize(&mut self, id: &str, rect: geometry::Rect) -> Result<bool, Error> {
         let entity = self.editable_entity(id)?;
-        match kinds::resized(entity, corner) {
+        match kinds::resized(entity, rect) {
             Some(patch) => self.update(id, patch).map(|()| true),
             None => Ok(false),
         }
@@ -789,6 +790,15 @@ impl PilotEdit {
                     kinds::style_patch(entity, key, &json!(color))
                 }
                 Style(key, value) => kinds::style_patch(entity, key, value),
+                Turn(pages, degrees) => {
+                    let page = pages[entity.page_index as usize];
+                    let Some(patch) = kinds::handles::Frame::of(entity, page)
+                        .and_then(|frame| frame.turned(degrees))
+                    else {
+                        return Ok(false);
+                    };
+                    Some(patch)
+                }
                 Delete => Some(serde_json::Map::new()),
             };
             if let Some(patch) = patch {
@@ -855,7 +865,13 @@ impl PilotEdit {
 
     /// The topmost live annotation of zero-based `page_index` at marker point `point`, within `slop` of
     /// its bounds (a thin line or a stroke's edge is hard to hit exactly).
-    pub fn entity_at(&self, page_index: u32, point: [f64; 2], slop: f64) -> Option<&Entity> {
+    pub fn entity_at(
+        &self,
+        page_index: u32,
+        page: PageBox,
+        point: [f64; 2],
+        slop: f64,
+    ) -> Option<&Entity> {
         self.live()
             .filter(|entity| entity.page_index == page_index)
             .filter(|entity| match entity.kind {
@@ -863,7 +879,8 @@ impl PilotEdit {
                     entity.fields["quadPoints"].clone(),
                 )
                 .is_ok_and(|lines| lines.iter().any(|line| line.contains(point))),
-                _ => kinds::bounds(entity).is_some_and(|bounds| bounds.grown(slop).contains(point)),
+                _ => kinds::handles::Frame::of(entity, page)
+                    .is_some_and(|frame| frame.contains(point, slop)),
             })
             .last()
     }

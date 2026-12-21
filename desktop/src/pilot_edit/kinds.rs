@@ -7,6 +7,7 @@
 //! parser and the predecessor's drafts store it. An annotation the PDF already holds is edited in place
 //! through its object reference, so replies and unrelated keys stay with it; a new one is created under its
 //! canonical identity, which the writer stores as `/NM` and reports back as its binding.
+pub(crate) mod handles;
 use super::{Error, PageBox, geometry::Rect};
 use crate::{
     engine::{self, Scratch},
@@ -619,19 +620,12 @@ fn scale(value: &Value, from: Rect, to: Rect) -> Value {
     }
 }
 
-/// The fields that give a resizable annotation its bottom right corner at marker point `corner`; its
-/// top left stays, and it keeps a minimum size on the page. A shape's points scale with it.
-pub(crate) fn resized(entity: &Entity, [right, bottom]: [f64; 2]) -> Option<Map<String, Value>> {
+/// Apply a handle's new frame. A shape's points scale with it.
+pub(crate) fn resized(entity: &Entity, to: Rect) -> Option<Map<String, Value>> {
     if !resizable(entity) {
         return None;
     }
     let from = bounds(entity)?;
-    const MIN: f64 = 0.01;
-    let to = Rect {
-        width: (right.min(1.) - from.left).max(MIN),
-        height: (bottom.min(1.) - from.top).max(MIN),
-        ..from
-    };
     if (to.width - from.width).abs() < 1e-9 && (to.height - from.height).abs() < 1e-9 {
         return None;
     }

@@ -186,9 +186,9 @@ fn a_press_finds_the_topmost_annotation_of_its_page() {
                 "color": "#ffcc00", "open": false}),
         )
         .unwrap();
-    let at = |page, point| {
+    let at = |index, point| {
         edits
-            .entity_at(page, point, 0.005)
+            .entity_at(index, page(), point, 0.005)
             .map(|e| e.identity.id.clone())
     };
     assert_eq!(at(0, [0.25, 0.25]), Some(above.clone()));
@@ -450,7 +450,13 @@ fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
             0.9,
         )
         .unwrap();
-    assert!(edits.resize(&ink, [0.6, 0.4]).unwrap());
+    let frame = geometry::Rect {
+        left: 0.2,
+        top: 0.2,
+        width: 0.4,
+        height: 0.2,
+    };
+    assert!(edits.resize(&ink, frame).unwrap());
     let resized = edits.get(&ink).unwrap();
     assert!((resized.fields["rect"]["width"].as_f64().unwrap() - 0.4).abs() < 1e-9);
     // The middle point scales with the box: from half way across to half way across.
@@ -471,7 +477,7 @@ fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
         )
         .unwrap();
     assert!(
-        !edits.resize(&note, [0.9, 0.9]).unwrap(),
+        !edits.resize(&note, frame).unwrap(),
         "a note's icon keeps its size"
     );
 
