@@ -265,7 +265,16 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
-        let grant = Grant::acquire(path.clone())?;
+        Self::from_grant(Grant::acquire(path)?, edits, readers, lease)
+    }
+
+    pub(crate) fn from_grant(
+        grant: Grant,
+        edits: Option<PathBuf>,
+        readers: Readers,
+        lease: Option<Arc<crate::store::lease::ReadLease>>,
+    ) -> Result<Self, Error> {
+        let path = grant.path.clone();
         // Pin the session to the length and modification time at open.
         // The engine fences its open handle on the same pair.
         let revision = engine::file_revision(&path)?;

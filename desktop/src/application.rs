@@ -21,6 +21,7 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{App, Global};
+use grant::Grant;
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -65,23 +66,47 @@ pub fn argument(value: OsString, cwd: &Path) -> PathBuf {
     cwd.join(value)
 }
 
-struct Request<T> {
+/// Preserve the first spelling and order. One extra distinct path suffices
+/// to reject the entire activation, both at launch and in the live queue.
+fn distinct(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()))
+        .take(MAX_FILES + 1)
+        .collect()
+}
+
+struct Request<G, T> {
     id: u64,
     path: PathBuf,
     started: bool,
     skippable: bool,
+    grant: Option<G>,
     result: Option<T>,
 }
 
-struct Queue<T> {
+struct Queue<G, T> {
     next: u64,
     // Cancellation retires delivery immediately. Count any still-running
-    // probes until their worker actually returns.
+    // probes and reader jobs until their worker actually returns.
+    probing: usize,
     active: usize,
-    items: VecDeque<Request<T>>,
+    items: VecDeque<Request<G, T>>,
 }
 
-impl<T> Queue<T> {
+impl<G, T> Default for Queue<G, T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            probing: 0,
+            active: 0,
+            items: VecDeque::new(),
+        }
+    }
+}
+
+impl<G, T> Queue<G, T> {
     fn single_file(&self) -> Option<&std::ffi::OsStr> {
         if self.items.len() != 1 {
             return None;
@@ -90,37 +115,56 @@ impl<T> Queue<T> {
     }
 
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Option<u64> {
+        let mut paths = distinct(paths);
+        paths.retain(|path| !self.items.iter().any(|p| p.path == *path));
         if self.items.len() + paths.len() > MAX_FILES {
             return None;
         }
         for path in paths {
-            if self.items.iter().any(|p| p.path == path) {
-                continue;
-            }
             self.next += 1;
             self.items.push_back(Request {
                 id: self.next,
                 path,
                 started: false,
                 skippable: false,
+                grant: None,
                 result: None,
             });
         }
         Some(self.next)
     }
 
-    fn start(&mut self) -> Vec<(u64, PathBuf)> {
-        let occupied = self.active + self.items.iter().filter(|r| r.result.is_some()).count();
+    fn start_probes(&mut self) -> Vec<(u64, PathBuf)> {
         self.items
             .iter_mut()
             .filter(|r| !r.started)
-            .take(PARALLEL.saturating_sub(occupied))
+            .take(MAX_FILES - self.probing)
             .map(|request| {
                 request.started = true;
-                self.active += 1;
+                self.probing += 1;
                 (request.id, request.path.clone())
             })
             .collect()
+    }
+
+    fn probed(&mut self, id: u64, grant: G) {
+        self.probing -= 1;
+        if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
+            request.grant = Some(grant);
+        }
+    }
+
+    fn start(&mut self) -> Vec<(u64, G)> {
+        // An opened document awaiting ordered delivery still owns a reader.
+        let occupied = self.active + self.items.iter().filter(|r| r.result.is_some()).count();
+        let jobs: Vec<_> = self
+            .items
+            .iter_mut()
+            .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
+            .take(PARALLEL - occupied)
+            .collect();
+        self.active += jobs.len();
+        jobs
     }
 
     fn ready(&mut self) -> Option<(PathBuf, T)> {
@@ -149,7 +193,7 @@ impl<T> Queue<T> {
 }
 
 struct Workspace {
-    queue: Queue<Result<Opened, Error>>,
+    queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
 }
@@ -158,11 +202,7 @@ impl Global for Workspace {}
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        queue: Queue {
-            next: 0,
-            active: 0,
-            items: VecDeque::new(),
-        },
+        queue: Queue::default(),
         initial_frame: None,
         presenting: true,
     });
@@ -229,22 +269,48 @@ fn supported(path: &Path) -> bool {
         || crate::pilot_edit::combine::is_image(path)
 }
 
+fn probe(path: PathBuf) -> Result<Grant, Error> {
+    if !supported(&path) {
+        return Err(Error::new("file-type", "Unsupported document type"));
+    }
+    // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
+    if crate::pilot_edit::combine::is_image(&path) {
+        return Err(Error::new("image", "An image opens as a new PDF"));
+    }
+    Grant::acquire(path)
+}
+
 fn pump(cx: &mut App) {
-    let workspace = cx.global_mut::<Workspace>();
-    let tasks = workspace.queue.start();
+    // A filesystem can block opening a handle indefinitely. Keep these
+    // bounded probes off GPUI's executor and out of the four reader slots.
+    for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
+        let (tx, rx) = oneshot::channel();
+        let worker = std::thread::Builder::new()
+            .name("evb-open-probe".into())
+            .spawn(move || {
+                let _ = tx.send(probe(path));
+            });
+        cx.spawn(async move |cx| {
+            let result = match worker {
+                Ok(_) => rx
+                    .await
+                    .unwrap_or_else(|error| Err(Error::new("io", error))),
+                Err(error) => Err(error.into()),
+            };
+            cx.update(|cx| {
+                cx.global_mut::<Workspace>().queue.probed(id, result);
+                pump(cx);
+            });
+        })
+        .detach();
+    }
+    let tasks = cx.global_mut::<Workspace>().queue.start();
     let readers = cx.global::<session::Session>().readers.clone();
-    for (id, path) in tasks {
+    for (id, grant) in tasks {
         let readers = readers.clone();
-        let task = cx.background_executor().spawn(async move {
-            if !supported(&path) {
-                return Err(Error::new("file-type", "Unsupported document type"));
-            }
-            // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
-            if crate::pilot_edit::combine::is_image(&path) {
-                return Err(Error::new("image", "An image opens as a new PDF"));
-            }
-            Opened::open(path, None, readers, None)
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { Opened::from_grant(grant?, None, readers, None) });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -312,6 +378,7 @@ pub fn run(
     let mut profile = None;
     let mut owner = None;
     if !diagnostic {
+        paths = distinct(paths);
         let dir = profile_root()?;
         let Some(instance) = instance::Instance::claim(&dir, &paths, tx.clone())? else {
             return Ok(());
@@ -367,11 +434,7 @@ pub fn run(
         let (ready, first) = oneshot::channel();
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
-            queue: Queue {
-                next: 0,
-                active: 0,
-                items: VecDeque::new(),
-            },
+            queue: Queue::default(),
             initial_frame: wait.then_some(ready),
             presenting: true,
         });
@@ -442,13 +505,48 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {
+        let mut queue = Queue::default();
+        let last = queue
+            .enqueue((1..=5).map(|i| format!("{i}.pdf").into()).collect())
+            .unwrap();
+        assert_eq!(queue.start_probes().len(), 5);
+        queue.probed(last, "pin");
+        assert_eq!(queue.start(), [(last, "pin")]);
+        queue.complete(last, "fifth");
+        assert!(queue.ready().is_none());
+        queue.expire(last);
+        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth")));
+        assert!(queue.ready().is_none());
+    }
+
+    #[test]
+    fn only_distinct_paths_count_toward_the_open_limit() {
+        let mut queue = Queue::<(), ()>::default();
+        let paths = vec![PathBuf::from("first.pdf"); MAX_FILES + 1];
+        assert_eq!(queue.enqueue(paths), Some(1));
+        assert_eq!(
+            queue.enqueue((1..MAX_FILES).map(|i| format!("{i}.pdf").into()).collect()),
+            Some(MAX_FILES as u64)
+        );
+        assert_eq!(
+            queue.enqueue(vec!["first.pdf".into()]),
+            Some(MAX_FILES as u64)
+        );
+        assert!(
+            queue
+                .enqueue(vec!["first.pdf".into(), "extra.pdf".into()])
+                .is_none()
+        );
+        assert_eq!(queue.items.len(), MAX_FILES);
+        assert_eq!(queue.items[0].path, Path::new("first.pdf"));
+    }
+
     #[test]
     fn stalled_probe_skips_once_then_delivers_once_without_stealing_other_grants() {
-        let mut queue = Queue {
-            next: 0,
-            active: 0,
-            items: VecDeque::new(),
-        };
+        let mut queue = Queue::default();
         let last = queue
             .enqueue(vec![
                 "folder/stall.pdf".into(),
@@ -457,7 +555,10 @@ mod tests {
                 "ok.djvu".into(),
             ])
             .unwrap();
-        assert_eq!(queue.start().len(), 3);
+        assert_eq!(queue.start_probes().len(), 3);
+        queue.probed(3, ());
+        queue.probed(2, ());
+        assert_eq!(queue.start(), [(2, ()), (3, ())]);
         assert!(queue.single_file().is_none());
         queue.complete(3, "bad");
         queue.complete(2, "ok");
@@ -467,10 +568,14 @@ mod tests {
         assert_eq!(queue.ready().unwrap().1, "bad");
         assert_eq!(queue.single_file().unwrap(), "stall.pdf");
         assert!(queue.start().is_empty());
+        queue.probed(1, ());
+        assert_eq!(queue.start(), [(1, ())]);
         queue.complete(1, "first");
         assert_eq!(queue.ready().unwrap().1, "first");
         assert!(queue.ready().is_none());
         queue.enqueue(vec!["cancel.pdf".into()]).unwrap();
+        let id = queue.start_probes()[0].0;
+        queue.probed(id, ());
         let id = queue.start()[0].0;
         queue.items.clear();
         queue.complete(id, "late");
@@ -481,25 +586,27 @@ mod tests {
 
     #[test]
     fn cancellation_cannot_oversubscribe_open_jobs_or_revive_an_abandoned_batch() {
-        let mut queue = Queue {
-            next: 0,
-            active: 0,
-            items: VecDeque::new(),
-        };
+        let mut queue = Queue::default();
         let files = (0..MAX_FILES)
             .map(|i| PathBuf::from(format!("{i}.pdf")))
             .collect();
         queue.enqueue(files).unwrap();
         assert!(queue.enqueue(vec!["excess.pdf".into()]).is_none());
+        for (id, _) in queue.start_probes() {
+            queue.probed(id, ());
+        }
         let original = queue.start();
         assert_eq!(original.len(), PARALLEL);
-        // Completed probes held behind the first one still own a session.
+        // Completed opens held behind the first one still own a session.
         queue.complete(original[1].0, 42);
         assert!(queue.start().is_empty());
         queue.items.clear();
         queue
             .enqueue(vec!["new.pdf".into(), "another.pdf".into()])
             .unwrap();
+        for (id, _) in queue.start_probes() {
+            queue.probed(id, ());
+        }
         let next = queue.start();
         assert_eq!(next.len(), 1);
         queue.complete(original[0].0, 1);
@@ -507,6 +614,24 @@ mod tests {
         assert_eq!(queue.start().len(), 1);
         queue.complete(next[0].0, 2);
         assert_eq!(queue.ready().unwrap(), (PathBuf::from("new.pdf"), 2));
+    }
+
+    #[test]
+    fn cancelled_grants_stay_bounded_until_the_file_open_returns() {
+        let mut queue = Queue::<_, ()>::default();
+        queue
+            .enqueue((0..MAX_FILES).map(|i| format!("{i}.pdf").into()).collect())
+            .unwrap();
+        let old = queue.start_probes();
+        assert_eq!(old.len(), MAX_FILES);
+        queue.items.clear();
+        let latest = queue.enqueue(vec!["new.pdf".into()]).unwrap();
+        assert!(queue.start_probes().is_empty());
+        queue.probed(old[0].0, "abandoned");
+        assert!(queue.start().is_empty());
+        assert_eq!(queue.start_probes(), [(latest, PathBuf::from("new.pdf"))]);
+        queue.probed(latest, "new");
+        assert_eq!(queue.start(), [(latest, "new")]);
     }
 
     #[test]
