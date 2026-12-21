@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import {
-    assertNoNextReleaseInFlight,
+    assertNoLiveReleaseInFlight,
     findOpenGithubAutoMergePrs,
     nextVersion,
     planNext,
@@ -636,10 +636,10 @@ describe('EVB Viewer Next delivery', () => {
         expect(failedPkgStderr.join('')).not.toContain('FREEZE OVER');
     });
 
-    it('blocks .github/ PR merges only while a live Next release.yml run on main is active', () => {
-        // Passes when no release is active, when only a completed Next run exists, or when only a Next drill is active.
+    it('blocks .github/ PR merges while any live Stable, Nightly, or Next release.yml run is active and ignores drills', () => {
+        // Passes when no release is active, when only completed runs exist, or when only drill runs are active.
         expect(() =>
-            assertNoNextReleaseInFlight({
+            assertNoLiveReleaseInFlight({
                 listWorkflowRunsFn: () => [
                     {
                         databaseId: 10,
@@ -661,10 +661,10 @@ describe('EVB Viewer Next delivery', () => {
                     },
                     {
                         databaseId: 12,
-                        displayTitle: 'Release v0.1.637',
-                        event: 'push',
-                        headBranch: 'v0.1.637',
-                        status: 'in_progress',
+                        displayTitle: 'Nightly drill v0.1.637-nightly.20261221.1',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'queued',
                         conclusion: null,
                         url: 'https://example/12',
                     },
@@ -672,9 +672,9 @@ describe('EVB Viewer Next delivery', () => {
             }),
         ).not.toThrow();
 
-        // Fails with actionable message when a live Next release run on main is queued or in_progress.
+        // Fails with actionable message when a live Next release run on main is active.
         expect(() =>
-            assertNoNextReleaseInFlight({
+            assertNoLiveReleaseInFlight({
                 listWorkflowRunsFn: () => [
                     {
                         databaseId: 13,
@@ -687,7 +687,40 @@ describe('EVB Viewer Next delivery', () => {
                     },
                 ],
             }),
-        ).toThrow(/Active EVB Viewer Next release in flight.*Next v0\.1\.637-nightly\.20261221\.6.*\.github\/ changes stay frozen/u);
+        ).toThrow(/Active live release in flight.*Next v0\.1\.637-nightly\.20261221\.6.*\.github\/ changes stay frozen/u);
+
+        // Fails when a live Stable tag push or Electron Nightly release run is active.
+        expect(() =>
+            assertNoLiveReleaseInFlight({
+                listWorkflowRunsFn: () => [
+                    {
+                        databaseId: 14,
+                        displayTitle: 'Release v0.1.637',
+                        event: 'push',
+                        headBranch: 'v0.1.637',
+                        status: 'in_progress',
+                        conclusion: null,
+                        url: 'https://example/14',
+                    },
+                ],
+            }),
+        ).toThrow(/Active live release in flight.*Release v0\.1\.637/u);
+
+        expect(() =>
+            assertNoLiveReleaseInFlight({
+                listWorkflowRunsFn: () => [
+                    {
+                        databaseId: 15,
+                        displayTitle: 'Nightly v0.1.637-nightly.20261221.1',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'queued',
+                        conclusion: null,
+                        url: 'https://example/15',
+                    },
+                ],
+            }),
+        ).toThrow(/Active live release in flight.*Nightly v0\.1\.637-nightly\.20261221\.1/u);
     });
 
     it('reuses a green exact-SHA platform-breakpoint run and aborts release dispatch if breakpoint fails', async () => {

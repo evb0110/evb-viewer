@@ -1689,11 +1689,11 @@ describe('changed-area classifier', () => {
             }
             expect(String(jobs.publication_policy?.steps[0]?.with?.['sparse-checkout'] ?? '').trim()).toBe('scripts');
             const freezeGuardStep = jobs.publication_policy?.steps.find(
-                (step) => step.name === 'Enforce .github/ freeze during Next release publication',
+                (step) => step.name === 'Enforce .github/ freeze during live release publication',
             );
             expect(freezeGuardStep?.if).toBe("${{ github.event_name == 'pull_request' }}");
             expect(freezeGuardStep?.run).toContain('git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/');
-            expect(freezeGuardStep?.run).toContain('node scripts/release/cut-next.mjs --assert-no-next-release-in-flight');
+            expect(freezeGuardStep?.run).toContain('node scripts/release/cut-next.mjs --assert-no-live-release-in-flight');
             expect(String(jobs.changed_areas?.steps[0]?.with?.['sparse-checkout'] ?? '')).toContain('!/app/');
             expect(String(jobs.gates_ok?.steps[0]?.with?.['sparse-checkout'] ?? '')).not.toMatch(/(?:^|\n)\s*(?:app|electron|landing)\b/u);
 

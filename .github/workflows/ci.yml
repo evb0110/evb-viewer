@@ -101,7 +101,7 @@ jobs:
             node scripts/check-publication-policy.mjs --pushed-range "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA"
           fi
 
-      - name: Enforce .github/ freeze during Next release publication
+      - name: Enforce .github/ freeze during live release publication
         if: ${{ github.event_name == 'pull_request' }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -110,7 +110,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/ | grep -q .; then
-            node scripts/release/cut-next.mjs --assert-no-next-release-in-flight
+            node scripts/release/cut-next.mjs --assert-no-live-release-in-flight
           fi
 
   changed_areas:

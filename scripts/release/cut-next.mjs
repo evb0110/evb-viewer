@@ -177,17 +177,19 @@ export function findOpenGithubAutoMergePrs({ runCommand = run } = {}) {
 }
 
 /**
- * Checks whether a live (non-drill) EVB Viewer Next `release.yml` run on `main`
- * is currently active. Reuses `ACTIVE_RELEASE_RUN_STATUSES` and `listWorkflowRuns`
- * from `cut-release.mjs` so PR CI can block `.github/` merges during Next
- * packaging/publication (GitHub rejects workflow-token `POST /releases` with 403
- * when `.github/` diverges from the candidate commit).
+ * Checks whether any live (non-drill) `release.yml` run (Stable `Release v*`,
+ * Electron `Nightly v*`, or `Next v*`) is currently active. Reuses
+ * `ACTIVE_RELEASE_RUN_STATUSES` and `listWorkflowRuns` from `cut-release.mjs`
+ * so PR CI blocks `.github/` merges during live release packaging/publication
+ * (GitHub rejects workflow-token `POST git/refs` and `POST /releases` with 403
+ * when `.github/` diverges from the candidate commit). Ignores dry-run/drill
+ * runs (`* drill *`) and completed runs.
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   listWorkflowRunsFn?: typeof listWorkflowRuns | undefined,
  * }} [options]
  */
-export function assertNoNextReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
+export function assertNoLiveReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
     let runs;
     try {
         runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
@@ -197,19 +199,28 @@ export function assertNoNextReleaseInFlight({ runCommand = run, listWorkflowRuns
         }
         runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
     }
-    const activeNextRun = runs.find(
-        (runInfo) =>
-            ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? '')) &&
-            runInfo.event === 'workflow_dispatch' &&
-            runInfo.headBranch === 'main' &&
-            String(runInfo.displayTitle ?? '').startsWith('Next v'),
-    );
-    if (activeNextRun) {
-        const label = activeNextRun.displayTitle || `run ${activeNextRun.databaseId ?? 'unknown'}`;
+    const activeLiveRun = runs.find((runInfo) => {
+        if (!ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? ''))) {
+            return false;
+        }
+        const title = String(runInfo.displayTitle ?? '');
+        if (/\bdrill\b/iu.test(title)) {
+            return false;
+        }
+        // Live releases run either on main (`workflow_dispatch` for Next/Nightly/Stable)
+        // or on a Stable release tag (`push` on `v*`).
+        return (
+            (runInfo.event === 'workflow_dispatch' && runInfo.headBranch === 'main') ||
+            (runInfo.event === 'push' && /^v\d+\.\d+\.\d+$/u.test(String(runInfo.headBranch ?? ''))) ||
+            /^(?:Next|Nightly|Release)\s+v/u.test(title)
+        );
+    });
+    if (activeLiveRun) {
+        const label = activeLiveRun.displayTitle || `run ${activeLiveRun.databaseId ?? 'unknown'}`;
         throw new Error(
-            `Active EVB Viewer Next release in flight (${label}, status: ${activeNextRun.status}, ${activeNextRun.url}). ` +
-                '.github/ changes stay frozen until publish because GitHub rejects workflow-token POST /releases with 403 when .github/ diverges from the candidate commit. ' +
-                'Re-run Publication Policy after FREEZE OVER.',
+            `Active live release in flight (${label}, status: ${activeLiveRun.status}, ${activeLiveRun.url}). ` +
+                '.github/ changes stay frozen until publish because GitHub rejects workflow-token POST git/refs and POST /releases with 403 when .github/ diverges from the release commit. ' +
+                'Re-run Publication Policy after the release publishes.',
         );
     }
 }
@@ -692,8 +703,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [mode, sha, version] = argv;
     if (mode === '--plan' && argv.length === 1) {
         console.log(JSON.stringify(planNext()));
-    } else if (mode === '--assert-no-next-release-in-flight' && argv.length === 1) {
-        assertNoNextReleaseInFlight();
+    } else if (mode === '--assert-no-live-release-in-flight' && argv.length === 1) {
+        assertNoLiveReleaseInFlight();
     } else if (mode === '--assert-candidate' && sha && version && argv.length === 3) {
         console.log(JSON.stringify(planNext({ candidate: { sha, version, runId: process.env.GITHUB_RUN_ID ?? '' } })));
     } else if (mode === '--wait-and-dispatch') {
@@ -715,7 +726,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
                 pollIntervalMs = parsed;
             } else {
                 throw new Error(
-                    'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-next-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
+                    'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-live-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
                 );
             }
         }
@@ -723,7 +734,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log(JSON.stringify(result));
     } else {
         throw new Error(
-            'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-next-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
+            'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-live-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
         );
     }
 }
