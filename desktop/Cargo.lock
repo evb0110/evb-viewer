@@ -1663,6 +1663,7 @@ dependencies = [
  "arboard",
  "base64",
  "dirs",
+ "evb-pointer",
  "evb-updater",
  "flate2",
  "futures",
@@ -1703,6 +1704,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus 5.19.0",
 ]
+
+[[package]]
+name = "evb-pointer"
+version = "0.1.0"
 
 [[package]]
 name = "evb-updater"
@@ -2568,6 +2573,7 @@ dependencies = [
  "bytemuck",
  "calloop",
  "calloop-wayland-source",
+ "evb-pointer",
  "filedescriptor",
  "futures",
  "gpui",
@@ -2611,6 +2617,7 @@ dependencies = [
  "core-graphics",
  "ctor",
  "dispatch2",
+ "evb-pointer",
  "foreign-types",
  "futures",
  "gpui",
@@ -2675,6 +2682,7 @@ dependencies = [
  "accesskit_windows",
  "anyhow",
  "dunce",
+ "evb-pointer",
  "futures",
  "gpui",
  "gpui_renderer_d3d11",

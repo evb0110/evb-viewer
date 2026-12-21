@@ -73,6 +73,9 @@ name = "gpui_platform_linux"
 path = "src/gpui_platform_linux.rs"
 doctest = false
 
+[dependencies.evb-pointer]
+path = "../evb_pointer"
+
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit]
 version = "0.24.0"
 features = ["enumn"]

@@ -7,7 +7,7 @@ use crate::shell::{
     icons, reveal, status,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::tokens;
+use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Role,
@@ -1130,214 +1130,266 @@ impl Viewer {
         )
     }
 
-    pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
-        let problem = self.health.problem.clone();
-        let recovery = self
-            .shared()
-            .and_then(|doc| doc.read(cx).recovery_failure());
-        let failure = self.controls.error.is_some()
-            || matches!(self.status, Status::Failed(_))
-            || problem.is_some()
-            || recovery.is_some();
-        let mut retry = None;
-        let label = if let Some((key, path)) = &self.controls.error {
-            if !key.starts_with("errors.recent.") {
-                retry = path.clone().filter(|p| p.is_absolute());
-            }
+    #[cfg(test)]
+    pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
+        let entity = cx.entity();
+        self.notice_toasts("test", &entity, cx).into_iter().next()
+    }
+
+    pub(in crate::viewport) fn notice_toasts(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &App,
+    ) -> Vec<ToastItem> {
+        let mut items = Vec::new();
+        let weak = viewer.downgrade();
+
+        if let Some((key, path)) = &self.controls.error {
+            let retry = if !key.starts_with("errors.recent.") {
+                path.clone().filter(|p| p.is_absolute())
+            } else {
+                None
+            };
             let file = path
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .unwrap_or_default()
                 .to_string_lossy();
             let message = text(cx, key);
-            if message.contains("{name}") {
+            let title = if message.contains("{name}") {
                 message.replace("{name}", &format!("\u{2068}{file}\u{2069}"))
             } else if file.is_empty() {
                 message
             } else {
                 format!("{message}  \u{2068}{file}\u{2069}")
+            };
+            let details = path.as_ref().map(|p| p.display().to_string());
+            let copy = match &details {
+                Some(path_text) => format!("{title}\n{path_text}"),
+                None => title.clone(),
+            };
+            let mut item =
+                ToastItem::new(format!("viewer-error-{tab_id}"), ToastTone::Error, title)
+                    .lifetime(ToastLifetime::Failure)
+                    .copy_text(copy);
+            if let Some(details) = details {
+                item = item.details(details);
             }
-        } else if let Status::Failed(error) = &self.status {
-            retry = self.options.file.clone();
-            format!("{}  {error}", text(cx, "errors.file.open"))
-        } else if self.controls.picker {
-            text(cx, "emptyState.openingDocument")
-        } else if let Some(problem) = &problem {
-            // G08: the page could not be displayed, with why.
-            format!(
-                "{}  {}  ·  {}  ({})",
+            if let Some(path) = retry {
+                let retry_viewer = weak.clone();
+                item = item.action(
+                    ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
+                        let _ = retry_viewer.update(cx, |viewer, cx| {
+                            viewer.controls.error = None;
+                            if viewer.document.is_none() {
+                                viewer.status = Status::Empty;
+                            }
+                            application::submit(vec![path.clone()], cx);
+                        });
+                    })
+                    .primary(),
+                );
+            }
+            let dismiss_viewer = weak.clone();
+            item = item.on_dismiss(move |_, cx| {
+                let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.clear_error(cx));
+            });
+            items.push(item);
+        }
+
+        if let Status::Failed(error) = &self.status {
+            let title = text(cx, "errors.file.open");
+            let reason = error.to_string();
+            let details = match &self.options.file {
+                Some(path) => format!("{}\n{reason}", path.display()),
+                None => reason.clone(),
+            };
+            let copy = format!("{title}\n{details}");
+            let keep_unsaved =
+                self.controls.error.is_none() && self.retained_output() && self.unsaved(cx);
+            let mut item = ToastItem::new(format!("viewer-open-{tab_id}"), ToastTone::Error, title)
+                .description(reason)
+                .details(details)
+                .copy_text(copy)
+                .lifetime(if keep_unsaved {
+                    ToastLifetime::Persistent
+                } else {
+                    ToastLifetime::Failure
+                });
+            if keep_unsaved {
+                let action = Action::Reader(Command::SaveAs);
+                let label = text(cx, action.descriptor().1);
+                let save_viewer = weak.clone();
+                item = item.action(
+                    ToastAction::new("save-output", label, move |window, cx| {
+                        let _ = save_viewer.update(cx, |viewer, cx| {
+                            viewer.dispatch(action, Origin::Toolbar, None, window, cx);
+                        });
+                    })
+                    .primary(),
+                );
+            }
+            if let Some(path) = self.options.file.clone() {
+                let retry_viewer = weak.clone();
+                item = item.action(
+                    ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
+                        let _ = retry_viewer.update(cx, |viewer, cx| {
+                            if viewer.controls.error.is_none() && viewer.retained_output() {
+                                if viewer.accepts_input()
+                                    && let Some(shared) = viewer.shared()
+                                {
+                                    let path = shared.read(cx).view_path();
+                                    viewer.editor.reset_tools();
+                                    viewer.start_open(path, cx);
+                                }
+                                return;
+                            }
+                            viewer.controls.error = None;
+                            if viewer.document.is_none() {
+                                viewer.status = Status::Empty;
+                            }
+                            application::submit(vec![path.clone()], cx);
+                        });
+                    })
+                    .primary(),
+                );
+            }
+            let dismiss_viewer = weak.clone();
+            item = item.on_dismiss(move |_, cx| {
+                let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.clear_error(cx));
+            });
+            items.push(item);
+        }
+
+        if let Some(problem) = &self.health.problem {
+            // G08: the page could not be displayed, with why and Retry.
+            let title = format!(
+                "{}  {}  ·  {}",
                 text(cx, "annotations.page"),
                 problem.page,
                 text(cx, "common.pageRenderFailed"),
-                problem.detail
-            )
-        } else if let Some(message) = recovery {
+            );
+            let detail = problem.detail.clone();
+            let copy = format!("{title}\n{detail}");
+            let retry_viewer = weak.clone();
+            let dismiss_viewer = weak.clone();
+            items.push(
+                ToastItem::new(format!("viewer-render-{tab_id}"), ToastTone::Error, title)
+                    .description(detail.clone())
+                    .details(detail)
+                    .copy_text(copy)
+                    .lifetime(ToastLifetime::Failure)
+                    .action(
+                        ToastAction::new("retry-render", text(cx, "common.retry"), move |_, cx| {
+                            let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_render(cx));
+                        })
+                        .primary(),
+                    )
+                    .on_dismiss(move |_, cx| {
+                        let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.clear_error(cx));
+                    }),
+            );
+        }
+
+        if let Some(message) = self
+            .shared()
+            .and_then(|doc| doc.read(cx).recovery_failure())
+        {
+            // W08: recovery protection failures stay until explicitly dismissed.
             let title = text(cx, "errors.workspace.recoveryProtectionTitle");
-            let detail = text(cx, "errors.workspace.recoveryProtectionDescription")
+            let description = text(cx, "errors.workspace.recoveryProtectionDescription")
                 .replace("{fileName}", &self.title(cx))
                 .replace("{message}", message);
-            format!("{title}. {detail}")
-        } else if let Some(document) = &self.document {
-            if document.source.unavailable(self.page) {
-                format!(
-                    "{}  {}  ·  {}",
-                    text(cx, "annotations.page"),
-                    self.page,
-                    text(cx, "common.pageRenderFailed")
+            let detail = message.to_owned();
+            let copy = format!("{title}\n{description}\n{detail}");
+            items.push(
+                ToastItem::new(format!("viewer-recovery-{tab_id}"), ToastTone::Error, title)
+                    .description(description)
+                    .details(detail)
+                    .copy_text(copy)
+                    .lifetime(ToastLifetime::Persistent),
+            );
+        }
+
+        if self.health.problem.is_none()
+            && let Some(document) = &self.document
+            && document.source.unavailable(self.page)
+        {
+            let title = format!(
+                "{}  {}  ·  {}",
+                text(cx, "annotations.page"),
+                self.page,
+                text(cx, "common.pageRenderFailed")
+            );
+            items.push(
+                ToastItem::new(
+                    format!("viewer-unavailable-{tab_id}"),
+                    ToastTone::Error,
+                    title.clone(),
                 )
-            } else {
-                // The page's text status floats over the pages (`text_status`): a line that comes and
-                // goes with each page read must not move them.
-                return None;
-            }
-        } else {
-            return None;
-        };
-        let mut row = div()
-            .flex()
-            .flex_none()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .items_center()
-            .bg(theme.overlay)
-            .text_sm()
-            .text_color(if failure { theme.warning } else { theme.muted })
-            .child(
-                div()
-                    .id("document-status")
-                    .role(if failure { Role::Alert } else { Role::Status })
-                    .aria_label(label.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .max_h(px(92.))
-                    .overflow_y_scroll()
-                    .whitespace_normal()
-                    .child(label),
-            );
-        if problem.is_some() {
-            row = row.child(
-                div()
-                    .id("retry-render")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(text(cx, "common.retry"))
-                    .cursor_pointer()
-                    .text_color(theme.primary)
-                    .child(text(cx, "common.retry"))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.retry_render(cx))),
+                .copy_text(title)
+                .lifetime(ToastLifetime::Failure),
             );
         }
-        if let Some(path) = retry {
-            if self.controls.error.is_none() && self.retained_output() && self.unsaved(cx) {
-                let action = Action::Reader(Command::SaveAs);
-                let label = text(cx, action.descriptor().1);
-                row = row.child(
-                    div()
-                        .id("save-output")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(label.clone())
-                        .aria_keyshortcuts(action.hint())
-                        .cursor_pointer()
-                        .text_color(theme.primary)
-                        .child(label)
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                            viewer.dispatch(action, Origin::Toolbar, None, window, cx);
-                        })),
-                );
-            }
-            row = row.child(
-                div()
-                    .id("retry-open")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(text(cx, "common.retry"))
-                    .cursor_pointer()
-                    .text_color(theme.primary)
-                    .child(text(cx, "common.retry"))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        if viewer.controls.error.is_none() && viewer.retained_output() {
-                            if viewer.accepts_input()
-                                && let Some(shared) = viewer.shared()
-                            {
-                                let path = shared.read(cx).view_path();
-                                viewer.editor.reset_tools();
-                                viewer.start_open(path, cx);
-                            }
-                            return;
-                        }
-                        viewer.controls.error = None;
-                        if viewer.document.is_none() {
-                            viewer.status = Status::Empty;
-                        }
-                        application::submit(vec![path.clone()], cx);
-                    })),
+
+        if self.controls.picker {
+            items.push(
+                ToastItem::new(
+                    format!("viewer-picker-{tab_id}"),
+                    ToastTone::Info,
+                    text(cx, "emptyState.openingDocument"),
+                )
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false),
             );
         }
-        if failure {
-            let dismiss = text(cx, "common.dismiss");
-            row = row.child(
-                div()
-                    .id("dismiss-open")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(dismiss.clone())
-                    .cursor_pointer()
-                    .child(dismiss)
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        viewer.clear_error(cx);
-                    })),
-            );
-        }
-        Some(row.into_any_element())
+
+        items
     }
 
-    pub(in crate::viewport) fn update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let message = update_message("update-status", theme, cx)?;
-        let mut bar = div()
-            .flex()
-            .flex_none()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .items_center()
-            .bg(theme.overlay)
-            .text_sm()
-            .text_color(theme.primary)
-            .child(message.flex_1().min_w_0());
-        if update::supported(cx) {
-            bar = bar.child(
-                div()
-                    .id("show-updates")
-                    .role(Role::Button)
-                    .aria_label(text(cx, "settings.updates"))
-                    .keyboard_control(theme)
-                    .cursor_pointer()
-                    .child(text(cx, "settings.updates"))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        if viewer.controls.dialog.is_none() {
-                            viewer.show_panel(Panel::Updates, window, cx);
-                        }
-                    })),
+    pub(crate) fn update_toast(
+        active_viewer: Option<gpui::Entity<Viewer>>,
+        cx: &App,
+    ) -> Option<ToastItem> {
+        let (message, error, percent) = update::notice(cx)?;
+        let tone = if error {
+            ToastTone::Error
+        } else {
+            ToastTone::Info
+        };
+        let lifetime = if percent.is_some() {
+            ToastLifetime::Persistent
+        } else if error {
+            ToastLifetime::Failure
+        } else {
+            ToastLifetime::Default
+        };
+        let mut item = ToastItem::new("app-update", tone, message.clone()).lifetime(lifetime);
+        if error {
+            item = item.details(message.clone()).copy_text(message);
+        }
+        if update::supported(cx)
+            && let Some(viewer) = active_viewer
+        {
+            let weak = viewer.downgrade();
+            item = item.action(
+                ToastAction::new(
+                    "show-updates",
+                    text(cx, "settings.updates"),
+                    move |window, cx| {
+                        let _ = weak.update(cx, |viewer, cx| {
+                            if viewer.controls.dialog.is_none() {
+                                viewer.show_panel(Panel::Updates, window, cx);
+                            }
+                        });
+                    },
+                )
+                .primary(),
             );
         }
-        Some(
-            bar.child(
-                div()
-                    .id("dismiss-update")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .cursor_pointer()
-                    .aria_label(text(cx, "common.dismiss"))
-                    .child("×")
-                    .on_click(|_, _, cx| update::dismiss(cx)),
-            )
-            .into_any_element(),
-        )
+        item = item.on_dismiss(|_, cx| update::dismiss(cx));
+        Some(item)
     }
 
     fn start_recent(&mut self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1842,8 +1894,7 @@ impl Viewer {
             return Some(self.protected_overlay(dialog, window, cx));
         }
         if let Panel::Combine(combine) = &dialog.panel {
-            let sheet = self.combine_sheet(combine, cx);
-            return Some(self.sheet_overlay(dialog, sheet, window, cx));
+            return Some(self.combine_overlay(dialog, combine, window, cx));
         }
         if let Panel::Optimize(optimize) = &dialog.panel {
             return Some(self.optimize_overlay(dialog, optimize, window, cx));

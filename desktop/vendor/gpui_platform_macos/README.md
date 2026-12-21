@@ -4,6 +4,8 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 [gpui_platform_macos 0.3.0](https://crates.io/crates/gpui_platform_macos/0.3.0)
 (SHA-256 `c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd`).
 
+`Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
+
 `src/platform.rs` and the export of its two termination functions in
 `src/gpui_platform_macos.rs` carry the menu and shutdown patches.
 `src/events.rs` preserves the scroll momentum phase.

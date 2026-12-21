@@ -211,45 +211,9 @@ impl ColorPicker {
         })
     }
 
-    /// The last committed lowercase `#rrggbb` value.
-    #[allow(dead_code)]
-    pub fn value(&self) -> Option<&str> {
-        self.value.as_deref()
-    }
-
     /// The currently previewed lowercase `#rrggbb` value.
     pub fn preview(&self) -> Option<&str> {
         self.preview.as_deref().or(self.value.as_deref())
-    }
-
-    /// Whether the last Enter/Apply attempt had a non-`#rrggbb` string.
-    #[allow(dead_code)]
-    pub fn is_invalid(&self) -> bool {
-        self.invalid
-    }
-
-    /// Replaces the displayed value externally without emitting events.
-    #[allow(dead_code)]
-    pub fn set_value(&mut self, hex: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let normalized = hex.and_then(normalize_rrggbb);
-        self.value = normalized.clone();
-        self.preview = normalized.clone();
-        self.invalid = false;
-        match normalized.as_deref().and_then(parse_rrggbb) {
-            Some(color) => {
-                self.state
-                    .update(cx, |state, cx| state.set_value(color, window, cx));
-                if let Some(hex) = &self.value {
-                    let hex_input = self.state.read(cx).hex_input().clone();
-                    hex_input.update(cx, |input, cx| input.set_value(hex.clone(), window, cx));
-                }
-            }
-            None => {
-                self.state
-                    .update(cx, |state, cx| state.clear_value(window, cx));
-            }
-        }
-        cx.notify();
     }
 
     /// Focuses the `#rrggbb` text input and selects its current contents so typing
@@ -750,7 +714,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(
-            cx.read(|cx| host.read(cx).picker.read(cx).value().map(str::to_owned)),
+            cx.read(|cx| host.read(cx).picker.read(cx).value.clone()),
             Some("#09a570".into())
         );
         assert!(
@@ -759,18 +723,6 @@ mod tests {
                 .filter(|e| e.starts_with("committed:"))
                 .eq(["committed:#09a570"])
         );
-
-        // External set_value updates display without emitting events.
-        seen.borrow_mut().clear();
-        cx.update(|window, cx| {
-            let picker = host.read(cx).picker.clone();
-            picker.update(cx, |p, cx| p.set_value(Some("#112233"), window, cx));
-        });
-        assert_eq!(
-            cx.read(|cx| host.read(cx).picker.read(cx).value().map(str::to_owned)),
-            Some("#112233".into())
-        );
-        assert!(seen.borrow().is_empty());
 
         // Invalid hex does not commit and Escape cancels cleanly.
         seen.borrow_mut().clear();
@@ -783,7 +735,7 @@ mod tests {
         redraw(cx);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert!(cx.read(|cx| host.read(cx).picker.read(cx).is_invalid()));
+        assert!(cx.read(|cx| host.read(cx).picker.read(cx).invalid));
         assert!(seen.borrow().iter().all(|e| !e.starts_with("committed:")));
         redraw(cx);
         cx.simulate_keystrokes("escape");

@@ -12,7 +12,6 @@ use crate::{
     },
     shell::{
         settings::Settings,
-        status,
         theme::{KeyboardControl, Theme},
     },
 };
@@ -261,138 +260,101 @@ impl Viewer {
         }
     }
 
-    /// The export's status line: pages read with Cancel, then its outcome until dismissed.
-    pub(super) fn export_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let settings = cx.global::<Settings>();
-        let theme = Theme::new(settings.active.dark);
-        let strings = &settings.active.strings;
-        let running = self.exporting();
-        let (message, warn, retry_djvu) = if let Some((active, done, total)) = &self.export.running
-        {
+    /// The export's status toast: pages read with Cancel, then its outcome.
+    pub(super) fn export_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &gpui::App,
+    ) -> Option<crate::ui::ToastItem> {
+        use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
+        let strings = &cx.global::<Settings>().active.strings;
+        let weak = viewer.downgrade();
+        if let Some((active, done, total)) = &self.export.running {
             let label = strings.text(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint => "print.waitingForSystem",
             });
-            let (line, amount) = if matches!(active, Running::SystemPrint) {
-                (label.to_owned(), None)
+            let line = if matches!(active, Running::SystemPrint) {
+                label.to_owned()
             } else {
-                (
-                    format!("{label} · {done}/{total}"),
-                    Some((f64::from(*done), f64::from(*total))),
-                )
+                format!("{label} · {done}/{total}")
             };
-            (
-                status::progress("docx-status", line.clone(), amount).child(line),
-                false,
-                false,
-            )
-        } else {
-            let (line, warn, retry_djvu) = self.export.outcome.as_ref()?;
-            (
-                status::outcome("docx-status", line.clone(), *warn).child(line.clone()),
-                *warn,
-                *retry_djvu,
-            )
-        };
-        let action = if running {
-            strings.text(
-                if matches!(self.export.running, Some((Running::Docx(_), ..))) {
-                    "toolbar.cancelDocxExport"
-                } else {
-                    "common.cancel"
-                },
-            )
-        } else {
-            strings.text("common.dismiss")
-        }
-        .to_owned();
-        let reveal_path = (!running).then(|| self.export.reveal.clone()).flatten();
-        let reveal_label = strings.text("status.showInFolder").to_owned();
-        let retry_label = strings.text("common.retry").to_owned();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .px_3()
-                .py_1()
-                .gap_3()
-                .items_center()
-                .bg(theme.overlay)
-                .text_sm()
-                .text_color(if warn { theme.warning } else { theme.muted })
-                .child(message.flex_1().min_w_0().whitespace_normal())
-                .when(!running && retry_djvu, |line| {
-                    line.child(
-                        div()
-                            .id("djvu-retry-convert")
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .aria_label(SharedString::from(retry_label.clone()))
-                            .cursor_pointer()
-                            .text_color(theme.primary)
-                            .child(retry_label)
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.export.outcome = None;
-                                viewer.open_output(
-                                    crate::shell::commands::Action::ConvertDjvu,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                })
-                .when_some(reveal_path, |line, path| {
-                    line.child(
-                        div()
-                            .id("export-reveal-in-folder")
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .aria_label(SharedString::from(reveal_label.clone()))
-                            .cursor_pointer()
-                            .text_color(theme.primary)
-                            .child(reveal_label)
-                            .on_click(move |_: &ClickEvent, _, cx| {
-                                let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
-                            }),
-                    )
-                })
-                .when(
-                    !matches!(self.export.running, Some((Running::SystemPrint, ..))),
-                    |line| {
-                        line.child(
-                            div()
-                                .id("docx-status-action")
-                                .role(Role::Button)
-                                .keyboard_control(theme)
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .aria_label(SharedString::from(action.clone()))
-                                .cursor_pointer()
-                                .text_color(theme.primary)
-                                .child(action)
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    if running {
-                                        viewer.cancel_export(cx);
-                                    } else {
-                                        viewer.export.outcome = None;
-                                        viewer.export.reveal = None;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
+            let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false);
+            if !matches!(active, Running::SystemPrint) {
+                let cancel_label = strings
+                    .text(if matches!(active, Running::Docx(_)) {
+                        "toolbar.cancelDocxExport"
+                    } else {
+                        "common.cancel"
+                    })
+                    .to_owned();
+                let cancel_viewer = weak;
+                item = item.action(ToastAction::new(
+                    "docx-status-action",
+                    cancel_label,
+                    move |_, cx| {
+                        let _ = cancel_viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
                     },
-                )
-                .into_any_element(),
+                ));
+            }
+            return Some(item);
+        }
+
+        let (line, warn, retry_djvu) = self.export.outcome.as_ref()?;
+        let mut item = ToastItem::new(
+            format!("export-{tab_id}"),
+            if *warn {
+                ToastTone::Error
+            } else {
+                ToastTone::Success
+            },
+            line.clone(),
         )
+        .lifetime(if *warn {
+            ToastLifetime::Failure
+        } else {
+            ToastLifetime::Default
+        });
+        if *warn {
+            item = item.details(line.clone()).copy_text(line.clone());
+        }
+        if *retry_djvu {
+            let retry_label = strings.text("common.retry").to_owned();
+            let retry_viewer = weak.clone();
+            item = item.action(
+                ToastAction::new("djvu-retry-convert", retry_label, move |window, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| {
+                        viewer.export.outcome = None;
+                        viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
+                    });
+                })
+                .primary(),
+            );
+        }
+        if let Some(path) = self.export.reveal.clone() {
+            let reveal_label = strings.text("status.showInFolder").to_owned();
+            item = item.action(ToastAction::new(
+                "export-reveal-in-folder",
+                reveal_label,
+                move |_, cx| {
+                    let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                },
+            ));
+        }
+        let dismiss_viewer = weak;
+        item = item.on_dismiss(move |_, cx| {
+            let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                viewer.export.outcome = None;
+                viewer.export.reveal = None;
+                cx.notify();
+            });
+        });
+        Some(item)
     }
 }
 

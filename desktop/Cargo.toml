@@ -3,8 +3,8 @@
 # The two meet only at the evb-engine process protocol. Run cargo from this
 # directory so rustup and Cargo pick up the files next to this manifest.
 [workspace]
-members = ["updater"]
-default-members = [".", "updater"]
+members = ["updater", "vendor/evb_pointer"]
+default-members = [".", "updater", "vendor/evb_pointer"]
 exclude = ["vendor/gpui_platform_linux", "vendor/gpui_platform_macos", "vendor/gpui_platform_windows"]
 resolver = "3"
 
@@ -32,6 +32,7 @@ path = "src/main.rs"
 rehearsal-feed = ["evb-updater/rehearsal-feed"]
 
 [dependencies]
+evb-pointer = { path = "vendor/evb_pointer" }
 evb-updater = { path = "updater" }
 accesskit = "0.24"
 base64 = "0.23"

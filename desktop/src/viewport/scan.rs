@@ -5235,53 +5235,41 @@ impl Viewer {
         });
     }
 
-    /// The summary a cleanup's output shows until the reader dismisses it.
-    pub(super) fn scan_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let document = self.shared()?.read(cx);
+    /// The summary a cleanup's output shows until dismissed (persistent when
+    /// source text or accessibility tags were lost, PR-S15).
+    pub(super) fn scan_toast(&self, tab_id: &str, cx: &App) -> Option<crate::ui::ToastItem> {
+        use crate::ui::{ToastItem, ToastLifetime, ToastTone};
+        let shared = self.shared()?.clone();
+        let document = shared.read(cx);
         let summary = document.scan.made.as_ref()?;
         let strings = &cx.global::<Settings>().active.strings;
         let line = summary_text(summary, strings);
         let warning = summary.lost_source_content();
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .px_3()
-                .py_1()
-                .gap_3()
-                .items_center()
-                .bg(theme.overlay)
-                .text_sm()
-                .text_color(if warning { theme.warning } else { theme.muted })
-                .child(
-                    div()
-                        .id("scan-summary")
-                        .role(if warning { Role::Alert } else { Role::Status })
-                        .aria_label(SharedString::from(line.clone()))
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(line),
-                )
-                .child(
-                    div()
-                        .id("scan-summary-dismiss")
-                        .role(Role::Button)
-                        .cursor_pointer()
-                        .text_color(theme.primary)
-                        .child(text(cx, "common.dismiss"))
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            if let Some(shared) = viewer.shared().cloned() {
-                                shared.update(cx, |document, cx| {
-                                    document.scan.made = None;
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                )
-                .into_any_element(),
+        let mut item = ToastItem::new(
+            format!("scan-summary-{tab_id}"),
+            if warning {
+                ToastTone::Warning
+            } else {
+                ToastTone::Success
+            },
+            line.clone(),
         )
+        .lifetime(if warning {
+            ToastLifetime::Persistent
+        } else {
+            ToastLifetime::Default
+        });
+        if warning {
+            item = item.details(line.clone()).copy_text(line);
+        }
+        let weak = shared.downgrade();
+        item = item.on_dismiss(move |_, cx| {
+            let _ = weak.update(cx, |document, cx| {
+                document.scan.made = None;
+                cx.notify();
+            });
+        });
+        Some(item)
     }
 
     pub(super) fn scan_element(
