@@ -2158,16 +2158,35 @@ pub(super) mod tests {
         name: &str,
         cx: &'a mut TestAppContext,
     ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        tab_on_sample(name, true, cx)
+    }
+
+    /// A tab whose document has no edit state, so no engine job can start.
+    pub(in crate::viewport) fn uneditable_tab<'a>(
+        name: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        tab_on_sample(name, false, cx)
+    }
+
+    fn tab_on_sample<'a>(
+        name: &str,
+        editable: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("sample.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
+        let edits = editable.then(|| {
+            let mut edits = PilotEdit::new(path.clone(), None);
+            edits.import(vec![], "rev-1").unwrap();
+            edits
+        });
         install(cx, None, None);
         cx.update(crate::field::install);
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
+            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), edits, cx));
             test_tab("editing", shared, &grant, window, cx)
         });
         cx.refresh().unwrap();
