@@ -1029,7 +1029,7 @@ impl Viewer {
                 Some(
                     sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                         .clone(),
                 )
             }

@@ -1278,7 +1278,7 @@ impl Viewer {
                         .to_owned();
                     let query = sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                         .clone();
                     window.focus(&query.focus_handle(cx), cx);
                 }
@@ -1327,24 +1327,6 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Enter in the query: run the search (M16).
-    pub(super) fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sidebar) = self
-            .tab
-            .sidebar
-            .as_mut()
-            .filter(|s| s.panel == Panel::Search)
-        else {
-            return;
-        };
-        if let Some(query) = &sidebar.query {
-            sidebar.text = query.read(cx).text().to_owned();
-        }
-        let text = sidebar.text.clone();
-        self.run_search(&text, cx);
-        let _ = window;
-    }
-
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
@@ -1368,7 +1350,7 @@ impl Viewer {
                 .to_owned();
             let query = sidebar
                 .query
-                .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                 .clone();
             window.focus(&query.focus_handle(cx), cx);
             query.update(cx, |field, cx| field.select_everything(window, cx));
@@ -1729,7 +1711,7 @@ impl Viewer {
         let search_label = strings.text("sidebar.search").to_owned();
         let query = sidebar
             .query
-            .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, search_label, cx)))
+            .get_or_insert_with(|| Self::new_query_field(&text, search_label, cx))
             .clone();
         let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
@@ -1770,11 +1752,11 @@ impl Viewer {
                 .bg(theme.chrome)
                 .border_r_1()
                 .border_color(theme.border)
-                .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
-                    viewer.commit_search(window, cx)
+                .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
+                    viewer.submit_search(true, cx)
                 }))
                 .on_action(cx.listener(|viewer, _: &field::PreviousSearch, _, cx| {
-                    viewer.step_match(false, cx)
+                    viewer.submit_search(false, cx)
                 }))
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
