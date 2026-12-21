@@ -28,7 +28,37 @@ pub(crate) fn pdf_point(page: PageBox, [u, v]: [f64; 2]) -> [f64; 2] {
     [(d * x - c * y) / det, (a * y - b * x) / det]
 }
 
+/// The page on which a label appears upright. The stored turn is relative to
+/// the page's own /Rotate, so undo just the label's turn.
+pub(crate) fn label_page(page: PageBox, rotation: u16) -> PageBox {
+    PageBox {
+        rotation: (page.rotation + 360 - rotation) % 360,
+        ..page
+    }
+}
+
 impl Rect {
+    /// FreeText stores the layout box before rotation around its centre.
+    /// Change the coordinate frame of the centre, keeping the wrap width
+    /// and line height in page units (unrotateAnnotationPlacementRect).
+    pub(crate) fn label_in(self, from: PageBox, to: PageBox) -> Self {
+        if from.rotation == to.rotation {
+            return self;
+        }
+        let centre = [self.left + self.width / 2., self.top + self.height / 2.];
+        let [x, y] = marker_point(to, pdf_point(from, centre));
+        let (w, h) = from.turned_size(0);
+        let (tw, th) = to.turned_size(0);
+        let width = self.width * w / tw;
+        let height = self.height * h / th;
+        Self {
+            left: x - width / 2.,
+            top: y - height / 2.,
+            width,
+            height,
+        }
+    }
+
     pub(crate) fn from_pdf(page: PageBox, [l, b, r, t]: [f64; 4]) -> Result<Self, Error> {
         markers(page, &[[l, t, r, t, l, b, r, b]]).map(|(bounds, _)| bounds)
     }

@@ -192,6 +192,8 @@ pub struct PilotEdit {
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
 pub struct PreparedNote {
     entity: Entity,
+    /// The layout box before fitting additional lines, if the shaper grew it.
+    grew_from: Option<geometry::Rect>,
     appearance: Arc<Appearance>,
     #[cfg_attr(
         not(test),
@@ -268,19 +270,23 @@ impl NoteDraft {
         rect: [f64; 4],
         font_size: f64,
     ) -> Result<Self, Error> {
-        Ok(Self {
+        Ok(Self::label(page_index, geometry::Rect::from_pdf(page, rect)?, font_size, 0))
+    }
+
+    pub(crate) fn label(page_index: u32, rect: geometry::Rect, font_size: f64, rotation: u16) -> Self {
+        Self {
             base: Arc::new(entity(
                 Kind::TextBox,
                 page_index,
                 None,
                 json!({
-                    "text": "", "rect": geometry::Rect::from_pdf(page, rect)?,
-                    "fontSize": font_size, "color": "#111827", "rotation": 0,
+                    "text": "", "rect": rect,
+                    "fontSize": font_size, "color": "#111827", "rotation": rotation,
                 }),
             )),
             generation: 0,
             text: String::new(),
-        })
+        }
     }
 
     /// The label's text in `color`.
@@ -939,20 +945,26 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
-        let placing = note.identity.pdf_ref.is_none() && note.fields["text"] == "";
-        if note.fields["text"] != draft.text {
+        let changed = note.fields["text"] != draft.text;
+        if changed {
             note.fields.remove("recoveryData");
         }
         note.fields.insert("text".into(), draft.text.into());
-        preview(note, page, placing)
+        preview(note, page, changed)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         let id = note.entity.identity.id.clone();
-        if self.get(&id).is_some() {
+        if let Some(current) = self.get(&id) {
             let mut patch = serde_json::Map::new();
             patch.insert("text".into(), note.entity.fields["text"].clone());
+            if let Some(before) = note.grew_from {
+                if kinds::bounds(current) != Some(before) {
+                    return Err(Error::new("changed", "The text box moved. Your draft was kept."));
+                }
+                patch.insert("rect".into(), note.entity.fields["rect"].clone());
+            }
             self.update(&id, patch)?;
         } else {
             self.push(note.entity)?;
@@ -1483,33 +1495,41 @@ fn shape_label(note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> 
     ))
 }
 
-fn preview(mut note: Entity, page: PageBox, placing: bool) -> Result<PreparedNote, Error> {
+fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNote, Error> {
     let (mut bytes, metrics) = shape_label(&note, page)?;
+    let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
-    // shrank a new label, measure at its chosen width with the full page
-    // height, then grow it to the unshrunk lines. Existing frames stay put.
-    if placing
+    // shrank changed text, measure at its chosen width with the full page
+    // height, then grow the box downwards in the label's reading direction.
+    if fit_text
         && let Some(size) = note.fields["fontSize"].as_f64()
         && metrics["fittedFontSize"]
             .as_f64()
             .is_some_and(|fit| fit < size)
-        && let Some(mut rect) = kinds::bounds(&note)
+        && let Some(before) = kinds::bounds(&note)
     {
+        let rotation = note.fields["rotation"].as_u64().unwrap_or(0) as u16;
+        let upright = geometry::label_page(page, rotation);
+        let mut rect = before.label_in(page, upright);
         note.fields["rect"] = json!(geometry::Rect {
             top: 0.,
             height: 1.,
             ..rect
-        });
+        }.label_in(upright, page));
         let (_, full) = shape_label(&note, page)?;
         let lines = full["lineCount"]
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
-        let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., page.rotation);
+        let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
         rect.height = (label_height(lines as usize) * size / height)
             .max(rect.height)
             .min(1.);
         rect.top = rect.top.min(1. - rect.height);
-        note.fields["rect"] = json!(rect);
+        let fitted = rect.label_in(upright, page);
+        if fitted != before {
+            grew_from = Some(before);
+        }
+        note.fields["rect"] = json!(fitted);
         bytes = shape_label(&note, page)?.0;
     }
     let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -1519,6 +1539,7 @@ fn preview(mut note: Entity, page: PageBox, placing: bool) -> Result<PreparedNot
         .collect();
     Ok(PreparedNote {
         entity: note,
+        grew_from,
         appearance: Arc::new(Appearance { digest, document }),
         bytes,
     })

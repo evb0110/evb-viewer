@@ -810,7 +810,10 @@ fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     let pages = boxes(&doc);
     doc.edits.free_text(0, pages[0], [60., 660., 330., 696.], 22., "First").unwrap();
     doc.edits.save(None, &doc.revision, &pages).unwrap();
-    let original = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    let mut doc = check_pdf("long-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
     assert_eq!(original.fields["fontSize"].as_f64(), Some(22.));
     let mut draft = super::NoteDraft::editing(&original).unwrap();
     draft.text = (1..=8).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
