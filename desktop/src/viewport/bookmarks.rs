@@ -33,18 +33,18 @@ use std::{
 /// A path of child indexes from the top level to one entry.
 pub(super) type Path = Vec<usize>;
 
-/// A bookmark's identity snapshot while an inline rename is open, so an external outline edit
-/// (linked view, undo/redo, agent) moves the pending rename with its target bookmark.
-#[derive(Clone, Debug, PartialEq)]
-struct BookmarkIdentity {
-    title: String,
-    page: Option<u64>,
-    /// Quantized `pageYRatio` bits (if finite) so floating-point comparison is exact.
-    page_y_ratio_bits: Option<u64>,
-    named_dest: Option<String>,
-    /// 0-based ordinal among entries with the same fingerprint in tree order.
-    occurrence: usize,
-    old_path: Path,
+/// Which bookmark a pending rename or an open menu choice means, so that an external outline
+/// edit (linked view, undo/redo, agent) cannot hand it to another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BookmarkIdentity {
+    /// The entry as captured, with its destination, action and children.
+    entry: Value,
+    /// Its 0-based place among entries identical to it, in tree order.
+    nth: usize,
+    /// How many were identical to it.
+    identical: usize,
+    /// No other entry shared its own fields, so it stays itself when only its children change.
+    unique: bool,
 }
 
 #[derive(Clone)]
@@ -472,109 +472,71 @@ pub(super) fn resolve_external_action(action: Option<&Value>) -> Option<External
     }
 }
 
-fn fingerprint_of(item: &Value) -> (String, Option<u64>, Option<u64>, Option<String>) {
-    (
-        item["title"].as_str().unwrap_or_default().to_owned(),
-        item["pageIndex"].as_u64(),
-        page_y_ratio(item).map(f64::to_bits),
-        item["namedDest"].as_str().map(str::to_owned),
-    )
+/// Every entry of the tree in order, with its path.
+fn walk_entries<'a>(items: &'a [Value], prefix: &mut Path, out: &mut Vec<(Path, &'a Value)>) {
+    for (index, item) in items.iter().enumerate() {
+        prefix.push(index);
+        out.push((prefix.clone(), item));
+        if let Some(kids) = item["items"].as_array() {
+            walk_entries(kids, prefix, out);
+        }
+        prefix.pop();
+    }
+}
+
+/// Whether two entries agree in everything but their children.
+fn same_fields(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    let fields =
+        |x: &serde_json::Map<String, Value>| x.len() - usize::from(x.contains_key("items"));
+    fields(a) == fields(b)
+        && a.iter()
+            .all(|(key, value)| key == "items" || b.get(key) == Some(value))
 }
 
 fn capture_identity(items: &[Value], target_path: &[usize]) -> Option<BookmarkIdentity> {
-    let entry = entry_at(items, target_path)?;
-    let (title, page, page_y_ratio_bits, named_dest) = fingerprint_of(entry);
-    let mut occurrence = 0usize;
-    let mut found = false;
-    fn count(
-        items: &[Value],
-        prefix: &mut Path,
-        target_path: &[usize],
-        fp: &(String, Option<u64>, Option<u64>, Option<String>),
-        occurrence: &mut usize,
-        found: &mut bool,
-    ) {
-        for (index, item) in items.iter().enumerate() {
-            if *found {
-                return;
-            }
-            prefix.push(index);
-            if prefix.as_slice() == target_path {
-                *found = true;
-                return;
-            }
-            if fingerprint_of(item) == *fp {
-                *occurrence += 1;
-            }
-            if let Some(kids) = item["items"].as_array() {
-                count(kids, prefix, target_path, fp, occurrence, found);
-            }
-            prefix.pop();
-        }
-    }
-    let fp = (title, page, page_y_ratio_bits, named_dest);
-    count(
-        items,
-        &mut Vec::new(),
-        target_path,
-        &fp,
-        &mut occurrence,
-        &mut found,
-    );
-    found.then(|| BookmarkIdentity {
-        title: fp.0,
-        page: fp.1,
-        page_y_ratio_bits: fp.2,
-        named_dest: fp.3,
-        occurrence,
-        old_path: target_path.to_vec(),
+    let mut all = Vec::new();
+    walk_entries(items, &mut Vec::new(), &mut all);
+    let &(_, entry) = all.iter().find(|(path, _)| path == target_path)?;
+    let identical: Vec<&Path> = all
+        .iter()
+        .filter(|(_, other)| *other == entry)
+        .map(|(path, _)| path)
+        .collect();
+    Some(BookmarkIdentity {
+        entry: entry.clone(),
+        nth: identical.iter().position(|path| *path == target_path)?,
+        identical: identical.len(),
+        unique: all
+            .iter()
+            .filter(|(_, other)| same_fields(other, entry))
+            .count()
+            == 1,
     })
 }
 
-/// Locates a pending rename's target bookmark in an updated outline tree (§7 C7 Second review).
+/// Where the captured bookmark is now, or `None` when the tree no longer tells it apart
+/// (§7 C7 Second review).
 fn relocate_identity(items: &[Value], id: &BookmarkIdentity) -> Option<Path> {
-    let mut matches: Vec<Path> = Vec::new();
-    fn collect(items: &[Value], prefix: &mut Path, id: &BookmarkIdentity, matches: &mut Vec<Path>) {
-        for (index, item) in items.iter().enumerate() {
-            prefix.push(index);
-            let fp = fingerprint_of(item);
-            if fp.0 == id.title
-                && fp.1 == id.page
-                && fp.2 == id.page_y_ratio_bits
-                && fp.3 == id.named_dest
-            {
-                matches.push(prefix.clone());
-            }
-            if let Some(kids) = item["items"].as_array() {
-                collect(kids, prefix, id, matches);
-            }
-            prefix.pop();
-        }
+    let mut all = Vec::new();
+    walk_entries(items, &mut Vec::new(), &mut all);
+    let mut identical: Vec<Path> = all
+        .iter()
+        .filter(|(_, other)| **other == id.entry)
+        .map(|(path, _)| path.clone())
+        .collect();
+    if identical.len() == id.identical {
+        return Some(identical.swap_remove(id.nth));
     }
-    collect(items, &mut Vec::new(), id, &mut matches);
-    if matches.is_empty() {
-        return None;
+    let mut alike = all
+        .into_iter()
+        .filter(|(_, other)| same_fields(other, &id.entry));
+    match (alike.next(), alike.next()) {
+        (Some((path, _)), None) if id.unique => Some(path),
+        _ => None,
     }
-    if matches.len() == 1 {
-        return Some(matches.remove(0));
-    }
-    if let Some(exact_occ) = matches.get(id.occurrence) {
-        return Some(exact_occ.clone());
-    }
-    // Fall back to the match closest to the previous path.
-    matches.into_iter().min_by_key(|candidate| {
-        let common = candidate
-            .iter()
-            .zip(&id.old_path)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let depth_diff = candidate.len().abs_diff(id.old_path.len());
-        let tail_diff = candidate
-            .last()
-            .zip(id.old_path.last())
-            .map_or(0, |(a, b)| a.abs_diff(*b));
-        (usize::MAX - common, depth_diff, tail_diff)
-    })
 }
 
 /// Collects every path in `items` that has at least one child.
@@ -964,9 +926,11 @@ impl Viewer {
                 // keep a pending rename attached to its moved bookmark (§7 C7), otherwise
                 // drop a stale positional selection (SB-B6).
                 if let Some(rename) = outline.rename.as_mut() {
-                    if let Some(new_path) = relocate_identity(&items, &rename.target) {
+                    if let Some((new_path, target)) = relocate_identity(&items, &rename.target)
+                        .and_then(|path| Some((path.clone(), capture_identity(&items, &path)?)))
+                    {
                         rename.path = new_path.clone();
-                        rename.target.old_path = new_path.clone();
+                        rename.target = target;
                         outline.selected = Some(new_path);
                     } else {
                         outline.rename = None;
@@ -1171,33 +1135,51 @@ impl Viewer {
         Some((bold, italic, color, editable))
     }
 
+    /// The bookmark now at `path`, for a choice that applies to it later.
+    pub(super) fn bookmark_identity(&mut self, path: &[usize]) -> Option<BookmarkIdentity> {
+        self.sync_outline()?;
+        let cache = self.tab.sidebar.as_ref()?.outline.cache.as_ref()?;
+        capture_identity(&cache.tree, path)
+    }
+
     pub(super) fn apply_bookmark_choice(
         &mut self,
+        target: BookmarkIdentity,
         choice: super::context_menu::BookmarkChoice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use super::context_menu::BookmarkChoice::*;
+        let _ = self.sync_outline();
+        let Some(path) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.outline.cache.as_ref())
+            .and_then(|cache| relocate_identity(&cache.tree, &target))
+        else {
+            return;
+        };
         let page = self.page.saturating_sub(1) as u32;
         let title = text(cx, "bookmarks.newBookmark");
         match choice {
-            Edit(path) => {
+            Edit => {
                 if let Some(outline) = self.outline() {
                     outline.selected = Some(path);
                 }
                 self.start_rename(window, cx);
             }
-            AddSiblingAbove(path) => {
+            AddSiblingAbove => {
                 self.edit_outline("add-before", cx, |items| {
                     edit::add_before(items, &path, new_entry(&title, page))
                 });
             }
-            AddSiblingBelow(path) => {
+            AddSiblingBelow => {
                 self.edit_outline("add", cx, |items| {
                     edit::add(items, Some(&path), new_entry(&title, page))
                 });
             }
-            AddChild(path) => {
+            AddChild => {
                 if let Some(outline) = self.outline() {
                     outline.collapsed.remove(&path);
                 }
@@ -1205,18 +1187,18 @@ impl Viewer {
                     edit::add_child(items, &path, new_entry(&title, page))
                 });
             }
-            ToggleBold(path) => {
+            ToggleBold => {
                 self.edit_outline("bold", cx, |items| edit::toggle_flag(items, &path, "bold"));
             }
-            ToggleItalic(path) => {
+            ToggleItalic => {
                 self.edit_outline("italic", cx, |items| {
                     edit::toggle_flag(items, &path, "italic")
                 });
             }
-            SetColor(path, color) => {
+            SetColor(color) => {
                 self.edit_outline("color", cx, |items| edit::set_color(items, &path, color));
             }
-            Remove(path) => {
+            Remove => {
                 self.edit_outline("remove", cx, |items| edit::remove(items, &path));
             }
         }
@@ -2074,6 +2056,31 @@ mod tests {
             json!({"title": "Results", "pageIndex": 5, "items": []}),
         ];
         assert_eq!(relocate_identity(&deleted, &target), None);
+    }
+
+    #[test]
+    fn a_pending_rename_never_moves_to_a_twin_with_another_destination() {
+        let link = |uri: &str| {
+            json!({"title": "Reference", "pageIndex": null, "items": [],
+                "originalAction": {"dict": [["URI", uri]]}})
+        };
+        let (alpha, beta) = (link("alpha"), link("beta"));
+        let target = capture_identity(&[alpha.clone(), beta.clone()], &[0]).unwrap();
+        let swapped = [beta.clone(), alpha.clone()];
+        assert_eq!(relocate_identity(&swapped, &target), Some(vec![1]));
+        assert_eq!(
+            relocate_identity(std::slice::from_ref(&beta), &target),
+            None
+        );
+
+        // Twins that differ only in their children, and identical twins of which one left.
+        let parent = |child: &str| json!({"title": "Part", "pageIndex": 1, "items": [{"title": child, "items": []}]});
+        let target = capture_identity(&[parent("a"), parent("b")], &[0]).unwrap();
+        let swapped = [parent("b"), parent("a")];
+        assert_eq!(relocate_identity(&swapped, &target), Some(vec![1]));
+        assert_eq!(relocate_identity(&[parent("b")], &target), None);
+        let target = capture_identity(&[parent("a"), parent("a")], &[0]).unwrap();
+        assert_eq!(relocate_identity(&[parent("a")], &target), None);
     }
 
     #[test]
