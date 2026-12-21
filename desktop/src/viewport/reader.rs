@@ -43,7 +43,8 @@ pub(crate) struct Readers(Arc<Mutex<Vec<Weak<Reader>>>>);
 pub(super) struct Reader {
     grant: Grant,
     revision: String,
-    pub pages: Vec<PageBox>,
+    pages: std::sync::RwLock<Vec<PageBox>>,
+    sizes_pending: std::sync::atomic::AtomicBool,
     pub catalog: Option<crate::engine::PdfCatalog>,
     pub djvu: Option<Djvu>,
     queue: Arc<Mutex<Queue>>,
@@ -87,18 +88,23 @@ impl Readers {
             .find(|reader| reader.matches(grant, revision))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn register(
         &self,
         grant: Grant,
         revision: String,
         pages: Vec<PageBox>,
+        sizes_pending: bool,
+        read_catalog: bool,
         djvu: Option<Djvu>,
         session: Session,
         lease: Option<Arc<ReadLease>>,
     ) -> Result<Arc<Reader>, Error> {
         // Resolve /OpenAction on the open worker, before the first frame and
         // outside the registry lock. All linked views share this revision.
-        let catalog = if djvu.is_none() {
+        // Skip spawning `readCatalog` when `readViewerData(document)` already proved
+        // there are neither destinations nor page labels (V-R11).
+        let catalog = if djvu.is_none() && read_catalog {
             crate::engine::read_pdf_catalog(&grant.path).ok()
         } else {
             None
@@ -114,10 +120,12 @@ impl Readers {
         let (wake, receiver) = mpsc::sync_channel(1);
         let queue = Arc::new(Mutex::new(Queue::default()));
         let pid = Arc::new(AtomicU32::new(session.process_id().unwrap_or_default()));
+        let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
             revision,
-            pages,
+            pages: std::sync::RwLock::new(pages),
+            sizes_pending: std::sync::atomic::AtomicBool::new(sizes_pending),
             catalog,
             djvu,
             queue: queue.clone(),
@@ -126,7 +134,7 @@ impl Readers {
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
-            page_count: reader.pages.len(),
+            page_count,
             components: view.components.clone(),
         });
         thread::Builder::new()
@@ -141,6 +149,23 @@ impl Readers {
 }
 
 impl Reader {
+    pub(super) fn pages(&self) -> Vec<PageBox> {
+        self.pages.read().unwrap().clone()
+    }
+
+    pub(super) fn page_count(&self) -> usize {
+        self.pages.read().unwrap().len()
+    }
+
+    pub(super) fn sizes_pending(&self) -> bool {
+        self.sizes_pending.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_exact_pages(&self, exact: Vec<PageBox>) {
+        *self.pages.write().unwrap() = exact;
+        self.sizes_pending.store(false, Ordering::Release);
+    }
+
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
         self.revision == revision && self.grant.same_document(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
@@ -167,7 +192,8 @@ impl Reader {
         Arc::new(Self {
             grant,
             revision: "test".into(),
-            pages,
+            pages: std::sync::RwLock::new(pages),
+            sizes_pending: std::sync::atomic::AtomicBool::new(false),
             catalog: None,
             djvu: None,
             queue: Arc::new(Mutex::new(Queue::default())),

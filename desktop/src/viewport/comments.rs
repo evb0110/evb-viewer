@@ -11,7 +11,7 @@ use super::{Viewer, tab::Panel};
 use crate::{
     field::Field,
     history::annotations::{Entity, Kind},
-    pilot_edit::kinds,
+    pilot_edit::{InventoryOmission, kinds},
     shell::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
@@ -250,6 +250,56 @@ impl Viewer {
             .clone();
         let query = field.read(cx).text().to_owned();
         let rows = self.note_rows(&query, cx);
+        let inventory_notice = self
+            .shared()
+            .and_then(|shared| shared.read(cx).inventory().cloned())
+            .filter(|inventory| !inventory.complete)
+            .map(|inventory| {
+                let mut details = Vec::new();
+                if inventory
+                    .omissions
+                    .contains(&InventoryOmission::DocumentParseFailure)
+                {
+                    details.push(
+                        strings
+                            .text("annotations.inventoryIncompleteDocumentParseFailure")
+                            .to_owned(),
+                    );
+                }
+                if inventory.omissions.contains(&InventoryOmission::PageCap)
+                    || inventory.omissions.contains(&InventoryOmission::RecordCap)
+                {
+                    details.push(
+                        strings
+                            .text("annotations.inventoryIncompleteScanLimit")
+                            .to_owned(),
+                    );
+                }
+                div()
+                    .id("notes-inventory-incomplete")
+                    .role(Role::Status)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.elevated)
+                    .text_xs()
+                    .child(
+                        div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+                            strings
+                                .text("annotations.inventoryIncompleteTitle")
+                                .to_owned(),
+                        ),
+                    )
+                    .children(
+                        details
+                            .into_iter()
+                            .map(|detail| div().text_color(theme.muted).child(detail)),
+                    )
+            });
         let header = div()
             .flex()
             .flex_col()
@@ -268,6 +318,7 @@ impl Viewer {
                 .flex_col()
                 .gap_2()
                 .child(header)
+                .children(inventory_notice)
                 .child(
                     div()
                         .text_sm()
@@ -291,6 +342,7 @@ impl Viewer {
                 .flex_col()
                 .gap_2()
                 .child(header)
+                .children(inventory_notice)
                 .child(
                     div()
                         .id("notes-empty")
@@ -474,6 +526,7 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .child(header)
+            .children(inventory_notice)
             .child(div().id("notes-list").flex_1().min_h_0().child(listed))
             .into_any_element()
     }

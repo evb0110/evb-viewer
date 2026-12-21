@@ -10,7 +10,7 @@ use super::session;
 use crate::{
     application::grant::Grant,
     engine::Error,
-    pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
+    pilot_edit::{AnnotationInventory, NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
     store::{fsio, lease::ReadLease},
 };
 use gpui::{App, AppContext, Context, Entity};
@@ -52,6 +52,10 @@ pub struct SharedDocument {
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: bool,
+    /// Total page count of the opened bytes, used to bound background annotation import (ED-36).
+    total_pages: usize,
+    /// Completeness of the background annotation inventory once settled (ED-36).
+    inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
     /// The text review's drafts, by page (A25).
@@ -120,6 +124,8 @@ impl SharedDocument {
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: false,
+            total_pages: 0,
+            inventory: None,
             ocr: Default::default(),
             review: Default::default(),
             correcting: false,
@@ -129,6 +135,16 @@ impl SharedDocument {
             forgotten: 0,
             unprotected_ok: false,
         }
+    }
+
+    /// Sets the document's page count so bounded background annotation import can cap page scans (ED-36).
+    pub fn set_total_pages(&mut self, pages: usize) {
+        self.total_pages = pages;
+    }
+
+    /// Completeness of the background annotation inventory, once settled (ED-36).
+    pub fn inventory(&self) -> Option<&AnnotationInventory> {
+        self.inventory.as_ref()
     }
 
     /// Reads the annotations of the bytes the views show into the history, once, on a worker. Edits and
@@ -141,11 +157,13 @@ impl SharedDocument {
         self.importing = true;
         let path = self.view_path();
         let generation = self.generation;
+        let total_pages = self.total_pages;
         let task = cx.background_executor().spawn(async move {
             // Labels, bookmarks and the opening page come with the annotations (M18); an
             // unreadable catalog leaves them unreadable, never written.
             let metadata = PilotEdit::read_metadata(&path).unwrap_or_default();
-            PilotEdit::read_annotations(&path).map(|entities| (entities, metadata))
+            PilotEdit::read_annotations_bounded(&path, total_pages)
+                .map(|(entities, inventory)| (entities, inventory, metadata))
         });
         cx.spawn(async move |this, cx| {
             let read = task.await;
@@ -160,13 +178,17 @@ impl SharedDocument {
                 let Some(edits) = document.edits.as_mut() else {
                     return;
                 };
-                let (entities, metadata) = match read {
+                let (entities, inventory, metadata) = match read {
                     Ok(read) => read,
                     Err(error) => {
+                        document.inventory = Some(AnnotationInventory::document_parse_failure(
+                            document.total_pages,
+                        ));
                         session::log(
                             serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
                             cx,
                         );
+                        cx.notify();
                         return;
                     }
                 };
@@ -180,13 +202,26 @@ impl SharedDocument {
                 edits.set_untitled(&untitled);
                 edits.import_metadata(metadata);
                 if let Err(error) = edits.import(entities, &revision) {
+                    document.inventory = Some(AnnotationInventory::document_parse_failure(
+                        document.total_pages,
+                    ));
                     session::log(
                         serde_json::json!({"event": "annotations-refused", "code": error.code}),
                         cx,
                     );
+                    cx.notify();
                     return;
                 }
-                session::log(serde_json::json!({"event": "annotations-read", "count": count}), cx);
+                let inv_json = inventory.to_json();
+                document.inventory = Some(inventory);
+                session::log(
+                    serde_json::json!({
+                        "event": "annotations-read",
+                        "count": count,
+                        "inventory": inv_json,
+                    }),
+                    cx,
+                );
                 document.persist_drafts(cx);
                 cx.notify();
             });

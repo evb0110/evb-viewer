@@ -196,6 +196,14 @@ impl Viewer {
     pub(super) fn defaults(&mut self, cx: &App) {
         let active = &cx.global::<Settings>().active;
         self.continuous = active.continuous;
+        self.view_mode = match active.default_view_mode {
+            crate::shell::settings::ViewMode::Single => crate::layout::ViewMode::Single,
+            crate::shell::settings::ViewMode::Facing => crate::layout::ViewMode::Facing,
+            crate::shell::settings::ViewMode::FacingFirstSingle => {
+                crate::layout::ViewMode::FacingFirstSingle
+            }
+        };
+        self.equalize_widths = active.equalize_page_widths;
         self.zoom = match ZOOMS[active.zoom] {
             "fit-height" => Zoom::FitHeight,
             "100" => Zoom::Manual(1.0),

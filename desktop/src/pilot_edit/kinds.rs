@@ -37,16 +37,113 @@ fn rect_of(value: Option<&Value>) -> Option<Rect> {
     serde_json::from_value(value?.clone()).ok()
 }
 
+/// Maximum pages scanned during background annotation import on open (ED-36).
+pub const MAX_ANNOTATION_SCAN_PAGES: usize = 2_000;
+/// Maximum annotation entities imported during background annotation import on open (ED-36).
+pub const MAX_ANNOTATION_RECORDS: usize = 10_000;
+
+/// Why a background annotation import stopped short of the whole document (`TAnnotationInventoryOmission`, ED-36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryOmission {
+    PageCap,
+    RecordCap,
+    DocumentParseFailure,
+}
+
+impl InventoryOmission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PageCap => "page-cap",
+            Self::RecordCap => "record-cap",
+            Self::DocumentParseFailure => "document-parse-failure",
+        }
+    }
+}
+
+/// Completeness of the background annotation inventory (`IAnnotationInventoryCompleteness`, ED-36).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationInventory {
+    pub complete: bool,
+    pub omissions: Vec<InventoryOmission>,
+    pub scanned_page_count: usize,
+    pub total_page_count: usize,
+}
+
+impl AnnotationInventory {
+    pub fn document_parse_failure(total_page_count: usize) -> Self {
+        Self {
+            complete: false,
+            omissions: vec![InventoryOmission::DocumentParseFailure],
+            scanned_page_count: 0,
+            total_page_count,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "complete": self.complete,
+            "omissions": self.omissions.iter().map(|o| o.as_str()).collect::<Vec<_>>(),
+            "scannedPageCount": self.scanned_page_count,
+            "totalPageCount": self.total_page_count,
+        })
+    }
+}
+
 /// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
 /// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
 pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
-    let job = json!({"kind": "pdf-operation", "options": {"operation": "parseAnnotationsToSink"}});
+    read_bounded(path, 0, usize::MAX, usize::MAX).map(|(entities, _)| entities)
+}
+
+/// Bounded background annotation read for open (`ED-36`). When `total_pages > max_pages`, only the
+/// first `max_pages` pages are requested from `evb-engine` and `InventoryOmission::PageCap` is
+/// recorded; when entity count reaches `max_records`, parsing stops and `InventoryOmission::RecordCap`
+/// is recorded.
+pub(super) fn read_bounded(
+    path: &Path,
+    total_pages: usize,
+    max_pages: usize,
+    max_records: usize,
+) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
+    let page_capped = total_pages > max_pages && max_pages > 0;
+    let job = if page_capped {
+        let pages: Vec<u32> = (1..=(max_pages as u32)).collect();
+        json!({"kind": "pdf-operation", "options": {"operation": "parseAnnotationsToSink", "pages": pages}})
+    } else {
+        json!({"kind": "pdf-operation", "options": {"operation": "parseAnnotationsToSink"}})
+    };
     let scratch = Scratch::create()?;
     let result = engine::run(&[path], &scratch, job)?;
+    let report_pages = result.report["pageCount"]
+        .as_u64()
+        .map(|n| n as usize)
+        .unwrap_or(total_pages);
+    let effective_total = total_pages.max(report_pages);
+    let scanned_pages = if page_capped {
+        max_pages.min(effective_total)
+    } else {
+        effective_total
+    };
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    let mut lines = BufReader::new(File::open(output)?).lines();
+    parse_bounded_stream(
+        BufReader::new(File::open(output)?),
+        effective_total,
+        scanned_pages,
+        page_capped,
+        max_records,
+    )
+}
+
+fn parse_bounded_stream(
+    reader: impl BufRead,
+    total_page_count: usize,
+    scanned_page_count: usize,
+    page_capped: bool,
+    max_records: usize,
+) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
+    let mut lines = reader.lines();
     let header = lines
         .next()
         .transpose()?
@@ -56,14 +153,37 @@ pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
         return Err(Error::new("protocol", "Unknown annotation parse format"));
     }
     let mut entities = Vec::new();
+    let mut record_capped = false;
     for line in lines {
         let chunk: Value = serde_json::from_str(&line?).map_err(|e| Error::new("protocol", e))?;
         let Some(entries) = chunk["entries"].as_array() else {
             return Err(Error::new("protocol", "Malformed annotation parse chunk"));
         };
-        entities.extend(entries.iter().filter_map(from_parse));
+        for entity in entries.iter().filter_map(from_parse) {
+            if entities.len() >= max_records {
+                record_capped = true;
+                break;
+            }
+            entities.push(entity);
+        }
+        if record_capped {
+            break;
+        }
     }
-    Ok(entities)
+    let mut omissions = Vec::new();
+    if page_capped {
+        omissions.push(InventoryOmission::PageCap);
+    }
+    if record_capped {
+        omissions.push(InventoryOmission::RecordCap);
+    }
+    let inventory = AnnotationInventory {
+        complete: omissions.is_empty(),
+        omissions,
+        scanned_page_count,
+        total_page_count,
+    };
+    Ok((entities, inventory))
 }
 
 /// One parse entry as a canonical entity; `None` for a foreign record or a malformed entry.
@@ -749,5 +869,34 @@ mod tests {
             moved(&entities[4], 0.1, 0.1).is_none(),
             "markup stays with its text"
         );
+    }
+
+    #[test]
+    fn bounded_annotation_parse_reports_page_cap_and_record_cap_omissions() {
+        let header = json!({"format": "evb-pdf-annotation-parse", "schemaVersion": 1});
+        let chunk = json!({"entries": parsed()});
+        let stream = format!("{header}\n{chunk}\n");
+
+        // Complete read: no caps hit.
+        let (all, complete) = parse_bounded_stream(stream.as_bytes(), 10, 10, false, 100).unwrap();
+        assert_eq!(all.len(), 5);
+        assert!(complete.complete);
+        assert!(complete.omissions.is_empty());
+
+        // Page-capped large document (e.g. 21,601 pages scanned up to 2,000).
+        let (page_limited, page_inv) =
+            parse_bounded_stream(stream.as_bytes(), 21_601, 2_000, true, 100).unwrap();
+        assert_eq!(page_limited.len(), 5);
+        assert!(!page_inv.complete);
+        assert_eq!(page_inv.omissions, vec![InventoryOmission::PageCap]);
+        assert_eq!(page_inv.scanned_page_count, 2_000);
+        assert_eq!(page_inv.total_page_count, 21_601);
+
+        // Record-capped stream stops cleanly at max_records and records RecordCap.
+        let (rec_limited, rec_inv) =
+            parse_bounded_stream(stream.as_bytes(), 10, 10, false, 2).unwrap();
+        assert_eq!(rec_limited.len(), 2);
+        assert!(!rec_inv.complete);
+        assert_eq!(rec_inv.omissions, vec![InventoryOmission::RecordCap]);
     }
 }

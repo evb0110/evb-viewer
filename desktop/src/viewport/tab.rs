@@ -736,8 +736,10 @@ impl Viewer {
                     session::register(&shared, cx);
                     shared
                 });
+            let page_count = document.pages.len();
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
+                shared.set_total_pages(page_count);
                 shared.import(cx);
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
@@ -1427,6 +1429,7 @@ pub(super) mod tests {
             search: None,
             revision: Arc::from("rev-1"),
             pages: pages.clone(),
+            pages_generation: 0,
             session: client,
             text: Layer::default(),
             tiles: Tiles::default(),
@@ -1437,6 +1440,7 @@ pub(super) mod tests {
             edits,
             changed_pages: Default::default(),
             _pump: Task::ready(()),
+            _sizes_task: None,
             labels: PageLabels::default(),
         });
         viewer
@@ -1962,6 +1966,7 @@ pub(super) mod tests {
                     search: None,
                     revision: Arc::from("rev-1"),
                     pages: pages.clone(),
+                    pages_generation: 0,
                     session: client,
                     text: Layer::default(),
                     tiles: Tiles::default(),
@@ -1972,6 +1977,7 @@ pub(super) mod tests {
                     edits: None,
                     changed_pages: Default::default(),
                     _pump: Task::ready(()),
+                    _sizes_task: None,
                     labels: PageLabels::default(),
                 });
                 viewer
