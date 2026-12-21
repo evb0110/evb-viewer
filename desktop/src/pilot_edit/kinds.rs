@@ -230,7 +230,9 @@ pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     if let Some(pdf_ref) = &entity.identity.pdf_ref {
         request["annotationId"] = pdf_ref.clone().into();
     }
-    if let Some(source) = entity.fields.get("source") {
+    if let Some(data) = entity.fields.get("recoveryData").and_then(Value::as_str) {
+        request["originalAppearance"] = json!({"recoveryData": data});
+    } else if let Some(source) = entity.fields.get("source") {
         request["source"] = source.clone();
     }
     Ok(request)

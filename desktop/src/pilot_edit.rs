@@ -847,6 +847,9 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
+        if note.fields["text"] != draft.text {
+            note.fields.remove("recoveryData");
+        }
         note.fields.insert("text".into(), draft.text.into());
         let (appearance, bytes) = preview(&note, page)?;
         Ok(PreparedNote {
