@@ -1492,6 +1492,94 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("join-panes-unfinished-note");
+    let pdf = root.join("book.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened_a = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened_b = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let mut edits = PilotEdit::new(pdf.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
+        let mut seed_a = Seed::opened(Ok(opened_a));
+        seed_a.tab.shared = Some(shared.clone());
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = "keep this uncommitted line".into();
+        let mut seed_b = Seed::opened(Ok(opened_b));
+        seed_b.tab.shared = Some(shared);
+        seed_b.tab.note = Some(note);
+        window::open(options, vec![seed_a, seed_b], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    let (first_pane, tab_a, tab_b, viewer_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            (
+                tabs[0].1.clone(),
+                tabs[0].0.clone(),
+                tabs[1].0.clone(),
+                tabs[1].3.clone(),
+            )
+        })
+        .unwrap();
+    // Move B (holding the unfinished note) into a second pane, then focus A in pane 1.
+    handle
+        .update(&mut view, |w, window, cx| {
+            assert!(w.activate_tab(&tab_a, window, cx));
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_move_tab_for_test(&tab_b, window, cx);
+            assert!(w.activate_tab(&tab_a, window, cx));
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 2);
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("keep this uncommitted line".to_owned())
+    );
+
+    // Join Panes from pane 1 (A active): must ask the normal close question on B, not drop its note.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.join_panes(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+
+    let remaining_tabs: usize = panes(handle, &mut view).iter().map(Vec::len).sum();
+    assert_eq!(
+        remaining_tabs, 2,
+        "Join Panes must not drop a redundant view with an unfinished note without confirmation"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "Join Panes must show the normal close question on the view with the unfinished note"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("keep this uncommitted line".to_owned()),
+        "unfinished note text must stay intact while awaiting confirmation"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// C2 follow-up: the end-of-title-row sidebar toggle reuses Track E's
 /// `toggle-sidebar` command and reflects open/closed state.
 #[gpui::test]
