@@ -42,6 +42,9 @@ inputs:
   wasm:
     description: Restore or build the browser WASM files in public/wasm.
     default: 'false'
+  wasm-fast-pr:
+    description: Use fast no-LTO release profile and dedicated PR WASM cache instead of thin-LTO release WASM.
+    default: 'false'
   scan-simd-oracle:
     description: Restore or build the test-only scan-primitives wasm32+simd128 oracle sidecar.
     default: 'false'
@@ -475,6 +478,16 @@ runs:
         path: .cache/prebuilt-wasm
         key: prebuilt-wasm-v1-${{ hashFiles('scripts/wasm-artifacts.mjs') }}
 
+    - name: Enable fast PR WASM profile
+      if: inputs.wasm == 'true' && inputs.wasm-fast-pr == 'true'
+      shell: bash
+      run: |
+        {
+          echo "CARGO_PROFILE_RELEASE_LTO=off"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+          echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=2"
+        } >> "$GITHUB_ENV"
+
     # Keyed on the build identities ensure-wasm-artifacts.mjs compares (native
     # sources, toolchain pin, Cargo configuration, effective flags), so a
     # restored build is current exactly when the key matches. A hand-written
@@ -500,7 +513,8 @@ runs:
     # Keep paths and key identical regardless of scan-simd-oracle so main CI
     # and release tag builds share the exact same actions/cache entry (GitHub
     # hashes the path list into the cache version). The test-only SIMD oracle
-    # lives in its own cache below.
+    # lives in its own cache below. PR fast builds use a separate wasm-pr-v1
+    # namespace so shipped main/release thin-LTO wasm-v6 artifacts stay isolated.
     - name: Restore browser WASM builds
       if: inputs.wasm == 'true'
       id: wasm-cache
@@ -509,12 +523,12 @@ runs:
         path: |
           public/wasm
           .tmp/wasm-build-ids.json
-        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs') }}
+        key: ${{ inputs.wasm-fast-pr == 'true' && 'wasm-pr-v1' || 'wasm-v6' }}-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs') }}
         # ensure-wasm-artifacts.mjs checks each artifact's buildId and sha256
         # individually, so a prefix restore keeps unchanged binaries and
         # rebuilds only the modified crate(s).
         restore-keys: |
-          wasm-v6-${{ runner.os }}-
+          ${{ inputs.wasm-fast-pr == 'true' && 'wasm-pr-v1' || 'wasm-v6' }}-${{ runner.os }}-
 
     - name: Restore scan-primitives SIMD oracle
       if: inputs.wasm == 'true' && inputs.scan-simd-oracle == 'true'
@@ -522,7 +536,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .tmp/wasm-tests
-        key: wasm-simd-oracle-v1-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
+        key: ${{ inputs.wasm-fast-pr == 'true' && 'wasm-simd-oracle-pr-v1' || 'wasm-simd-oracle-v1' }}-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
 
     # On a WASM cache miss, restore compiled wasm32 dependency crates so a
     # single edited crate does not recompile the dependency graph cold. Keep
@@ -533,11 +547,12 @@ runs:
       id: rust-wasm-cache
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       with:
-        prefix-key: v2-rust-wasm
+        prefix-key: ${{ inputs.wasm-fast-pr == 'true' && 'v3-rust-wasm-pr' || 'v3-rust-wasm' }}
         shared-key: ${{ hashFiles('scripts/wasm-artifacts.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
         workspaces: native -> target
+        cache-all-crates: 'true'
         cache-directories: .tmp/rust-wasm-wrapper-flags
-        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'
@@ -555,7 +570,7 @@ runs:
           done
         fi
         ensure_args=()
-        if [ '${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
+        if [ '${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
           ensure_args+=(--rebuild-all)
         fi
         node scripts/ensure-wasm-artifacts.mjs "${ensure_args[@]}"

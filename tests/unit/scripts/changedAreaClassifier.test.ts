@@ -1273,11 +1273,14 @@ describe('changed-area classifier', () => {
             verifiedTree = false,
             provedRust: IProvedRust | null = null,
             wasmCacheHit = false,
+            nativeCacheHit = false,
         ): IWorkflowNeeds {
             const selection = classifyChangedFiles(files, { ...RUST_PR, event, provedRust, verifiedTree, wasmCacheHit });
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
+            const strictBuildSelected = selection.selected.includes('strict_build');
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
+                build_native_linux: { result: strictBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -1288,6 +1291,7 @@ describe('changed-area classifier', () => {
                         desktop_only: JSON.stringify(selection.desktopOnly ?? false),
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         wasm_cache_hit: JSON.stringify(wasmCacheHit),
+                        native_cache_hit: JSON.stringify(nativeCacheHit),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         selected_lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
@@ -1346,9 +1350,13 @@ describe('changed-area classifier', () => {
         }
 
         it('depends on the complete required graph and preserves build dependencies', () => {
-            expect(gate.needs).toEqual(expect.arrayContaining(['changed_areas', 'browser_integration_esbuild', ...ALL_JOBS]));
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 2);
+            expect(gate.needs).toEqual(
+                expect.arrayContaining(['changed_areas', 'build_native_linux', 'browser_integration_esbuild', ...ALL_JOBS]),
+            );
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 3);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
+            expect(jobs.build_native_linux?.needs).toBe('changed_areas');
+            expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
             expect(jobs.unit_app?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.unit?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.unit?.steps.some(({ name }) => name === 'Typecheck')).toBe(false);
@@ -1359,6 +1367,20 @@ describe('changed-area classifier', () => {
             expect(jobs.windows_atomic_pdf_replacement?.needs).toBe('changed_areas');
             expect(jobs.browser_integration_esbuild?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm', 'strict_build']);
+        });
+
+        it('validates Wave-1 build_native_linux and native_cache_hit fail-closed in requireWorkflowGates', () => {
+            const cacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, false, true);
+            expect(cacheHitNeeds.build_native_linux).toEqual({ result: 'skipped' });
+            expect(() => requireWorkflowGates(cacheHitNeeds, 'pull_request')).not.toThrow();
+
+            const cacheMissSkipNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, false, false);
+            cacheMissSkipNeeds.build_native_linux = { result: 'skipped' };
+            expect(() => requireWorkflowGates(cacheMissSkipNeeds, 'pull_request')).toThrow('build_native_linux: skipped');
+
+            const failedNativeNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, false, false);
+            failedNativeNeeds.build_native_linux = { result: 'failure' };
+            expect(() => requireWorkflowGates(failedNativeNeeds, 'pull_request')).toThrow('build_native_linux: failure');
         });
 
         it('wires unit_app as a single collapsed job with WASM transfer/cache restore and core+app+policy grouping', () => {
@@ -1417,7 +1439,7 @@ describe('changed-area classifier', () => {
             const fullShards = expandRustShardMatrix(true, []);
             expect(fullShards.map(({ shard }) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
             expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['other']);
-            expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast')).toBe(true);
+            expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast-v2')).toBe(true);
             expect(fullShards.filter(({ save_cache }) => save_cache).map(({ shard }) => shard)).toEqual(['other']);
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-lib')).toMatchObject({
                 targets: 'lib',
@@ -1467,7 +1489,8 @@ describe('changed-area classifier', () => {
             expect(catastrophe.steps.at(-1)).toEqual({ name: 'Scan-cleanup catastrophe baseline', run: command });
             expect(catastrophe.steps.find(({ name }) => name === 'Restore Rust dependency cache')?.with).toEqual({
                 workspaces: 'native -> target',
-                'shared-key': 'scan-cleanup-catastrophe',
+                'shared-key': 'scan-cleanup-catastrophe-v2',
+                'cache-all-crates': 'true',
                 'save-if': "${{ github.ref == 'refs/heads/main' }}",
             });
             expect(jobs.rust!.steps.some(({ run }) => /scan-cleanup-(?:oracles|harness)/u.test(run ?? ''))).toBe(false);
@@ -1816,6 +1839,7 @@ describe('changed-area classifier', () => {
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
             const reusedNeeds: IWorkflowNeeds = {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
+                build_native_linux: { result: selection.selected.includes('strict_build') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -1825,6 +1849,7 @@ describe('changed-area classifier', () => {
                         docs_only: JSON.stringify(selection.docsOnly),
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         wasm_cache_hit: 'false',
+                        native_cache_hit: 'false',
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         selected_lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
