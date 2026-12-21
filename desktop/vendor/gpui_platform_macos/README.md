@@ -4,8 +4,9 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 [gpui_platform_macos 0.3.0](https://crates.io/crates/gpui_platform_macos/0.3.0)
 (SHA-256 `c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd`).
 
-Only `src/platform.rs` and the export of its two termination functions in
-`src/gpui_platform_macos.rs` differ. They carry two patches.
+`src/platform.rs` and the export of its two termination functions in
+`src/gpui_platform_macos.rs` carry the menu and shutdown patches.
+`src/events.rs` preserves the scroll momentum phase.
 
 **Menu actions.** The action tables and tests from
 [GPUI #761](https://github.com/zed-industries/gpui/pull/761) for
@@ -24,6 +25,13 @@ receives each termination GPUI did not start, and AppKit waits with
 an app without the hook, still terminate at once. No upstream issue tracks
 this yet; `termination_tests` covers the state and the registered delegate
 method without a window.
+
+**Scroll momentum.** GPUI 0.3 has one phase field and does not generate
+touchscreen pans on macOS. AppKit scroll events use `ScrollSource::Touch`
+for momentum and `Pointer` for direct contact. Each carries its own phase.
+Next's `appkit_momentum_reaches_next_and_never_reclaims_a_jump` test injects
+both phases through the converter. Remove this mapping when GPUI exposes
+momentum directly.
 
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests`.

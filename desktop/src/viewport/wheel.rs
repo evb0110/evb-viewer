@@ -1,6 +1,197 @@
 //! What a wheel notch or a pinch does to the page, after Electron's
 //! `documentWheelInteraction.ts`.
-use gpui::Modifiers;
+use gpui::{Modifiers, ScrollEvent, ScrollSource, TouchPhase};
+use std::time::{Duration, Instant};
+
+/// Stable's quiet gap is only a fallback for devices without a phase signal.
+const QUIET: Duration = Duration::from_millis(200);
+const ZOOM_TAIL: Duration = Duration::from_millis(1400);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Motion {
+    pub moving: bool,
+    pub coasting: bool,
+}
+
+impl super::Viewer {
+    pub(super) fn motion(&self) -> Motion {
+        self.wheel.motion(Instant::now())
+    }
+}
+
+/// One stream for the viewport. Command ownership lasts for the rest of the
+/// gesture, even if AppKit delivers momentum long after the last contact.
+#[derive(Default)]
+pub(super) struct Stream {
+    last: Option<Instant>,
+    delta: (f64, f64),
+    contact: Option<TouchPhase>,
+    coasting: bool,
+    fenced: bool,
+    zoom: Option<Instant>,
+    flip: Option<Flip>,
+}
+
+impl Stream {
+    pub(super) fn fence(&mut self) {
+        self.fenced = true;
+    }
+
+    fn motion(&self, now: Instant) -> Motion {
+        let moving = !self.fenced && self.last.is_some_and(|t| now.duration_since(t) < QUIET);
+        Motion {
+            moving,
+            coasting: moving && self.coasting,
+        }
+    }
+
+    pub(super) fn zoom(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.zoom = Some(now);
+        self.flip = None;
+        self.fenced = false;
+    }
+
+    /// A zero-delta boundary can close the contact but never cancels a
+    /// reveal or counts as a new drive after momentum.
+    pub(super) fn accept(
+        &mut self,
+        event: &ScrollEvent,
+        delta: (f64, f64),
+        zoom: bool,
+        now: Instant,
+    ) -> bool {
+        // On macOS the vendored backend uses Touch exclusively for the
+        // post-contact part of an AppKit scroll. Other platforms can emit
+        // actual GPUI touch pans, with no separate inertia flag.
+        let momentum = cfg!(target_os = "macos") && event.source == ScrollSource::Touch;
+        self.observe(event.touch_phase, momentum, delta, zoom, now)
+    }
+
+    fn observe(
+        &mut self,
+        phase: TouchPhase,
+        momentum: bool,
+        delta: (f64, f64),
+        zoom: bool,
+        now: Instant,
+    ) -> bool {
+        if momentum || matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.contact = None;
+        } else if phase == TouchPhase::Started {
+            self.contact = Some(phase);
+        }
+        if delta == (0., 0.) || phase == TouchPhase::Cancelled {
+            if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.last = None;
+            }
+            return false;
+        }
+        let started = self.contact == Some(TouchPhase::Started);
+        if started {
+            self.contact = Some(TouchPhase::Moved);
+        }
+        let reversed = delta.0 * self.delta.0 + delta.1 * self.delta.1 < 0.;
+        let quiet = self.last.is_none_or(|t| now.duration_since(t) >= QUIET);
+        let fresh = !momentum
+            && (started || self.coasting || reversed || (self.contact.is_none() && quiet));
+        if fresh {
+            self.fenced = false;
+            self.flip = None;
+        }
+        self.last = Some(now);
+        self.delta = delta;
+        self.coasting = momentum;
+        if self.fenced {
+            return false;
+        }
+        if zoom {
+            self.zoom(now);
+        } else if started {
+            self.zoom = None;
+        } else if self
+            .zoom
+            .is_some_and(|t| now.duration_since(t) <= ZOOM_TAIL)
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn turn(&mut self, now: Instant, dy: f64, discrete: bool) -> bool {
+        if self.coasting {
+            return false;
+        }
+        if let Some(flip) = &mut self.flip {
+            flip.driven(now, dy.abs(), discrete)
+        } else {
+            self.flip = Some(Flip::first(now));
+            true
+        }
+    }
+
+    pub(super) fn interior(&mut self) {
+        self.flip = None;
+    }
+}
+
+/// Stable's createWheelFlipGate. Hold the first turn, then admit repeated
+/// steps while the smoothed velocity stays close to its recent peak.
+struct Flip {
+    first: Instant,
+    last: Instant,
+    sample: Instant,
+    speed: f64,
+    peak: f64,
+    travel: f64,
+}
+
+impl Flip {
+    fn first(now: Instant) -> Self {
+        Self {
+            first: now,
+            last: now,
+            sample: now,
+            speed: 0.,
+            peak: 0.,
+            travel: 0.,
+        }
+    }
+
+    fn driven(&mut self, now: Instant, dy: f64, discrete: bool) -> bool {
+        const STEP: f64 = 100.;
+        let elapsed = (now.duration_since(self.sample).as_secs_f64() * 1000.).max(4.);
+        self.sample = now;
+        let holding = now.duration_since(self.first) < Duration::from_millis(250);
+        let rate = dy / elapsed;
+        let kept = (-elapsed / 50.).exp();
+        self.speed = if self.speed == 0. {
+            rate
+        } else {
+            rate + (self.speed - rate) * kept
+        };
+        let driven = self.speed >= self.peak * 0.9;
+        if !holding {
+            self.peak = self.speed + (self.peak - self.speed) * (-elapsed / 150.).exp();
+        }
+        self.peak = self.peak.max(self.speed);
+        if driven {
+            self.travel += if discrete { STEP } else { dy };
+        } else {
+            self.travel *= kept;
+        }
+        if holding
+            || !driven
+            || self.travel < STEP
+            || now.duration_since(self.last) < Duration::from_millis(40)
+        {
+            return false;
+        }
+        self.last = now;
+        self.travel = 0.;
+        true
+    }
+}
 
 /// Zoom per wheel pixel: a pinch's rate, and Ctrl-wheel's, which Windows and
 /// Linux touchpads send for a pinch.
@@ -94,5 +285,186 @@ mod tests {
         assert_eq!(pinch_factor(-1.0), None);
         assert_eq!(pinch_factor(f32::NAN), None);
         assert_eq!(pinch_factor(f32::INFINITY), None);
+    }
+
+    fn packet(y: f32, phase: gpui::TouchPhase) -> gpui::ScrollEvent {
+        gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(y))),
+            touch_phase: phase,
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn navigation_owns_the_landing_until_new_contact(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.on_wheel(&packet(-35., Started), cx);
+            viewer.jump(2);
+            let landing = viewer.scroll;
+            viewer.on_wheel(&packet(-30., Moved), cx);
+            assert_eq!(viewer.scroll, landing);
+            viewer.on_wheel(&packet(-20., Started), cx);
+            assert!(viewer.scroll.top > landing.top);
+            viewer.follow_link(1, cx);
+            let landing = viewer.scroll;
+            viewer.on_wheel(&packet(-16., Moved), cx);
+            assert_eq!(viewer.scroll, landing);
+            viewer.turn(true);
+            viewer.turn(true);
+            assert_eq!(viewer.page, 3, "held keys use the pending target");
+        });
+    }
+
+    #[gpui::test]
+    fn a_flick_turns_one_fitted_page(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.set_continuous(false);
+            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+            viewer.jump(1);
+            viewer.on_wheel(&packet(-50., Started), cx);
+            for y in [-46., -32., -28., -15., -8.] {
+                viewer.on_wheel(&packet(y, Moved), cx);
+            }
+            assert_eq!(viewer.page, 2);
+            viewer.on_wheel(&packet(-40., Started), cx);
+            assert_eq!(viewer.page, 3);
+        });
+    }
+
+    #[gpui::test]
+    fn releasing_the_zoom_modifier_does_not_scroll_the_page(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::Moved;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.jump(2);
+            let mut zoom = packet(-30., Moved);
+            zoom.modifiers.platform = true;
+            viewer.on_wheel(&zoom, cx);
+            let landing = viewer.scroll;
+            viewer.on_wheel(&packet(-20., Moved), cx);
+            assert_eq!(viewer.scroll, landing);
+        });
+    }
+    #[test]
+    fn page_turns_match_the_stable_wheel_traces() {
+        // Recorded at 7c7a15f337 from createWheelFlipGate. Each sample
+        // contains time in ms, vertical pixels, optional momentum and line mode.
+        #[derive(serde::Deserialize)]
+        struct Trace {
+            name: String,
+            samples: Vec<Vec<i64>>,
+            turns: Vec<i64>,
+        }
+        let traces: Vec<Trace> =
+            serde_json::from_str(include_str!("../../tests/fixtures/wheel-turns.json")).unwrap();
+        let start = Instant::now();
+        for trace in traces {
+            let mut stream = Stream::default();
+            let mut turns = Vec::new();
+            for sample in trace.samples {
+                let now = start + Duration::from_millis(sample[0] as u64);
+                let dy = sample[1] as f64;
+                let momentum = sample.get(2) == Some(&1);
+                if stream.observe(TouchPhase::Moved, momentum, (0., dy), false, now)
+                    && stream.turn(now, dy, sample.get(3) == Some(&1))
+                {
+                    turns.push(sample[0]);
+                }
+            }
+            assert_eq!(turns, trace.turns, "{}", trace.name);
+        }
+    }
+
+    #[test]
+    fn phased_drives_survive_delivery_gaps_and_unphased_wheels_use_quiet_or_reversal() {
+        use TouchPhase::*;
+        let start = Instant::now();
+        let mut stream = Stream::default();
+        let scroll = |stream: &mut Stream, phase, dy, ms| {
+            stream.observe(
+                phase,
+                false,
+                (0., dy),
+                false,
+                start + Duration::from_millis(ms),
+            )
+        };
+        assert!(scroll(&mut stream, Started, 30., 0));
+        stream.fence();
+        assert!(
+            !scroll(&mut stream, Moved, 15., 400),
+            "Direct Manipulation is still open"
+        );
+        assert!(!scroll(&mut stream, Ended, 0., 420));
+        assert!(scroll(&mut stream, Started, 12., 425));
+        assert!(!scroll(&mut stream, Ended, 0., 450));
+        assert!(!stream.motion(start + Duration::from_millis(451)).moving);
+        assert!(scroll(&mut stream, Moved, 15., 480));
+        stream.fence();
+        assert!(!scroll(&mut stream, Moved, 8., 500));
+        assert!(scroll(&mut stream, Moved, -3., 510));
+        stream.fence();
+        assert!(scroll(&mut stream, Moved, -3., 720));
+        assert!(!stream.motion(start + Duration::from_millis(921)).moving);
+    }
+
+    #[test]
+    fn pinch_momentum_cannot_scroll_but_fresh_contact_can() {
+        let now = Instant::now();
+        let mut stream = Stream::default();
+        stream.zoom(now);
+        assert!(stream.motion(now).moving);
+        assert!(!stream.observe(
+            TouchPhase::Moved,
+            true,
+            (0., 4.),
+            false,
+            now + Duration::from_millis(900)
+        ));
+        assert!(stream.observe(
+            TouchPhase::Started,
+            false,
+            (0., 4.),
+            false,
+            now + Duration::from_millis(910)
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn appkit_momentum_reaches_next_and_never_reclaims_a_jump() {
+        use objc2_app_kit::NSEventPhase as Phase;
+        let mut stream = Stream::default();
+        let start = Instant::now();
+        let deliver = |stream: &mut Stream, ms, contact, momentum, dy| {
+            let (source, touch_phase) =
+                gpui_platform_macos::MacPlatform::scroll_phase(contact, momentum);
+            let event = gpui::ScrollEvent {
+                source,
+                ..packet(dy, touch_phase)
+            };
+            let now = start + Duration::from_millis(ms);
+            stream.accept(&event, (0., dy.into()), false, now)
+        };
+        assert!(deliver(&mut stream, 0, Phase::Began, Phase::None, 18.));
+        assert!(!deliver(&mut stream, 10, Phase::Ended, Phase::None, 0.));
+        assert!(deliver(&mut stream, 20, Phase::None, Phase::Began, 15.));
+        assert!(stream.motion(start + Duration::from_millis(21)).coasting);
+        stream.fence();
+        assert!(!deliver(&mut stream, 350, Phase::None, Phase::Changed, 13.));
+        assert!(!deliver(&mut stream, 370, Phase::None, Phase::Ended, 0.));
+        assert!(deliver(&mut stream, 380, Phase::Began, Phase::None, 20.));
+        assert!(!stream.motion(start + Duration::from_millis(381)).coasting);
+    }
+
+    #[test]
+    fn a_zero_delta_beginning_releases_a_fence_on_the_first_move() {
+        let now = Instant::now();
+        let mut stream = Stream::default();
+        assert!(stream.observe(TouchPhase::Started, false, (0., 3.), false, now));
+        stream.fence();
+        assert!(!stream.observe(TouchPhase::Started, false, (0., 0.), false, now));
+        assert!(stream.observe(TouchPhase::Moved, false, (0., 3.), false, now));
     }
 }

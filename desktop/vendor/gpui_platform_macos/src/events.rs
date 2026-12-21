@@ -115,6 +115,29 @@ fn read_modifiers(native_event: &NSEvent) -> Modifiers {
     }
 }
 
+impl crate::MacPlatform {
+    /// GPUI 0.3 has one phase field and no touchscreen pans on macOS.
+    /// Reserve Touch for AppKit's inertial continuation so it carries
+    /// its own phase through the same ScrollEvent as direct input.
+    pub fn scroll_phase(
+        contact: NSEventPhase,
+        momentum: NSEventPhase,
+    ) -> (ScrollSource, TouchPhase) {
+        let (source, phase) = if momentum.is_empty() {
+            (ScrollSource::Pointer, contact)
+        } else {
+            (ScrollSource::Touch, momentum)
+        };
+        let phase = match phase {
+            NSEventPhase::MayBegin | NSEventPhase::Began => TouchPhase::Started,
+            NSEventPhase::Ended => TouchPhase::Ended,
+            NSEventPhase::Cancelled => TouchPhase::Cancelled,
+            _ => TouchPhase::Moved,
+        };
+        (source, phase)
+    }
+}
+
 pub(crate) unsafe fn platform_input_from_native(
     native_event: *mut AnyObject,
     window_height: Option<Pixels>,
@@ -267,11 +290,10 @@ pub(crate) unsafe fn platform_input_from_native(
                 })
             }),
             NSEventType::ScrollWheel => window_height.map(|window_height| {
-                let phase = match native_event.phase() {
-                    NSEventPhase::MayBegin | NSEventPhase::Began => TouchPhase::Started,
-                    NSEventPhase::Ended => TouchPhase::Ended,
-                    _ => TouchPhase::Moved,
-                };
+                let (source, phase) = crate::MacPlatform::scroll_phase(
+                    native_event.phase(),
+                    native_event.momentumPhase(),
+                );
 
                 let raw_data = point(
                     native_event.scrollingDeltaX() as f32,
@@ -292,7 +314,7 @@ pub(crate) unsafe fn platform_input_from_native(
                     delta,
                     touch_phase: phase,
                     modifiers: read_modifiers(native_event),
-                    source: ScrollSource::Pointer,
+                    source,
                 })
             }),
             NSEventType::LeftMouseDragged
