@@ -20,10 +20,13 @@ pub enum Orientation {
     Vertical,
 }
 
+/// Where a split puts its new pane beside the one it splits (`TPaneDirection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Right,
     Down,
+    Left,
+    Up,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,19 +127,29 @@ impl Node {
         node
     }
 
-    /// Splits `source`, putting `new_pane` to its right or below it (`splitPane`).
+    /// Splits `source`, putting `new_pane` on the `direction` side of it (`splitPane`).
     pub fn split(self, source: &str, new_pane: &str, direction: Direction, split_id: &str) -> Self {
         match self {
-            Self::Leaf { pane_id } if pane_id == source => Self::Split {
-                id: split_id.into(),
-                orientation: match direction {
-                    Direction::Right => Orientation::Horizontal,
-                    Direction::Down => Orientation::Vertical,
-                },
-                ratio: 0.5,
-                first: Box::new(Self::leaf(source)),
-                second: Box::new(Self::leaf(new_pane)),
-            },
+            Self::Leaf { pane_id } if pane_id == source => {
+                let (orientation, before) = match direction {
+                    Direction::Right => (Orientation::Horizontal, false),
+                    Direction::Down => (Orientation::Vertical, false),
+                    Direction::Left => (Orientation::Horizontal, true),
+                    Direction::Up => (Orientation::Vertical, true),
+                };
+                let (first, second) = if before {
+                    (new_pane, source)
+                } else {
+                    (source, new_pane)
+                };
+                Self::Split {
+                    id: split_id.into(),
+                    orientation,
+                    ratio: 0.5,
+                    first: Box::new(Self::leaf(first)),
+                    second: Box::new(Self::leaf(second)),
+                }
+            }
             leaf @ Self::Leaf { .. } => leaf,
             Self::Split {
                 id,
@@ -212,6 +225,28 @@ mod tests {
             unreachable!()
         };
         assert!(matches!(**second, Node::Split { ratio, .. } if ratio == MIN_RATIO));
+    }
+
+    #[test]
+    fn a_split_to_the_left_or_above_puts_the_new_pane_first() {
+        let left = Node::leaf("a").split("a", "b", Direction::Left, "s");
+        assert_eq!(left.panes(), ["b", "a"]);
+        assert!(matches!(
+            left,
+            Node::Split {
+                orientation: Orientation::Horizontal,
+                ..
+            }
+        ));
+        let up = Node::leaf("a").split("a", "b", Direction::Up, "s");
+        assert_eq!(up.panes(), ["b", "a"]);
+        assert!(matches!(
+            up,
+            Node::Split {
+                orientation: Orientation::Vertical,
+                ..
+            }
+        ));
     }
 
     #[test]

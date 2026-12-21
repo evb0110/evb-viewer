@@ -254,20 +254,61 @@ impl Model {
         true
     }
 
+    /// Moves `tab` into `pane` before `index` (at the end without one) and brings it to the front
+    /// there (`moveTabToPane`). The pane it left closes when it empties, unless it is the last.
+    pub fn move_to(&mut self, tab: &str, pane: &str, index: Option<usize>) -> bool {
+        let Some(source) = self.pane_of(tab).map(|pane| pane.id.clone()) else {
+            return false;
+        };
+        if self.pane(pane).is_none() {
+            return false;
+        }
+        if source == pane {
+            let found = self.pane_mut(pane).unwrap();
+            let from = found.tabs.iter().position(|t| t == tab).unwrap();
+            let moved = found.tabs.remove(from);
+            // `index` counts the tabs before the move.
+            let to = index
+                .map_or(found.tabs.len(), |i| if i > from { i - 1 } else { i })
+                .min(found.tabs.len());
+            found.tabs.insert(to, moved);
+        } else {
+            let left = self.pane_mut(&source).unwrap();
+            let from = left.tabs.iter().position(|t| t == tab).unwrap();
+            left.tabs.remove(from);
+            if left.active.as_deref() == Some(tab) {
+                left.active = left
+                    .tabs
+                    .get(from)
+                    .or_else(|| from.checked_sub(1).and_then(|i| left.tabs.get(i)))
+                    .cloned();
+            }
+            let emptied = left.tabs.is_empty();
+            let found = self.pane_mut(pane).unwrap();
+            let to = index.map_or(found.tabs.len(), |i| i.min(found.tabs.len()));
+            found.tabs.insert(to, tab.to_owned());
+            if emptied {
+                self.close_pane(&source);
+            }
+        }
+        self.activate(tab);
+        true
+    }
+
     pub fn can_split(&self) -> bool {
         self.panes.len() < MAX_PANES
     }
 
-    /// A new empty pane beside the one in front; the caller fills it with a tab.
-    pub fn split(&mut self, direction: Direction) -> Option<String> {
-        if !self.can_split() {
+    /// A new empty pane on the `direction` side of `target` (`splitPane`); the caller fills it.
+    pub fn split_pane(&mut self, target: &str, direction: Direction) -> Option<String> {
+        if !self.can_split() || self.pane(target).is_none() {
             return None;
         }
         let pane = new_id("pane");
-        self.layout =
-            self.layout
-                .clone()
-                .split(&self.active_pane, &pane, direction, &new_id("split"));
+        self.layout = self
+            .layout
+            .clone()
+            .split(target, &pane, direction, &new_id("split"));
         self.panes.push(Pane {
             id: pane.clone(),
             tabs: Vec::new(),
@@ -312,7 +353,8 @@ mod tests {
         assert_eq!(model.active_tab().map(String::as_str), Some("c"));
         model.remove("c");
         assert_eq!(model.active_tab().map(String::as_str), Some("a"));
-        let right = model.split(Direction::Right).unwrap();
+        let active = model.active_pane.clone();
+        let right = model.split_pane(&active, Direction::Right).unwrap();
         model.insert("d".into(), Some(&right), true);
         assert_eq!(model.active_pane, right);
         assert_eq!(model.tabs(), ["a", "d"]);
@@ -323,6 +365,33 @@ mod tests {
         let only = model.panes[0].id.clone();
         assert_eq!(model.remove("a"), Some(Removed::NeedsPlaceholder(only)));
         assert_eq!(model.remove("missing"), None);
+    }
+
+    #[test]
+    fn a_tab_moves_between_panes_and_its_emptied_pane_closes() {
+        let mut model = Model::new();
+        for tab in ["a", "b", "c"] {
+            model.insert(tab.into(), None, true);
+        }
+        let first = model.panes[0].id.clone();
+        let right = model.split_pane(&first, Direction::Right).unwrap();
+        model.insert("d".into(), Some(&right), true);
+        // Into another pane before its first tab; the shown tab of the source moves on.
+        assert!(model.move_to("c", &right, Some(0)));
+        assert_eq!(ids(&model), [vec!["a", "b"], vec!["c", "d"]]);
+        assert_eq!(model.active_tab().map(String::as_str), Some("c"));
+        assert_eq!(model.pane(&first).unwrap().active.as_deref(), Some("b"));
+        // Within a pane, to the end.
+        assert!(model.move_to("a", &first, None));
+        assert_eq!(ids(&model), [vec!["b", "a"], vec!["c", "d"]]);
+        // Onto a new pane above the right one; the left pane keeps its last tab.
+        let up = model.split_pane(&right, Direction::Up).unwrap();
+        assert!(model.move_to("a", &up, None));
+        assert!(model.move_to("b", &up, None));
+        assert_eq!(model.panes.len(), 2, "the emptied left pane closed");
+        assert_eq!(ids(&model), [vec!["a", "b"], vec!["c", "d"]]);
+        assert_eq!(model.layout.panes(), [up.clone(), right]);
+        assert!(!model.move_to("missing", &up, None));
     }
 
     #[test]
@@ -341,7 +410,8 @@ mod tests {
         assert_eq!(model.cycle(1), Some(background));
 
         model.activate("scan");
-        let right = model.split(Direction::Right).unwrap();
+        let active = model.active_pane.clone();
+        let right = model.split_pane(&active, Direction::Right).unwrap();
         model.insert("other".into(), Some(&right), true);
         let result = model.insert_scan_output("scan", true);
         assert_eq!(model.active_tab().map(String::as_str), Some("other"));
