@@ -9,7 +9,7 @@
 //! this tab then shows, the source unchanged. A run that made no copy says why, with BASE's suggestion.
 //! D28: the same choices as rows, keys and status lines instead of BASE's controls; no live JPEG draft
 //! before the run, as the comparison of the real copy shows the same outcome.
-use super::{Dialog, Panel, Viewer, sheet::Sheet};
+use super::{Dialog, Panel, Viewer};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -18,10 +18,11 @@ use crate::{
         QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
     },
     shell::{settings::Settings, theme::Theme},
+    ui::dialog::ButtonKind,
 };
 use gpui::{
-    AnyElement, App, Context, KeyDownEvent, RenderImage, SharedString, Window, div, img,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, RenderImage,
+    Role, SharedString, Window, div, img, prelude::*, px,
 };
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
@@ -813,9 +814,16 @@ impl Viewer {
         .detach();
     }
 
-    pub(super) fn optimize_sheet(&self, dialog: &OptimizeDialog, cx: &App) -> Sheet {
-        let strings = &cx.global::<Settings>().active.strings;
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
+    pub(super) fn optimize_overlay(
+        &self,
+        shell: &Dialog,
+        dialog: &OptimizeDialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let strings = &active.strings;
+        let theme = Theme::new(active.dark);
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
         let mut description = format!(
             "{} {}",
@@ -874,14 +882,14 @@ impl Viewer {
         description = format!("{description}\n{summary}");
         let recommended = dialog.inspected().and_then(|found| found.recommended);
         let mut extra = None;
-        let rows: Vec<(String, String)> = dialog
-            .rows()
+        let row_ids = dialog.rows();
+        let rows: Vec<(String, String, String)> = row_ids
             .iter()
             .map(|row| {
                 let (kind, rest) = row.split_once(':').unwrap_or((row.as_str(), ""));
                 let custom = dialog.custom.as_ref();
                 let on_off = |on: bool| if on { "✓" } else { "—" }.to_owned();
-                match kind {
+                let (label, value) = match kind {
                     "preset" => {
                         let index = PRESETS.iter().position(|(id, _)| *id == rest).unwrap_or(0);
                         let mut value = if index == dialog.preset && custom.is_none() {
@@ -1030,7 +1038,8 @@ impl Viewer {
                     "adjust" => (text(cx, "optimizePdf.adjustAction"), String::new()),
                     "cancel" => (text(cx, "common.cancel"), "Esc".into()),
                     _ => (text(cx, "common.close"), "Esc".into()),
-                }
+                };
+                (kind.to_owned(), label, value)
             })
             .collect();
         let status = if let Some(reason) = dialog.ineligible() {
@@ -1110,14 +1119,106 @@ impl Viewer {
                 },
             }
         };
-        Sheet {
-            title: text(cx, "optimizePdf.title"),
-            description,
-            rows,
-            status,
-            width: if extra.is_some() { 720. } else { 520. },
-            extra,
+        let max_body_height = (f32::from(window.viewport_size().height) - 220.0).max(160.0);
+        let mut list = div()
+            .id("optimize-rows")
+            .role(Role::Group)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h_0()
+            .max_h(px(max_body_height))
+            .overflow_y_scroll()
+            .track_scroll(&shell.scroll);
+        let mut body_count = 0usize;
+        let mut footer_buttons: Vec<(usize, ButtonKind, String)> = Vec::new();
+        for (index, (kind, label, value)) in rows.into_iter().enumerate() {
+            let footer_kind = match kind.as_str() {
+                "optimize" | "save-copy" => Some(ButtonKind::Primary),
+                "adjust" | "cancel-run" | "cancel" | "close" => Some(ButtonKind::Secondary),
+                _ => None,
+            };
+            if let Some(button_kind) = footer_kind {
+                footer_buttons.push((index, button_kind, label));
+                continue;
+            }
+            body_count += 1;
+            let selected = index == shell.selected;
+            list = list.child(
+                div()
+                    .id(("optimize-row", index))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{label} {value}")))
+                    .aria_selected(selected)
+                    .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .rounded_md()
+                    .px_2()
+                    .py_2()
+                    .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.selected))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .child(div().min_w_0().whitespace_normal().child(label))
+                    .child(div().flex_none().text_color(theme.primary).child(value))
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        if let Some(dialog) = &mut viewer.controls.dialog {
+                            dialog.selected = index;
+                        }
+                        viewer.activate_row(index, 1, window, cx)
+                    })),
+            );
         }
+        // Keep footer buttons in natural modal order (secondary actions left, primary action right).
+        footer_buttons
+            .sort_by_key(|(index, kind, _)| (matches!(kind, ButtonKind::Primary), *index));
+        let footer_selected = footer_buttons
+            .iter()
+            .position(|(index, _, _)| *index == shell.selected);
+        let entity = cx.entity();
+        let on_dismiss = entity.clone();
+        let mut modal = crate::ui::Dialog::new(&shell.focus, text(cx, "optimizePdf.title"))
+            .description(description)
+            .width(if extra.is_some() { 720. } else { 520. })
+            .keyboard(false)
+            .selected(footer_selected)
+            .on_dismiss(text(cx, "common.close"), move |window, cx| {
+                on_dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            });
+        for (index, kind, label) in footer_buttons {
+            let entity = entity.clone();
+            modal = modal.button(crate::ui::DialogButton::new(
+                kind,
+                label,
+                move |window, cx| {
+                    entity.update(cx, |viewer, cx| {
+                        if let Some(dialog) = &mut viewer.controls.dialog {
+                            dialog.selected = index;
+                        }
+                        viewer.activate_row(index, 1, window, cx)
+                    })
+                },
+            ));
+        }
+        if body_count > 0 {
+            modal = modal.child(list);
+        }
+        if let Some((line, warning)) = status {
+            modal = modal.child(
+                div()
+                    .id("optimize-status")
+                    .role(if warning { Role::Alert } else { Role::Status })
+                    .aria_label(SharedString::from(line.clone()))
+                    .text_color(if warning { theme.warning } else { theme.text })
+                    .whitespace_normal()
+                    .child(line),
+            );
+        }
+        modal.children(extra).into_any_element()
     }
 }
 
