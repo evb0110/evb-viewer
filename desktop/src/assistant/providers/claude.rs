@@ -308,6 +308,14 @@ fn pump(
                     continue;
                 }
             }
+            // Claude returns a tool's result as the next user message.
+            "user"
+                if message["message"]["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result")) =>
+            {
+                Event::ToolDone
+            }
             "assistant" => {
                 let text = text_blocks(&message["message"]);
                 if text.is_empty() {
