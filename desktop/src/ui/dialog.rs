@@ -46,10 +46,6 @@ pub struct DialogButton {
     on_press: Handler,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Print adopts ghost and icon in the next PR")
-)]
 impl DialogButton {
     pub fn new(
         kind: ButtonKind,
