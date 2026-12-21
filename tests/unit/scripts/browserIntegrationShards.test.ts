@@ -30,8 +30,7 @@ describe('browser integration shards', () => {
     it('covers every non-landing spec exactly once and spreads the four slowest specs', () => {
         const specs = listBrowserSpecs();
         const shards = shardNumbers.map((number) => selectBrowserShardSpecs(JSON.stringify(specs), number));
-        const slowest =
-            /\/(?:browserScanCleanupUi|documentReadingViewUi|browserDjvuConversionUi|browserRecentFileAvailabilityUi)\.test\.ts$/u;
+        const slowest = /\/(?:browserScanCleanupUi|documentReadingViewUi|browserPageOpsAcceptance|browserPanelCompilePrewarm)\.test\.ts$/u;
         expect(shards.flat().sort()).toEqual(specs);
         expect(shards.flat()).not.toContain(LANDING_BROWSER_ENTRY_TEST);
         expect(shards.map((files) => files.filter((file) => slowest.test(file)).length)).toEqual([1, 1, 1, 1]);
@@ -101,7 +100,7 @@ describe('browser integration shards', () => {
         expect(nuxtSpecs.every((file) => !isEsbuildOnlyBrowserSpec(file))).toBe(true);
 
         const plan = planBrowserIntegrationShards(allSpecs);
-        expect(plan.map((entry) => entry.id)).toEqual(['esbuild-1', 'nuxt-1', 'nuxt-2', 'nuxt-3']);
+        expect(plan.map((entry) => entry.id)).toEqual(['esbuild-1', 'nuxt-1', 'nuxt-2', 'nuxt-3', 'nuxt-4']);
         expect(plan.flatMap((entry) => entry.files).sort()).toEqual(allSpecs);
 
         const esbuildShard = plan[0]!;

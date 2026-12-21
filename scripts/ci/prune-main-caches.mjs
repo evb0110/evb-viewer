@@ -15,19 +15,24 @@ export const MAIN_REF = 'refs/heads/main';
 // `toolchain-v1-*`, etc.) so active PRs never suffer mid-run cache misses.
 const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-desktop-native-(?<target>x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v0-rust-(?<shard>native-test-fast|scan-cleanup-catastrophe)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v0-rust-(?<winShard>windows-native-ci)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?<shard>native-test-fast-v2|native-ci-linux-x64|scan-cleanup-catastrophe-v2)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<armShard>arm64-native-test-fast)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v2-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2)-.+$/u,
 ]);
 
-// Retired Rust cache families whose jobs moved to unified keys or nightly
-// no-cache builds. Deleted unconditionally on main to reclaim quota immediately.
+// Retired Rust cache families whose jobs moved to unified keys, cache-all-crates
+// v2/v3 keys, or nightly no-cache builds. Deleted unconditionally on main to
+// reclaim quota immediately.
 const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-desktop-native-(?:aarch64-unknown-linux-gnu-Linux-arm64|aarch64-pc-windows-msvc-Windows_NT-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v0-rust-(?:other|pdf-page-ops|scan-cleanup)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?:other|pdf-page-ops|scan-cleanup|native-test-fast|scan-cleanup-catastrophe)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-windows-native-ci-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?:arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v2-rust-wasm(?:-pr)?-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^electron-native-v2-.+$/u,
 ]);
 
 /**
@@ -61,7 +66,10 @@ export function classifyMainRustCacheFamily(key) {
         if (match.groups?.rolling) {
             return `rolling:${match.groups.rolling}`;
         }
-        if (key.startsWith('v2-rust-wasm-')) {
+        if (key.startsWith('v3-rust-wasm-pr-')) {
+            return 'rust-wasm-pr:Linux-x64';
+        }
+        if (key.startsWith('v3-rust-wasm-')) {
             return 'rust-wasm:Linux-x64';
         }
     }

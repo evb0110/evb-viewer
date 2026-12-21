@@ -106,8 +106,11 @@ jobs:
       desktop_only: ${{ steps.classify.outputs.desktop_only }}
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
       wasm_cache_hit: ${{ steps.classify.outputs.wasm_cache_hit }}
-      wasm_cache_key: ${{ steps.wasm_cache_lookup.outputs.cache-primary-key }}
-      wasm_simd_cache_key: ${{ steps.wasm_simd_lookup.outputs.cache-primary-key }}
+      wasm_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_cache_lookup.outputs.cache-primary-key || steps.wasm_pr_cache_lookup.outputs.cache-primary-key }}
+      wasm_simd_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_simd_lookup.outputs.cache-primary-key || steps.wasm_pr_simd_lookup.outputs.cache-primary-key }}
+      wasm_cache_fast_pr: ${{ !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
+      native_cache_hit: ${{ steps.electron_native_cache_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
+      native_cache_key: ${{ steps.electron_native_cache_lookup.outputs.cache-primary-key }}
       lanes: ${{ steps.classify.outputs.lanes }}
       selected_lanes: ${{ steps.classify.outputs.selected_lanes }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
@@ -173,6 +176,54 @@ jobs:
           path: .tmp/wasm-tests
           key: wasm-simd-oracle-v1-${{ runner.os }}-${{ steps.wasm_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
 
+      - name: Identify fast-PR browser WASM cache keys
+        id: wasm_pr_keys
+        if: ${{ github.event_name == 'pull_request' && !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') }}
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: |
+          node --input-type=module -e "
+            import {createHash} from 'node:crypto';
+            import {computeWasmBuildIdentity} from './scripts/ensure-wasm-artifacts.mjs';
+            import {WASM_ARTIFACTS} from './scripts/wasm-artifacts.mjs';
+            const identities = WASM_ARTIFACTS.map(artifact => computeWasmBuildIdentity(process.cwd(), artifact)).join('-');
+            console.log('build-ids=' + createHash('sha256').update(identities).digest('hex'));
+          " >> "$GITHUB_OUTPUT"
+
+      - name: Check fast-PR browser WASM cache
+        id: wasm_pr_cache_lookup
+        if: ${{ github.event_name == 'pull_request' && !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: |
+            public/wasm
+            .tmp/wasm-build-ids.json
+          key: wasm-pr-v1-${{ runner.os }}-${{ steps.wasm_pr_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs') }}
+
+      - name: Check fast-PR SIMD oracle cache
+        id: wasm_pr_simd_lookup
+        if: ${{ github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: .tmp/wasm-tests
+          key: wasm-simd-oracle-pr-v1-${{ runner.os }}-${{ steps.wasm_pr_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
+
+      - name: Check staged Electron native cache
+        id: electron_native_cache_lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          # The runner image is part of the key: native tools built on one Ubuntu
+          # image must not be restored on another. Update it with runs-on.
+          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+
       - name: Classify changed areas
         id: classify
         env:
@@ -184,7 +235,7 @@ jobs:
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
-          WASM_CACHE_HIT: ${{ github.event_name == 'pull_request' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
+          WASM_CACHE_HIT: ${{ github.event_name == 'pull_request' && ((steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           reuse_args=()
@@ -261,6 +312,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-dependencies: 'false'
           wasm: 'true'
+          wasm-fast-pr: ${{ github.event_name == 'pull_request' }}
           scan-simd-oracle: 'true'
 
       - name: Seal browser WASM transfer
@@ -276,6 +328,70 @@ jobs:
           name: browser-wasm
           retention-days: 1
           path: browser-wasm.tar
+          if-no-files-found: error
+
+  # Compiles the Linux CI native tools (`evb-engine`, `windows-job-launcher`) in
+  # Wave 1 in parallel with `build_wasm` whenever `electron-native-v3` misses,
+  # using fast no-LTO release codegen + Swatinem/rust-cache so `strict_build`
+  # stays ~1.5 min on both app and Rust PRs. Shipped releases keep thin LTO in release.yml.
+  build_native_linux:
+    name: Build Linux Native Tools
+    needs: changed_areas
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') && needs.changed_areas.outputs.native_cache_hit != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Restore Linux native Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: native-ci-linux-x64
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Linux native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Save staged Electron native binaries on main
+        if: ${{ github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
+
+      - name: Pack Linux native tools
+        run: tar -cf linux-native-tools.tar .tmp/windows-job-launcher .tmp/evb-engine
+
+      - name: Share Linux native tools
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: linux-native-tools
+          retention-days: 1
+          path: linux-native-tools.tar
           if-no-files-found: error
 
   lint:
@@ -527,7 +643,15 @@ jobs:
 
       - name: Verify cached browser WASM
         if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+        env:
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+        run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          fi
+          node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
         if: ${{ needs.build_wasm.result == 'success' }}
@@ -615,7 +739,14 @@ jobs:
 
       - name: Verify cached browser WASM
         if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        env:
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
         run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          fi
           node scripts/ensure-wasm-artifacts.mjs --restore-only
           node scripts/build-scan-primitives-simd-oracle.mjs --check
 
@@ -735,13 +866,15 @@ jobs:
             rustup target add wasm32-unknown-unknown
           fi
 
-      # Dependencies only: Cargo rebuilds workspace crates in a fresh
-      # checkout anyway, and only main saves, so branches cannot add copies.
+      # Cache all crates (including local path-patched crates like hayro-jpeg2000
+      # and jpeg-decoder-compat so hayro-*/evb-pdf-rs/vello_cpu never recompile
+      # on cache hits); only main saves, so branches cannot add copies.
       - name: Restore Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
           shared-key: ${{ matrix.cache_key }}
+          cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.save_cache }}
 
       - name: Rust formatting and clippy
@@ -878,9 +1011,17 @@ jobs:
             all) ;;
             *) echo "Unknown Rust shard target set: $SHARD_TARGETS" >&2; exit 2 ;;
           esac
-          if [ "$SHARD_NAME" = "scan-cleanup-lib" ] || [ "$SHARD_NAME" = "scan-cleanup-suite" ]; then
-            export RAYON_NUM_THREADS=1
-          fi
+          case "$SHARD_NAME" in
+            scan-cleanup-lib|scan-cleanup-suite)
+              export RAYON_NUM_THREADS=1
+              ;;
+            pdf-page-ops)
+              export CARGO_PROFILE_TEST_FAST_OPT_LEVEL=0
+              ;;
+            *)
+              export CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1
+              ;;
+          esac
           cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${pkg_args[@]}" "${target_args[@]}"
 
   scan_cleanup_catastrophe:
@@ -905,7 +1046,8 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
-          shared-key: scan-cleanup-catastrophe
+          shared-key: scan-cleanup-catastrophe-v2
+          cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Scan-cleanup catastrophe baseline
@@ -1031,8 +1173,8 @@ jobs:
   # integration, and scan-cleanup oracles all download and unpack it.
   strict_build:
     name: Strict Build
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
-    needs: [changed_areas, build_wasm]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && (needs.build_native_linux.result == 'success' || (needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
+    needs: [changed_areas, build_wasm, build_native_linux]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
 
@@ -1068,7 +1210,15 @@ jobs:
 
       - name: Verify cached browser WASM
         if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+        env:
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+        run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          fi
+          node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
         if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
@@ -1092,32 +1242,47 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
+      - name: Download Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: linux-native-tools
+
+      - name: Unpack Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        run: tar -xf linux-native-tools.tar && rm linux-native-tools.tar
+
       # A staged tool is reused only when its build receipt matches the exact
       # source inputs, so a stale restore costs a rebuild, never a wrong binary.
       - name: Restore staged Electron native binaries
+        if: ${{ needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true' }}
         id: electron_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          fail-on-cache-miss: true
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          # The runner image is part of the key: native tools built on one Ubuntu
-          # image must not be restored on another. Update it with runs-on.
-          key: electron-native-v2-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
+
+      - name: Verify Linux native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: node scripts/build-native-tool.mjs --all
 
       - name: Strict build
         env:
           EVB_BUILD_ARTIFACTS_PREPARED: '1'
-        run: pnpm run build:strict
-
-      - name: Save staged Electron native binaries on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.electron_native_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-          key: ${{ steps.electron_native_cache.outputs.cache-primary-key }}
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+        run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ] && [ "${EVB_CONSUME_WASM_TRANSFER:-0}" != "1" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          fi
+          node scripts/run-build-strict.mjs --steps build build:electron
 
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec
@@ -1232,7 +1397,8 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
-          shared-key: windows-native-ci
+          shared-key: windows-native-ci-v2
+          cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore Windows native tools
@@ -1329,7 +1495,15 @@ jobs:
 
       - name: Verify cached browser WASM
         if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+        env:
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+        run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          fi
+          node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
         if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
@@ -1428,7 +1602,15 @@ jobs:
 
       - name: Verify cached browser WASM
         if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+        env:
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+        run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          fi
+          node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
         if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
@@ -1525,6 +1707,14 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
+
+      - name: Restore Rust dependency cache for stroke calibration
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: scan-cleanup-catastrophe-v2
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' && false }}
 
       - name: Preview, export, and word-loss gates
         run: scripts/ci/scan-cleanup-oracles.sh export "$RUNNER_TEMP/scan-cleanup-oracles"
@@ -1711,7 +1901,20 @@ jobs:
 
       - name: Verify cached browser WASM
         if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+        env:
+          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
+        run: |
+          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+            {
+              echo "CARGO_PROFILE_RELEASE_LTO=off"
+              echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+              echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=2"
+            } >> "$GITHUB_ENV"
+          fi
+          node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
         if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
@@ -1914,6 +2117,7 @@ jobs:
       - publication_policy
       - changed_areas
       - build_wasm
+      - build_native_linux
       - lint
       - typecheck
       - unit_app

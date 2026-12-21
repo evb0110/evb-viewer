@@ -1,0 +1,130 @@
+name: Warm CI Caches
+
+# Asynchronously warms main's fast-profile PR WASM (`wasm-pr-v1` + `v3-rust-wasm-pr`)
+# and Linux native CI tools (`electron-native-v3` + `native-ci-linux-x64`) caches
+# whenever native or WASM inputs change on main, adding zero latency to main push
+# `CI` / `gates_ok` while keeping pull_request builds permanently warm even after
+# verified-tree merges skip `strict_build`.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'native/**'
+      - 'packages/contracts/annotationFontCoverage.json'
+      - 'public/fonts/annotation/**'
+      - 'scripts/build-native-tool.mjs'
+      - 'scripts/build-scan-primitives-simd-oracle.mjs'
+      - 'scripts/build-wasm-tool.mjs'
+      - 'scripts/cargo-artifacts.mjs'
+      - 'scripts/ensure-wasm-artifacts.mjs'
+      - 'scripts/lib/build-environment.mjs'
+      - 'scripts/lib/cargo-rustc-*'
+      - 'scripts/lib/lower-wasm-bulk-memory.mjs'
+      - 'scripts/native-build-id.mjs'
+      - 'scripts/native-rust-targets.mjs'
+      - 'scripts/nativeResourceManifest.ts'
+      - 'scripts/wasm-artifacts.mjs'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+  workflow_dispatch:
+
+concurrency:
+  group: warm-ci-caches-main
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '26.13.0'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  warm_pr_wasm:
+    name: Warm PR WASM Cache
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Warm PR fast-profile WASM and dependency caches
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          install-dependencies: 'false'
+          wasm: 'true'
+          wasm-fast-pr: 'true'
+          scan-simd-oracle: 'true'
+
+  warm_linux_native:
+    name: Warm Linux Native CI Cache
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Check staged Electron native cache
+        id: electron_native_lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+
+      - name: Setup CI environment
+        if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Restore Linux native Rust dependency cache
+        if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: native-ci-linux-x64
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Linux native tools
+        if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Save staged Electron native binaries on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ steps.electron_native_lookup.outputs.cache-primary-key }}

@@ -9,7 +9,7 @@ export const BROWSER_SHARD_MODES = Object.freeze(/** @type {const} */ (['all', '
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const defaultAllShardCount = 4;
 const defaultEsbuildShardCount = 1;
-const defaultNuxtShardCount = 3;
+const defaultNuxtShardCount = 4;
 
 // Specs that bundle tiny entries with esbuild and serve their own local HTTP
 // harness without touching the Nuxt app server, tessdata, or djvulibre-bin.
@@ -46,14 +46,15 @@ export const DJVU_BROWSER_SPECS = Object.freeze([`${browserSpecsDirectory}/brows
 
 const djvuBrowserSpecSet = new Set(DJVU_BROWSER_SPECS);
 
-// Measured test-file median durations (seconds, rounded up) refreshed from CI
-// runs 49477940874, 49227675988, and 49306455086 (esbuild specs from 48898188596
-// and 48895865118). New specs start at 30s.
+// Measured test-file durations (seconds, rounded up) refreshed from CI run
+// 50780722891 after lightweight fixture cleanup (remaining specs from
+// 49477940874, 49227675988, 49306455086, 48898188596, and 48895865118).
+// New specs start at 30s.
 export const BROWSER_SPEC_DURATION_SECONDS = new Map(
     Object.entries({
         browserAnnotationSaveAcceptance: 3,
-        browserDjvuConversionUi: 75,
-        browserDjvuFinalizationAcceptance: 25,
+        browserDjvuConversionUi: 24,
+        browserDjvuFinalizationAcceptance: 17,
         browserDjvuPngExportAcceptance: 3,
         browserDjvuRasterContentAcceptance: 2,
         browserDocumentCrashRecoveryUi: 8,
@@ -62,41 +63,41 @@ export const BROWSER_SPEC_DURATION_SECONDS = new Map(
         browserImageCombineHostAcceptance: 2,
         browserOptimizeAcceptance: 3,
         browserPageOpsAcceptance: 35,
-        browserPanelCompilePrewarm: 26,
+        browserPanelCompilePrewarm: 28,
         browserRasterIoAcceptance: 2,
-        browserRecentFileAvailabilityUi: 42,
+        browserRecentFileAvailabilityUi: 19,
         browserRecentFilesUi: 15,
         browserScanCleanupLosslessAcceptance: 5,
-        browserScanCleanupMrcAcceptance: 2,
-        browserScanCleanupUi: 109,
+        browserScanCleanupMrcAcceptance: 14,
+        browserScanCleanupUi: 79,
         browserSearchCanonicalParityUi: 6,
         browserStorePortAcceptance: 4,
         compactPageWidths: 4,
-        documentAnnotationSaveUi: 17,
-        documentAnnotationsUi: 31,
+        documentAnnotationSaveUi: 13,
+        documentAnnotationsUi: 23,
         documentCamera: 5,
         documentDamagedPdfRepairUi: 4,
         documentDetailCoverageUi: 14,
         documentLargeImageImportUi: 7,
-        documentLinkedRecoveryUi: 18,
+        documentLinkedRecoveryUi: 13,
         documentOcrLargeOutputUi: 16,
-        documentOcrPreprocessingUi: 17,
-        documentOcrProgressUi: 14,
+        documentOcrPreprocessingUi: 12,
+        documentOcrProgressUi: 16,
         documentOptimizeSaveUi: 9,
-        documentPhysicalSourceSaveUi: 27,
-        documentPrintUi: 27,
-        documentReadingViewUi: 84,
+        documentPhysicalSourceSaveUi: 22,
+        documentPrintUi: 26,
+        documentReadingViewUi: 75,
         documentRecoveryUi: 19,
-        documentRtlSearchUi: 21,
-        documentSearchHighlightsUi: 17,
-        documentSettingsUi: 23,
+        documentRtlSearchUi: 13,
+        documentSearchHighlightsUi: 21,
+        documentSettingsUi: 17,
         documentSplitTaggedAccessibilityUi: 21,
-        documentStartupUi: 27,
+        documentStartupUi: 13,
         documentTransfersUi: 16,
         pdfRegionSnipUi: 6,
         viewerInvariants: 2,
         workspaceMenuCommandsUi: 14,
-        yandexWasmRollover: 4,
+        yandexWasmRollover: 11,
     }),
 );
 

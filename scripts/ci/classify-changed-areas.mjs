@@ -686,7 +686,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
         shards.push(
             {
                 shard: 'scan-cleanup-lib',
-                cache_key: 'native-test-fast',
+                cache_key: 'native-test-fast-v2',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -697,7 +697,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             },
             {
                 shard: 'scan-cleanup-suite',
-                cache_key: 'native-test-fast',
+                cache_key: 'native-test-fast-v2',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -711,7 +711,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includePdfPageOps) {
         shards.push({
             shard: 'pdf-page-ops',
-            cache_key: 'native-test-fast',
+            cache_key: 'native-test-fast-v2',
             save_cache: false,
             crates: ['evb-pdf-page-ops'],
             exclude: [],
@@ -724,7 +724,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includeOther) {
         shards.push({
             shard: 'other',
-            cache_key: 'native-test-fast',
+            cache_key: 'native-test-fast-v2',
             save_cache: true,
             crates: otherCrates,
             exclude: fullWorkspace ? [...DEDICATED_RUST_SHARD_CRATES] : [],
@@ -952,6 +952,11 @@ export function requireWorkflowGates(needs, event) {
 
     const esbuildBrowserRequired = Array.isArray(browserEsbuildShards) && browserEsbuildShards.length > 0;
     const nuxtBrowserRequired = Array.isArray(browserNuxtShards) && browserNuxtShards.length > 0;
+    const nativeCacheHitRaw = outputs.native_cache_hit;
+    if (nativeCacheHitRaw !== undefined && nativeCacheHitRaw !== 'true' && nativeCacheHitRaw !== 'false') {
+        throw new Error('Incomplete changed-area job selection');
+    }
+    const nativeCacheHit = nativeCacheHitRaw === 'true';
     const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
         if (job === 'browser_integration') {
             /** @type {string[]} */
@@ -969,6 +974,13 @@ export function requireWorkflowGates(needs, event) {
         const result = needs[job]?.result ?? 'missing';
         return result === 'success' || (result === 'skipped' && !jobs.has(job)) ? [] : [`${job}: ${result}`];
     });
+    const nativeBuildResult = needs.build_native_linux?.result ?? 'missing';
+    const nativeBuildValid = jobs.has('strict_build')
+        ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
+        : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
+    if (!nativeBuildValid) {
+        rejected.push(`build_native_linux: ${nativeBuildResult}`);
+    }
     if (rejected.length > 0) {
         throw new Error(`Required CI gates did not pass:\n${rejected.join('\n')}`);
     }
