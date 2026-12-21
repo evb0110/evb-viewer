@@ -442,6 +442,51 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {
+        let mut queue = Queue {
+            next: 0,
+            active: 0,
+            items: VecDeque::new(),
+        };
+        let last = queue
+            .enqueue((1..=5).map(|i| format!("{i}.pdf").into()).collect())
+            .unwrap();
+        assert_eq!(queue.start().len(), 5);
+        queue.complete(last, "fifth");
+        assert!(queue.ready().is_none());
+        queue.expire(last);
+        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth")));
+        assert!(queue.ready().is_none());
+    }
+
+    #[test]
+    fn only_distinct_paths_count_toward_the_open_limit() {
+        let mut queue = Queue::<()> {
+            next: 0,
+            active: 0,
+            items: VecDeque::new(),
+        };
+        let paths = vec![PathBuf::from("first.pdf"); MAX_FILES + 1];
+        assert_eq!(queue.enqueue(paths), Some(1));
+        assert_eq!(
+            queue.enqueue((1..MAX_FILES).map(|i| format!("{i}.pdf").into()).collect()),
+            Some(MAX_FILES as u64)
+        );
+        assert_eq!(
+            queue.enqueue(vec!["first.pdf".into()]),
+            Some(MAX_FILES as u64)
+        );
+        assert!(
+            queue
+                .enqueue(vec!["first.pdf".into(), "extra.pdf".into()])
+                .is_none()
+        );
+        assert_eq!(queue.items.len(), MAX_FILES);
+        assert_eq!(queue.items[0].path, Path::new("first.pdf"));
+    }
+
     #[test]
     fn stalled_probe_skips_once_then_delivers_once_without_stealing_other_grants() {
         let mut queue = Queue {

@@ -54,6 +54,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn queued_open_keeps_the_handle_pinned_by_the_probe() {
+        use crate::viewport::{Opened, Readers};
+        let dir = crate::store::testing::scratch("queued-grant");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let readers = Readers::default();
+        let seeded = readers.inert_pdf_pages(path.clone(), vec![]);
+        let grant = Grant::acquire(path).unwrap();
+        let pin = grant.handle.clone();
+        let opened = Opened::open(grant.path, None, readers, None).unwrap();
+        assert!(Arc::ptr_eq(&pin, &opened.grant().handle));
+        drop((opened, pin, seeded));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn path_aliases_share_one_identity_and_equal_size_replacement_invalidates_the_old_grant() {
         let dir = crate::store::testing::scratch("source-grant");
         let path = dir.join("sample.pdf");
