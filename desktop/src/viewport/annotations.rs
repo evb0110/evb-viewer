@@ -349,12 +349,14 @@ impl Viewer {
             let (ink, _) = self.tool_style(crate::shell::commands::Action::Draw);
             let opacity = self.setting(super::styles::Setting::InkOpacity);
             let width = self.setting(super::styles::Setting::InkThickness) as f32 * placed.scale();
-            let points: Vec<Point<Pixels>> =
-                stroke.points.iter().map(|p| placed.window(*p)).collect();
             if let Some(ink) = color(Some(&Value::String(ink.into())), opacity as f32) {
                 let bounds = placement.bounds;
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    stroke_path(window, &points, width, false, ink)
+                    for path in &stroke.paths {
+                        let points: Vec<Point<Pixels>> =
+                            path.iter().map(|p| placed.window(*p)).collect();
+                        stroke_path(window, &points, width, false, ink)
+                    }
                 });
             }
         }

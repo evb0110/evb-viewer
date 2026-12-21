@@ -1118,6 +1118,247 @@ mod tests {
         viewer
     }
 
+    /// A tab over an empty editable history, drawn once so its pages are laid out.
+    fn editable_tab<'a>(
+        name: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        let dir = crate::store::testing::scratch(name);
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], "rev-1").unwrap();
+        install(cx, None, None);
+        cx.update(crate::field::install);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
+            test_tab("editing", shared, &grant, window, cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        (dir, view, cx)
+    }
+
+    fn page_bounds(
+        view: &Entity<Viewer>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref()?;
+            Some(doc.text.placement(1)?.bounds)
+        })
+    }
+
+    /// The paths of the one ink annotation in the history, in marker space.
+    fn saved_ink(view: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Vec<Vec<[f64; 2]>> {
+        cx.update(|_, cx| {
+            let edits = view.read(cx).document.as_ref()?.edits.clone()?;
+            let inks: Vec<_> = edits
+                .live()
+                .filter(|entity| entity.fields.get("tool") == Some(&json!("draw")))
+                .map(|entity| {
+                    let strokes = entity.fields["strokes"].as_array().unwrap();
+                    strokes
+                        .iter()
+                        .map(|stroke| {
+                            let stroke = stroke.as_array().unwrap();
+                            stroke
+                                .iter()
+                                .map(|p| [p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap()])
+                                .collect()
+                        })
+                        .collect::<Vec<Vec<[f64; 2]>>>()
+                })
+                .collect();
+            assert_eq!(inks.len(), 1, "one gesture, one ink annotation");
+            inks.into_iter().next()
+        })
+        .expect("an ink annotation")
+    }
+
+    fn draw(
+        view: &Entity<Viewer>,
+        cx: &mut gpui::VisualTestContext,
+        moves: &[gpui::Point<gpui::Pixels>],
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                for &position in moves {
+                    assert!(viewer.stroke_to(position));
+                }
+            })
+        });
+    }
+
+    /// Every point of `path` is at one height, about `y` (the bounds are whole raster pixels),
+    /// and none is off the page.
+    fn level(path: &[[f64; 2]], y: f64) {
+        let height = path[0][1];
+        assert!((height - y).abs() < 1e-3, "{path:?} is not at height {y}");
+        for &[px, py] in path {
+            assert!((py - height).abs() < 1e-9, "{path:?} leaves its height");
+            assert!((0. ..=1.).contains(&px), "{path:?} leaves the page");
+        }
+    }
+
+    /// Arms the draw tool, which shows the tools, and the bounds of page 1 in the frame after.
+    fn arm_draw(
+        view: &Entity<Viewer>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(super::super::editor::Tool::Draw, cx)
+            })
+        });
+        cx.run_until_parked();
+        page_bounds(view, cx).expect("page 1 laid out")
+    }
+
+    /// How far down `page` the window height `y` is.
+    fn down(page: gpui::Bounds<gpui::Pixels>, y: gpui::Pixels) -> f64 {
+        f64::from((y - page.origin.y) / page.size.height)
+    }
+
+    #[gpui::test]
+    fn ink_that_leaves_the_page_and_comes_back_splits_at_the_edge(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("ink-edge", cx);
+        let page = arm_draw(&view, cx);
+        let at = |x: f32, y: f32| {
+            gpui::point(
+                page.origin.x + page.size.width * x,
+                page.origin.y + page.size.height * y,
+            )
+        };
+        cx.update(|_, cx| view.update(cx, |viewer, _| assert!(viewer.stroke_from(at(0.2, 0.5)))));
+        // Right off the page, down beside it, and back in at another height.
+        draw(
+            &view,
+            cx,
+            &[
+                at(0.5, 0.5),
+                at(0.8, 0.5),
+                at(1.2, 0.5),
+                at(1.3, 0.3),
+                at(1.2, 0.25),
+            ],
+        );
+        draw(&view, cx, &[at(0.8, 0.25), at(0.5, 0.25)]);
+        cx.update(|_, cx| view.update(cx, |viewer, cx| assert!(viewer.stroke_end(cx))));
+        let paths = saved_ink(&view, cx);
+        assert_eq!(paths.len(), 2, "two paths, none along the edge: {paths:?}");
+        level(&paths[0], down(page, at(0., 0.5).y));
+        level(&paths[1], down(page, at(0., 0.25).y));
+        let (exit, entry) = (*paths[0].last().unwrap(), paths[1][0]);
+        assert_eq!((exit[0], entry[0]), (1., 1.), "ends exactly at the edge");
+        assert_eq!((paths[0].len(), paths[1].len()), (4, 3));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ink_does_not_join_the_samples_on_either_side_of_a_scroll_away(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("ink-scroll", cx);
+        let page = arm_draw(&view, cx);
+        let x = |x: f32| page.origin.x + page.size.width * x;
+        let y = page.origin.y + page.size.height * 0.5;
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.stroke_from(gpui::point(x(0.2), y)))
+            })
+        });
+        draw(&view, cx, &[gpui::point(x(0.3), y), gpui::point(x(0.4), y)]);
+        // The page scrolls out of view while the pen keeps moving, then back, higher up.
+        let scroll = |by: f64, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.scroll_by(0., by);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        let away = 3. * f64::from(f32::from(page.size.height));
+        scroll(away, cx);
+        assert_eq!(page_bounds(&view, cx), None, "page 1 is not laid out");
+        draw(&view, cx, &[gpui::point(x(0.5), y), gpui::point(x(0.6), y)]);
+        scroll(100. - away, cx);
+        let back = page_bounds(&view, cx).expect("page 1 laid out again");
+        assert!(back.origin.y < page.origin.y, "the page came back higher");
+        draw(&view, cx, &[gpui::point(x(0.7), y), gpui::point(x(0.8), y)]);
+        cx.update(|_, cx| view.update(cx, |viewer, cx| assert!(viewer.stroke_end(cx))));
+        let paths = saved_ink(&view, cx);
+        assert_eq!(paths.len(), 2, "no segment across the scroll: {paths:?}");
+        level(&paths[0], down(page, y));
+        level(&paths[1], down(back, y));
+        assert_eq!((paths[0].len(), paths[1].len()), (3, 2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn escape_keeps_a_typed_note_and_reopening_shows_its_text(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("note-escape", cx);
+        let page = page_bounds(&view, cx).expect("page 1 laid out");
+        let typed = "Remember the milk";
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(super::super::editor::Tool::Note, cx);
+                let at = gpui::point(
+                    page.origin.x + page.size.width * 0.3,
+                    page.origin.y + page.size.height * 0.3,
+                );
+                assert!(viewer.note_pointer(at, window, cx));
+                assert!(viewer.editor.composing());
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(typed);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).note_draft(cx))
+                .unwrap()
+                .text,
+            typed
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let id = cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.editor.composing(), "Escape closes the editor");
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            let notes: Vec<_> = edits
+                .live()
+                .filter(|entity| entity.kind == crate::history::annotations::Kind::Note)
+                .collect();
+            assert_eq!(notes.len(), 1, "the typed note is kept");
+            assert_eq!(notes[0].fields["contents"], typed);
+            notes[0].identity.id.clone()
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.focus_note(&id, window, cx);
+                assert!(viewer.edit_selected(window, cx));
+            })
+        });
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).note_draft(cx))
+                .unwrap()
+                .text,
+            typed
+        );
+        // Escape on the reopened note, unchanged, closes it and changes nothing.
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.editor.composing());
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert_eq!(edits.get(&id).unwrap().fields["contents"], typed);
+            assert!(edits.can_undo());
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn linked_note_keeps_the_row_still_and_hands_off_the_newest_text(cx: &mut TestAppContext) {
         let dir = crate::store::testing::scratch("linked-note");

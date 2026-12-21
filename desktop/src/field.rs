@@ -1540,6 +1540,7 @@ mod tests {
     struct NoteHost {
         field: Entity<Field>,
         submitted: Option<String>,
+        escaped: usize,
     }
 
     impl Render for NoteHost {
@@ -1548,8 +1549,9 @@ mod tests {
                 .on_action(cx.listener(|host, _: &CommitNote, _, cx| {
                     host.submitted = host.field.update(cx, Field::begin_commit);
                 }))
-                .on_action(cx.listener(|host, _: &CancelNote, _, cx| {
-                    host.field.update(cx, Field::clear);
+                // As the reader, Escape keeps the draft; the reader adds a changed one.
+                .on_action(cx.listener(|host, _: &CancelNote, _, _| {
+                    host.escaped += 1;
                 }))
                 .child(self.field.clone())
         }
@@ -1564,6 +1566,7 @@ mod tests {
             NoteHost {
                 field,
                 submitted: None,
+                escaped: 0,
             }
         });
         let field = cx.update(|_, cx| host.read(cx).field.clone());
@@ -1591,6 +1594,7 @@ mod tests {
         compose(&field, cx, &[("に", 1)]);
         cx.simulate_keystrokes("escape");
         assert_eq!(text(&field, cx), supported, "cancel only the preedit");
+        assert_eq!(cx.update(|_, cx| host.read(cx).escaped), 0);
         compose(&field, cx, &[("に", 1), ("日本語", 3)]);
         cx.simulate_keystrokes(submit);
         assert_eq!(submitted(cx), None, "preedit cannot enter document history");
@@ -1623,8 +1627,10 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(text(&field, cx), "\n");
         cx.simulate_keystrokes("escape");
+        assert_eq!(cx.update(|_, cx| host.read(cx).escaped), 1);
+        assert_eq!(text(&field, cx), "\n", "Escape keeps the draft");
         cx.simulate_keystrokes(undo);
-        assert_eq!(text(&field, cx), "", "Escape discards the whole draft");
+        assert_eq!(text(&field, cx), "", "and its undo history");
     }
 
     #[gpui::test]

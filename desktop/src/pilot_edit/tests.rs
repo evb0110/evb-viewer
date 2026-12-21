@@ -351,7 +351,7 @@ fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     let stroke = edits
         .ink(
             0,
-            &[[0.2, 0.3], [0.25, 0.35], [0.3, 0.32]],
+            &[vec![[0.2, 0.3], [0.25, 0.35], [0.3, 0.32]]],
             "#e11d48",
             1.,
             0.9,
@@ -361,14 +361,24 @@ fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     assert_eq!(ink.fields["tool"], "draw");
     assert_eq!(ink.fields["strokes"][0].as_array().unwrap().len(), 3);
     assert!((ink.fields["rect"]["height"].as_f64().unwrap() - 0.05).abs() < 1e-9);
-    assert!(edits.ink(0, &[[0.2, 0.3]], "#e11d48", 1., 0.9).is_err());
+    assert!(
+        edits
+            .ink(0, &[vec![[0.2, 0.3]]], "#e11d48", 1., 0.9)
+            .is_err()
+    );
 }
 
 #[test]
 fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let ink = edits
-        .ink(0, &[[0.2, 0.2], [0.3, 0.3], [0.4, 0.2]], "#e11d48", 1., 0.9)
+        .ink(
+            0,
+            &[vec![[0.2, 0.2], [0.3, 0.3], [0.4, 0.2]]],
+            "#e11d48",
+            1.,
+            0.9,
+        )
         .unwrap();
     assert!(edits.resize(&ink, [0.6, 0.4]).unwrap());
     let resized = edits.get(&ink).unwrap();
