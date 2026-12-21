@@ -148,7 +148,8 @@ checkout. Leave `tag` blank and all other switches off. The Next cut uses a
    `reserve_next_tag` succeeded and #2804/#2806 merged) both returned
    `403 Resource not accessible by integration`. Because GitHub's exact rule is narrower
    than "any workflow diff", freezing all of `.github/` until publish is the safe superset,
-   reinforced on PRs by the `Publication Policy` check (`cut-next.mjs --assert-no-live-release-in-flight`),
+   reinforced on PRs by the `Publication Policy` check (`scripts/release/live-release-freeze.mjs`,
+   also exposed as `cut-next.mjs --assert-no-live-release-in-flight`),
    which blocks `.github/` PRs while any live Stable, Electron Nightly, or Next `release.yml`
    run is in flight (ignoring drill runs). The PR guard only catches `.github/` PRs whose CI
    runs during the freeze; already-green auto-merge PRs must be paused by whoever cuts the

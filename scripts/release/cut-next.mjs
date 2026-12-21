@@ -3,15 +3,9 @@
 // release attempts and updater. Never consume an Android or Electron slot.
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import {
-    ACTIVE_RELEASE_RUN_STATUSES,
-    assertNoReleaseInFlight,
-    bumpReleaseVersion,
-    readLatestStableTag,
-    releaseVersionParts,
-    run,
-} from './cut-release.mjs';
-import { isTransientGitHubCliError, listWorkflowRuns } from './github-workflow-run.mjs';
+import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
+import { isTransientGitHubCliError } from './github-workflow-run.mjs';
+import { assertNoLiveReleaseInFlight } from './live-release-freeze.mjs';
 import { requireAncestor, requireGreenPush, withdrawnTags } from './nightly-releases.mjs';
 import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
 import { resolvePolicyModeAtCommit, waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
@@ -176,54 +170,7 @@ export function findOpenGithubAutoMergePrs({ runCommand = run } = {}) {
         .map((pr) => ({ number: Number(pr.number), url: String(pr.url ?? '') }));
 }
 
-/**
- * Checks whether any live (non-drill) `release.yml` run (Stable `Release v*`,
- * Electron `Nightly v*`, or `Next v*`) is currently active. Reuses
- * `ACTIVE_RELEASE_RUN_STATUSES` and `listWorkflowRuns` from `cut-release.mjs`
- * so PR CI blocks `.github/` merges during live release packaging/publication
- * (GitHub rejects workflow-token `POST git/refs` and `POST /releases` with 403
- * when `.github/` diverges from the candidate commit). Ignores dry-run/drill
- * runs (`* drill *`) and completed runs.
- * @param {{
- *   runCommand?: typeof run | undefined,
- *   listWorkflowRunsFn?: typeof listWorkflowRuns | undefined,
- * }} [options]
- */
-export function assertNoLiveReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
-    let runs;
-    try {
-        runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
-    } catch (error) {
-        if (!isTransientGitHubCliError(error)) {
-            throw error;
-        }
-        runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
-    }
-    const activeLiveRun = runs.find((runInfo) => {
-        if (!ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? ''))) {
-            return false;
-        }
-        const title = String(runInfo.displayTitle ?? '');
-        if (/\bdrill\b/iu.test(title)) {
-            return false;
-        }
-        // Live releases run either on main (`workflow_dispatch` for Next/Nightly/Stable)
-        // or on a Stable release tag (`push` on `v*`).
-        return (
-            (runInfo.event === 'workflow_dispatch' && runInfo.headBranch === 'main') ||
-            (runInfo.event === 'push' && /^v\d+\.\d+\.\d+$/u.test(String(runInfo.headBranch ?? ''))) ||
-            /^(?:Next|Nightly|Release)\s+v/u.test(title)
-        );
-    });
-    if (activeLiveRun) {
-        const label = activeLiveRun.displayTitle || `run ${activeLiveRun.databaseId ?? 'unknown'}`;
-        throw new Error(
-            `Active live release in flight (${label}, status: ${activeLiveRun.status}, ${activeLiveRun.url}). ` +
-                '.github/ changes stay frozen until publish because GitHub rejects workflow-token POST git/refs and POST /releases with 403 when .github/ diverges from the release commit. ' +
-                'Re-run Publication Policy after the release publishes.',
-        );
-    }
-}
+export { assertNoLiveReleaseInFlight };
 
 /**
  * Finds the latest `platform-breakpoint.yml` run on `main` for exact `sha`.

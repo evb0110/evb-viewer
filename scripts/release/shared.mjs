@@ -1,8 +1,7 @@
-import { getCliErrorMessage } from '../lib/cli-error.mjs';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errorMessage, run, sleep } from './command-runner.mjs';
 import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -27,11 +26,6 @@ function compact(values) {
 function difference(values, excludedValues) {
     const excluded = new Set(excludedValues);
     return values.filter((value) => !excluded.has(value));
-}
-
-/** @param {number} milliseconds */
-function delay(milliseconds) {
-    return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
 }
 
 export const VALID_RELEASE_LEVELS = new Set(['patch', 'minor', 'major']);
@@ -148,30 +142,7 @@ export async function assertGitHubCliReady(
     );
 }
 
-/**
- * @param {string} command
- * @param {string[]} args
- * @param {import('node:child_process').ExecFileSyncOptions} [options]
- */
-export function run(command, args, options = {}) {
-    const output = execFileSync(command, args, {
-        cwd: process.cwd(),
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        ...options,
-    });
-
-    if (output == null) {
-        return '';
-    }
-
-    return String(output).trim();
-}
-
-export const sleep = delay;
-
-const errorMessage = getCliErrorMessage;
-export { errorMessage };
+export { errorMessage, run, sleep };
 
 /** @param {unknown} error */
 export function getExitStatus(error) {

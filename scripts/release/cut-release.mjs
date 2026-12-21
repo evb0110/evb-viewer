@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { isAtOrAfterCreatedAfter, listWorkflowRuns, waitForWorkflowRunStart } from './github-workflow-run.mjs';
+import { ACTIVE_RELEASE_RUN_STATUSES } from './live-release-freeze.mjs';
 import {
     findLatestMatchingRun,
     listMainPushRuns,
@@ -24,7 +25,7 @@ import { parseNightlyTag, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
-export const ACTIVE_RELEASE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+export { ACTIVE_RELEASE_RUN_STATUSES };
 const DEFAULT_MAX_WAIT_ATTEMPTS = 5;
 const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate', '--from-nightly']);
 const SHA_PATTERN = /^[0-9a-f]{40}$/u;

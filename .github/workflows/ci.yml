@@ -110,7 +110,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/ | grep -q .; then
-            node scripts/release/cut-next.mjs --assert-no-live-release-in-flight
+            node scripts/release/live-release-freeze.mjs
           fi
 
   changed_areas:
