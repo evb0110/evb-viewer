@@ -637,6 +637,44 @@ impl<I> Tiles<I> {
         Some(key)
     }
 
+    /// Dispatches a fast-motion low-resolution preview (`priority`) through the
+    /// thumbnail lane ahead of full-res viewport tiles for passing-through
+    /// pages (D44). Respects `policy.thumbnail_in_flight`.
+    pub fn next_priority_rail_request(
+        &mut self,
+        generation: u64,
+        priority: &[TileKey],
+        ledger: &Ledger,
+    ) -> Option<TileKey> {
+        if self.rail_in_flight.len() >= ledger.policy().thumbnail_in_flight.max(1) {
+            return None;
+        }
+        let key = priority
+            .iter()
+            .find(|key| {
+                self.entries
+                    .get(*key)
+                    .is_some_and(|entry| entry.thumbnail && matches!(entry.state, State::Reserved))
+            })?
+            .clone();
+        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.rail_in_flight
+            .push_back((key.clone(), generation, Instant::now()));
+        self.counts.requests += 1;
+        self.counts.rail_requests += 1;
+        Some(key)
+    }
+
+    /// Whether any fast-motion preview key in `priority` is still reserved or
+    /// decoding in the thumbnail lane (D44).
+    pub fn has_pending_priority_rail(&self, priority: &[TileKey]) -> bool {
+        priority.iter().any(|key| {
+            self.entries.get(key).is_some_and(|entry| {
+                entry.thumbnail && matches!(entry.state, State::Reserved | State::Decoding)
+            })
+        })
+    }
+
     /// The next thumbnail request for the separate rail lane (SB-T4):
     /// respects `policy.thumbnail_in_flight` (1/2/4 by tier), orders visible
     /// thumbnails before render overscan, and yields while visible viewport
@@ -2588,6 +2626,77 @@ mod tests {
                 .iter()
                 .all(|(k, _)| !tiles.is_thumbnail(k))
         );
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn fast_motion_priority_preview_dispatches_ahead_of_full_res_and_releases_on_delivery() {
+        let mut ledger = Ledger::new(Policy::CONSTRAINED);
+        let mut tiles = Tiles::default();
+        let preview = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 99,
+            rotation: 0,
+            scale: 418,
+            raster: (256, 331),
+            rect: [0, 0, 256, 331],
+        };
+        let sharp: Vec<TileKey> = grid(1468, 1900, [0, 0, 1468, 1900], 512)
+            .into_iter()
+            .map(|rect| TileKey {
+                document: 1,
+                revision: Arc::from("r1"),
+                appearance: 0,
+                page: 99,
+                rotation: 0,
+                scale: 2400,
+                raster: (1468, 1900),
+                rect,
+            })
+            .collect();
+        let priority = vec![preview.clone()];
+
+        tiles.plan_with_rail(
+            sharp.clone(),
+            priority.clone(),
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        // Normal rail lane yields while viewport tiles are reserved, but the
+        // fast-motion priority preview lane dispatches immediately.
+        assert_eq!(tiles.next_rail_request(1, &ledger), None);
+        assert!(tiles.has_pending_priority_rail(&priority));
+        assert_eq!(
+            tiles.next_priority_rail_request(1, &priority, &ledger),
+            Some(preview.clone())
+        );
+        // Still pending while Decoding so full-res tiles wait for the 1-tile preview.
+        assert!(tiles.has_pending_priority_rail(&priority));
+
+        // Once delivered and uploaded, priority is no longer pending and sharp
+        // viewport tiles proceed while the preview serves as a fast-motion stand-in.
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(preview.clone())
+        );
+        tiles.uploaded(&preview, 55u32);
+        assert!(!tiles.has_pending_priority_rail(&priority));
+        let probe = TileKey {
+            rect: [0, 0, 0, 0],
+            ..sharp[0].clone()
+        };
+        assert_eq!(
+            tiles.reveal_page_with_thumbnails(&probe, &sharp, true),
+            PageReveal::StandIns(vec![(&preview, &55u32)])
+        );
+        assert!(tiles.next_request(2, &ledger).is_some());
 
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
