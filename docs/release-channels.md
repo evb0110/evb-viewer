@@ -131,17 +131,21 @@ Its sequence starts at 1 each UTC day. Failed attempts, drafts, withdrawn
 releases and tags reserve their slots independently of Electron.
 
 Dispatch `release.yml` once on `main` with `channel=nightly`, `publish_next=true`,
-`candidate_sha` and `version` from the plan. Leave `tag` blank and all other
-switches off. Keep `main` fixed through `Validate release target and credentials`
-and `Reserve EVB Viewer Next tag`; once `Reserve EVB Viewer Next tag` pins the
-tag at the validated commit, merges (including workflow changes) may resume
-freely while packaging runs. Record the run ID before retrying any interrupted
-request. To minimize the freeze window without weakening the exact-SHA gate, run
+`candidate_sha` and `version` from the plan, from an up-to-date `origin/main`
+checkout. Leave `tag` blank and all other switches off. Keep `main` fixed
+through `Validate release target and credentials` and `Reserve EVB Viewer Next
+tag`; once the tag is pinned at the validated commit, non-`.github/` merges may
+resume while packaging runs, but **hold all `.github/` merges until publish
+completes** (a workflow change on `main` ahead of the candidate commit causes
+`GITHUB_TOKEN` to reject release publication with HTTP 403). Record the run ID
+before retrying any interrupted request. To minimize the initial freeze window
+without weakening the exact-SHA gate, run
 `node scripts/release/cut-next.mjs --wait-and-dispatch`: it waits (5 s poll)
 for the exact `origin/main` head's `ci.yml` `gates_ok` push verdict (and
 `platform-breakpoint.yml` when required by `scripts/ci/lanes.ts`), confirms
-`origin/main` did not move, dispatches `release.yml` immediately, and prints
-`FREEZE OVER` once `Reserve EVB Viewer Next tag` succeeds.
+`origin/main` did not move (`tests/unit/scripts/nextRelease.test.ts`),
+dispatches `release.yml` immediately, and reports once `Reserve EVB Viewer Next
+tag` succeeds.
 
 The protected Nightly environment signs and notarizes the macOS build.
 Windows follows the repository publisher enrollment. Each package job checks
@@ -160,8 +164,11 @@ the endpoint no longer selects it and deliver a higher known-good Next build.
 
 The declarative lane table in `scripts/ci/lanes.ts` (`CI_POLICY_MODE`,
 currently `'desktop-focus'`) is the single source of truth for per-push,
-breakpoint, daily, and release gates. Flip `CI_POLICY_MODE` to `'full'` to end
-the shortcut across PRs, `main`, and Stable/Android releases in one line.
+breakpoint, daily, and release gates (`tests/unit/scripts/changedAreaClassifier.test.ts`
+verifies workflow drift against `lanes.ts`, and `tests/unit/scripts/waitForExactShaCi.test.ts`
+and `tests/unit/scripts/releasePolicy.test.ts` verify release-gate enforcement).
+Flip `CI_POLICY_MODE` to `'full'` to end the shortcut across PRs, `main`, and
+Stable/Android releases in one line.
 
 - **Per push (PRs and `main` under `'desktop-focus'`):** platform-neutral
   `desktop/` diffs run full Linux `fmt`/`clippy`/`test` plus a fast cached
@@ -193,3 +200,9 @@ the shortcut across PRs, `main`, and Stable/Android releases in one line.
   release (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
   `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
   `-O3` (`CGU=1`) release builds.
+- **Partial checkouts and helper archives:** Any script executed from a sparse
+  checkout or a `git archive` helper bundle (for example
+  `scripts/release/wait-for-shared-build.mjs` in `release.yml`) must ship every
+  relative module it imports in that same checkout or archive, or the job fails
+  at runtime with `ERR_MODULE_NOT_FOUND`. `tests/unit/scripts/releasePolicy.test.ts`
+  enforces relative-import closure for the release shared-build helper archive.
