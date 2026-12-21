@@ -5,6 +5,7 @@ use calloop::{
     generic::{FdWrapper, Generic},
 };
 use core::str;
+use evb_pointer::{PointerSample, Source};
 use gpui::{Capslock, GraphicalEnvironment};
 use gpui_util::{
     ResultExt as _,
@@ -163,6 +164,7 @@ pub struct Xdnd {
 
 #[derive(Debug)]
 struct PointerDeviceState {
+    source: Source,
     horizontal: ScrollAxisState,
     vertical: ScrollAxisState,
 }
@@ -885,6 +887,24 @@ impl X11Client {
             .map(|window_reference| window_reference.window.clone())
     }
 
+    // XI2 delivers each motion separately. The source id, unlike the
+    // shared master id, identifies the tool that produced this sample.
+    fn pointer_input(
+        &self,
+        window: &X11WindowStatePtr,
+        source_id: xinput::DeviceId,
+        input: PlatformInput,
+    ) {
+        let source = self
+            .0
+            .borrow()
+            .pointer_device_states
+            .get(&source_id)
+            .map(|device| device.source)
+            .unwrap_or_default();
+        PointerSample::new(source).dispatch(|| window.handle_input(input));
+    }
+
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::UnmapNotify(event) => {
@@ -1281,13 +1301,17 @@ impl X11Client {
                         let current_count = state.current_count;
 
                         drop(state);
-                        window.handle_input(PlatformInput::MouseDown(gpui::MouseDownEvent {
-                            button,
-                            position,
-                            modifiers,
-                            click_count: current_count,
-                            first_mouse: false,
-                        }));
+                        self.pointer_input(
+                            &window,
+                            event.sourceid,
+                            PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button,
+                                position,
+                                modifiers,
+                                click_count: current_count,
+                                first_mouse: false,
+                            }),
+                        );
                     }
                     Some(ButtonOrScroll::Scroll(direction)) => {
                         drop(state);
@@ -1329,12 +1353,16 @@ impl X11Client {
                     Some(ButtonOrScroll::Button(button)) => {
                         let click_count = state.current_count;
                         drop(state);
-                        window.handle_input(PlatformInput::MouseUp(gpui::MouseUpEvent {
-                            button,
-                            position,
-                            modifiers,
-                            click_count,
-                        }));
+                        self.pointer_input(
+                            &window,
+                            event.sourceid,
+                            PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button,
+                                position,
+                                modifiers,
+                                click_count,
+                            }),
+                        );
                     }
                     Some(ButtonOrScroll::Scroll(_)) => {}
                     None => {}
@@ -1381,11 +1409,15 @@ impl X11Client {
                 drop(state);
 
                 if event.valuator_mask[0] & 3 != 0 {
-                    window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                        position,
-                        pressed_button,
-                        modifiers,
-                    }));
+                    self.pointer_input(
+                        &window,
+                        event.sourceid,
+                        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position,
+                            pressed_button,
+                            modifiers,
+                        }),
+                    );
                 }
 
                 state = self.0.borrow_mut();
@@ -1424,11 +1456,15 @@ impl X11Client {
                 drop(state);
 
                 let window = self.get_window(event.event)?;
-                window.handle_input(PlatformInput::MouseExited(gpui::MouseExitEvent {
-                    pressed_button,
-                    position,
-                    modifiers,
-                }));
+                self.pointer_input(
+                    &window,
+                    event.sourceid,
+                    PlatformInput::MouseExited(gpui::MouseExitEvent {
+                        pressed_button,
+                        position,
+                        modifiers,
+                    }),
+                );
                 window.set_hovered(false);
             }
             Event::XinputHierarchy(event) => {
@@ -2479,7 +2515,8 @@ fn current_pointer_device_states(
     )
     .log_err()?;
 
-    let pointer_device_states = pointer_states(&devices_query_result.infos, scroll_values_to_preserve);
+    let pointer_device_states =
+        pointer_states(&devices_query_result.infos, scroll_values_to_preserve);
     if pointer_device_states.is_empty() {
         log::error!("Found no xinput mouse pointers.");
     }
@@ -2514,12 +2551,14 @@ fn pointer_states(
                     .iter()
                     .find(|data| data.scroll_type == xinput::ScrollType::VERTICAL)
                     .map(|data| scroll_data_to_axis_state(data, old_vertical));
-                if horizontal.is_none() && vertical.is_none() {
+                let source = pointer_source(info);
+                if source == Source::Mouse && horizontal.is_none() && vertical.is_none() {
                     None
                 } else {
                     Some((
                         info.deviceid,
                         PointerDeviceState {
+                            source,
                             horizontal: horizontal.unwrap_or_else(Default::default),
                             vertical: vertical.unwrap_or_else(Default::default),
                         },
@@ -2528,6 +2567,34 @@ fn pointer_states(
             }),
     );
     pointer_device_states
+}
+
+fn pointer_source(device: &xinput::XIDeviceInfo) -> Source {
+    if let Some(touch) = device
+        .classes
+        .iter()
+        .find_map(|class| class.data.as_touch())
+    {
+        return if touch.mode == xinput::TouchMode::DIRECT {
+            Source::Touch
+        } else {
+            Source::Mouse // a touchpad
+        };
+    }
+    // XI2 has no tablet class. Xwayland uses "xwayland-tablet stylus:N"
+    // and "... eraser:N". Xorg tablet drivers use the same tool suffixes.
+    let name = String::from_utf8_lossy(&device.name);
+    match name
+        .split(':')
+        .next()
+        .and_then(|name| name.split_ascii_whitespace().next_back())
+    {
+        Some(tool) if tool.eq_ignore_ascii_case("eraser") => Source::Eraser,
+        Some(tool) if tool.eq_ignore_ascii_case("stylus") || tool.eq_ignore_ascii_case("pen") => {
+            Source::Pen
+        }
+        _ => Source::Mouse,
+    }
 }
 
 /// Returns true if the device is a pointer device. Does not include pointer device groups.
@@ -2935,7 +3002,34 @@ mod tests {
             device(11, "xwayland-tablet eraser:10"),
         ];
         let states = pointer_states(&devices, &BTreeMap::new());
-        assert!(states.contains_key(&10) && states.contains_key(&11));
+        assert_eq!(states[&10].source, Source::Pen);
+        assert_eq!(states[&11].source, Source::Eraser);
+        assert_eq!(
+            pointer_source(&device(12, "xwayland-tablet cursor:10")),
+            Source::Mouse
+        );
+        assert_eq!(
+            pointer_source(&device(13, "Tablet Pen eraser")),
+            Source::Eraser
+        );
+        assert_eq!(pointer_source(&device(14, "Tablet Pen")), Source::Pen);
+        assert_eq!(pointer_source(&device(15, "USB Mouse")), Source::Mouse);
+
+        for (mode, source) in [
+            (xinput::TouchMode::DIRECT, Source::Touch),
+            (xinput::TouchMode::DEPENDENT, Source::Mouse),
+        ] {
+            let mut touch = device(16, "touch");
+            touch.classes.push(xinput::DeviceClass {
+                len: 2,
+                sourceid: 16,
+                data: xinput::DeviceClassData::Touch(xinput::DeviceClassDataTouch {
+                    mode,
+                    num_touches: 4,
+                }),
+            });
+            assert_eq!(pointer_source(&touch), source);
+        }
     }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {
