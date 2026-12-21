@@ -759,7 +759,7 @@ fn painted_labels(path: &Path) {
     ];
     for id in [5, 6] {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{id} 0 R] >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [{id} 0 R] >>"
         ));
     }
     for i in 0..2 {
@@ -823,7 +823,7 @@ fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
             vec![
                 "<< /Type /Catalog /Pages 2 0 R >>".into(),
                 "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>".into(),
             ],
         )
     });
