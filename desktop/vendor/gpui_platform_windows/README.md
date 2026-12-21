@@ -6,7 +6,13 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
 
-`src/events.rs` carries the caption hit-testing patch.
+`src/events.rs` carries two patches.
+
+**Tablet input.** Dispatch pen contact and hover from `WM_POINTER*` with
+the current tool, barrel button and coalesced positions in logical client
+coordinates. Windows still promotes touch to mouse events, which carry
+their source through `GetCurrentInputMessageSource`. The viewer uses that
+source to ignore a palm during a stroke.
 
 **Caption button hit-testing.** Backports
 [GPUI #4598](https://github.com/zed-industries/zed/issues/4598) in
@@ -17,7 +23,9 @@ buttons stays clickable and Windows 11 snap layouts trigger on `HTMAXBUTTON`,
 while free title-row drag space (`HTCAPTION`) still yields to the top resize
 band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 
+Both test modules import Rust's built-in `test` attribute explicitly to
+avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with
-`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests`.
+`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
