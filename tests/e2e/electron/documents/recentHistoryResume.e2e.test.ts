@@ -161,6 +161,17 @@ async function runResumeAfterClearingHistory() {
         (element) => (element as HTMLElement).dataset.tabId ?? '',
     );
     expect(sourceTabId).not.toBe('');
+    // A page marks itself rendered as soon as its canvas commits; its text layer populates right after.
+    await session.page.waitForFunction(
+        () => {
+            const host =
+                document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]') ??
+                document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
+            const text = host?.querySelector('.text-layer')?.textContent ?? '';
+            return Boolean(host?.querySelector('.page_container--rendered') && text.includes('E2E Multi Page Fixture 1/12'));
+        },
+        { timeout: 10_000 },
+    );
     const initialSurface = await readResumeSurface(session.page);
     expect(initialSurface.renderedPages).toBeGreaterThan(0);
     expect(initialSurface.text).toContain('E2E Multi Page Fixture 1/12');
