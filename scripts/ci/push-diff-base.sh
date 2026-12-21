@@ -156,7 +156,7 @@ step_safe_for_prefix() {
     local step_proof_file="$3"
     local selection_json=""
     selection_json="$(node "${SCRIPT_DIR}/classify-changed-areas.mjs" --event=push --base="$step_before" --head="$step_head" 2>/dev/null)" || return 1
-    if [ "${DESKTOP_FOCUS:-false}" != "true" ] || jq -e '(.selected | index("build_wasm")) != null' <<<"$selection_json" >/dev/null 2>&1; then
+    if [ "${EVB_CI_DESKTOP_FOCUS:-false}" != "true" ] || jq -e '(.selected | index("build_wasm")) != null' <<<"$selection_json" >/dev/null 2>&1; then
         if step_touches_wasm_inputs "$step_before" "$step_head"; then
             return 1
         fi

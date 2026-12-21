@@ -4036,22 +4036,32 @@ exit 1
                 ),
             ).toThrow(/Incomplete changed-area job selection/u);
 
-            // ci.yml exposes the single DESKTOP_FOCUS env switch and daily schedule trigger.
+            // ci.yml exposes the single DESKTOP_FOCUS env switch, daily schedule trigger, and failure reporter.
             const ciWorkflow = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
                 on: { schedule?: Array<{ cron: string }> };
                 env: Record<string, string>;
                 jobs: Record<
                     string,
-                    { outputs?: Record<string, string>; steps: Array<{ name?: string; run?: string; env?: Record<string, string> }> }
+                    {
+                        if?: string;
+                        needs?: string | string[];
+                        outputs?: Record<string, string>;
+                        permissions?: Record<string, string>;
+                        steps: Array<{ name?: string; run?: string; env?: Record<string, string> }>;
+                    }
                 >;
             };
             expect(ciWorkflow.env.DESKTOP_FOCUS).toBe('true');
             expect(ciWorkflow.on.schedule?.length ?? 0).toBeGreaterThanOrEqual(1);
             expect(ciWorkflow.jobs.changed_areas?.outputs?.desktop_focus).toBe('${{ steps.classify.outputs.desktop_focus }}');
             const classifyStep = ciWorkflow.jobs.changed_areas?.steps.find((step) => step.name === 'Classify changed areas');
-            expect(classifyStep?.run).toContain('--desktop-focus="$DESKTOP_FOCUS"');
+            expect(classifyStep?.run).toContain('--desktop-focus="$EVB_CI_DESKTOP_FOCUS"');
+            expect(classifyStep?.env?.EVB_CI_DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
             const requireStep = ciWorkflow.jobs.gates_ok?.steps.find((step) => step.name === 'Require every applicable gate');
-            expect(requireStep?.env?.DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
+            expect(requireStep?.env?.EVB_CI_DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
+            expect(ciWorkflow.jobs.notify_scheduled_failure?.if).toContain("github.event_name == 'schedule'");
+            expect(ciWorkflow.jobs.notify_scheduled_failure?.if).toContain("needs.gates_ok.result != 'success'");
+            expect(ciWorkflow.jobs.notify_scheduled_failure?.permissions?.issues).toBe('write');
         });
     });
 });

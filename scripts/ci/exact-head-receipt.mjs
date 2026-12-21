@@ -291,7 +291,7 @@ function defaultGhBuffer(endpoint) {
 function defaultClassifyMainMerge(headSha) {
     return classifyChangedFiles(getChangedFiles({ base: `${headSha}^1`, head: headSha }), {
         event: 'pull_request',
-        desktopFocus: process.env.DESKTOP_FOCUS === 'true',
+        desktopFocus: process.env.EVB_CI_DESKTOP_FOCUS === 'true',
     });
 }
 

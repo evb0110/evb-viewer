@@ -1051,7 +1051,7 @@ export function requireWorkflowGates(needs, event) {
         throw new Error('Invalid changed-area job selection');
     }
     const fullRunEvent = event === 'workflow_dispatch' || event === 'schedule';
-    if (desktopFocus && (fullRunEvent || process.env.DESKTOP_FOCUS === 'false')) {
+    if (desktopFocus && (fullRunEvent || process.env.EVB_CI_DESKTOP_FOCUS === 'false')) {
         throw new Error('Incomplete changed-area job selection');
     }
     /** @type {Set<string>} */
@@ -2366,7 +2366,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
             ? { runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit }
             : null;
     const wasmCacheHit = readSingleArg(argv, 'wasm-cache-hit') === 'true';
-    const desktopFocus = (readSingleArg(argv, 'desktop-focus') ?? process.env.DESKTOP_FOCUS ?? 'false') === 'true';
+    const desktopFocus = (readSingleArg(argv, 'desktop-focus') ?? process.env.EVB_CI_DESKTOP_FOCUS ?? 'false') === 'true';
 
     const provedRust = isVerifiedTree ? parseProvedRustArg(readSingleArg(argv, 'proved-rust')) : null;
     const prBody = readSingleArg(argv, 'pr-body') ?? process.env.PR_BODY ?? '';

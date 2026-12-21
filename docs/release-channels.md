@@ -193,8 +193,10 @@ sets a single top-level switch: `DESKTOP_FOCUS: 'true'`.
   Nightly, and Android releases unless an exact-SHA full `ci.yml` run
   (`workflow_dispatch` or `schedule`) passed `gates_ok` on that commit. EVB Viewer
   Next (`publish_next=true`) and rehearsals keep using `main`'s exact-SHA push
-  `gates_ok` verdict directly. A red daily scheduled run blocks the next Stable
-  release, not Next desktop work.
+  `gates_ok` verdict directly. A red daily scheduled run automatically opens or
+  comments on a `ci-daily-failure` GitHub issue with the failing jobs and commit
+  range since the last green daily run, blocking the next Stable release (not
+  Next desktop work).
 - **How to undo:** flip `DESKTOP_FOCUS: 'true'` to `DESKTOP_FOCUS: 'false'` in
   `.github/workflows/ci.yml` (one line) to restore full cross-product gating on
   `native/**` pushes and normal `push`-verdict Stable cutting.
