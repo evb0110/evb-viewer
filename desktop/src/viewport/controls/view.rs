@@ -1223,7 +1223,7 @@ impl Viewer {
             }
             if let Some(path) = self.options.file.clone() {
                 let retry_viewer = weak.clone();
-                item = item.action(
+                let mut retry =
                     ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| {
                             if viewer.controls.error.is_none() && viewer.retained_output() {
@@ -1242,9 +1242,11 @@ impl Viewer {
                             }
                             application::submit(vec![path.clone()], cx);
                         });
-                    })
-                    .primary(),
-                );
+                    });
+                if !keep_unsaved {
+                    retry = retry.primary();
+                }
+                item = item.action(retry);
             }
             let dismiss_viewer = weak.clone();
             item = item.on_dismiss(move |_, cx| {
@@ -2043,11 +2045,7 @@ impl Viewer {
                 if queues.is_empty() {
                     rows.push((text(cx, "print.action"), String::new()));
                 } else {
-                    rows.extend(
-                        queues
-                            .iter()
-                            .map(|queue| (text(cx, "print.title"), queue.clone())),
-                    );
+                    rows.extend(queues.iter().map(|queue| (queue.clone(), String::new())));
                 }
                 ("print.title", rows)
             }
@@ -2175,30 +2173,7 @@ impl Viewer {
         if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
             && (prepared.omitted > 0 || !prepared.warnings.is_empty())
         {
-            let count = if prepared.omitted > 0 {
-                prepared.omitted as usize
-            } else {
-                prepared.warnings.len()
-            };
-            let title_text = text(cx, "print.omittedAnnotationsTitle");
-            let mut warning = settings
-                .active
-                .strings
-                .count("print.omittedAnnotationsDescription", count);
-            if !prepared.warnings.is_empty() {
-                let mut pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
-                pages.sort_unstable();
-                pages.dedup();
-                let list: Vec<String> = pages.iter().map(u32::to_string).collect();
-                let page_label = settings
-                    .active
-                    .strings
-                    .text("print.fileNamePages")
-                    .replace("{pages}", &list.join(", "));
-                warning.push_str(" (");
-                warning.push_str(&page_label);
-                warning.push(')');
-            }
+            let (title_text, warning) = super::super::export::print_warning_copy(prepared, cx);
             modal = modal.child(
                 div()
                     .id("print-warning")
@@ -2646,5 +2621,47 @@ mod tests {
             );
             assert!(viewer.overlay(window, cx).is_some());
         });
+    }
+
+    #[gpui::test]
+    fn failed_open_toast_with_retained_unsaved_output_has_only_one_primary_button(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("one-primary", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(
+                        0,
+                        doc.pages[0],
+                        &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.options.file = Some(dir.join("editable.pdf"));
+                viewer.document = None;
+                viewer.status = Status::Failed("failed to open".into());
+                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+                let toast = toasts
+                    .iter()
+                    .find(|t| t.id.as_ref() == "viewer-open-tab-1")
+                    .expect("failed open toast present");
+                let ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+                assert_eq!(ids, vec!["save-output", "retry-open"]);
+                let primaries: Vec<&str> = toast
+                    .actions
+                    .iter()
+                    .filter(|a| a.primary)
+                    .map(|a| a.id.as_ref())
+                    .collect();
+                assert_eq!(
+                    primaries,
+                    vec!["save-output"],
+                    "retained unsaved output toast must have only Save As as primary button"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

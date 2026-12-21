@@ -4,6 +4,8 @@ pub mod docx;
 mod extract;
 mod printing;
 mod publication;
+#[cfg(test)]
+pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
 pub(crate) use publication::recover;
 
