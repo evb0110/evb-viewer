@@ -1,9 +1,9 @@
 //! Publication to files on this computer: `electron/file-access/documentPublication.ts`.
 //!
-//! A destination's witness is its metadata fact, so the common path reads no bytes. The revision is copied
-//! beside the destination under a name the pending publish records before the file exists; that copy's
-//! metadata is the witness staged before the replacement, which a rename keeps. A Save checks the destination
-//! against the baseline as close to the replacement as it can and moves the replaced file aside. Bytes another
+//! The revision is copied beside the destination under a name the pending publish records before the file
+//! exists. The journal uses the copy's metadata as the witness a rename keeps. Before replacement, the
+//! copy's bytes are checked against the revision. A Save checks the destination against the baseline
+//! as close to the replacement as it can and moves the replaced file aside. Bytes another
 //! program wrote around the publication are never deleted: they stay beside the file as "(original)".
 
 use super::lease;
@@ -11,7 +11,7 @@ use super::manifest::PendingPublish;
 use super::replace::{self, PathState};
 use super::{StoreError, drill, fsio, witness};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_PATH_COMPONENT_BYTES: usize = 255;
@@ -269,6 +269,35 @@ fn copy_revision(source: &Source<'_>, temp: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A same-size write can leave the timestamp unchanged. Compare the full logical revision, which
+/// may be shorter than its backing file, and recheck the staging name after reading it.
+fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<()> {
+    let Some(stat) = witness::path_stat(temp)? else {
+        return Err(replace::changed());
+    };
+    if stat.size != source.length || stat.fact() != fact {
+        return Err(replace::changed());
+    }
+    let mut revision = File::open(source.path)?;
+    let mut staged = File::open(temp)?;
+    let mut expected = vec![0; witness::BLOCK_BYTES];
+    let mut found = vec![0; witness::BLOCK_BYTES];
+    let mut left = source.length;
+    while left > 0 {
+        let n = left.min(witness::BLOCK_BYTES as u64) as usize;
+        revision.read_exact(&mut expected[..n])?;
+        staged.read_exact(&mut found[..n])?;
+        if found[..n] != expected[..n] {
+            return Err(replace::changed());
+        }
+        left -= n as u64;
+    }
+    if witness::path_fact(temp)?.as_deref() != Some(fact) {
+        return Err(replace::changed());
+    }
+    Ok(())
+}
+
 /// Publishes `source` to `destination`: a Save checked against `expected`, or a Save As with `None`.
 pub fn publish(
     destination: &Path,
@@ -304,10 +333,7 @@ pub fn publish(
         let mut checked: Option<Checked> = None;
         let backup = expected.map(|_| displaced_path(destination));
         let replaced = replace::atomic_replace(&temp, destination, backup.as_deref(), &mut || {
-            // Check the journaled copy at the same boundary as the destination, including retries.
-            if witness::path_fact(&temp)?.as_ref() != Some(&fact) {
-                return Err(replace::changed());
-            }
+            check_staged(&source, &temp, &fact)?;
             let Some(expected) = expected else {
                 return assert_writable(destination);
             };
