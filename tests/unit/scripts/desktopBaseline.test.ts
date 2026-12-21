@@ -144,21 +144,27 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');
     });
 
-    it('judges second-window teardown after cycle-1 warmup by after-close growth and what the last close kept', () => {
+    it('judges second-window teardown after warmup by after-close growth and what the last close kept', () => {
         const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
             mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
             memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
         });
-        // Cycle 1 adds a one-time +20 warmup (idle 100 -> closed 120); cycles 2..10 open to 160 and close back to 130 (kept 10/40 = 0.25).
+        // One-time warmup can settle on cycle 1 or cycle 2 (glibc M_MMAP_THRESHOLD):
+        // idle=100, closed(1)=100, closed(2)=125, closed(3..9)=120 (median 2..4 = 120),
+        // open(10)=160, closed(10)=130 -> keptFraction = (130 - 120) / (160 - 120) = 0.25.
         const samples = [
             sample('idle', 0, 100),
             sample('open', 1, 140),
-            sample('closed', 1, 120),
-            ...Array.from({ length: 9 }, (_, index) => [sample('open', index + 2, 160), sample('closed', index + 2, 130)]).flat(),
+            sample('closed', 1, 100),
+            sample('open', 2, 160),
+            sample('closed', 2, 125),
+            ...Array.from({ length: 7 }, (_, index) => [sample('open', index + 3, 160), sample('closed', index + 3, 120)]).flat(),
+            sample('open', 10, 160),
+            sample('closed', 10, 130),
         ];
         expect(evaluateTeardown(samples)).toMatchObject({
             idleBytes: 100,
-            warmupClosedBytes: 120,
+            warmupBaselineBytes: 120,
             warmupDeltaBytes: 20,
             growthPercent: 0,
             keptFraction: 0.25,

@@ -49,7 +49,7 @@ function cycleGrowth(bytesByCycle: readonly number[]) {
     const median = (values: readonly number[]) => [...values].sort((a, b) => a - b)[1]!;
     const early = median(bytesByCycle.slice(1, 4));
     const late = median(bytesByCycle.slice(7, 10));
-    return { growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
+    return { early, growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
 }
 
 export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cycleSchema>>[]) {
@@ -68,9 +68,10 @@ export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cy
 /**
  * Memory returns when closing the second window gives back what opening it
  * took, cycle after cycle: the after-close samples follow the G09 rule of
- * `cycleGrowth` (cycles 2–4 vs 8–10, skipping cycle 1's one-time swapchain and
- * driver/LLVM warmup) and the last close keeps at most half of what the last
- * open added above the post-warmup closed baseline (cycle 1).
+ * `cycleGrowth` (cycles 2–4 vs 8–10, past one-time swapchain/LLVM/glibc
+ * arena warmup) and the last close keeps at most half of what the last open
+ * added above that same post-warmup closed baseline (`early`, median of
+ * cycles 2–4).
  */
 export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[], reader = false) {
     const expected = [
@@ -89,14 +90,13 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
     }
     const bytes = (phase: 'open' | 'closed', cycle: number) => samples[phase === 'open' ? 2 * cycle - 1 : 2 * cycle]!.memory.bytes;
     const idle = samples[0]!.memory.bytes;
-    const warmupClosed = bytes('closed', 1);
-    const { growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
-    const keptFraction = (bytes('closed', CYCLES) - warmupClosed) / Math.max(1, bytes('open', CYCLES) - warmupClosed);
+    const { early: warmupBaseline, growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
+    const keptFraction = (bytes('closed', CYCLES) - warmupBaseline) / Math.max(1, bytes('open', CYCLES) - warmupBaseline);
     const retained = reader ? checkReaders(samples) : [];
     return {
         idleBytes: idle,
-        warmupClosedBytes: warmupClosed,
-        warmupDeltaBytes: warmupClosed - idle,
+        warmupBaselineBytes: warmupBaseline,
+        warmupDeltaBytes: warmupBaseline - idle,
         perCycle: Array.from({ length: CYCLES }, (_, i) => ({
             cycle: i + 1,
             openedBytes: bytes('open', i + 1) - idle,
