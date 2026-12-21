@@ -21,13 +21,19 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
+struct ExportOutcome {
+    line: String,
+    warn: bool,
+    retry_djvu: bool,
+    /// Output file to reveal in the file manager for this outcome (W44).
+    reveal: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
-    /// The outcome line, whether it warns, and whether it offers DjVu Retry.
-    outcome: Option<(String, bool, bool)>,
-    /// Output file to reveal in the file manager after a completed export (W44).
-    reveal: Option<PathBuf>,
+    /// The outcome line, whether it warns, whether it offers DjVu Retry, and its reveal path.
+    outcome: Option<ExportOutcome>,
     _task: Option<Task<()>>,
 }
 
@@ -151,7 +157,7 @@ impl Viewer {
                     }
                 };
                 viewer.export.running = Some((Running::Docx(stop.clone()), 0, selected_count));
-                viewer.export.reveal = None;
+                viewer.export.outcome = None;
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
                 Some((path, cx.global::<Settings>().active.strings.clone()))
@@ -238,9 +244,13 @@ impl Viewer {
                     Err(message) => ("failed", Some((message, true, false))),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
-                viewer.export.reveal =
-                    matches!(event, "saved" | "partial").then_some(reveal_target);
-                viewer.export.outcome = outcome;
+                let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
+                viewer.export.outcome = outcome.map(|(line, warn, retry_djvu)| ExportOutcome {
+                    line,
+                    warn,
+                    retry_djvu,
+                    reveal,
+                });
                 cx.notify();
             });
         }));
@@ -305,7 +315,12 @@ impl Viewer {
             return Some(item);
         }
 
-        let (line, warn, retry_djvu) = self.export.outcome.as_ref()?;
+        let ExportOutcome {
+            line,
+            warn,
+            retry_djvu,
+            reveal,
+        } = self.export.outcome.as_ref()?;
         let mut item = ToastItem::new(
             format!("export-{tab_id}"),
             if *warn {
@@ -336,7 +351,7 @@ impl Viewer {
                 .primary(),
             );
         }
-        if let Some(path) = self.export.reveal.clone() {
+        if let Some(path) = reveal.clone() {
             let reveal_label = strings.text("status.showInFolder").to_owned();
             item = item.action(ToastAction::new(
                 "export-reveal-in-folder",
@@ -350,7 +365,6 @@ impl Viewer {
         item = item.on_dismiss(move |_, cx| {
             let _ = dismiss_viewer.update(cx, |viewer, cx| {
                 viewer.export.outcome = None;
-                viewer.export.reveal = None;
                 cx.notify();
             });
         });
@@ -700,8 +714,12 @@ impl Viewer {
                     ),
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
-                viewer.export.outcome = notice;
-                viewer.export.reveal = reveal;
+                viewer.export.outcome = notice.map(|(line, warn, retry_djvu)| ExportOutcome {
+                    line,
+                    warn,
+                    retry_djvu,
+                    reveal,
+                });
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
                 cx.notify();
             });
@@ -804,7 +822,12 @@ impl Viewer {
                         let unconfirmed = report["confirmed"] == false;
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
-                        viewer.export.outcome = Some((cx.global::<Settings>().active.strings.text(key).to_owned(), unconfirmed, false));
+                        viewer.export.outcome = Some(ExportOutcome {
+                            line: cx.global::<Settings>().active.strings.text(key).to_owned(),
+                            warn: unconfirmed,
+                            retry_djvu: false,
+                            reveal: None,
+                        });
                         cx.notify();
                     }
                     Err(error) if error.code == "cancelled" => viewer.print_cancelled(cx),
@@ -817,15 +840,17 @@ impl Viewer {
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
-        self.export.outcome = Some((
-            cx.global::<Settings>()
+        self.export.outcome = Some(ExportOutcome {
+            line: cx
+                .global::<Settings>()
                 .active
                 .strings
                 .text("print.cancelled")
                 .to_owned(),
-            false,
-            false,
-        ));
+            warn: false,
+            retry_djvu: false,
+            reveal: None,
+        });
         cx.notify();
     }
 
@@ -841,7 +866,96 @@ impl Viewer {
                 .text("print.failedWithReason")
                 .replace("{reason}", &error.message),
         };
-        self.export.outcome = Some((message, true, false));
+        self.export.outcome = Some(ExportOutcome {
+            line: message,
+            warn: true,
+            retry_djvu: false,
+            reveal: None,
+        });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+    use crate::viewport::tab::tests::editable_tab;
+    use std::fs;
+
+    #[gpui::test]
+    fn export_docx_command_while_running_cancels_instead_of_opening_dialog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("cancel-docx-command", cx);
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.running = Some((Running::Docx(stop.clone()), 1, 5));
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ExportDocx),
+                    Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+                assert!(
+                    stop.stopped(),
+                    "File -> Cancel DOCX Export must stop the running DOCX export"
+                );
+                assert_eq!(
+                    viewer.dialog_kind(),
+                    None,
+                    "Cancel DOCX Export must not open another export dialog"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn later_print_result_does_not_keep_previous_export_reveal_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("stale-reveal-action", cx);
+        let exported = dir.join("old-export.docx");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.outcome = Some(ExportOutcome {
+                    line: "Exported".into(),
+                    warn: false,
+                    retry_djvu: false,
+                    reveal: Some(exported.clone()),
+                });
+                let first = viewer
+                    .export_toast("tab-1", &cx.entity(), cx)
+                    .expect("first export toast");
+                assert!(
+                    first
+                        .actions
+                        .iter()
+                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                    "completed export toast offers Show in Folder"
+                );
+
+                // Print is later cancelled without dismissing the earlier export toast.
+                viewer.print_cancelled(cx);
+                let second = viewer
+                    .export_toast("tab-1", &cx.entity(), cx)
+                    .expect("cancelled print toast");
+                assert!(
+                    !second
+                        .actions
+                        .iter()
+                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                    "later print result must not offer Show in Folder for an older exported file"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -20,6 +20,7 @@ const MAX_MATERIALIZED_PAGES: usize = 100_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
+    Close,
     All,
     Current,
     Selected,
@@ -157,7 +158,11 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
 
 impl OutputDialog {
     fn rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::All, Row::Current];
+        let mut rows = Vec::new();
+        if matches!(self.target, Target::Print(_)) {
+            rows.push(Row::Close);
+        }
+        rows.extend([Row::All, Row::Current]);
         if !self.selection.is_empty() {
             rows.push(Row::Selected);
         }
@@ -191,6 +196,7 @@ impl OutputDialog {
     fn caption(&self, row: Row, s: &Strings) -> String {
         let print = matches!(self.target, Target::Print(_));
         match row {
+            Row::Close => s.text("common.close").to_owned(),
             Row::All => s
                 .text(if print {
                     "print.scopeAll"
@@ -632,7 +638,7 @@ impl Viewer {
                     d.bookmarks = !d.bookmarks;
                 }
             }
-            Row::Cancel => self.dismiss(window, cx),
+            Row::Close | Row::Cancel => self.dismiss(window, cx),
             Row::Apply => {
                 let Some(pages) = d.pages(cx) else {
                     d.error = true;
@@ -785,22 +791,27 @@ impl Viewer {
         }
 
         let rows = d.rows();
+        let active_row = dialog
+            .focus
+            .is_focused(window)
+            .then(|| rows.get(dialog.selected).copied())
+            .flatten();
         if let Target::Print(options) = d.target {
             let scale = settings.active.scale();
             let pad = |value: f32| px(value * scale);
-            let cursor = (dialog.selected != 0 && dialog.focus.is_focused(window))
-                .then_some(dialog.selected);
+            let scope_rows: Vec<Row> = rows
+                .iter()
+                .copied()
+                .filter(|row| matches!(row, Row::All | Row::Current | Row::Selected | Row::Range))
+                .collect();
+            let cursor =
+                active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
             let mut scope = ui::RadioGroup::new(
                 "output-scope-group",
                 s.text("print.scopeLabel").to_owned(),
                 cursor,
             );
-            for (index, row) in rows
-                .iter()
-                .copied()
-                .take_while(|row| *row != Row::Layout)
-                .enumerate()
-            {
+            for (index, row) in scope_rows.iter().copied().enumerate() {
                 let entity = cx.entity();
                 scope = scope.option(ui::ChoiceRow::new(
                     ("output-row", index),
@@ -851,12 +862,7 @@ impl Viewer {
                         .child(scope)
                         .child(range),
                 )
-                .child(OutputDialog::print_options(
-                    options,
-                    cursor.and_then(|index| rows.get(index).copied()),
-                    window,
-                    cx,
-                ))
+                .child(OutputDialog::print_options(options, active_row, window, cx))
                 .child(
                     div()
                         .id(id)
@@ -1258,7 +1264,7 @@ impl Viewer {
             .width(target_width)
             .keyboard(false)
             .selected(footer_selected)
-            .close_ring(!print || dialog.selected == 0)
+            .close_ring(!print || active_row == Some(Row::Close))
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
                 dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             })
@@ -1543,5 +1549,77 @@ mod tests {
             viewer.dismiss(window, cx);
             assert!(viewer.overlay(window, cx).is_none());
         });
+    }
+
+    #[gpui::test]
+    fn print_opened_by_keyboard_enter_on_close_cue_dismisses_and_preserves_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-keyboard-close", cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(doc) = viewer.document.as_mut() {
+                    let first = doc.pages[0];
+                    doc.pages.resize(5, first);
+                }
+                viewer.rail.selection.toggle(2);
+                viewer.rail.selection.toggle(4);
+                viewer.open_output(Action::Reader(Command::Print), window, cx);
+                let Some(Dialog {
+                    panel: Panel::Output(dialog),
+                    selected,
+                    ..
+                }) = &viewer.controls.dialog
+                else {
+                    panic!("print dialog should be open");
+                };
+                assert_eq!(dialog.scope, Row::Selected);
+                assert_eq!(*selected, 0);
+            });
+        });
+        cx.run_until_parked();
+
+        // Focus cue is on header Close at initial index 0: Enter must dismiss, not switch to All.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).controls.dialog.is_none(),
+                "Enter on the initial Close focus cue must dismiss Print"
+            );
+        });
+
+        // Reopening still offers the two selected pages; Tab moves to All and Enter selects All.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx);
+                let Some(Dialog {
+                    panel: Panel::Output(dialog),
+                    ..
+                }) = &viewer.controls.dialog
+                else {
+                    panic!("print dialog should reopen");
+                };
+                assert_eq!(dialog.scope, Row::Selected);
+                assert_eq!(dialog.selection, vec![2, 4]);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("Print must stay open after selecting All");
+            };
+            assert_eq!(dialog.scope, Row::All);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

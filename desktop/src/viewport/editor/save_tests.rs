@@ -135,3 +135,68 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     });
     let _ = fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_saved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("failed-save-as-retry", cx);
+    let copy_path = dir.join("copy.pdf");
+
+    // Case 1: clean document A, Save As to copy B fails; retry must retry copy B, not clear failure as saved.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.publish(Some(copy_path.clone()), false, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.shared().unwrap().read(cx).save_failed(),
+            "failed Save As must mark save_failed"
+        );
+    });
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.last_publish_target = None;
+            viewer.save(cx);
+        });
+    });
+    assert_eq!(
+        cx.read(|cx| view.read(cx).editor.last_publish_target.clone()),
+        Some(Some(copy_path.clone())),
+        "retrying after failed Save As on a clean document must retry the copy, not treat it as saved"
+    );
+    cx.run_until_parked();
+
+    // Case 2: dirty document A, Save As to copy B fails; retry must retry copy B, never write original A.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .highlight(
+                    0,
+                    doc.pages[0],
+                    &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.publish(Some(copy_path.clone()), false, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.last_publish_target = None;
+            viewer.save(cx);
+        });
+    });
+    assert_eq!(
+        cx.read(|cx| view.read(cx).editor.last_publish_target.clone()),
+        Some(Some(copy_path.clone())),
+        "retrying after failed Save As on a dirty document must target the copy, never the original"
+    );
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}

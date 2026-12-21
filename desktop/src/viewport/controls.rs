@@ -442,7 +442,7 @@ impl Viewer {
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
             save_failed: self
                 .shared()
-                .is_some_and(|shared| shared.read(cx).save_failed),
+                .is_some_and(|shared| shared.read(cx).save_failed()),
             exporting_docx: self.exporting_docx(),
             selected_page_count: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
@@ -1181,7 +1181,13 @@ impl Viewer {
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
-            Reader(ExportDocx) => self.open_output(action, window, cx),
+            Reader(ExportDocx) => {
+                if self.exporting_docx() {
+                    self.cancel_export(cx);
+                } else {
+                    self.open_output(action, window, cx);
+                }
+            }
             Reader(CaptureRegion) => self.arm_capture(window, cx),
             Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
                 self.open_output(action, window, cx)

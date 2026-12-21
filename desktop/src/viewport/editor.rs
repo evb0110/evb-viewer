@@ -182,6 +182,8 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
+    #[cfg(test)]
+    pub(super) last_publish_target: Option<Option<std::path::PathBuf>>,
 }
 
 impl Editor {
@@ -943,8 +945,20 @@ impl Viewer {
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         if self.retained_output() {
             self.save_as(cx);
-        } else {
-            self.publish(None, false, cx);
+            return;
+        }
+        let failed = self
+            .shared()
+            .and_then(|shared| shared.read(cx).failed_save.clone());
+        match failed {
+            Some(crate::workspace::document::FailedSave::SaveAs(Some(path))) => {
+                self.publish(Some(path), false, cx);
+            }
+            Some(crate::workspace::document::FailedSave::SaveAs(None)) => self.save_as(cx),
+            Some(crate::workspace::document::FailedSave::Repair) => self.publish(None, true, cx),
+            Some(crate::workspace::document::FailedSave::Save) | None => {
+                self.publish(None, false, cx);
+            }
         }
     }
 
@@ -955,14 +969,24 @@ impl Viewer {
         self.publish(None, true, cx);
     }
 
+    #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
+        self.save_refused_intent(error, crate::workspace::document::FailedSave::Save, cx);
+    }
+
+    fn save_refused_intent(
+        &mut self,
+        error: Error,
+        intent: crate::workspace::document::FailedSave,
+        cx: &mut Context<Self>,
+    ) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
             shared.update(cx, |shared, cx| {
-                shared.save_failed = true;
+                shared.failed_save = Some(intent);
                 cx.notify();
             });
         }
@@ -1028,7 +1052,11 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_refused(error, cx),
+                    Err(error) => viewer.save_refused_intent(
+                        error,
+                        crate::workspace::document::FailedSave::SaveAs(None),
+                        cx,
+                    ),
                 }
                 cx.notify();
             });
@@ -1055,10 +1083,20 @@ impl Viewer {
             return;
         };
         let save_as = target.is_some();
+        let intent = if repair {
+            crate::workspace::document::FailedSave::Repair
+        } else if let Some(path) = &target {
+            crate::workspace::document::FailedSave::SaveAs(Some(path.clone()))
+        } else {
+            crate::workspace::document::FailedSave::Save
+        };
         if !repair && !save_as && !shared.read(cx).dirty() {
-            if shared.read(cx).save_failed {
+            if matches!(
+                shared.read(cx).failed_save,
+                Some(crate::workspace::document::FailedSave::Save)
+            ) {
                 shared.update(cx, |shared, cx| {
-                    shared.save_failed = false;
+                    shared.failed_save = None;
                     cx.notify();
                 });
             }
@@ -1077,6 +1115,10 @@ impl Viewer {
                 return;
             }
         };
+        #[cfg(test)]
+        {
+            self.editor.last_publish_target = Some(target.clone());
+        }
         let ticket = shared.update(cx, |shared, cx| {
             shared.begin_save(target.as_deref(), revision, pages, repair, cx)
         });
@@ -1089,7 +1131,7 @@ impl Viewer {
                 return;
             }
             Some(Err(error)) => {
-                self.save_refused(error, cx);
+                self.save_refused_intent(error, intent, cx);
                 cx.notify();
                 return;
             }
@@ -1123,10 +1165,14 @@ impl Viewer {
                         viewer.settle_close(true, cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as && !repair => {
+                        shared.update(cx, |shared, cx| {
+                            shared.failed_save = None;
+                            cx.notify();
+                        });
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
                     }
-                    Err(error) => viewer.save_refused(error, cx),
+                    Err(error) => viewer.save_refused_intent(error, intent, cx),
                 }
                 cx.notify();
             });
