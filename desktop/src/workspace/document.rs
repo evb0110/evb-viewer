@@ -27,6 +27,14 @@ pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
+/// Which save command failed, so retrying Save never substitutes the original for a failed Save As.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailedSave {
+    Save,
+    SaveAs(Option<PathBuf>),
+    Repair,
+}
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
@@ -45,8 +53,9 @@ pub struct SharedDocument {
     /// The working revision a view reads while it holds edits the destination lacks.
     working: Option<std::sync::Arc<ReadLease>>,
     pub saving: bool,
+    saving_intent: Option<FailedSave>,
     /// Set while the most recent save attempt on this document failed (C5).
-    pub save_failed: bool,
+    pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
     views: usize,
     notes: NoteDrafts,
@@ -123,7 +132,8 @@ impl SharedDocument {
             edits,
             generation: 0,
             saving: false,
-            save_failed: false,
+            saving_intent: None,
+            failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
             drafts: Drafts::default(),
@@ -141,6 +151,10 @@ impl SharedDocument {
             forgotten: 0,
             unprotected_ok: false,
         }
+    }
+
+    pub fn save_failed(&self) -> bool {
+        self.failed_save.is_some()
     }
 
     /// Sets the document's page count so bounded background annotation import can cap page scans (ED-36).
@@ -557,7 +571,14 @@ impl SharedDocument {
         );
         self.saving = ticket.is_ok();
         if self.saving {
-            self.save_failed = false;
+            self.saving_intent = Some(if repair {
+                FailedSave::Repair
+            } else if let Some(path) = save_as {
+                FailedSave::SaveAs(Some(path.to_path_buf()))
+            } else {
+                FailedSave::Save
+            });
+            self.failed_save = None;
             self.drafts.reset();
         }
         cx.notify();
@@ -571,10 +592,15 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> Result<String, Error> {
         self.saving = false;
+        let intent = self.saving_intent.take();
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
-        self.save_failed = result.is_err();
+        self.failed_save = if result.is_err() {
+            intent.or(Some(FailedSave::Save))
+        } else {
+            None
+        };
         self.destination = edits.source();
         self.directory = edits.directory_id();
         let working = edits.working();

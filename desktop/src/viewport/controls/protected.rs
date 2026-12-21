@@ -433,7 +433,8 @@ impl Viewer {
         // A clean Save writes nothing, so it has nothing to warn about.
         let asks = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            shared.asks_before_save(cx) && (matches!(saving, Saving::Repair) || shared.dirty())
+            shared.asks_before_save(cx)
+                && (matches!(saving, Saving::Repair) || shared.dirty() || shared.save_failed())
         });
         if !asks {
             return self.run_save(saving, cx);
