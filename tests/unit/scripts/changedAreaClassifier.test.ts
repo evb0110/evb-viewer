@@ -2978,6 +2978,230 @@ exit 1
                 removeTemporaryDirectorySync(root);
             }
         });
+
+        it('accepts strictly disjoint concurrent desktop/ and docs/ merges while failing closed on shared-domain or edited merges', () => {
+            const root = createTempRepository();
+            const fakeBin = mkdtempSync(join(tmpdir(), 'evb-disjoint-fake-bin-'));
+            const writeReceiptZip = (zipPath: string, content: string) => {
+                const stageDir = mkdtempSync(join(fakeBin, 'zip-stage-'));
+                try {
+                    const entryPath = join(stageDir, 'ci-exact-head-receipt.json');
+                    writeFileSync(entryPath, content, 'utf8');
+                    rmSync(zipPath, { force: true });
+                    execFileSync('zip', ['-q', '-j', zipPath, entryPath]);
+                } finally {
+                    removeTemporaryDirectorySync(stageDir);
+                }
+            };
+            try {
+                mkdirSync(join(root, 'docs'), { recursive: true });
+                mkdirSync(join(root, 'desktop/src'), { recursive: true });
+                mkdirSync(join(root, 'packages/i18n-core'), { recursive: true });
+                mkdirSync(dirname(join(root, OPTIMIZE_BROWSER_SPEC)), { recursive: true });
+                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
+                writeFileSync(join(root, 'desktop/src/main.rs'), 'fn main() {}\n', 'utf8');
+                writeFileSync(join(root, 'packages/i18n-core/index.ts'), 'export const LOCALE = "en";\n', 'utf8');
+                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 1;\n', 'utf8');
+                const m1 = commitAll(root, 'initial baseline');
+                const defaultBranch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+
+                const zipPath = join(fakeBin, 'receipt.zip');
+                const ghStubPath = join(fakeBin, 'gh');
+                const writeDisjointGhStub = (currentBefore: string, currentHead: string, currentPrHead: string) => {
+                    writeFileSync(
+                        ghStubPath,
+                        `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
+  echo "${currentBefore}"
+  exit 0
+fi
+if [[ "$args" == *"commits/${currentHead}/pulls"* ]]; then
+  echo "1"
+  exit 0
+fi
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${currentPrHead}"* ]]; then
+  echo "pull_request 78001 1"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/78001/attempts/1/jobs"* && "$args" == *"--jq"* ]]; then
+  echo "2"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/78001/attempts/1/jobs"* ]]; then
+  echo '{"jobs":[{"name":"Changed Area Detection (base:main)","conclusion":"success"},{"name":"gates_ok","conclusion":"success"}]}'
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/78001/artifacts"* ]]; then
+  echo '{"artifacts":[{"id":9201,"name":"ci-exact-head-receipt-attempt-1","expired":false,"workflow_run":{"id":78001}}]}'
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/78001"* ]]; then
+  echo '{"id":78001,"run_attempt":1,"status":"completed","conclusion":"success","event":"pull_request","head_sha":"${currentPrHead}","repository":{"id":55},"head_repository":{"id":55}}'
+  exit 0
+fi
+if [[ "$args" == *"actions/artifacts/9201/zip"* ]]; then
+  cat "${zipPath}"
+  exit 0
+fi
+exit 1
+`,
+                        'utf8',
+                    );
+                    chmodSync(ghStubPath, 0o755);
+                };
+                const runDisjoint = (currentBefore: string, currentHead: string) =>
+                    spawnSync('bash', [pushDiffBasePath, currentBefore, currentHead, 'ci.yml'], {
+                        cwd: root,
+                        encoding: 'utf8',
+                        env: {
+                            ...process.env,
+                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                            GITHUB_REF_NAME: 'main',
+                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                        },
+                    });
+
+                // Case 1: Concurrent desktop/ commit on main + browser test PR tested against m1 -> accepted!
+                runGit(root, ['checkout', '-b', 'pr-browser-disjoint', m1]);
+                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 2;\n', 'utf8');
+                const prBrowserHead = commitAll(root, 'update browser spec');
+                const prBrowserTree = runGit(root, ['rev-parse', `${prBrowserHead}^{tree}`]);
+
+                runGit(root, ['checkout', defaultBranch]);
+                writeFileSync(join(root, 'desktop/src/main.rs'), 'fn main() { /* concurrent desktop change */ }\n', 'utf8');
+                const m2Desktop = commitAll(root, 'concurrent desktop commit');
+
+                runGit(root, ['merge', '--no-ff', prBrowserHead, '-m', 'Merge browser PR after desktop']);
+                const mergeDesktopAndBrowser = runGit(root, ['rev-parse', 'HEAD']);
+                writeDisjointGhStub(m2Desktop, mergeDesktopAndBrowser, prBrowserHead);
+                writeReceiptZip(
+                    zipPath,
+                    JSON.stringify({
+                        schemaVersion: 2,
+                        repository: 'evb0110/evb-viewer',
+                        workflow: 'ci.yml',
+                        event: 'pull_request',
+                        baseRef: 'main',
+                        baseSha: m1,
+                        prHeadSha: prBrowserHead,
+                        testedCommitSha: prBrowserHead,
+                        testedTreeSha: prBrowserTree,
+                        runId: '78001',
+                        runAttempt: '1',
+                        gateMode: 'gates_ok',
+                        nodeVersion: '26.13.0',
+                        selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
+                        passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
+                        lanes: [],
+                        browserSpecs: [OPTIMIZE_BROWSER_SPEC],
+                        rustShards: [],
+                        wasmProducerRunId: '',
+                        wasmProducerAttempt: '',
+                        createdAt: '2026-12-21T10:00:00.000Z',
+                    }),
+                );
+                const desktopDisjointRes = runDisjoint(m2Desktop, mergeDesktopAndBrowser);
+                expect(desktopDisjointRes.status, desktopDisjointRes.stderr).toBe(0);
+                expect(desktopDisjointRes.stdout.trim()).toBe(mergeDesktopAndBrowser);
+
+                // Case 2: Concurrent desktop/ commit + PR touching desktop input (packages/i18n-core/) -> fails closed!
+                runGit(root, ['checkout', '-b', 'pr-i18n-input', m1]);
+                writeFileSync(join(root, 'packages/i18n-core/index.ts'), 'export const LOCALE = "fr";\n', 'utf8');
+                const prI18nHead = commitAll(root, 'update i18n-core');
+                const prI18nTree = runGit(root, ['rev-parse', `${prI18nHead}^{tree}`]);
+
+                runGit(root, ['checkout', defaultBranch]);
+                runGit(root, ['reset', '--hard', m2Desktop]);
+                runGit(root, ['merge', '--no-ff', prI18nHead, '-m', 'Merge i18n-core PR after desktop']);
+                const mergeDesktopAndI18n = runGit(root, ['rev-parse', 'HEAD']);
+                writeDisjointGhStub(m2Desktop, mergeDesktopAndI18n, prI18nHead);
+                writeReceiptZip(
+                    zipPath,
+                    JSON.stringify({
+                        schemaVersion: 2,
+                        repository: 'evb0110/evb-viewer',
+                        workflow: 'ci.yml',
+                        event: 'pull_request',
+                        baseRef: 'main',
+                        baseSha: m1,
+                        prHeadSha: prI18nHead,
+                        testedCommitSha: prI18nHead,
+                        testedTreeSha: prI18nTree,
+                        runId: '78001',
+                        runAttempt: '1',
+                        gateMode: 'gates_ok',
+                        nodeVersion: '26.13.0',
+                        selectedJobs: ALL_JOBS,
+                        passedJobs: ALL_JOBS,
+                        lanes: ALL_LANES,
+                        browserSpecs: ALL_BROWSER_SPECS,
+                        rustShards: [],
+                        wasmProducerRunId: '',
+                        wasmProducerAttempt: '',
+                        createdAt: '2026-12-21T10:00:00.000Z',
+                    }),
+                );
+                const desktopInputOverlapRes = runDisjoint(m2Desktop, mergeDesktopAndI18n);
+                expect(desktopInputOverlapRes.status, desktopInputOverlapRes.stderr).toBe(0);
+                expect(desktopInputOverlapRes.stdout.trim()).toBe(m2Desktop);
+
+                // Case 3: Concurrent docs/ commit on main + browser test PR -> accepted!
+                runGit(root, ['checkout', defaultBranch]);
+                runGit(root, ['reset', '--hard', m1]);
+                writeFileSync(join(root, 'docs/concurrent-note.md'), '# Note\n', 'utf8');
+                const m2Docs = commitAll(root, 'concurrent docs commit');
+                runGit(root, ['merge', '--no-ff', prBrowserHead, '-m', 'Merge browser PR after docs']);
+                const mergeDocsAndBrowser = runGit(root, ['rev-parse', 'HEAD']);
+                writeDisjointGhStub(m2Docs, mergeDocsAndBrowser, prBrowserHead);
+                writeReceiptZip(
+                    zipPath,
+                    JSON.stringify({
+                        schemaVersion: 2,
+                        repository: 'evb0110/evb-viewer',
+                        workflow: 'ci.yml',
+                        event: 'pull_request',
+                        baseRef: 'main',
+                        baseSha: m1,
+                        prHeadSha: prBrowserHead,
+                        testedCommitSha: prBrowserHead,
+                        testedTreeSha: prBrowserTree,
+                        runId: '78001',
+                        runAttempt: '1',
+                        gateMode: 'gates_ok',
+                        nodeVersion: '26.13.0',
+                        selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
+                        passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
+                        lanes: [],
+                        browserSpecs: [OPTIMIZE_BROWSER_SPEC],
+                        rustShards: [],
+                        wasmProducerRunId: '',
+                        wasmProducerAttempt: '',
+                        createdAt: '2026-12-21T10:00:00.000Z',
+                    }),
+                );
+                const docsDisjointRes = runDisjoint(m2Docs, mergeDocsAndBrowser);
+                expect(docsDisjointRes.status, docsDisjointRes.stderr).toBe(0);
+                expect(docsDisjointRes.stdout.trim()).toBe(mergeDocsAndBrowser);
+
+                // Case 4: Extra manual edit snuck into merge commit -> fails closed!
+                runGit(root, ['checkout', defaultBranch]);
+                runGit(root, ['reset', '--hard', m2Docs]);
+                runGit(root, ['merge', '--no-ff', '--no-commit', prBrowserHead]);
+                writeFileSync(join(root, 'docs/sneaky.md'), '# Sneaky\n', 'utf8');
+                runGit(root, ['add', 'docs/sneaky.md']);
+                runGit(root, ['commit', '-m', 'Edited merge commit']);
+                const editedMerge = runGit(root, ['rev-parse', 'HEAD']);
+                writeDisjointGhStub(m2Docs, editedMerge, prBrowserHead);
+                const editedMergeRes = runDisjoint(m2Docs, editedMerge);
+                expect(editedMergeRes.status, editedMergeRes.stderr).toBe(0);
+                expect(editedMergeRes.stdout.trim()).toBe(m2Docs);
+            } finally {
+                removeTemporaryDirectorySync(fakeBin);
+                removeTemporaryDirectorySync(root);
+            }
+        });
     });
 
     describe('selectLocalPrelandChecks (--local-preland)', () => {
