@@ -27,5 +27,11 @@ surface-local frames through the same GPUI callbacks and pointer scope as
 XI2. The ordinary pointer keeps its own focus and buttons. Run the command
 above with the filter `wayland::client::tablet`.
 
+**X11 HiDPI `WM_SIZE_HINTS` minimum size (EVB Viewer, C2/C10).**
+`src/linux/x11/window.rs` converts `params.window_min_size` from logical
+pixels to device pixels via `to_device_pixels(scale_factor)` before writing
+`WM_SIZE_HINTS.min_size`, matching `params.bounds` and preventing HiDPI X11
+displays from shrinking windows below their logical minimum size.
+
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

@@ -802,8 +802,7 @@ impl X11WindowState {
             let max_texture_size = renderer.max_texture_size();
             let mut size_hints = WmSizeHints::new();
             if let Some(size) = params.window_min_size {
-                size_hints.min_size =
-                    Some((f32::from(size.width) as i32, f32::from(size.height) as i32));
+                size_hints.min_size = Some(scaled_min_size(size, scale_factor));
             }
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
             check_reply(
@@ -2108,9 +2107,22 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     }
 }
 
+fn scaled_min_size(size: Size<Pixels>, scale_factor: f32) -> (i32, i32) {
+    let min_size = size.to_device_pixels(scale_factor);
+    (min_size.width.0, min_size.height.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_min_size_converts_logical_to_device_pixels() {
+        let logical = gpui::size(px(480.), px(320.));
+        assert_eq!(scaled_min_size(logical, 1.0), (480, 320));
+        assert_eq!(scaled_min_size(logical, 1.5), (720, 480));
+        assert_eq!(scaled_min_size(logical, 2.0), (960, 640));
+    }
 
     #[test]
     fn transparent_visual_only_while_compositing() {
