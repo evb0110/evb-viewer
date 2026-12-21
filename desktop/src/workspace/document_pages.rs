@@ -42,6 +42,15 @@ impl SharedDocument {
             })
     }
 
+    /// Another view's page operation, or its Undo or Redo, committed bytes whose pages `map` gives, as
+    /// `finish_pages` and `set_edits` record one.
+    #[cfg(test)]
+    pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.moved(Some(Arc::new(map)));
+        cx.notify();
+    }
+
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {
@@ -53,14 +62,28 @@ impl SharedDocument {
         None
     }
 
-    /// Starts `op` on the bytes the views show, whose pages are `pages`. The task answers once the
-    /// history holds the result, or why nothing changed.
+    /// Refuses pages a view chose on the bytes of another generation than the current one (T3): a view
+    /// that has not read another view's change yet, or a command list or dialog opened before a change,
+    /// names pages by where they were, and those places may now hold other pages (Electron's
+    /// `isSelectionRevisionPending`). The refusal names its catalog key.
+    pub fn current(&self, generation: u64) -> Result<(), Error> {
+        if generation == self.generation {
+            Ok(())
+        } else {
+            Err(Error::new("stale", "errors.pageOps.changed"))
+        }
+    }
+
+    /// Starts `op` on the bytes the views show, whose pages are `pages`, chosen on the bytes of
+    /// `generation`. The task answers once the history holds the result, or why nothing changed.
     pub fn run_pages(
         &mut self,
         op: PageOp,
         pages: Arc<[PageBox]>,
+        generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
+        self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
         }
@@ -125,15 +148,18 @@ impl SharedDocument {
         result
     }
 
-    /// Writes `pages` of the bytes the views show, with the unsaved edits, into a new PDF at
-    /// `destination`. The document is not changed. The task answers with the file written.
+    /// Writes `pages` of the bytes the views show, chosen on the bytes of `generation`, with the unsaved
+    /// edits, into a new PDF at `destination`. The document is not changed. The task answers with the
+    /// file written.
     pub fn extract(
         &self,
         pages: Vec<u32>,
+        generation: u64,
         destination: PathBuf,
         source: crate::output::Source,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<PathBuf, Error>>, Error> {
+        self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
         }

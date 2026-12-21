@@ -13,7 +13,9 @@ use gpui::{Context, Modifiers, PathPromptOptions};
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
-/// The page list's selection: one-based pages, and the page a Shift range starts from.
+/// The page list's selection: one-based pages, and the page a Shift range starts from. Its one writer
+/// after a change of the bytes is the view's reopen, which carries it through the change's page map
+/// (`follow`), whichever view or Undo made the change.
 #[derive(Default)]
 pub(super) struct Selection {
     pub pages: BTreeSet<usize>,
@@ -42,6 +44,27 @@ impl Selection {
             self.anchor = Some(page);
         }
     }
+
+    /// The same pages after a change of the bytes: each where `map` put it. A page the change removed
+    /// leaves the selection (Electron's `remapSelectedPages`).
+    pub fn follow(&mut self, map: &PageMap) {
+        let place = |page: usize| {
+            let page = u32::try_from(page.checked_sub(1)?).ok()?;
+            map.map(page).map(|page| page as usize + 1)
+        };
+        self.pages = self.pages.iter().filter_map(|&page| place(page)).collect();
+        self.anchor = self.anchor.and_then(place);
+    }
+}
+
+/// The pages a page command acts on, zero-based, and the generation of the document's bytes this view
+/// showed when they were chosen. The shared document refuses them once another generation is current,
+/// so a command list left open over a change, or a view that has not read another view's change yet,
+/// changes nothing instead of the pages that now sit at those places.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Targets {
+    pub pages: Vec<u32>,
+    pub generation: u64,
 }
 
 fn text(cx: &gpui::App, key: &'static str) -> String {
@@ -49,8 +72,8 @@ fn text(cx: &gpui::App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    /// The zero-based pages a page command acts on: the page list's selection, else the current page.
-    pub(super) fn page_targets(&self) -> Vec<u32> {
+    /// What a page command acts on: the page list's selection, else the current page.
+    pub(super) fn page_targets(&self) -> Targets {
         let count = self.pages().len();
         let selected: Vec<u32> = self
             .rail
@@ -60,11 +83,43 @@ impl Viewer {
             .filter(|page| (1..=count).contains(*page))
             .map(|page| *page as u32 - 1)
             .collect();
-        if selected.is_empty() && count > 0 {
+        let pages = if selected.is_empty() && count > 0 {
             vec![self.page.clamp(1, count) as u32 - 1]
         } else {
             selected
+        };
+        Targets {
+            pages,
+            generation: self.shown_generation(),
         }
+    }
+
+    /// What a page command started on one-based `page` acts on (a right-click or a drag there): the
+    /// selection when it holds that page, else that page alone (`resolveThumbnailContextMenuSelection`).
+    pub(super) fn page_targets_at(&self, page: usize) -> Targets {
+        if self.rail.selection.pages.contains(&page) || !(1..=self.pages().len()).contains(&page) {
+            return self.page_targets();
+        }
+        Targets {
+            pages: vec![page as u32 - 1],
+            generation: self.shown_generation(),
+        }
+    }
+
+    /// Whether pages chosen on the bytes of `generation` still name the same pages. When they do not,
+    /// the view says so and the caller does nothing (T3). The shared document holds the check, as it
+    /// does for a page operation.
+    pub(super) fn targets_current(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        let refused = self
+            .shared()
+            .and_then(|shared| shared.read(cx).current(generation).err());
+        let Some(error) = refused else {
+            return true;
+        };
+        self.editor.feedback_key("errors.pageOps.changed");
+        self.record(json!({"event": "pages-changed-refused", "code": error.code}));
+        cx.notify();
+        false
     }
 
     fn pdf_pages(&self) -> Option<Arc<[PageBox]>> {
@@ -72,8 +127,9 @@ impl Viewer {
         matches!(document.source, Source::Pdf(_)).then(|| document.pages.as_slice().into())
     }
 
-    /// Runs `op` through the shared document; every view reads the result where its pages went.
-    pub(super) fn run_page_op(&mut self, op: PageOp, cx: &mut Context<Self>) {
+    /// Runs `op`, chosen on the bytes of `generation`, through the shared document; every view reads the
+    /// result where its pages went.
+    pub(super) fn run_page_op(&mut self, op: PageOp, generation: u64, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
@@ -82,8 +138,9 @@ impl Viewer {
         };
         let name = op.name();
         let id = self.document.as_ref().map(|doc| doc.id);
-        self.record(json!({"event": "page-operation", "operation": name}));
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, cx));
+        self.record(json!({"event": "page-operation", "operation": name,
+            "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()}));
+        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
         let task = match started {
             Ok(task) => task,
             Err(error) => {
@@ -100,11 +157,8 @@ impl Viewer {
                     return;
                 }
                 match result {
+                    // The selection follows its pages when this view reads the new bytes.
                     Ok(Paged::Done) => {
-                        // Rotated, cropped and moved pages are the same pages; others are gone or new.
-                        if matches!(name, "delete" | "insert") {
-                            viewer.rail.selection = Selection::default();
-                        }
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
@@ -127,6 +181,7 @@ impl Viewer {
             // A refusal names its catalog key.
             "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
             "busy" => Some("pageOps.operationInProgress"),
+            "stale" => Some("errors.pageOps.changed"),
             "note" | "revision" | "extract" => None,
             _ if error.message.contains("Cannot delete all pages") => {
                 Some("errors.pageOps.deleteAll")
@@ -150,21 +205,26 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn rotate_pages(&mut self, clockwise: bool, cx: &mut Context<Self>) {
-        let pages = self.page_targets();
+    pub(super) fn rotate_pages(
+        &mut self,
+        clockwise: bool,
+        targets: Targets,
+        cx: &mut Context<Self>,
+    ) {
+        let Targets { pages, generation } = targets;
         let angle = if clockwise { 90 } else { 270 };
-        self.run_page_op(PageOp::Rotate { pages, angle }, cx);
+        self.run_page_op(PageOp::Rotate { pages, angle }, generation, cx);
     }
 
-    pub(super) fn delete_pages(&mut self, cx: &mut Context<Self>) {
-        let pages = self.page_targets();
-        self.run_page_op(PageOp::Delete { pages }, cx);
+    pub(super) fn delete_pages(&mut self, targets: Targets, cx: &mut Context<Self>) {
+        let Targets { pages, generation } = targets;
+        self.run_page_op(PageOp::Delete { pages }, generation, cx);
     }
 
     /// Moves the targets one place up or down, as Alt+Up and Alt+Down in the page list do. A selection
     /// already at the edge stays.
-    pub(super) fn move_pages_by(&mut self, down: bool, cx: &mut Context<Self>) {
-        let pages = self.page_targets();
+    pub(super) fn move_pages_by(&mut self, down: bool, targets: Targets, cx: &mut Context<Self>) {
+        let Targets { pages, generation } = targets;
         let count = self.pages().len() as u32;
         let (Some(&first), Some(&last)) = (pages.first(), pages.last()) else {
             return;
@@ -180,28 +240,18 @@ impl Viewer {
             }
             first - 1
         };
-        // They land together: one-based from the page before the first, or after the page after the last.
-        let start = if down {
-            last as usize + 3 - pages.len()
-        } else {
-            first as usize
-        };
-        let moved: BTreeSet<usize> = (start..start + pages.len()).collect();
-        let selected = !self.rail.selection.pages.is_empty();
-        self.run_page_op(PageOp::Move { pages, insert_at }, cx);
         // The moved pages stay selected where they land, so the next press moves them again; the
-        // current page follows by itself.
-        if selected {
-            self.rail.selection.pages = moved;
-        }
+        // selection and the current page follow by themselves.
+        self.run_page_op(PageOp::Move { pages, insert_at }, generation, cx);
     }
 
     /// A drag in the page list dropped the targets before original page `insert_at` (zero-based).
-    pub(super) fn drop_pages(&mut self, pages: Vec<u32>, insert_at: u32, cx: &mut Context<Self>) {
+    pub(super) fn drop_pages(&mut self, targets: Targets, insert_at: u32, cx: &mut Context<Self>) {
+        let Targets { pages, generation } = targets;
         let unchanged = PageMap::move_pages(self.pages().len() as u32, &pages, insert_at)
             .is_ok_and(|map| map == PageMap::identity(self.pages().len() as u32));
         if !unchanged {
-            self.run_page_op(PageOp::Move { pages, insert_at }, cx);
+            self.run_page_op(PageOp::Move { pages, insert_at }, generation, cx);
         }
     }
 
@@ -209,29 +259,36 @@ impl Viewer {
         &mut self,
         pages: Vec<u32>,
         margins: Option<Margins>,
+        generation: u64,
         cx: &mut Context<Self>,
     ) {
         let op = match margins {
             Some(margins) => PageOp::Crop { pages, margins },
             None => PageOp::RemoveCrop { pages },
         };
-        self.run_page_op(op, cx);
+        self.run_page_op(op, generation, cx);
     }
 
     /// Insert Pages Before or After: a PDF from the picker goes before the first target or after the
     /// last one.
-    pub(super) fn insert_pages(&mut self, before: bool, cx: &mut Context<Self>) {
-        let pages = self.page_targets();
+    pub(super) fn insert_pages(&mut self, before: bool, targets: Targets, cx: &mut Context<Self>) {
+        let Targets { pages, generation } = targets;
         let after = if before {
             pages.first().copied().unwrap_or(0)
         } else {
             pages.last().map_or(0, |page| page + 1)
         };
-        self.insert_pages_at(after, before, cx);
+        self.insert_pages_at(after, before, generation, cx);
     }
 
-    /// A PDF from the picker goes in after the first `after` pages.
-    pub(super) fn insert_pages_at(&mut self, after: u32, before: bool, cx: &mut Context<Self>) {
+    /// A PDF from the picker goes in after the first `after` pages of the bytes of `generation`.
+    pub(super) fn insert_pages_at(
+        &mut self,
+        after: u32,
+        before: bool,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.blocked() {
             return;
         }
@@ -266,7 +323,7 @@ impl Viewer {
                                 .iter()
                                 .all(|path| crate::pilot_edit::combine::combinable(path)) =>
                     {
-                        viewer.run_page_op(PageOp::Insert { after, sources }, cx);
+                        viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
                     }
                     Ok(Ok(None)) => {}
                     _ => viewer.page_op_failed("insert", &Error::new("dialog", ""), cx),
@@ -280,7 +337,7 @@ impl Viewer {
 
     /// Extract to New PDF: the targets, with the unsaved edits, into a file the picker names. The
     /// document is not changed.
-    pub(super) fn extract_pages(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn extract_pages(&mut self, targets: Targets, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
@@ -288,7 +345,7 @@ impl Viewer {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
             return;
         };
-        let pages = self.page_targets();
+        let Targets { pages, generation } = targets;
         let directory = source
             .destination
             .parent()
@@ -318,7 +375,7 @@ impl Viewer {
                     }
                 };
                 let started = shared.update(cx, |shared, cx| {
-                    shared.extract(pages, destination, source, cx)
+                    shared.extract(pages, generation, destination, source, cx)
                 });
                 let task = match started {
                     Ok(task) => task,
@@ -387,5 +444,44 @@ mod tests {
         assert_eq!(selection.pages, (2..=7).collect());
         selection.click(5, Modifiers::default());
         assert!(selection.pages.is_empty());
+    }
+
+    /// T2: the selection names the same pages through a drag move, its Undo and Redo, an insertion
+    /// before them, a deletion of one of them and a rotation; a Shift range starts from the same page.
+    #[test]
+    fn the_selection_follows_its_pages_through_every_change() {
+        let mut selection = Selection::default();
+        selection.click(2, platform());
+        selection.click(3, platform());
+        // Pages 2 and 3 of 5 dragged to the end.
+        let moved = PageMap::move_pages(5, &[1, 2], 5).unwrap();
+        selection.follow(&moved);
+        assert_eq!(selection.pages, BTreeSet::from([4, 5]));
+        selection.follow(&moved.invert());
+        assert_eq!(selection.pages, BTreeSet::from([2, 3]), "Undo");
+        selection.follow(&moved);
+        assert_eq!(selection.pages, BTreeSet::from([4, 5]), "Redo");
+        selection.follow(&PageMap::insert(5, 0, 2).unwrap());
+        assert_eq!(selection.pages, BTreeSet::from([6, 7]));
+        selection.follow(&PageMap::delete(7, &[5]).unwrap());
+        assert_eq!(
+            selection.pages,
+            BTreeSet::from([6]),
+            "page 6 is gone, page 7 is now 6"
+        );
+        selection.follow(&PageMap::touch(6, &[5]).unwrap());
+        assert_eq!(selection.pages, BTreeSet::from([6]), "a rotated page stays");
+        selection.click(
+            4,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            selection.pages,
+            BTreeSet::from([4, 5, 6]),
+            "the anchor followed too"
+        );
     }
 }

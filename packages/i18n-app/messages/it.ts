@@ -2493,6 +2493,7 @@ export default {
             prepare:
                 'Non è stato possibile preparare il documento in modo sicuro per questa operazione. Le modifiche rimangono aperte qui.',
             deleteAll: 'Impossibile eliminare tutte le pagine dal documento',
+            changed: 'Le pagine sono cambiate dopo essere state scelte. Non è stato fatto nulla; scegli di nuovo le pagine.',
             delete: 'Impossibile eliminare le pagine',
             extract: 'Impossibile estrarre le pagine',
             rotate: 'Impossibile ruotare le pagine',

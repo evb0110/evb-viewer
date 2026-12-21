@@ -2387,9 +2387,14 @@ impl Render for Viewer {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
-                    viewer.platform(Action::Menu, window, cx);
+                    let page = viewer
+                        .document
+                        .as_ref()
+                        .and_then(|doc| doc.text.pdf_point(event.position))
+                        .map(|(page, _)| page);
+                    viewer.page_menu(page, window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {

@@ -604,22 +604,29 @@ impl Viewer {
         if generation != self.tab.generation && !self.tab.reopening {
             // M18: the pages may have moved since the bytes this view read.
             let moved = shared.read(cx).moves_since(self.tab.generation);
-            self.tab.generation = generation;
             if self.retained_output() {
+                self.tab.generation = generation;
                 self.start_open(path, cx);
             } else {
-                self.reopen(path, moved, cx);
+                self.reopen(path, generation, moved, cx);
             }
         }
         self.scan_take_output(cx);
         cx.notify();
     }
 
+    /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
+    /// so page commands chosen before then name the pages where they were (T3).
+    pub(super) fn shown_generation(&self) -> u64 {
+        self.tab.generation
+    }
+
     /// The document's bytes changed (a Save, or a working revision after a refused publication): this
-    /// view reopens them where it is.
+    /// view reopens them, those of `generation`, where it is.
     fn reopen(
         &mut self,
         path: PathBuf,
+        generation: u64,
         moved: Option<crate::history::pages::PageMap>,
         cx: &mut Context<Self>,
     ) {
@@ -656,16 +663,29 @@ impl Viewer {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
-                    // The same document: its page list keeps the pages chosen (M18).
-                    let selection = std::mem::take(&mut viewer.rail.selection);
+                    // The same document: its page list keeps the pages chosen, wherever the change put
+                    // them (M18). A page the change removed leaves the selection.
+                    let mut selection = std::mem::take(&mut viewer.rail.selection);
+                    if let Some(map) = &moved {
+                        selection.follow(map);
+                    }
                     viewer.close_session(cx);
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
                     viewer.rail.selection = selection;
-                    viewer.record(json!({"event": "reopened", "page": viewer.page}));
+                    viewer.tab.generation = generation;
+                    viewer.record(json!({"event": "reopened", "page": viewer.page,
+                        "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
                     if let Some(query) = &rerun {
                         viewer.run_search(query, cx);
+                    }
+                    // A change made while this one was read: read it too.
+                    if viewer
+                        .shared()
+                        .is_some_and(|shared| shared.read(cx).generation != generation)
+                    {
+                        viewer.shared_changed(cx);
                     }
                 }
                 Err(error) => {
@@ -1008,7 +1028,7 @@ impl Document {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         application::grant::Grant,
@@ -1019,6 +1039,7 @@ mod tests {
         workspace::recent::Recent,
     };
     use gpui::{Render, TestAppContext};
+    use serde_json::Value;
     use std::{
         fs,
         sync::{
@@ -1028,7 +1049,7 @@ mod tests {
         time::Duration,
     };
 
-    fn test_options() -> Options {
+    pub(in crate::viewport) fn test_options() -> Options {
         Options {
             pilot: false,
             file: None,
@@ -1055,7 +1076,7 @@ mod tests {
         }
     }
 
-    const PAGE: PageBox = PageBox {
+    pub(in crate::viewport) const PAGE: PageBox = PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,
         user_unit: 1.,
@@ -1080,7 +1101,7 @@ mod tests {
         });
     }
 
-    fn test_tab(
+    pub(in crate::viewport) fn test_tab(
         id: &str,
         shared: Entity<SharedDocument>,
         grant: &Grant,
@@ -1485,5 +1506,299 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two views of one document whose annotations were read, so page commands start, over an inert
+    /// four-page reader that a reopen finds again. The viewer log is `log`.
+    pub(in crate::viewport) struct Linked {
+        pub dir: PathBuf,
+        pub log: PathBuf,
+        pub shared: Entity<SharedDocument>,
+        pub a: Entity<Viewer>,
+        pub b: Entity<Viewer>,
+        _opened: Opened,
+    }
+
+    impl Render for Linked {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    pub(in crate::viewport) fn linked<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+    ) -> (Entity<Linked>, &'a mut gpui::VisualTestContext) {
+        let dir = crate::store::testing::scratch(name);
+        let path = dir.join("pages.pdf");
+        let log = dir.join("viewer.jsonl");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let mut options = test_options();
+        options.log = Some(log.clone());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (900.0, 672.0),
+                cx,
+            );
+        });
+        let opened = cx.update(|cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf(path.clone(), vec![PAGE; 4])
+        });
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let grant = opened.grant().clone();
+        cx.add_window_view(|window, cx| {
+            let mut edits = PilotEdit::new(path.clone(), None);
+            edits.import(Vec::new(), &revision).unwrap();
+            let shared =
+                cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
+            let a = cx.new(|cx| test_tab("tab-a", shared.clone(), &grant, window, cx));
+            let b = cx.new(|cx| test_tab("tab-b", shared.clone(), &grant, window, cx));
+            Linked {
+                dir,
+                log,
+                shared,
+                a,
+                b,
+                _opened: opened,
+            }
+        })
+    }
+
+    /// The viewer log's lines of `event` from tab `tab`.
+    pub(in crate::viewport) fn logged(log: &std::path::Path, tab: &str, event: &str) -> Vec<Value> {
+        fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["event"] == event && line["tab"] == tab)
+            .collect()
+    }
+
+    /// The one-based pages of each page operation tab `tab` started.
+    pub(in crate::viewport) fn operated(log: &std::path::Path, tab: &str) -> Vec<Value> {
+        logged(log, tab, "page-operation")
+            .into_iter()
+            .map(|line| line["pages"].clone())
+            .collect()
+    }
+
+    pub(in crate::viewport) fn key(name: &'static str) -> gpui::KeyDownEvent {
+        gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(name).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    fn toggle() -> gpui::Modifiers {
+        if cfg!(target_os = "macos") {
+            gpui::Modifiers {
+                platform: true,
+                ..Default::default()
+            }
+        } else {
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        }
+    }
+
+    fn selected(viewer: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Vec<usize> {
+        cx.update(|_, cx| {
+            viewer
+                .read(cx)
+                .rail
+                .selection
+                .pages
+                .iter()
+                .copied()
+                .collect()
+        })
+    }
+
+    /// T2: pages 2 and 3 dragged to the end of four stay selected where they land, so Delete removes
+    /// them and not the pages that moved up into their places; Undo and Redo carry the selection too.
+    #[gpui::test]
+    fn a_dragged_selection_follows_its_pages_through_the_move_undo_and_redo(
+        cx: &mut TestAppContext,
+    ) {
+        let (linked, cx) = linked(cx, "drag-follows");
+        let (shared, a, log) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.shared.clone(), linked.a.clone(), linked.log.clone())
+        });
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.rail.selection.click(2, toggle());
+                viewer.rail.selection.click(3, toggle());
+                let targets = viewer.page_targets_at(2);
+                viewer.drop_pages(targets, 4, cx);
+            })
+        });
+        assert_eq!(
+            operated(&log, "tab-a"),
+            [json!([2, 3])],
+            "the drag moves the selection"
+        );
+        // The worker has no store here: the move the drag asked for commits as another view's would.
+        cx.run_until_parked();
+        let moved = crate::history::pages::PageMap::move_pages(4, &[1, 2], 4).unwrap();
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved.clone(), cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            selected(&a, cx),
+            [3, 4],
+            "the moved pages stay selected where they landed"
+        );
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                viewer.delete_pages(targets, cx);
+            })
+        });
+        assert_eq!(
+            operated(&log, "tab-a").last(),
+            Some(&json!([3, 4])),
+            "Delete removes the dragged pages"
+        );
+        cx.run_until_parked();
+        // Undo puts the pages back, and the selection with them; Redo moves both again.
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved.invert(), cx)));
+        cx.run_until_parked();
+        assert_eq!(selected(&a, cx), [2, 3], "Undo");
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved.clone(), cx)));
+        cx.run_until_parked();
+        assert_eq!(selected(&a, cx), [3, 4], "Redo");
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// T2 and T3: view A moves page 2 to the end. View B, which selected page 2, refuses a command
+    /// until it has read the new bytes, then names the same page at its new place.
+    #[gpui::test]
+    fn a_linked_views_reorder_refuses_stale_pages_and_the_selection_follows(
+        cx: &mut TestAppContext,
+    ) {
+        let (linked, cx) = linked(cx, "linked-follows");
+        let (shared, b, log) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.shared.clone(), linked.b.clone(), linked.log.clone())
+        });
+        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.click(2, toggle())));
+        let moved = crate::history::pages::PageMap::move_pages(4, &[1], 4).unwrap();
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
+        // B still shows the old bytes: its page 2 is now page 4, and page 3 sits at 2.
+        cx.update(|_, cx| {
+            b.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                assert_eq!(targets.pages, [1]);
+                viewer.delete_pages(targets, cx);
+            })
+        });
+        assert!(
+            !cx.update(|_, cx| shared.read(cx).paging),
+            "a command on the old places does not start"
+        );
+        let refused = logged(&log, "tab-b", "page-operation-refused");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["code"], "stale");
+        cx.run_until_parked();
+        assert_eq!(
+            selected(&b, cx),
+            [4],
+            "B's selection follows page 2 to the end"
+        );
+        let (targets, generation) =
+            cx.update(|_, cx| (b.read(cx).page_targets(), shared.read(cx).generation));
+        assert_eq!(
+            targets,
+            super::super::pages::Targets {
+                pages: vec![3],
+                generation
+            }
+        );
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// T1: a right-click on page 3 while page 4 is current opens the command list on page 3, and
+    /// Delete Pages removes page 3 even after the current page moved on. A right-click on a selected
+    /// page takes the selection. A change of the pages while the list is open refuses its commands.
+    #[gpui::test]
+    fn a_page_menu_acts_on_the_pages_it_opened_on(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "page-menu");
+        let (shared, a, log) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.shared.clone(), linked.a.clone(), linked.log.clone())
+        });
+        let choose = |action: Action, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                a.update(cx, |viewer, cx| {
+                    let row = viewer
+                        .controls
+                        .choices()
+                        .iter()
+                        .position(|id| *id == action.descriptor().0)
+                        .expect("the command is listed");
+                    for _ in 0..row {
+                        viewer.shell_key(&key("down"), window, cx);
+                    }
+                    viewer.shell_key(&key("enter"), window, cx);
+                })
+            })
+        };
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 4;
+                viewer.page_menu(Some(3), window, cx);
+                // Momentum after the right-click scrolls on.
+                viewer.page = 2;
+            })
+        });
+        choose(Action::DeletePages, cx);
+        assert_eq!(
+            operated(&log, "tab-a"),
+            [json!([3])],
+            "the page right-clicked"
+        );
+        cx.run_until_parked();
+        // A selected page takes the selection; another page only itself.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.rail.selection.click(1, toggle());
+                viewer.rail.selection.click(3, toggle());
+                assert_eq!(viewer.page_targets_at(3).pages, [0, 2]);
+                assert_eq!(viewer.page_targets_at(4).pages, [3]);
+                viewer.page_menu(Some(4), window, cx);
+            })
+        });
+        choose(Action::RotatePagesClockwise, cx);
+        assert_eq!(operated(&log, "tab-a").last(), Some(&json!([4])));
+        cx.run_until_parked();
+        // The pages change while the list is open: its commands name the old places and are refused.
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.page_menu(Some(3), window, cx)));
+        let moved = crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap();
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
+        choose(Action::DeletePages, cx);
+        assert_eq!(operated(&log, "tab-a").len(), 3);
+        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+        assert_eq!(
+            logged(&log, "tab-a", "page-operation-refused")
+                .last()
+                .map(|line| line["code"].clone()),
+            Some(json!("stale"))
+        );
+        cx.run_until_parked();
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -242,7 +242,7 @@ impl Viewer {
 
     /// `describeSelectedPagePayload`: the one-based pages a page command acts on.
     fn agent_selection(&self) -> Value {
-        json!({"selectedPages": self.page_targets().iter().map(|p| p + 1).collect::<Vec<_>>()})
+        json!({"selectedPages": self.page_targets().pages.iter().map(|p| p + 1).collect::<Vec<_>>()})
     }
 
     /// Waits for the page operation this step started: done when the document took a new revision,
@@ -700,7 +700,7 @@ impl Viewer {
                         self.tab.id
                     ));
                 }
-                self.insert_pages_at(after, false, cx);
+                self.insert_pages_at(after, false, self.shown_generation(), cx);
                 Ok(self.agent_page_wait(json!({}), cx))
             }
             "page_ops.crop" | "page_ops.remove_crop" => {
@@ -724,10 +724,10 @@ impl Viewer {
                 let zero_based = pages.iter().map(|p| p - 1).collect();
                 let answer = if id == "page_ops.crop" {
                     let margins = margins_input(input, id)?;
-                    self.crop_pages(zero_based, Some(margins), cx);
+                    self.crop_pages(zero_based, Some(margins), self.shown_generation(), cx);
                     json!({"pages": pages, "margins": input.get("margins"), "cropped": true})
                 } else {
-                    self.crop_pages(zero_based, None, cx);
+                    self.crop_pages(zero_based, None, self.shown_generation(), cx);
                     json!({"pages": pages, "cropRemoved": true})
                 };
                 Ok(self.agent_page_wait(answer, cx))

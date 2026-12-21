@@ -2498,6 +2498,7 @@ export default {
         pageOps: {
             prepare: 'Het document kon niet veilig worden voorbereid voor deze bewerking. Uw wijzigingen blijven hier geopend.',
             deleteAll: "Kan niet alle pagina's uit het document verwijderen",
+            changed: "De pagina's zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina's opnieuw.",
             delete: "Kan pagina's niet verwijderen",
             extract: "Kan pagina's niet extraheren",
             rotate: "Kan pagina's niet draaien",

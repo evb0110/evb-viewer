@@ -708,7 +708,12 @@ impl Viewer {
         };
         let total = self.pages().len() as u32;
         let current = self.page as u32;
+        let shown = self.shown_generation();
         let refusal = document.update(cx, |document, cx| {
+            // The current page and the selection are where this view shows them (T3).
+            if document.current(shown).is_err() {
+                return Some("errors.pageOps.changed");
+            }
             let Some(pages) = document.ocr.settings.pages(current, total) else {
                 return Some("errors.ocr.noValidPages");
             };

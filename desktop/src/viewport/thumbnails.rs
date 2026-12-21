@@ -11,7 +11,8 @@
 //!
 //! Page operations (M18) act on the rail's selection: the platform's primary modifier toggles a page,
 //! Shift takes a range, a drag moves the selection (or the page dragged) to the slot it is dropped in,
-//! Delete removes the targets and Alt+Up or Alt+Down moves them one place.
+//! Delete removes the targets and Alt+Up or Alt+Down moves them one place. A right-click opens the
+//! command list on that page, or on the selection when it holds the page.
 use super::{Placed, Viewer, pages::Selection};
 use crate::{
     layout::pixel_grid,
@@ -296,6 +297,15 @@ impl Viewer {
                             viewer.rail.dragged = false;
                         })
                     })
+                    // T1: the command list, its page commands on this page or the selection holding it.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |viewer, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            viewer.page_menu(Some(page), window, cx);
+                        }),
+                    )
                     .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
                         if std::mem::take(&mut viewer.rail.dragged) {
                             return;
@@ -361,12 +371,8 @@ impl Viewer {
                             return;
                         };
                         // A drag of a selected page moves the selection, any other only itself.
-                        let pages: Vec<u32> = if viewer.rail.selection.pages.contains(&page) {
-                            viewer.page_targets()
-                        } else {
-                            vec![page as u32 - 1]
-                        };
-                        viewer.drop_pages(pages, slot, cx);
+                        let targets = viewer.page_targets_at(page);
+                        viewer.drop_pages(targets, slot, cx);
                         cx.notify();
                     }),
                 )

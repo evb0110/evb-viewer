@@ -48,7 +48,10 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         };
         let path = root.join("moving.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.clone(), vec![page]);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
