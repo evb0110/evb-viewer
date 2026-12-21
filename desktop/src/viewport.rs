@@ -13,6 +13,7 @@
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
 mod annotations;
+mod annotations_panel;
 mod bookmarks;
 mod capture;
 mod comments;

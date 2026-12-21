@@ -413,7 +413,7 @@ impl Viewer {
     }
 
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
-        if self.editor.selected.is_empty() {
+        if self.editor.tool.is_some() || self.editor.selected.is_empty() {
             return Some(match self.editor.tool {
                 Some(tool) => self.tool_style(tool.action(), cx).0,
                 None => &cx.global::<Settings>().active.default_annotation_color,
@@ -438,26 +438,25 @@ impl Viewer {
         if self.editor.blocked() {
             return;
         }
-        match self.editor.selected() {
-            Some(_) => {
-                let Some((_, mut edits)) = self.edit_snapshot() else {
-                    return;
-                };
-                match edits.change_selection(
-                    self.editor
-                        .selected
-                        .iter()
-                        .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
-                ) {
-                    Ok(true) => {
-                        self.commit_edits(edits, cx);
-                        self.record(json!({"event":"annotation-recolored","color":color}));
-                    }
-                    Ok(false) => {}
-                    Err(error) => self.editor.feedback(error.message),
+        if self.editor.tool.is_none() && self.editor.selected().is_some() {
+            let Some((_, mut edits)) = self.edit_snapshot() else {
+                return;
+            };
+            match edits.change_selection(
+                self.editor
+                    .selected
+                    .iter()
+                    .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+            ) {
+                Ok(true) => {
+                    self.commit_edits(edits, cx);
+                    self.record(json!({"event":"annotation-recolored","color":color}));
                 }
+                Ok(false) => {}
+                Err(error) => self.editor.feedback(error.message),
             }
-            None => match self.editor.tool {
+        } else {
+            match self.editor.tool {
                 Some(tool) => {
                     let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
                     match tool {
@@ -476,7 +475,7 @@ impl Viewer {
                     PreferenceEdit::DefaultAnnotationColor(color.into()),
                     cx,
                 ),
-            },
+            }
         }
         cx.notify();
     }
@@ -532,7 +531,7 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|doc| doc.text.has_selection())
             && self.mark_selection(tool.action(), cx).is_some()
-            && !self.keep_every_tool(cx)
+            && !self.keep_tool_active(tool, cx)
         {
             self.editor.disarm();
         }
@@ -602,8 +601,20 @@ impl Viewer {
         cx.notify();
     }
 
-    fn keep_every_tool(&self, cx: &gpui::App) -> bool {
+    pub(super) fn annotations_panel_open(&self) -> bool {
+        self.tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations)
+    }
+
+    pub(super) fn keep_every_tool(&self, cx: &gpui::App) -> bool {
         self.is_whiteboard() || cx.global::<Settings>().active.pen_tablet_mode
+    }
+
+    pub(super) fn keep_tool_active(&self, tool: Tool, cx: &gpui::App) -> bool {
+        self.keep_every_tool(cx)
+            || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
     }
 
     /// Arms `tool` for the next press on a page, or disarms it when it is armed.
@@ -619,7 +630,9 @@ impl Viewer {
         if !toggle_off {
             self.editor.tool = Some(tool);
             self.editor.select(None);
-            if matches!(tool, Tool::Text | Tool::Draw | Tool::Shape(_)) {
+            if !self.annotations_panel_open()
+                && matches!(tool, Tool::Text | Tool::Draw | Tool::Shape(_))
+            {
                 self.editor.show();
             }
         }
@@ -779,7 +792,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.keep_every_tool(cx) {
+        if let Some(tool) = self.editor.tool
+            && !self.keep_tool_active(tool, cx)
+        {
             self.editor.tool = None;
         }
         let note = match placed {
@@ -1218,7 +1233,12 @@ impl Viewer {
     }
 
     pub(super) fn edit_header(&self, focus: Focus, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.editor.tools_shown() {
+        let composing_text_box = self
+            .editor
+            .draft
+            .as_ref()
+            .is_some_and(|draft| !draft.note.sticky_note());
+        if !composing_text_box && (self.annotations_panel_open() || !self.editor.tools_shown()) {
             return None;
         }
         let active = &cx.global::<Settings>().active;

@@ -190,7 +190,12 @@ impl Viewer {
         ) {
             Ok(id) => {
                 self.commit_edits(edits, cx);
-                self.editor.select(Some(id));
+                if self.keep_tool_active(Tool::Shape(sketch.figure), cx) {
+                    self.editor.select(None);
+                } else {
+                    self.editor.tool = None;
+                    self.editor.select(Some(id));
+                }
                 self.record(json!({"event":"shape-added","tool":sketch.figure.tool(),
                     "page":sketch.page_index + 1}));
             }
