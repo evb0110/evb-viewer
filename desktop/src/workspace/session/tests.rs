@@ -2534,6 +2534,116 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
 }
 
 #[gpui::test]
+fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-strip-into-view");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds: Vec<_> = (1..=8)
+            .map(|i| {
+                let path = root.join(format!("Document-{i:02}.pdf"));
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            })
+            .collect();
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    // A resize or a selection reaches the strip on the frame after its layout.
+    let settle = |view: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            view.run_until_parked();
+        }
+    };
+    let assert_shown_in_view = |view: &mut gpui::VisualTestContext, step: &str| {
+        let (tab, pane) = handle
+            .update(view, |w, _, _| {
+                let (active, tabs) = w.agent_tabs();
+                let active = active.unwrap().clone();
+                let pane = tabs.iter().find(|tab| *tab.0 == active).unwrap().1.clone();
+                (active, pane)
+            })
+            .unwrap();
+        let tab = view
+            .debug_bounds(Box::leak(format!("tab-{tab}").into_boxed_str()))
+            .unwrap();
+        let list = view
+            .debug_bounds(Box::leak(format!("tab-list-{pane}").into_boxed_str()))
+            .unwrap();
+        assert!(
+            tab.left() >= list.left() - gpui::px(1.) && tab.right() <= list.right() + gpui::px(1.),
+            "{step}: shown tab {tab:?} is outside the strip {list:?}"
+        );
+    };
+
+    let last = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[7].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(&last, window, cx))
+        .unwrap();
+    settle(&mut view);
+    view.simulate_resize(gpui::size(gpui::px(480.), gpui::px(600.)));
+    settle(&mut view);
+    assert_shown_in_view(&mut view, "narrowed");
+
+    for step in 0..8 {
+        view.dispatch_action(crate::shell::commands::NextTab);
+        settle(&mut view);
+        assert_shown_in_view(&mut view, &format!("ctrl-tab {step}"));
+    }
+
+    // A wheel over the strip stays where the user put it, fractions of a pixel included, and
+    // choosing the shown tab again brings it back.
+    let (shown, pane) = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            (active.unwrap().clone(), tabs[0].1.clone())
+        })
+        .unwrap();
+    let shown_name: &'static str = Box::leak(format!("tab-{shown}").into_boxed_str());
+    let position = view.debug_bounds(shown_name).unwrap().center();
+    for delta in [2000., -0.3, -0.3, -0.3] {
+        view.simulate_event(gpui::ScrollEvent {
+            position: if delta > 0. {
+                position
+            } else {
+                gpui::point(gpui::px(100.), position.y)
+            },
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(delta), gpui::px(0.))),
+            ..Default::default()
+        });
+        settle(&mut view);
+    }
+    let tab = view.debug_bounds(shown_name).unwrap();
+    let list = view
+        .debug_bounds(Box::leak(format!("tab-list-{pane}").into_boxed_str()))
+        .unwrap();
+    assert!(
+        tab.left() >= list.right(),
+        "a hand scroll must stay where it was put: {tab:?}"
+    );
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&shown, window, cx)
+        })
+        .unwrap();
+    settle(&mut view);
+    assert_shown_in_view(&mut view, "chosen again");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("tab-strip-wheel");
     let page = crate::layout::PageBox {
@@ -2557,10 +2667,11 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.run_until_parked();
 
-    let (pane_id, first_tab) = handle
+    // The shown tab is the last one, so the strip opens scrolled to its end.
+    let (pane_id, shown_tab) = handle
         .update(&mut view, |w, _, _| {
-            let first = &w.agent_tabs().1[0];
-            (first.1.clone(), first.0.clone())
+            let last = &w.agent_tabs().1[15];
+            (last.1.clone(), last.0.clone())
         })
         .unwrap();
     view.update(|window, cx| window.draw(cx).clear(cx));
@@ -2576,12 +2687,12 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
         "16 tabs must overflow a 900 px strip (max_x={max_x:?})"
     );
     let tab_pt = view
-        .debug_bounds(Box::leak(format!("tab-{first_tab}").into_boxed_str()))
+        .debug_bounds(Box::leak(format!("tab-{shown_tab}").into_boxed_str()))
         .unwrap()
         .center();
     view.simulate_event(gpui::ScrollEvent {
         position: tab_pt,
-        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-120.))),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(120.))),
         modifiers: gpui::Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
         source: gpui::ScrollSource::default(),
@@ -2596,8 +2707,8 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
             .unwrap()
     });
     assert!(
-        after_x < before_x,
-        "vertical wheel over overflowing tab must scroll strip right (before={before_x:?}, after={after_x:?})"
+        after_x > before_x,
+        "vertical wheel over overflowing tab must scroll the strip back (before={before_x:?}, after={after_x:?})"
     );
 
     std::fs::remove_dir_all(root).unwrap();

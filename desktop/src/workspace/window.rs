@@ -374,6 +374,8 @@ pub struct WorkspaceWindow {
     middle_press: Option<(String, Point<Pixels>)>,
     /// Pane whose non-title-row empty strip received a left press (opens a new tab on double-click).
     empty_strip_down: Option<String>,
+    /// Each pane's shown tab as last placed in its strip, to follow it when it moves.
+    tab_shown: HashMap<String, (String, [Pixels; 3])>,
     /// Each pane's split-view trigger button as last painted.
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
@@ -598,6 +600,7 @@ impl WorkspaceWindow {
             tab_scrolls: HashMap::new(),
             middle_press: None,
             empty_strip_down: None,
+            tab_shown: HashMap::new(),
             pane_split_bounds: HashMap::new(),
             split_menu,
             split_direction: Direction::Right,
@@ -827,8 +830,11 @@ impl WorkspaceWindow {
 
     fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.model.activate(tab);
+        // Choosing the shown tab again also brings it back into view.
+        if let Some(pane) = self.model.pane_of(tab) {
+            self.tab_shown.remove(&pane.id);
+        }
         self.record_activation(tab);
-        self.scroll_tab_into_view(tab);
         self.focus_active(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
@@ -837,15 +843,44 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn scroll_tab_into_view(&self, tab: &str) {
-        let Some(pane) = self.model.pane_of(tab) else {
+    /// Scrolls the shown tab into view when it is chosen and when its layout changes: the strip
+    /// narrowed, or tabs before it did. Scrolling the strip by hand changes neither.
+    fn follow_shown_tab(
+        &mut self,
+        pane: &str,
+        tab: &str,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let Some(scroll) = self.tab_scrolls.get(pane) else {
             return;
         };
-        let Some(index) = pane.tabs.iter().position(|id| id == tab) else {
+        let Some(index) = self
+            .model
+            .pane_of(tab)
+            .and_then(|pane| pane.tabs.iter().position(|id| id == tab))
+        else {
             return;
         };
-        if let Some(scroll) = self.tab_scrolls.get(&pane.id) {
+        if cx.has_active_drag() {
+            return;
+        }
+        let list = scroll.bounds();
+        let start = bounds.left() - list.left() - scroll.offset().x;
+        let placed = (tab.to_owned(), [list.size.width, start, bounds.size.width]);
+        // A fraction of a pixel is layout snapping under a scroll, not a move.
+        let moved = self.tab_shown.get(pane).is_none_or(|(shown, was)| {
+            shown != tab
+                || was
+                    .iter()
+                    .zip(&placed.1)
+                    .any(|(a, b)| (*a - *b).abs() > px(1.))
+        });
+        if moved {
             scroll.scroll_to_item(index);
+            self.tab_shown.insert(pane.to_owned(), placed);
+            window.request_animation_frame();
         }
     }
 
@@ -3202,10 +3237,14 @@ impl WorkspaceWindow {
                     .relative()
                     .child({
                         let (workspace, tab) = (cx.entity(), tab.clone());
+                        let pane = pane.id.clone();
                         canvas(
-                            move |bounds, _, cx| {
-                                workspace.update(cx, |workspace, _| {
-                                    workspace.tab_bounds.insert(tab.clone(), bounds)
+                            move |bounds, window, cx| {
+                                workspace.update(cx, |workspace, cx| {
+                                    workspace.tab_bounds.insert(tab.clone(), bounds);
+                                    if shown {
+                                        workspace.follow_shown_tab(&pane, &tab, bounds, window, cx);
+                                    }
                                 });
                             },
                             |_, _, _, _| {},
@@ -3716,6 +3755,8 @@ impl Render for WorkspaceWindow {
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         self.tab_scrolls
+            .retain(|pane_id, _| self.model.pane(pane_id).is_some());
+        self.tab_shown
             .retain(|pane_id, _| self.model.pane(pane_id).is_some());
         for pane in &self.model.panes {
             self.tab_scrolls.entry(pane.id.clone()).or_default();
