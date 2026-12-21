@@ -462,12 +462,12 @@ fn broken_and_oversized_text_reads_leave_other_pages_usable() {
     text.place([placed(1), placed(2), placed(3)].into_iter());
     assert_eq!(text.request(1, 1), Some(text_query(1)));
     text.lost_in_flight();
-    assert_eq!(text.status(1), "Text unavailable");
+    assert_eq!(text.status(1), layer::TextStatus::Unavailable);
     assert_eq!(text.request(1, 1), Some(text_query(2)));
     let mut too_large = inventory("emoji");
     too_large.text.reserve(8 << 20);
     text.receive(1, 1, Some(layer::PageData::Text(too_large)));
-    assert_eq!(text.status(2), "Text unavailable");
+    assert_eq!(text.status(2), layer::TextStatus::Unavailable);
     assert_eq!(text.bytes(), 0);
     assert_eq!(text.request(1, 1), Some(text_query(3)));
     text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
@@ -601,8 +601,50 @@ fn a_refused_annotation_read_does_not_retire_valid_text() {
     assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
     text.lost_in_flight();
     assert!(text.request(1, 1).is_none());
-    assert_eq!(text.status(1), "");
+    assert_eq!(text.status(1), layer::TextStatus::Ready);
     assert_eq!(text.bytes(), before);
+}
+
+pub(crate) fn inventory_empty() -> Inventory {
+    inventory("empty")
+}
+
+pub(crate) fn inventory_partial() -> Inventory {
+    let mut partial = inventory("emoji");
+    partial.incomplete = true;
+    partial
+}
+
+#[test]
+fn text_status_uses_non_user_facing_diagnostic_enum() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1), placed(2), placed(3), placed(4)].into_iter());
+    assert_eq!(text.status(1), layer::TextStatus::Pending);
+    assert_eq!(text.status(1).as_str(), "pending");
+
+    // Empty / scanned page without selectable text.
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(inventory_empty())));
+    assert_eq!(text.status(1), layer::TextStatus::Empty);
+    assert_eq!(text.status(1).as_str(), "empty");
+
+    // Partial / truncated text page.
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(inventory_partial())));
+    assert_eq!(text.status(2), layer::TextStatus::Partial);
+    assert_eq!(text.status(2).as_str(), "partial");
+
+    // Failed / unavailable text read.
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, None);
+    assert_eq!(text.status(3), layer::TextStatus::Unavailable);
+    assert_eq!(text.status(3).as_str(), "unavailable");
+
+    // Normal complete text page.
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    assert_eq!(text.status(4), layer::TextStatus::Ready);
+    assert_eq!(text.status(4).as_str(), "ready");
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {

@@ -1017,50 +1017,6 @@ impl Viewer {
         self.control(action, focus, cx)
     }
 
-    /// The current page's text status over the top of the pages, when no other notice shows.
-    pub(in crate::viewport) fn text_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let document = self.document.as_ref()?;
-        if self.controls.error.is_some()
-            || matches!(self.status, Status::Failed(_) | Status::Opening)
-            || self.health.problem.is_some()
-            || application::pending(cx) != 0
-            || self.controls.picker
-            || document.source.unavailable(self.page)
-        {
-            return None;
-        }
-        let status = document.text.status(self.page);
-        if status.is_empty() {
-            return None;
-        }
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        Some(
-            div()
-                .absolute()
-                .top_2()
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("document-status")
-                        .role(Role::Status)
-                        .aria_label(status)
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .bg(theme.overlay)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(status),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// A queued path has no tab yet. Keep the same marker over its page
     /// until the canvas has actually painted, without resizing the viewport.
     pub(in crate::viewport) fn opening_indicator(
