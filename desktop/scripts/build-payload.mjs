@@ -35,7 +35,7 @@ const win = plan.platform === 'win32';
 const env = { ...process.env };
 if (fastProfile) {
     process.stderr.write(
-        'WARNING: build-payload.mjs --fast uses LTO=off, CGU=16, opt-level=2; valid for behaviour checks only, NOT for performance measurements (G08/G09/M25).\n',
+        'WARNING: build-payload.mjs --fast uses LTO=off, CGU=16, opt-level=2, incremental=true; valid for behaviour checks only, NOT for performance measurements (G08/G09/M25).\n',
     );
     env.CARGO_PROFILE_RELEASE_LTO = 'off';
     env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16';
@@ -71,6 +71,11 @@ if (windowsPublisher) {
     env.EVB_WINDOWS_UPDATER_PUBLISHER = windowsPublisher;
 }
 const target = path.resolve(desktop, env.CARGO_TARGET_DIR || 'target');
+if (fastProfile) {
+    // Scope incremental codegen to the evb-desktop build so evb-engine keeps
+    // reusing its cached release artifact without invalidating its build-id.
+    env.CARGO_PROFILE_RELEASE_INCREMENTAL = 'true';
+}
 try {
     run('cargo', ['fetch', '--locked', '--offline'], desktop);
 } catch {
