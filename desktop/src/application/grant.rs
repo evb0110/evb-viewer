@@ -54,6 +54,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_missing_selected_file_is_distinct_from_other_io_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = Grant::acquire(dir.path().join("missing.pdf"))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "not-found");
+    }
+
+    #[test]
     fn queued_open_keeps_the_handle_pinned_by_the_probe() {
         use crate::viewport::{Opened, Readers};
         let dir = crate::store::testing::scratch("queued-grant");

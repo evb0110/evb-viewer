@@ -647,3 +647,63 @@ impl Viewer {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("open-refusals", cx);
+    view.update(cx, |viewer, cx| {
+        viewer.close(cx);
+        for (name, code, expected) in [
+            ("missing.pdf", "not-found", "errors.file.openNotFound"),
+            (
+                "locked.pdf",
+                "permission-denied",
+                "errors.file.openPermissionDenied",
+            ),
+            ("empty.pdf", "empty-pdf", "errors.file.emptyPdf"),
+            ("none.pdf", "no-pages", "errors.file.noPages"),
+            ("bad.pdf", "validation", "errors.file.invalid"),
+            ("new.pdf", "revision", "errors.file.changedWhileOpening"),
+            (
+                "new.pdf",
+                "stale-revision",
+                "errors.file.changedWhileOpening",
+            ),
+            ("other.bin", "file-type", "errors.file.unsupportedFileType"),
+            ("web.djvu", "not-djvu-html", "errors.file.notDjvuHtml"),
+            ("renamed.djvu", "not-djvu-pdf", "errors.file.notDjvuPdf"),
+            ("zip.djvu", "not-djvu-zip", "errors.file.notDjvuZip"),
+            ("empty.djv", "not-djvu-empty", "errors.file.notDjvuEmpty"),
+            ("other.djv", "not-djvu", "errors.file.notDjvu"),
+            ("broken.djvu", "native-failure", "errors.file.invalidDjvu"),
+            (
+                "parts.djvu",
+                "component",
+                "errors.file.djvuComponentsRequired",
+            ),
+            (
+                "large.djvu",
+                "djvu-raster-limit",
+                "errors.file.djvuRasterLimit",
+            ),
+            ("missing-engine.pdf", "io", "errors.file.open"),
+        ] {
+            let path = dir.join(name);
+            viewer.options.file = Some(path.clone());
+            viewer.opened(
+                viewer.next_document,
+                Err(Error::new(code, "raw engine detail")),
+                cx,
+            );
+            assert_eq!(
+                viewer.controls.error,
+                Some((expected, Some(path))),
+                "{code}"
+            );
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

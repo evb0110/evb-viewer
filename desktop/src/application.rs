@@ -532,6 +532,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_pdf_is_refused_before_starting_a_reader_or_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.pdf");
+        std::fs::write(&path, []).unwrap();
+        let error = Opened::open(path, None, Default::default(), None)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "empty-pdf");
+        assert!(!crate::pilot_edit::opens_prepared(&error.code));
+    }
+
+    #[test]
     fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {
         let mut queue = Queue::default();
         let last = queue
