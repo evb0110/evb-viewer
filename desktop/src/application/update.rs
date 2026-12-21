@@ -387,6 +387,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             if owner.updates.cancel_check() || owner.updates.cancel_install() {
                 owner.notice = None;
             }
+            session::clear_update_restart(cx);
         }
     }
     cx.refresh_windows();
@@ -426,10 +427,25 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
     .detach();
 }
 
-pub(super) fn interrupt_install(cx: &mut App) {
+pub(crate) fn interrupt_install(cx: &mut App) {
     if !accepting(cx) {
         perform(Command::Cancel, cx);
     }
+}
+
+pub(crate) fn cancel_restart(cx: &mut App) {
+    if cx.has_global::<Owner>() && cx.global_mut::<Owner>().updates.cancel_install() {
+        cx.global_mut::<Owner>().notice = None;
+        cx.refresh_windows();
+    }
+}
+
+fn workspace_settled(cx: &App) -> bool {
+    let workspace = cx.global::<Workspace>();
+    cx.global::<Settings>().settled()
+        && !workspace.presenting
+        && workspace.queue.active == 0
+        && workspace.queue.items.is_empty()
 }
 
 fn begin_install(cx: &mut App) {
@@ -440,28 +456,39 @@ fn begin_install(cx: &mut App) {
     owner.notice = Some(Notice::label("updates.preparingStatus"));
     // Leave the initiating viewer's update before reading every window.
     cx.defer(move |cx| {
-        let workspace = cx.global::<Workspace>();
-        // Check the whole window graph, including background tabs and
-        // provisional transfers. Keep a busy workspace usable on refusal.
-        let settled = cx.global::<Settings>().settled()
-            && !workspace.presenting
-            && workspace.queue.active == 0
-            && workspace.queue.items.is_empty()
-            && session::can_restart(cx);
-        let owner = cx.global_mut::<Owner>();
-        let result = settled
-            .then_some(())
-            .ok_or_else(|| "workspace is still in use".to_owned());
-        match owner.updates.preservation_finished(ticket, result) {
-            InstallStep::Stale => return,
-            // Keep Cancel actionable until the user acknowledges the refusal.
-            InstallStep::Held => {
-                owner.notice = Some(Notice::error("updates.restartHeldDescription"))
-            }
-            InstallStep::Recheck(job) => run(job, true, cx),
+        if !workspace_settled(cx) {
+            finish_preservation(ticket, false, cx);
+            return;
         }
-        cx.refresh_windows();
+        session::begin_update_restart(
+            move |written, cx| finish_preservation(ticket, written, cx),
+            cx,
+        );
     });
+}
+
+fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
+    let settled = written && workspace_settled(cx);
+    let result = settled
+        .then_some(())
+        .ok_or_else(|| "workspace is still in use".to_owned());
+    let step = cx
+        .global_mut::<Owner>()
+        .updates
+        .preservation_finished(ticket, result);
+    match step {
+        InstallStep::Stale => {
+            session::clear_update_restart(cx);
+            return;
+        }
+        // Keep Cancel actionable until the user acknowledges the refusal.
+        InstallStep::Held => {
+            session::clear_update_restart(cx);
+            cx.global_mut::<Owner>().notice = Some(Notice::error("updates.restartHeldDescription"));
+        }
+        InstallStep::Recheck(job) => run(job, true, cx),
+    }
+    cx.refresh_windows();
 }
 
 fn run(job: Job, manual: bool, cx: &mut App) {
@@ -477,10 +504,15 @@ fn run(job: Job, manual: bool, cx: &mut App) {
                 return;
             }
             if event == Event::Exit {
+                session::finish_update_restart(cx);
                 super::shutdown::relaunch(cx);
                 return;
             }
-            if let Some(cohort) = owner.updates.cohort().map(str::to_owned) {
+            let cohort = owner.updates.cohort().map(str::to_owned);
+            if installing {
+                session::clear_update_restart(cx);
+            }
+            if let Some(cohort) = cohort {
                 Settings::remember_cohort(&cohort, cx);
             }
             let current = cx.global::<Owner>();

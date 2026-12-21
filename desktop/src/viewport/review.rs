@@ -94,6 +94,10 @@ impl Viewer {
         self.review.open
     }
 
+    pub(super) fn review_applying(&self) -> bool {
+        self.review.applying
+    }
+
     pub(super) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.open = !self.review.open;
         if self.review.open {

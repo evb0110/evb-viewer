@@ -1307,9 +1307,11 @@ impl WorkspaceWindow {
                     }
                 }
                 Scope::Quit => session::confirm_quit(changes, cx),
+                Scope::UpdateRestart => session::confirm_update_restart(changes, cx),
             },
             TabEvent::Cancelled(scope) => match scope {
                 Scope::Quit => session::cancel_quit(cx),
+                Scope::UpdateRestart => session::cancel_update_restart(cx),
                 Scope::Window => self.close_answers = Confirmations::default(),
                 Scope::Tab => {}
             },
@@ -1595,7 +1597,56 @@ impl WorkspaceWindow {
             && self
                 .tabs
                 .values()
-                .all(|viewer| viewer.read(cx).can_restart())
+                .all(|viewer| viewer.read(cx).can_restart(cx))
+    }
+
+    pub(super) fn dismiss_update_restart_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
+            viewer.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx)
+            });
+        }
+    }
+
+    pub(super) fn discard_for_update_restart(
+        &mut self,
+        answers: &Confirmations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut to_remove = Vec::new();
+        for tab in self.model.tabs() {
+            let Some(viewer) = self.tabs.get(&tab) else {
+                continue;
+            };
+            let Some(shared) = viewer.read(cx).shared().cloned() else {
+                continue;
+            };
+            let (confirmed, requires_save_as) = {
+                let doc = shared.read(cx);
+                let confirmed = doc
+                    .edits
+                    .as_ref()
+                    .filter(|edits| edits.dirty())
+                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                (confirmed, doc.requires_save_as)
+            };
+            if !confirmed {
+                continue;
+            }
+            if requires_save_as {
+                to_remove.push(tab);
+            } else {
+                shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
+            }
+        }
+        for tab in to_remove {
+            self.remove_tab(&tab, window, cx);
+        }
     }
 
     fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1634,7 +1685,7 @@ impl WorkspaceWindow {
         }
         for tab in self.model.tabs() {
             let viewer = self.tabs[&tab].clone();
-            let survives = scope != Scope::Quit
+            let survives = !matches!(scope, Scope::Quit | Scope::UpdateRestart)
                 && viewer.read(cx).shared().is_some_and(|shared| {
                     let shared = shared.read(cx);
                     shared.views() > here.get(&shared.key).copied().unwrap_or(0)
