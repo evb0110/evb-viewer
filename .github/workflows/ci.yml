@@ -2099,11 +2099,22 @@ jobs:
           restore-keys: |
             gradle-v1-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Compute Android NDK cache key
+        id: android_ndk_key
+        run: |
+          spec="$(grep -E "ndkVersion|abiFilters|cargo', 'ndk'" android/app/build.gradle)"
+          if [ -z "$spec" ]; then
+            echo "::error::Failed to extract Android NDK/ABI spec from android/app/build.gradle"
+            exit 1
+          fi
+          hash="$(printf '%s\n' "$spec" | sha256sum | cut -c1-12)"
+          echo "key=ndk-${hash}" >> "$GITHUB_OUTPUT"
+
       - name: Restore Android Rust NDK dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
-          shared-key: android-ndk-27-v1
+          shared-key: android-ndk-v1-${{ steps.android_ndk_key.outputs.key }}
           cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
