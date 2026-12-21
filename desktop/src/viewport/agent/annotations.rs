@@ -242,6 +242,10 @@ impl Viewer {
         match self.editor.tool {
             None => "none",
             Some(Tool::Note) => "note",
+            Some(Tool::Highlight) => "highlight",
+            Some(Tool::Underline) => "underline",
+            Some(Tool::StrikeOut) => "strikethrough",
+            Some(Tool::Squiggly) => "squiggly",
             Some(Tool::Text) => "text",
             Some(Tool::Draw) => "draw",
             Some(Tool::Shape(Figure::Rectangle)) => "rectangle",
@@ -462,13 +466,16 @@ impl Viewer {
                 {
                     "none" | "select" => None,
                     "note" => Some(Tool::Note),
+                    "highlight" => Some(Tool::Highlight),
+                    "underline" => Some(Tool::Underline),
+                    "strikethrough" => Some(Tool::StrikeOut),
+                    "squiggly" => Some(Tool::Squiggly),
                     "text" => Some(Tool::Text),
                     "draw" => Some(Tool::Draw),
                     "rectangle" => Some(Tool::Shape(Figure::Rectangle)),
                     "circle" => Some(Tool::Shape(Figure::Circle)),
                     "line" => Some(Tool::Shape(Figure::Line)),
                     "arrow" => Some(Tool::Shape(Figure::Arrow)),
-                    // Markups apply to selected text at once here, and there is no stamp tool.
                     _ => {
                         return done(
                             json!({"ok": false, "annotationTool": self.agent_tool_name()}),

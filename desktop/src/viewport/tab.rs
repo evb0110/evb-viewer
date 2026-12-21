@@ -575,6 +575,14 @@ impl Viewer {
                 .text("toolbar.settings")
                 .to_owned();
         }
+        if self.is_combine_page() {
+            return cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("combinePdf.title")
+                .to_owned();
+        }
         match (self.shared(), &self.document, &self.tab.cold) {
             (Some(shared), _, _) => shared.read(cx).name(),
             (None, Some(document), _) => document.name.clone(),
@@ -803,6 +811,7 @@ impl Viewer {
         }
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
         if self.is_whiteboard() && self.editor.tool.is_none() {
+            self.hand = false;
             self.editor.tool = Some(super::editor::Tool::Draw);
             self.record(json!({"event": "whiteboard-draw-armed"}));
         }

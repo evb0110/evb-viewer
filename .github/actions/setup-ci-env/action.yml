@@ -48,6 +48,9 @@ inputs:
   scan-simd-oracle:
     description: Restore or build the test-only scan-primitives wasm32+simd128 oracle sidecar.
     default: 'false'
+  save-wasm-rust-cache:
+    description: Save the intermediate Rust WASM target/ cache on main (paused under desktop-focus to preserve 10 GB repo cache headroom).
+    default: 'true'
 
 runs:
   using: composite
@@ -121,7 +124,7 @@ runs:
         node-version: ${{ inputs.node-version }}
 
     - name: Stage the pinned Node and pnpm toolchain on main
-      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
       id: stage-toolchain
       shell: bash
       env:
@@ -197,7 +200,7 @@ runs:
     # Save the toolchain before restoring the pnpm store so the toolchain cache
     # stays lean and independent of the pnpm store.
     - name: Save the pinned pnpm installation on main
-      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true' && steps.stage-toolchain.outputs.staged == 'true'
+      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-toolchain.outputs.cache-hit != 'true' && steps.stage-toolchain.outputs.staged == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/evb-toolchain
@@ -309,7 +312,7 @@ runs:
         fi
 
     - name: Save Electron archives on main
-      if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.electron-bin-cache.outputs.cache-hit != 'true'
+      if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.electron-bin-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/electron
@@ -389,7 +392,7 @@ runs:
       run: pnpm store prune
 
     - name: Verify the pnpm store is populated on main
-      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
+      if: inputs.install-dependencies == 'true' && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
       id: pnpm-store-ready
       shell: bash
       env:
@@ -417,7 +420,7 @@ runs:
         '
 
     - name: Save the pnpm store on main
-      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-ready.outputs.populated == 'true'
+      if: inputs.install-dependencies == 'true' && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-ready.outputs.populated == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
@@ -552,7 +555,7 @@ runs:
         workspaces: native -> target
         cache-all-crates: 'true'
         cache-directories: .tmp/rust-wasm-wrapper-flags
-        save-if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.workflow != 'Release' }}
+        save-if: ${{ inputs.save-wasm-rust-cache == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.workflow != 'Release' }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'
@@ -570,7 +573,7 @@ runs:
           done
         fi
         ensure_args=()
-        if [ '${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
+        if [ '${{ inputs.save-wasm-rust-cache == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
           ensure_args+=(--rebuild-all)
         fi
         node scripts/ensure-wasm-artifacts.mjs "${ensure_args[@]}"

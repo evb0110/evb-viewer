@@ -357,7 +357,7 @@ impl Viewer {
                     .collect();
                 entries.push(ui::MenuEntry::Submenu {
                     label: strings.text("annotationProperties.color").to_owned().into(),
-                    icon: None,
+                    icon: Some("ph:palette"),
                     disabled: false,
                     entries: swatches,
                 });
@@ -488,7 +488,7 @@ impl Viewer {
                     Choice::Canvas(CanvasChoice::PasteImageFromClipboard),
                     strings.text("contextMenu.pasteImageFromClipboard"),
                 )
-                .icon("ph:copy")
+                .icon("ph:clipboard-text")
                 .disabled(!editable)
                 .into(),
             );
@@ -594,7 +594,7 @@ impl Viewer {
                 }
             }
             CanvasChoice::MarkupSelection(action) => {
-                self.markup(action, cx);
+                self.mark_selection(action, cx);
             }
             CanvasChoice::AddNoteHere {
                 page,
@@ -725,6 +725,7 @@ impl Viewer {
                     "bookmarks.enableBold"
                 }),
             )
+            .icon("ph:text-b")
             .checked(bold)
             .into(),
             ui::MenuItem::new(
@@ -735,11 +736,12 @@ impl Viewer {
                     "bookmarks.enableItalic"
                 }),
             )
+            .icon("ph:text-italic")
             .checked(italic)
             .into(),
             ui::MenuEntry::Submenu {
                 label: strings.text("annotationProperties.color").to_owned().into(),
-                icon: None,
+                icon: Some("ph:palette"),
                 disabled: false,
                 entries: color_entries,
             },

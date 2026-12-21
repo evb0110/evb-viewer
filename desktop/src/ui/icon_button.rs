@@ -1,0 +1,465 @@
+//! Structural icon-only button primitive (`ui::IconButton`).
+//!
+//! Every icon-only clickable (toolbar buttons, title-row buttons, sidebar
+//! tabs, header actions, close/clear buttons, colour swatches) takes a
+//! required localized `label` at construction time. That single label drives
+//! both the accessible name (`aria_label`) and the tooltip (with optional
+//! platform-formatted shortcut and disabled reason). There is no constructor
+//! without a label.
+
+use crate::{
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{
+        tokens,
+        tooltip::{TOOLTIP_DELAY, arm_tooltips, dismiss_active_tooltips, tooltip_with_detail},
+    },
+};
+use gpui::{
+    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px, svg,
+};
+use std::rc::Rc;
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[allow(dead_code)]
+enum Content {
+    Icon(&'static str),
+    Custom(AnyElement),
+}
+
+/// An icon-only interactive control whose accessible name and tooltip are
+/// structurally guaranteed by its constructor.
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    label: SharedString,
+    shortcut: SharedString,
+    disabled_reason: SharedString,
+    content: Content,
+    role: Role,
+    disabled: bool,
+    selected: Option<bool>,
+    width: Option<Pixels>,
+    height: Option<Pixels>,
+    padding_x: Option<Pixels>,
+    icon_size: Option<Pixels>,
+    radius: Option<Pixels>,
+    round_corners: Option<(bool, bool)>,
+    icon_color: Option<Hsla>,
+    bg_color: Option<Hsla>,
+    hover_bg: Option<Hsla>,
+    hover_fg: Option<Hsla>,
+    border_color: Option<Hsla>,
+    focus: Option<FocusHandle>,
+    on_click: Option<ClickHandler>,
+}
+
+impl IconButton {
+    /// Creates an icon-only button with a Phosphor `icon` (`"ph:..."`) and a
+    /// required localized `label` used for both `aria_label` and tooltip.
+    #[allow(dead_code)]
+    pub fn new(
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        Self::with_content(id, label, Content::Icon(icon))
+    }
+
+    /// Creates an icon-only control with custom visual content (for example a
+    /// colour swatch or a badged icon) and a required localized `label`.
+    #[allow(dead_code)]
+    pub fn custom(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        content: impl IntoElement,
+    ) -> Self {
+        Self::with_content(id, label, Content::Custom(content.into_any_element()))
+    }
+
+    fn with_content(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        content: Content,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            shortcut: SharedString::default(),
+            disabled_reason: SharedString::default(),
+            content,
+            role: Role::Button,
+            disabled: false,
+            selected: None,
+            width: None,
+            height: None,
+            padding_x: None,
+            icon_size: None,
+            radius: None,
+            round_corners: None,
+            icon_color: None,
+            bg_color: None,
+            hover_bg: None,
+            hover_fg: None,
+            border_color: None,
+            focus: None,
+            on_click: None,
+        }
+    }
+
+    /// Appends a platform-formatted shortcut to both tooltip and `aria_keyshortcuts`.
+    #[allow(dead_code)]
+    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.shortcut = shortcut.into();
+        self
+    }
+
+    /// Marks the control disabled; it still exposes its hover tooltip (and any
+    /// `disabled_reason`) while preventing activation.
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Optional localized reason appended to the tooltip when `disabled` is true.
+    #[allow(dead_code)]
+    pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
+        self.disabled_reason = reason.into();
+        self
+    }
+
+    /// Active/selected toggle state (`aria_selected` + active styling).
+    #[allow(dead_code)]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
+
+    /// Overrides the default `Role::Button` (e.g. `Role::Tab` for icon-only sidebar tabs).
+    #[allow(dead_code)]
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.width = Some(size);
+        self.height = Some(size);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn padding_x(mut self, padding_x: Pixels) -> Self {
+        self.padding_x = Some(padding_x);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn icon_size(mut self, size: Pixels) -> Self {
+        self.icon_size = Some(size);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+
+    /// Rounds only the left (`(true, false)`) or right (`(false, true)`) corners.
+    #[allow(dead_code)]
+    pub fn round_sides(mut self, left: bool, right: bool) -> Self {
+        self.round_corners = Some((left, right));
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn bg(mut self, color: Hsla) -> Self {
+        self.bg_color = Some(color);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn hover_bg(mut self, color: Hsla) -> Self {
+        self.hover_bg = Some(color);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn hover_fg(mut self, color: Hsla) -> Self {
+        self.hover_fg = Some(color);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn border_color(mut self, color: Hsla) -> Self {
+        self.border_color = Some(color);
+        self
+    }
+
+    /// Tracks `focus` so keyboard focus shows the tooltip and Escape hides it.
+    #[allow(dead_code)]
+    pub fn focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
+    /// Activation handler wired through GPUI `.on_click` so assistive
+    /// technology (AT-SPI, UIA, macOS AX) can press/invoke this control.
+    #[allow(dead_code)]
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let selected = self.selected.unwrap_or(false);
+        let default_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let height = self.height.unwrap_or_else(|| px(default_h));
+        let width = self.width.unwrap_or(height);
+        let icon_size = self
+            .icon_size
+            .unwrap_or_else(|| px(tokens::TOOLBAR_ICON_SIZE * scale));
+        let radius = self
+            .radius
+            .unwrap_or_else(|| px(tokens::TOOLBAR_BUTTON_RADIUS));
+        let ink = self.icon_color.unwrap_or(if selected {
+            theme.primary
+        } else {
+            theme.text.opacity(0.86)
+        });
+        let bg = self.bg_color.or_else(|| selected.then_some(theme.selected));
+        let hover_bg = self.hover_bg.unwrap_or(if selected {
+            theme.selected
+        } else {
+            theme.hover
+        });
+        let hover_fg = self
+            .hover_fg
+            .unwrap_or(if selected { theme.primary } else { theme.text });
+
+        let detail = if self.disabled {
+            self.disabled_reason.clone()
+        } else {
+            SharedString::default()
+        };
+        let label = self.label.clone();
+        let shortcut = self.shortcut.clone();
+
+        let keyboard_focused = self
+            .focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
+
+        let mut button = div()
+            .id(self.id)
+            .role(self.role)
+            .aria_label(label.clone())
+            .when(!shortcut.is_empty(), |el| {
+                el.aria_keyshortcuts(shortcut.clone())
+            })
+            .when_some(self.selected, |el, sel| el.aria_selected(sel))
+            .when_some(self.focus.as_ref(), |el, handle| el.track_focus(handle))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(width)
+            .h(height)
+            .when_some(self.padding_x, |el, px_val| el.px(px_val))
+            .text_color(ink)
+            .when_some(bg, |el, color| el.bg(color))
+            .when_some(self.border_color, |el, color| {
+                el.border_1().border_color(color)
+            })
+            .on_hover(|entered, _, _| {
+                if *entered {
+                    arm_tooltips();
+                }
+            })
+            .on_key_down(|event: &KeyDownEvent, _, _| {
+                if event.keystroke.key == "escape" {
+                    dismiss_active_tooltips();
+                }
+            })
+            .tooltip_show_delay(TOOLTIP_DELAY)
+            .tooltip(tooltip_with_detail(
+                label.clone(),
+                shortcut.clone(),
+                detail.clone(),
+            ));
+
+        button = match self.round_corners {
+            Some((true, false)) => button.rounded_l(radius),
+            Some((false, true)) => button.rounded_r(radius),
+            Some((false, false)) => button,
+            _ => button.rounded(radius),
+        };
+
+        if self.disabled {
+            button = button
+                .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+        } else {
+            button = button
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    dismiss_active_tooltips();
+                    window.prevent_default();
+                });
+            if let Some(handler) = self.on_click {
+                button = button.on_click(move |event, window, cx| {
+                    dismiss_active_tooltips();
+                    handler(event, window, cx);
+                });
+            }
+        }
+
+        let visual = match self.content {
+            Content::Icon(icon) => svg()
+                .path(icon)
+                .size(icon_size)
+                .flex_none()
+                .text_color(ink)
+                .into_any_element(),
+            Content::Custom(element) => element,
+        };
+        button = button.child(visual);
+
+        if keyboard_focused && !super::menu::any_open() && !super::tooltip::is_dismissed() {
+            let tip_label = label;
+            let tip_shortcut = shortcut;
+            let tip_detail = detail;
+            let theme_c = theme;
+            button = button.child(
+                gpui::deferred(
+                    gpui::anchored()
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(gpui::Edges::all(px(8.)))
+                        .child(
+                            div()
+                                .mt(height + px(4.))
+                                .px_2p5()
+                                .py_1()
+                                .rounded(px(tokens::RADIUS_MD))
+                                .border_1()
+                                .border_color(theme_c.border)
+                                .bg(theme_c.overlay)
+                                .text_color(theme_c.text)
+                                .text_xs()
+                                .shadow_md()
+                                .child(super::tooltip::tooltip_body(
+                                    tip_label,
+                                    tip_shortcut,
+                                    tip_detail,
+                                    cx,
+                                )),
+                        ),
+                )
+                .with_priority(95),
+            );
+        }
+
+        button
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+
+    struct Host {
+        clicks: Rc<Cell<usize>>,
+        disabled: bool,
+        focus: FocusHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div().size_full().child(
+                IconButton::new("test-icon-btn", "ph:floppy-disk", "Save")
+                    .shortcut("⌘S")
+                    .disabled(self.disabled)
+                    .disabled_reason("No unsaved changes")
+                    .focus_handle(self.focus.clone())
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn icon_button_renders_enabled_and_disabled_with_tooltip_and_escape_dismiss(
+        cx: &mut TestAppContext,
+    ) {
+        let clicks = Rc::new(Cell::new(0));
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+            Host {
+                clicks: clicks.clone(),
+                disabled: false,
+                focus: cx.focus_handle().tab_stop(true),
+            }
+        });
+        let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+
+        // Escape suppresses tooltips; arm re-enables them.
+        arm_tooltips();
+        assert!(!super::super::tooltip::is_dismissed());
+        dismiss_active_tooltips();
+        assert!(super::super::tooltip::is_dismissed());
+        arm_tooltips();
+        assert!(!super::super::tooltip::is_dismissed());
+
+        // Disabled button renders cleanly with disabled_reason tooltip attached.
+        cx.update(|window, cx| {
+            host.update(cx, |h, cx| {
+                h.disabled = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(clicks.get(), 0);
+    }
+}

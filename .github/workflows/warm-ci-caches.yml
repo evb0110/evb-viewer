@@ -55,16 +55,15 @@ jobs:
       native: ${{ steps.scope.outputs.native }}
       rust_deps: ${{ steps.scope.outputs.rust_deps }}
       desktop: ${{ steps.scope.outputs.desktop }}
+      desktop_focus: ${{ steps.scope.outputs.desktop_focus }}
     steps:
-      - name: Checkout history metadata
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+      - name: Checkout history metadata and lane policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout: |
-            package.json
+          sparse-checkout: scripts/ci
 
       - name: Scope cache warmers
         id: scope
@@ -73,6 +72,8 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
+          desktop_focus="$(node --input-type=module -e 'import { CI_POLICY_MODE } from "./scripts/ci/lanes.ts"; console.log(CI_POLICY_MODE === "desktop-focus" ? "true" : "false");')"
+          echo "desktop_focus=$desktop_focus" >> "$GITHUB_OUTPUT"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
             {
               echo "native=true"
@@ -103,7 +104,7 @@ jobs:
   warm_pr_wasm:
     name: Warm PR WASM Cache
     needs: detect
-    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.native == 'true' }}
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.desktop_focus != 'true' && needs.detect.outputs.native == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -130,7 +131,7 @@ jobs:
   warm_linux_native:
     name: Warm Linux Native CI Cache
     needs: detect
-    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.native == 'true' }}
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.desktop_focus != 'true' && needs.detect.outputs.native == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -266,10 +267,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             cache_name: desktop-check
             mode: check
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-            cache_name: desktop-debug
-            mode: full
           - os: macos-15
             target: aarch64-apple-darwin
             cache_name: desktop-debug
@@ -322,17 +319,11 @@ jobs:
       - name: Install Linux build libraries and lld
         if: ${{ runner.os == 'Linux' }}
         run: |
-          fc_preinstalled=0
-          fc_mtime=""
-          if dpkg -s libfontconfig-dev >/dev/null 2>&1 && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            fc_preinstalled=1
-            fc_mtime="$(stat -c %Y /usr/lib/x86_64-linux-gnu)"
-          fi
           sudo apt-get update -q
           sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
-          if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-            sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
+          if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
+            sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
           fi
 
       - name: Disable Windows Defender real-time scanning on ephemeral runner
@@ -396,10 +387,13 @@ jobs:
           esac
 
       - name: Save desktop Cargo dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: ${{ matrix.target }}
           profile: debug
 
@@ -495,9 +489,12 @@ jobs:
           cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next --config 'profile.release.package.evb-desktop.opt-level=1'
 
       - name: Save desktop Cargo release dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: x86_64-pc-windows-msvc
           profile: release

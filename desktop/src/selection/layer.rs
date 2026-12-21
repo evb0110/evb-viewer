@@ -225,6 +225,27 @@ pub(crate) struct Layer {
     focused_link: Option<LinkKey>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStatus {
+    Ready,
+    Partial,
+    Empty,
+    Unavailable,
+    Pending,
+}
+
+impl TextStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Partial => "partial",
+            Self::Empty => "empty",
+            Self::Unavailable => "unavailable",
+            Self::Pending => "pending",
+        }
+    }
+}
+
 impl Layer {
     pub fn place(&mut self, placements: impl Iterator<Item = Placement>) {
         let mut old = std::mem::take(&mut self.pages);
@@ -453,12 +474,13 @@ impl Layer {
                 .sum::<usize>()
     }
 
-    pub fn status(&self, number: usize) -> &'static str {
+    pub fn status(&self, number: usize) -> TextStatus {
         match self.pages.get(&number).map(|page| &page.state) {
-            Some(State::Ready(text)) if text.incomplete() => "Partial text",
-            Some(State::Ready(text)) if text.text().trim().is_empty() => "No selectable text",
-            Some(State::Unavailable) => "Text unavailable",
-            _ => "",
+            Some(State::Ready(text)) if text.incomplete() => TextStatus::Partial,
+            Some(State::Ready(text)) if text.text().trim().is_empty() => TextStatus::Empty,
+            Some(State::Ready(_)) => TextStatus::Ready,
+            Some(State::Unavailable) => TextStatus::Unavailable,
+            _ => TextStatus::Pending,
         }
     }
 
@@ -1022,12 +1044,6 @@ impl Layer {
                         selection = mapped;
                     }
                 }
-            } else {
-                let id = builder.synthetic_node_id((document, number));
-                let mut node = accesskit::Node::new(Role::Label);
-                node.set_value(format!("Page {number}. {}", self.status(number)));
-                node.set_bounds(page_rect);
-                builder.push_child(id, node);
             }
             // Untagged links still open their page.
             for (index, link) in page.links.iter().enumerate() {

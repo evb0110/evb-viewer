@@ -1,5 +1,5 @@
 name: Restore Desktop Cargo Cache
-description: Restores the lean desktop/ Cargo dependency cache keyed on the active 1.100 toolchain, using native Win32 bsdtar on Windows and content-verified mtimes.
+description: Restores the lean target-only desktop/ Cargo dependency cache and shared cross-OS registry tar cache keyed on the active 1.100 toolchain, using native Win32 bsdtar on Windows and content-verified mtimes.
 
 inputs:
   cache-name:
@@ -14,16 +14,25 @@ inputs:
 
 outputs:
   cache-key:
-    description: Exact cache key computed for this job
+    description: Exact target cache key computed for this job
     value: ${{ steps.keys.outputs.key }}
+  target-hit:
+    description: Whether the exact target cache key hit (true/false)
+    value: ${{ (steps.restore_unix.outputs.cache-hit == 'true' || steps.restore_win.outputs.cache-hit == 'true') && 'true' || 'false' }}
+  registry-key:
+    description: Exact shared cross-OS registry cache key computed for this job
+    value: ${{ steps.keys.outputs.registry-key }}
+  registry-hit:
+    description: Whether the exact shared registry cache key hit (true/false)
+    value: ${{ steps.restore_registry.outputs.cache-hit == 'true' && 'true' || 'false' }}
   cache-hit:
-    description: Whether the exact cache key hit (true/false)
-    value: ${{ format('{0}{1}', steps.restore_unix.outputs.cache-hit, steps.restore_win.outputs.cache-hit) }}
+    description: Whether BOTH the target cache and shared registry cache hit exactly (true/false)
+    value: ${{ (steps.restore_unix.outputs.cache-hit == 'true' || steps.restore_win.outputs.cache-hit == 'true') && steps.restore_registry.outputs.cache-hit == 'true' && 'true' || 'false' }}
 
 runs:
   using: composite
   steps:
-    - name: Compute desktop Cargo cache key
+    - name: Compute desktop Cargo cache keys
       id: keys
       shell: bash
       working-directory: ${{ github.workspace }}
@@ -33,7 +42,16 @@ runs:
           --cache-name "${{ inputs.cache-name }}" \
           --target "${{ inputs.target }}"
 
-    - name: Restore desktop Cargo cache (Unix)
+    - name: Restore shared cross-OS desktop Cargo registry tar
+      id: restore_registry
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/desktop-cargo-registry-tar
+        key: ${{ steps.keys.outputs.registry-key }}
+        restore-keys: |
+          ${{ steps.keys.outputs.registry-restore-key }}-
+
+    - name: Restore desktop Cargo target cache (Unix)
       if: ${{ runner.os != 'Windows' }}
       id: restore_unix
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -42,11 +60,18 @@ runs:
           desktop/target/${{ inputs.target }}/${{ inputs.profile }}
           desktop/target/${{ inputs.profile }}
           desktop/target/.evb-cache-mtimes.json
-          ~/.cargo/registry/cache
-          ~/.cargo/registry/index
         key: ${{ steps.keys.outputs.key }}
         restore-keys: |
           ${{ steps.keys.outputs.restore-key }}-
+
+    - name: Unpack shared desktop Cargo registry tar (Unix)
+      if: ${{ runner.os != 'Windows' && steps.restore_registry.outputs.cache-matched-key != '' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/desktop-cargo-cache.mjs unpack-registry \
+          --repo-root "${{ github.workspace }}" \
+          --registry-tar-dir .cache/desktop-cargo-registry-tar
 
     - name: Restore desktop Cargo mtimes (Unix)
       if: ${{ runner.os != 'Windows' && steps.restore_unix.outputs.cache-matched-key != '' }}
@@ -56,21 +81,22 @@ runs:
         node scripts/ci/desktop-cargo-cache.mjs restore-mtimes \
           --repo-root "${{ github.workspace }}"
 
-    - name: Restore desktop Cargo tar bundle (Windows)
+    - name: Restore desktop Cargo target tar bundle (Windows)
       if: ${{ runner.os == 'Windows' }}
       id: restore_win
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: .cache/desktop-cargo-tar
+        path: .cache/desktop-cargo-target-tar
         key: ${{ steps.keys.outputs.key }}
         restore-keys: |
           ${{ steps.keys.outputs.restore-key }}-
 
     - name: Unpack desktop Cargo cache with native Win32 tar (Windows)
-      if: ${{ runner.os == 'Windows' && steps.restore_win.outputs.cache-matched-key != '' }}
+      if: ${{ runner.os == 'Windows' && (steps.restore_win.outputs.cache-matched-key != '' || steps.restore_registry.outputs.cache-matched-key != '') }}
       shell: bash
       working-directory: ${{ github.workspace }}
       run: |
         node scripts/ci/desktop-cargo-cache.mjs unpack-windows \
           --repo-root "${{ github.workspace }}" \
-          --tar-dir .cache/desktop-cargo-tar
+          --tar-dir .cache/desktop-cargo-target-tar \
+          --registry-tar-dir .cache/desktop-cargo-registry-tar

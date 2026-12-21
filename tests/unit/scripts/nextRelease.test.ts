@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
-import { nextVersion, planNext, waitAndDispatchNext } from '@scripts/release/cut-next.mjs';
+import {
+    assertNoLiveReleaseInFlight,
+    findOpenGithubAutoMergePrs,
+    nextVersion,
+    planNext,
+    waitAndDispatchNext,
+} from '@scripts/release/cut-next.mjs';
 import { nativeInstallerNames, nativeMatrix, stageNativeLeg } from '@scripts/release/nativeArtifacts';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
 import { publishNext } from '@scripts/release/publish-next.mjs';
@@ -274,7 +280,7 @@ describe('EVB Viewer Next delivery', () => {
         expect(wrongService.state()).toEqual({ created: false, draft: true, reads: 0, tagCreates: 0 });
     });
 
-    it('waits for exact-SHA green CI and platform-breakpoint, dispatches release.yml immediately, and reports freezeOver after gate passes', async () => {
+    it('enforces a two-phase freeze: prints APP MERGES OK after tag reservation, waits for finalize_next, and prints FREEZE OVER only on publish', async () => {
         const expectedVersion = '0.1.636-nightly.20261221.1';
         let ciPolls = 0;
         let breakpointPolls = 0;
@@ -306,6 +312,28 @@ describe('EVB Viewer Next delivery', () => {
             }
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
+            }
+            if (line.startsWith('gh pr list --state open --base main')) {
+                return JSON.stringify([
+                    {
+                        number: 2810,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2812,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
+                        autoMergeRequest: null,
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2813,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: 'desktop/src/main.rs' }],
+                    },
+                ]);
             }
             if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
                 breakpointPolls++;
@@ -388,6 +416,20 @@ describe('EVB Viewer Next delivery', () => {
                                       status: gatePolls >= 3 ? 'completed' : 'in_progress',
                                       conclusion: gatePolls >= 3 ? 'success' : null,
                                   },
+                                  {
+                                      name: 'EVB Viewer Next package (ubuntu-22.04, x64)',
+                                      status: gatePolls >= 4 ? 'completed' : 'in_progress',
+                                      conclusion: gatePolls >= 4 ? 'success' : null,
+                                  },
+                              ]
+                            : []),
+                        ...(gatePolls >= 4
+                            ? [
+                                  {
+                                      name: 'Verify and publish EVB Viewer Next',
+                                      status: gatePolls >= 5 ? 'completed' : 'in_progress',
+                                      conclusion: gatePolls >= 5 ? 'success' : null,
+                                  },
                               ]
                             : []),
                     ],
@@ -423,7 +465,7 @@ describe('EVB Viewer Next delivery', () => {
             '-f',
             'version=' + expectedVersion,
         ]);
-        expect(gatePolls).toBe(3);
+        expect(gatePolls).toBe(5);
         expect(result).toEqual({
             sha,
             version: expectedVersion,
@@ -433,15 +475,52 @@ describe('EVB Viewer Next delivery', () => {
             breakpointUrl: 'https://example/bp-505',
             reusedBreakpoint: false,
             dispatched: true,
+            appMergesOk: true,
             freezeOver: true,
             releaseRunId: 777,
             releaseUrl: 'https://example/777',
             gateConclusion: 'success',
             tagReserved: true,
+            publishConclusion: 'success',
+            published: true,
         });
-        expect(stderrLines.join('')).toContain('FREEZE OVER: next-v' + expectedVersion + ' validated and reserved');
+        const joinedStderr = stderrLines.join('');
+        const appMergesIdx = joinedStderr.indexOf(
+            'APP MERGES OK: next-v' +
+                expectedVersion +
+                ' validated and reserved on ' +
+                sha +
+                ' (release run 777); .github/ changes stay frozen until publish.',
+        );
+        const freezeOverIdx = joinedStderr.indexOf(
+            'FREEZE OVER: next-v' + expectedVersion + ' published on ' + sha + ' (release run 777).',
+        );
+        expect(appMergesIdx).toBeGreaterThanOrEqual(0);
+        expect(freezeOverIdx).toBeGreaterThan(appMergesIdx);
+        expect(joinedStderr).toContain(
+            'WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before publish): #2810 (https://github.com/evb0110/evb-viewer/pull/2810)',
+        );
+        expect(joinedStderr).not.toContain('#2812');
+        expect(joinedStderr).not.toContain('#2813');
 
-        // Also verify waitAndDispatchNext throws and never prints FREEZE OVER if Reserve EVB Viewer Next tag fails.
+        // Verify findOpenGithubAutoMergePrs filters strictly to open .github/ PRs with auto-merge enabled.
+        expect(
+            findOpenGithubAutoMergePrs({
+                runCommand: () =>
+                    JSON.stringify([
+                        {
+                            number: 1,
+                            url: 'https://example/1',
+                            autoMergeRequest: { enabledAt: 'x' },
+                            files: [{ path: '.github/actions/a' }],
+                        },
+                        { number: 2, url: 'https://example/2', autoMergeRequest: null, files: [{ path: '.github/workflows/ci.yml' }] },
+                        { number: 3, url: 'https://example/3', autoMergeRequest: { enabledAt: 'x' }, files: [{ path: 'docs/x.md' }] },
+                    ]),
+            }),
+        ).toEqual([{ number: 1, url: 'https://example/1' }]);
+
+        // Also verify waitAndDispatchNext throws and never prints APP MERGES OK or FREEZE OVER if Reserve EVB Viewer Next tag fails.
         const failedReserveStderr: string[] = [];
         let failedReservePolls = 0;
         const failedReserveExecute = (command: string, args: string[]) => {
@@ -477,7 +556,171 @@ describe('EVB Viewer Next delivery', () => {
                 stderr: { write: (chunk) => failedReserveStderr.push(chunk) },
             }),
         ).rejects.toThrow(/tag reservation job concluded 'failure'/u);
+        expect(failedReserveStderr.join('')).not.toContain('APP MERGES OK');
         expect(failedReserveStderr.join('')).not.toContain('FREEZE OVER');
+
+        // Verify Phase 2 failure: if finalize_next fails (e.g. 403), APP MERGES OK printed after tag reserve, throws non-zero, NEVER prints FREEZE OVER.
+        const failedPublishStderr: string[] = [];
+        let failedPublishPolls = 0;
+        const failedPublishExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.includes('/777/jobs?')) {
+                failedPublishPolls++;
+                return JSON.stringify({
+                    jobs: [
+                        { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
+                        { name: 'Reserve EVB Viewer Next tag', status: 'completed', conclusion: 'success' },
+                        ...(failedPublishPolls >= 2
+                            ? [{ name: 'Verify and publish EVB Viewer Next', status: 'completed', conclusion: 'failure' }]
+                            : [{ name: 'Verify and publish EVB Viewer Next', status: 'in_progress', conclusion: null }]),
+                    ],
+                });
+            }
+            return execute(command, args);
+        };
+        dispatchedArgs = null;
+        breakpointDispatched = false;
+        ciPolls = 0;
+        breakpointPolls = 0;
+        await expect(
+            waitAndDispatchNext({
+                execute: failedPublishExecute,
+                date,
+                pollIntervalMs: 5_000,
+                nowFn: () => now,
+                sleepFn: async (ms) => {
+                    now += ms;
+                },
+                stderr: { write: (chunk) => failedPublishStderr.push(chunk) },
+            }),
+        ).rejects.toThrow(/publish job \(Verify and publish EVB Viewer Next\) concluded 'failure'/u);
+        expect(failedPublishStderr.join('')).toContain('APP MERGES OK:');
+        expect(failedPublishStderr.join('')).not.toContain('FREEZE OVER');
+
+        // Verify early packaging-leg failure fails fast without printing FREEZE OVER.
+        const failedPkgStderr: string[] = [];
+        let failedPkgPolls = 0;
+        const failedPkgExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.includes('/777/jobs?')) {
+                failedPkgPolls++;
+                return JSON.stringify({
+                    jobs: [
+                        { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
+                        { name: 'Reserve EVB Viewer Next tag', status: 'completed', conclusion: 'success' },
+                        ...(failedPkgPolls >= 2
+                            ? [{ name: 'EVB Viewer Next package (windows-2022, x64)', status: 'completed', conclusion: 'failure' }]
+                            : [{ name: 'EVB Viewer Next package (windows-2022, x64)', status: 'in_progress', conclusion: null }]),
+                    ],
+                });
+            }
+            return execute(command, args);
+        };
+        dispatchedArgs = null;
+        breakpointDispatched = false;
+        ciPolls = 0;
+        breakpointPolls = 0;
+        await expect(
+            waitAndDispatchNext({
+                execute: failedPkgExecute,
+                date,
+                pollIntervalMs: 5_000,
+                nowFn: () => now,
+                sleepFn: async (ms) => {
+                    now += ms;
+                },
+                stderr: { write: (chunk) => failedPkgStderr.push(chunk) },
+            }),
+        ).rejects.toThrow(/EVB Viewer Next package \(windows-2022, x64\).*concluded 'failure'/u);
+        expect(failedPkgStderr.join('')).toContain('APP MERGES OK:');
+        expect(failedPkgStderr.join('')).not.toContain('FREEZE OVER');
+    });
+
+    it('blocks .github/ PR merges while any live Stable, Nightly, or Next release.yml run is active and ignores drills', () => {
+        // Passes when no release is active, when only completed runs exist, or when only drill runs are active.
+        expect(() =>
+            assertNoLiveReleaseInFlight({
+                listWorkflowRunsFn: () => [
+                    {
+                        databaseId: 10,
+                        displayTitle: 'Next v0.1.637-nightly.20261221.5',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'completed',
+                        conclusion: 'success',
+                        url: 'https://example/10',
+                    },
+                    {
+                        databaseId: 11,
+                        displayTitle: 'Next drill 0.1.637',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'in_progress',
+                        conclusion: null,
+                        url: 'https://example/11',
+                    },
+                    {
+                        databaseId: 12,
+                        displayTitle: 'Nightly drill v0.1.637-nightly.20261221.1',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'queued',
+                        conclusion: null,
+                        url: 'https://example/12',
+                    },
+                ],
+            }),
+        ).not.toThrow();
+
+        // Fails with actionable message when a live Next release run on main is active.
+        expect(() =>
+            assertNoLiveReleaseInFlight({
+                listWorkflowRunsFn: () => [
+                    {
+                        databaseId: 13,
+                        displayTitle: 'Next v0.1.637-nightly.20261221.6',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'in_progress',
+                        conclusion: null,
+                        url: 'https://example/13',
+                    },
+                ],
+            }),
+        ).toThrow(/Active live release in flight.*Next v0\.1\.637-nightly\.20261221\.6.*\.github\/ changes stay frozen/u);
+
+        // Fails when a live Stable tag push or Electron Nightly release run is active.
+        expect(() =>
+            assertNoLiveReleaseInFlight({
+                listWorkflowRunsFn: () => [
+                    {
+                        databaseId: 14,
+                        displayTitle: 'Release v0.1.637',
+                        event: 'push',
+                        headBranch: 'v0.1.637',
+                        status: 'in_progress',
+                        conclusion: null,
+                        url: 'https://example/14',
+                    },
+                ],
+            }),
+        ).toThrow(/Active live release in flight.*Release v0\.1\.637/u);
+
+        expect(() =>
+            assertNoLiveReleaseInFlight({
+                listWorkflowRunsFn: () => [
+                    {
+                        databaseId: 15,
+                        displayTitle: 'Nightly v0.1.637-nightly.20261221.1',
+                        event: 'workflow_dispatch',
+                        headBranch: 'main',
+                        status: 'queued',
+                        conclusion: null,
+                        url: 'https://example/15',
+                    },
+                ],
+            }),
+        ).toThrow(/Active live release in flight.*Nightly v0\.1\.637-nightly\.20261221\.1/u);
     });
 
     it('reuses a green exact-SHA platform-breakpoint run and aborts release dispatch if breakpoint fails', async () => {
@@ -501,6 +744,28 @@ describe('EVB Viewer Next delivery', () => {
             }
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
+            }
+            if (line.startsWith('gh pr list --state open --base main')) {
+                return JSON.stringify([
+                    {
+                        number: 2810,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2812,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
+                        autoMergeRequest: null,
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2813,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: 'desktop/src/main.rs' }],
+                    },
+                ]);
             }
             if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
                 return JSON.stringify({
@@ -591,6 +856,28 @@ describe('EVB Viewer Next delivery', () => {
             }
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
+            }
+            if (line.startsWith('gh pr list --state open --base main')) {
+                return JSON.stringify([
+                    {
+                        number: 2810,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2812,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
+                        autoMergeRequest: null,
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2813,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: 'desktop/src/main.rs' }],
+                    },
+                ]);
             }
             if (line.includes('workflows/release.yml/runs?per_page=20')) {
                 return JSON.stringify({ workflow_runs: [] });

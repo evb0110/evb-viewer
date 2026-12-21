@@ -4,7 +4,7 @@
 //! Settings, flat hairline-divided sections with serif display headings, two-column label/control
 //! rows, and Stable's shared `ui::` controls (`SearchField`, `SegmentedControl`, `Select`,
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
-use super::{Action, Origin, Viewer, status_bar::settings_page_vertical_insets};
+use super::{Viewer, status_bar::settings_page_vertical_insets};
 use crate::{
     application::update,
     assistant,
@@ -53,6 +53,7 @@ const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartRailSection {
     Recent,
+    Combine,
     Settings,
 }
 
@@ -389,7 +390,11 @@ impl Viewer {
     }
 
     pub(crate) fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.combine_busy() {
+            return;
+        }
         self.controls.dialog = None;
+        self.controls.combine_page = None;
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
         } else if let Some(page) = &self.controls.settings_page {
@@ -433,6 +438,7 @@ impl Viewer {
     ) -> AnyElement {
         let root_id = match active {
             StartRailSection::Recent => "start-page",
+            StartRailSection::Combine => "combine-page-shell",
             StartRailSection::Settings => "settings-page",
         };
         let settings = &cx.global::<Settings>().active;
@@ -503,6 +509,8 @@ impl Viewer {
                 .tooltip(ui::tooltip(tip, ""))
         };
 
+        let combine_busy = self.combine_busy();
+        let leave_tip = text(cx, "combinePdf.leaveWhileRunning");
         let recent_btn = rail_item(
             "start-rail-recent",
             "ph:clock",
@@ -510,19 +518,27 @@ impl Viewer {
             Some(recent_count),
             active == StartRailSection::Recent,
         )
-        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.close_settings_page(window, cx);
-        }));
+        .when(combine_busy, |b| {
+            b.opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                .tooltip(ui::tooltip(leave_tip.clone(), ""))
+        })
+        .when(!combine_busy, |b| {
+            b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.close_settings_page(window, cx);
+                viewer.close_combine_page(window, cx);
+            }))
+        });
 
         let combine_btn = rail_item(
             "start-rail-combine",
             "ph:stack-plus",
             combine_label,
             None,
-            false,
+            active == StartRailSection::Combine,
         )
         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.dispatch(Action::CombineFiles, Origin::Toolbar, None, window, cx);
+            viewer.open_combine_page(window, cx);
         }));
 
         let settings_btn = rail_item(
@@ -532,9 +548,17 @@ impl Viewer {
             None,
             active == StartRailSection::Settings,
         )
-        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.open_settings_page(window, cx);
-        }));
+        .when(combine_busy, |b| {
+            b.opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                .tooltip(ui::tooltip(leave_tip, ""))
+        })
+        .when(!combine_busy, |b| {
+            b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.close_combine_page(window, cx);
+                viewer.open_settings_page(window, cx);
+            }))
+        });
 
         let rail = div()
             .id("start-rail")

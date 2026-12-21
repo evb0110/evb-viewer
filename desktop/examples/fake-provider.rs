@@ -446,8 +446,8 @@ fn claude(args: &[String]) {
             out(
                 json!({"type": "control_response", "response": {"subtype": "success",
                 "request_id": message["request_id"], "response": {"models": [
-                    {"value": "default", "displayName": "Default", "resolvedModel": "claude-opus-5-5"},
-                    {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-5",
+                    {"value": "default", "displayName": "Default", "resolvedModel": "claude-opus-5-6"},
+                    {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-6",
                      "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": true},
                     {"value": "haiku", "displayName": "Haiku", "resolvedModel": "claude-haiku-5-5", "supportsEffort": false}
                 ]}}}),

@@ -104,6 +104,17 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:sun" => include_bytes!("../../assets/phosphor/sun.svg"),
         "ph:moon" => include_bytes!("../../assets/phosphor/moon.svg"),
         "ph:user" => include_bytes!("../../assets/phosphor/user.svg"),
+        "ph:clipboard-text" => include_bytes!("../../assets/phosphor/clipboard-text.svg"),
+        "ph:palette" => include_bytes!("../../assets/phosphor/palette.svg"),
+        "ph:text-b" => include_bytes!("../../assets/phosphor/text-b.svg"),
+        "ph:text-italic" => include_bytes!("../../assets/phosphor/text-italic.svg"),
+        "ph:wrench" => include_bytes!("../../assets/phosphor/wrench.svg"),
+        "ph:selection-all" => include_bytes!("../../assets/phosphor/selection-all.svg"),
+        "ph:arrows-out" => include_bytes!("../../assets/phosphor/arrows-out.svg"),
+        "ph:browsers" => include_bytes!("../../assets/phosphor/browsers.svg"),
+        "ph:file-pdf" => include_bytes!("../../assets/phosphor/file-pdf.svg"),
+        "ph:files" => include_bytes!("../../assets/phosphor/files.svg"),
+        "ph:dots-six-vertical" => include_bytes!("../../assets/phosphor/dots-six-vertical.svg"),
         _ => return None,
     })
 }

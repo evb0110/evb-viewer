@@ -101,6 +101,18 @@ jobs:
             node scripts/check-publication-policy.mjs --pushed-range "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA"
           fi
 
+      - name: Enforce .github/ freeze during live release publication
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/ | grep -q .; then
+            node scripts/release/live-release-freeze.mjs
+          fi
+
   changed_areas:
     name: ${{ github.event_name == 'pull_request' && format('Changed Area Detection (base:{0})', github.base_ref) || 'Changed Area Detection' }}
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
@@ -327,6 +339,7 @@ jobs:
           wasm: 'true'
           wasm-fast-pr: ${{ github.event_name == 'pull_request' }}
           scan-simd-oracle: 'true'
+          save-wasm-rust-cache: ${{ needs.changed_areas.outputs.desktop_focus != 'true' }}
 
       - name: Seal browser WASM transfer
         id: pack
@@ -385,7 +398,7 @@ jobs:
           env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'true'
           cache-directories: .tmp/cargo-wrapper-flags
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' }}
 
       - name: Build Linux native tools
         env:
@@ -1077,7 +1090,7 @@ jobs:
           workspaces: native -> target
           shared-key: scan-cleanup-catastrophe-v2
           cache-all-crates: 'true'
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' }}
 
       - name: Scan-cleanup catastrophe baseline
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
@@ -1168,19 +1181,19 @@ jobs:
           pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld)
           cache_dir="$PWD/.cache/apt-desktop-debs"
           mkdir -p "$cache_dir"
-          fc_preinstalled=0
-          fc_mtime=""
-          if dpkg -s libfontconfig-dev >/dev/null 2>&1 && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            fc_preinstalled=1
-            fc_mtime="$(stat -c %Y /usr/lib/x86_64-linux-gnu)"
-          fi
+          pin_fontconfig_dir_mtime() {
+            # yeslogic-fontconfig-sys emits cargo:rerun-if-changed=/usr/lib/x86_64-linux-gnu.
+            # Pinning the dir mtime to fontconfig.pc makes it identical across runners from
+            # the same Ubuntu image while still rebuilding if libfontconfig-dev upgrades.
+            if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
+              sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
+            fi
+          }
           dl_dir=""
           trap 'if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
           if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
             if sudo NEEDRESTART_SUSPEND=1 dpkg --force-unsafe-io --skip-same-version -i "$cache_dir"/*.deb; then
-              if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-                sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
-              fi
+              pin_fontconfig_dir_mtime
               exit 0
             fi
           fi
@@ -1197,9 +1210,7 @@ jobs:
             -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
             -o Dpkg::Options::=--force-unsafe-io \
             install -y -q --no-download --no-install-recommends "${pkgs[@]}"
-          if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-            sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
-          fi
+          pin_fontconfig_dir_mtime
 
       - name: Save desktop Linux build libraries on main
         if: ${{ runner.os == 'Linux' && (matrix.mode == 'tests' || matrix.mode == 'full') && github.ref == 'refs/heads/main' && steps.desktop_apt_cache.outputs.cache-hit != 'true' }}
@@ -1242,11 +1253,12 @@ jobs:
         id: desktop_cache
         uses: ./.github/actions/setup-desktop-cargo-cache
         with:
-          cache-name: ${{ matrix.mode == 'tests' && 'desktop-test' || matrix.mode == 'clippy' && 'desktop-clippy' || matrix.mode == 'check' && 'desktop-check' || 'desktop-debug' }}
+          cache-name: ${{ matrix.mode == 'tests' && 'desktop-test' || matrix.mode == 'clippy' && 'desktop-clippy' || (matrix.mode == 'check' || runner.os == 'Windows') && 'desktop-check' || 'desktop-debug' }}
           target: ${{ matrix.target }}
           profile: debug
 
       - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Cross-platform compile check
@@ -1330,10 +1342,13 @@ jobs:
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
 
       - name: Save desktop Cargo dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && ((steps.desktop_cache.outputs.target-hit != 'true' && !(runner.os == 'Windows' && matrix.mode == 'full')) || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' && !(runner.os == 'Windows' && matrix.mode == 'full') }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: ${{ matrix.target }}
           profile: debug
 
@@ -1433,6 +1448,7 @@ jobs:
           profile: release
 
       - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Release build
@@ -1451,10 +1467,13 @@ jobs:
           retention-days: 14
 
       - name: Save desktop Cargo release dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: x86_64-pc-windows-msvc
           profile: release
 
@@ -2317,7 +2336,7 @@ jobs:
           fi
 
       - name: Prepare Gradle cache for save on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.gradle_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' && steps.gradle_cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: |
           ./android/gradlew -p android --stop || true
@@ -2325,7 +2344,7 @@ jobs:
           find "$HOME/.gradle/caches/modules-2" "$HOME/.gradle/caches/jars-9" -name '*.lock' -delete 2>/dev/null || true
 
       - name: Save Gradle cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.gradle_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' && steps.gradle_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

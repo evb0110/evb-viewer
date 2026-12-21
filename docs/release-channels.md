@@ -132,20 +132,40 @@ releases and tags reserve their slots independently of Electron.
 
 Dispatch `release.yml` once on `main` with `channel=nightly`, `publish_next=true`,
 `candidate_sha` and `version` from the plan, from an up-to-date `origin/main`
-checkout. Leave `tag` blank and all other switches off. Keep `main` fixed
-through `Validate release target and credentials` and `Reserve EVB Viewer Next
-tag`; once the tag is pinned at the validated commit, non-`.github/` merges may
-resume while packaging runs, but **hold all `.github/` merges until publish
-completes** (a workflow change on `main` ahead of the candidate commit causes
-`GITHUB_TOKEN` to reject release publication with HTTP 403). Record the run ID
-before retrying any interrupted request. To minimize the initial freeze window
-without weakening the exact-SHA gate, run
+checkout. Leave `tag` blank and all other switches off. The Next cut uses a
+**two-phase freeze**:
+
+1. **Full freeze (Phase 1):** Keep `main` fixed through `Validate release target and credentials`
+   and `Reserve EVB Viewer Next tag` so the candidate stays at `origin/main` while the
+   tag is pinned. Once `Reserve EVB Viewer Next tag` succeeds, app/code merges may
+   resume freely (`APP MERGES OK`).
+2. **`.github/` freeze (Phase 2):** Keep `.github/` unchanged on `main` until
+   `Verify and publish EVB Viewer Next` (`finalize_next`) publishes the GitHub Release
+   (`FREEZE OVER`). GitHub enforces a workflow-token restriction on both `POST git/refs`
+   and `POST /releases` when `.github/` diverges from the target commit: N1 (`50814806743`)
+   published cleanly while `main` had a `ci.yml` edit (#2710), whereas N3 (`50859322086`,
+   `POST git/refs` after #2787/#2791) and N4 (`50871560023`, `POST /releases` after
+   `reserve_next_tag` succeeded and #2804/#2806 merged) both returned
+   `403 Resource not accessible by integration`. Because GitHub's exact rule is narrower
+   than "any workflow diff", freezing all of `.github/` until publish is the safe superset,
+   reinforced on PRs by the `Publication Policy` check (`scripts/release/live-release-freeze.mjs`,
+   also exposed as `cut-next.mjs --assert-no-live-release-in-flight`),
+   which blocks `.github/` PRs while any live Stable, Electron Nightly, or Next `release.yml`
+   run is in flight (ignoring drill runs). The PR guard only catches `.github/` PRs whose CI
+   runs during the freeze; already-green auto-merge PRs must be paused by whoever cuts the
+   release (`cut-next.mjs --wait-and-dispatch` prints a warning listing any open `.github/`
+   PRs with auto-merge enabled before dispatch without modifying them).
+
+Record the run ID before retrying any interrupted request. To run the full cut with
+minimum freeze time and without weakening the exact-SHA gate, run
 `node scripts/release/cut-next.mjs --wait-and-dispatch`: it waits (5 s poll)
 for the exact `origin/main` head's `ci.yml` `gates_ok` push verdict (and
 `platform-breakpoint.yml` when required by `scripts/ci/lanes.ts`), confirms
 `origin/main` did not move (`tests/unit/scripts/nextRelease.test.ts`),
-dispatches `release.yml` immediately, and reports once `Reserve EVB Viewer Next
-tag` succeeds.
+dispatches `release.yml` immediately, prints `APP MERGES OK` once `Reserve EVB
+Viewer Next tag` succeeds (keeping `.github/` frozen), continues polling
+`release.yml`, and prints `FREEZE OVER` only when `Verify and publish EVB
+Viewer Next` succeeds (exiting non-zero on failure).
 
 The protected Nightly environment signs and notarizes the macOS build.
 Windows follows the repository publisher enrollment. Each package job checks
@@ -205,4 +225,24 @@ Stable/Android releases in one line.
   `scripts/release/wait-for-shared-build.mjs` in `release.yml`) must ship every
   relative module it imports in that same checkout or archive, or the job fails
   at runtime with `ERR_MODULE_NOT_FOUND`. `tests/unit/scripts/releasePolicy.test.ts`
-  enforces relative-import closure for the release shared-build helper archive.
+  and `tests/unit/scripts/workflowSubsetClosure.test.ts` enforce transitive
+  relative-import and cone-mode closure across every workflow sparse checkout,
+  composite action, and `git archive` helper bundle.
+- **Deferred rolling incremental desktop snapshots (Gain `#10`, not landed):**
+  Branches `ci/gain-10a-incremental-writer` (`main`-push snapshot writer +
+  1-entry pruner) and `ci/desktop-rolling-incremental-snapshot` (PR restore
+  flip) are preserved on `origin` without PRs. Together they cache a single
+  rolling leaf `evb-desktop` `incremental/` session (~358 MiB Linux, ~113 MiB
+  Windows) while keeping `build/evb-desktop/` wiped so Cargo always invokes
+  `build.rs` and `rustc`, targeting ~1m 15s neutral desktop PRs (3.7–4.1× faster
+  leaf compile/check). Deferred because PR CI median is already ~5 min with
+  background auto-merge and incremental state adds permanent cache-headroom and
+  compiler-state maintenance risk. Reopen only if PR CI median stays above
+  10 min for a week or CI begins blocking merges, and only with all guardrails:
+  `main`-push-only writes, strict key covering `rustc -Vv` + target + profile +
+  env + `Cargo.lock` + `gpui` vendor revision, zero retries/clean-fallbacks,
+  clean non-incremental canaries (`schedule`, `workflow_dispatch`,
+  `platform-breakpoint`, `ci-nightly`, `release`), `>= 1.5 GiB` repo cache
+  headroom under 10 GiB (Linux-only if both don't fit), and three hosted proof
+  runs before enabling PR restores (7a cold-vs-warm neutral PR, 7b deliberate
+  type-error PR failing cleanly, 7c `build.rs` input edit rebuilding cleanly).

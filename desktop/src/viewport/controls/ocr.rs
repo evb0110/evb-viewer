@@ -680,15 +680,6 @@ impl Viewer {
                     document.update(cx, |document, cx| document.cancel_ocr(cx));
                 }
             }
-            Act::Acknowledge => {
-                if let Some(document) = self.ocr_document() {
-                    document.update(cx, |document, cx| {
-                        document.ocr.status = Status::Idle;
-                        cx.notify();
-                    });
-                }
-                self.dismiss(window, cx);
-            }
             Act::ExportDocx => {
                 self.dismiss(window, cx);
                 self.open_output(
@@ -699,9 +690,26 @@ impl Viewer {
                     cx,
                 );
             }
-            Act::Close | Act::Hide => self.dismiss(window, cx),
+            Act::Acknowledge | Act::Close | Act::Hide => self.dismiss(window, cx),
         }
         cx.notify();
+    }
+
+    /// A closed dialog is done with a finished run's result, however it was closed. A failed or
+    /// stopped run keeps its message above the options.
+    pub(super) fn acknowledge_ocr(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.ocr_document() else {
+            return;
+        };
+        document.update(cx, |document, cx| {
+            if matches!(
+                document.ocr.status,
+                Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. })
+            ) {
+                document.ocr.status = Status::Idle;
+                cx.notify();
+            }
+        });
     }
 
     fn start_ocr(&mut self, cx: &mut Context<Self>) {
