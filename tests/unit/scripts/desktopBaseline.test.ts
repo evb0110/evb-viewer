@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import { pairedHasFailure, runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
 import { METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
-import { evaluateCycles, evaluateTeardown, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
+import {
+    evaluateCycles,
+    evaluateTeardown,
+    measureDesktopCycles,
+    TEARDOWN_WARMUP_MAX_BYTES,
+} from '@scripts/diagnostics/desktopBaselineCycles';
 import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
 import * as captures from '@scripts/diagnostics/pageCaptureMatch';
@@ -184,6 +189,39 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateTeardown(samples)).toThrow('one window left');
         samples[4]!.mark.windows = 1;
         expect(() => evaluateTeardown([...samples.slice(0, 3), ...samples.slice(4)])).toThrow('ordered');
+    });
+
+    it('flags a large one-time retention after cycle 1 even when later cycles stay flat', () => {
+        const MiB = 1024 * 1024;
+        const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
+            mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
+            memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
+        });
+        const buildFlatAfterCycle1 = (keptAfterCycle1Bytes: number) => {
+            const idle = 100 * MiB;
+            const closed = idle + keptAfterCycle1Bytes;
+            const open = closed + 10 * MiB;
+            return [
+                sample('idle', 0, idle),
+                ...Array.from({ length: 10 }, (_, index) => [sample('open', index + 1, open), sample('closed', index + 1, closed)]).flat(),
+            ];
+        };
+        // Exactly at the warmup cap (16 MiB) stays green when flat.
+        expect(evaluateTeardown(buildFlatAfterCycle1(TEARDOWN_WARMUP_MAX_BYTES))).toMatchObject({
+            warmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
+            maxWarmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
+            growthPercent: 0,
+            keptFraction: 0,
+            investigate: false,
+        });
+        // Retaining an extra window (~40 MiB) on cycle 1 and staying flat must still fail.
+        expect(evaluateTeardown(buildFlatAfterCycle1(40 * MiB))).toMatchObject({
+            warmupDeltaBytes: 40 * MiB,
+            maxWarmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
+            growthPercent: 0,
+            keptFraction: 0,
+            investigate: true,
+        });
     });
 
     it('requires a painted second page, a fresh surviving frame and exactly the outstanding pool charges', () => {
