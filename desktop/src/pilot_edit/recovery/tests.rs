@@ -45,6 +45,36 @@ fn rotated_crop_round_trips_in_pdf_user_space() {
 }
 
 #[test]
+fn a_markup_and_its_open_comment_are_recovered_separately() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits
+        .highlight(0, page(0), &[[30., 100., 110., 100., 30., 90., 110., 90.]])
+        .unwrap();
+    let host = edits.live().next().unwrap().clone();
+    let draft = NoteDraft {
+        base: Arc::new(host.clone()),
+        generation: 1,
+        text: "draft comment".into(),
+    };
+    let notes = NoteDrafts::from([("tab".into(), draft)]);
+    let mut output = encode(&edits, &notes, "book", 2).unwrap();
+    let read = decode(&output, &directory(), &manifest(), "claimed", |_| {
+        Some(page(0))
+    })
+    .unwrap();
+    assert_eq!(read.notes, notes);
+    assert_eq!(read.entities, [host], "closing the draft keeps the markup");
+    output["annotationRecovery"]["payload"]["drafts"][0]["geometry"] =
+        json!({"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.2});
+    assert!(
+        decode(&output, &directory(), &manifest(), "claimed", |_| Some(
+            page(0)
+        ))
+        .is_err()
+    );
+}
+
+#[test]
 fn electron_capture_replays_into_one_highlight_and_an_uncommitted_field() {
     let value = electron();
     let read = decode(&value, &directory(), &manifest(), "claimed", |_| {

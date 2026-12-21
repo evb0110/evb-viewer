@@ -303,11 +303,11 @@ impl NoteDraft {
         })
     }
 
-    /// The text of a saved or pending note or label, opened again for editing.
+    /// Open a saved or pending note, markup comment or label for editing.
     pub fn editing(entity: &Entity) -> Option<Self> {
         let key = match entity.kind {
             Kind::TextBox if entity.fields.get("readOnly") != Some(&Value::Bool(true)) => "text",
-            Kind::Note => "contents",
+            Kind::Note | Kind::TextMarkup => "contents",
             _ => return None,
         };
         Some(Self {
@@ -317,9 +317,13 @@ impl NoteDraft {
         })
     }
 
-    /// Whether this draft writes a sticky note's contents rather than a FreeText label.
+    /// Sticky notes and comments on markup both write /Contents directly.
     pub fn sticky_note(&self) -> bool {
-        self.base.kind == Kind::Note
+        matches!(self.base.kind, Kind::Note | Kind::TextMarkup)
+    }
+
+    pub fn markup_comment(&self) -> bool {
+        self.base.kind == Kind::TextMarkup
     }
 
     pub fn page(&self) -> usize {
@@ -877,10 +881,10 @@ impl PilotEdit {
         Ok(())
     }
 
-    /// A sticky note's contents: a new note joins the history, an existing one changes. No engine runs.
+    /// Write a sticky note or markup comment. Its host remains when a comment is cleared.
     pub fn accept_sticky(&mut self, draft: NoteDraft) -> Result<(), Error> {
         let id = draft.base.identity.id.clone();
-        if self.get(&id).is_some() {
+        if draft.markup_comment() || self.get(&id).is_some() {
             let mut patch = serde_json::Map::new();
             patch.insert("contents".into(), draft.text.into());
             return self.update(&id, patch);

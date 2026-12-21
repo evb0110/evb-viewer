@@ -358,6 +358,39 @@ fn drafts_wait_for_the_read_of_the_bytes() {
 }
 
 #[test]
+fn a_comment_edits_and_discards_contents_without_removing_its_host() {
+    for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
+        let mut edits = PilotEdit::new("source.pdf".into(), None);
+        let id = edits
+            .markup(
+                subtype,
+                0,
+                page(),
+                &[[30., 100., 110., 100., 30., 90., 110., 90.]],
+                "#ffdf40",
+                0.5,
+            )
+            .unwrap();
+        let host = edits.get(&id).unwrap();
+        let lines = host.fields["quadPoints"].clone();
+        let mut draft = NoteDraft::editing(host).expect("markup can host a comment");
+        assert_eq!(draft.text, "");
+        for text in ["first", "שלום", ""] {
+            draft.text = text.into();
+            edits.accept_sticky(draft).unwrap();
+            let current = edits.get(&id).unwrap();
+            assert_eq!(current.fields["quadPoints"], lines);
+            assert_eq!(current.fields["subtype"], subtype);
+            draft = NoteDraft::editing(current).unwrap();
+            assert_eq!(draft.text, text);
+            assert_eq!(edits.live().count(), 1);
+        }
+        assert!(edits.undo());
+        assert_eq!(edits.get(&id).unwrap().fields["contents"], "שלום");
+    }
+}
+
+#[test]
 fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b").unwrap();

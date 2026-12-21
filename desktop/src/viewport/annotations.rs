@@ -7,10 +7,12 @@ use crate::{
     history::annotations::{Entity, Kind},
     layout::PageBox,
     pilot_edit::{
+        NoteDraft,
         geometry::{Rect, marker_point, pdf_point},
         kinds,
     },
     selection::layer::Placement,
+    shell::commands::Action,
 };
 use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px};
 use serde_json::{Value, json};
@@ -70,6 +72,32 @@ impl Document {
 }
 
 impl Viewer {
+    /// Add a highlight at the selection and open its comment. The markup
+    /// itself remains if the user closes the field without writing a note.
+    pub(super) fn comment_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.mark_selection(Action::Highlight, cx) {
+            self.editor.select(Some(id));
+            self.edit_selected(window, cx);
+        }
+    }
+
+    /// Open a comment, sticky note or label from the page or comments pane.
+    pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editor.blocked() {
+            return false;
+        }
+        let Some(note) = self
+            .editor
+            .selected()
+            .and_then(|id| self.document.as_ref()?.edits.as_ref()?.get(id))
+            .and_then(NoteDraft::editing)
+        else {
+            return false;
+        };
+        self.edit_draft(note, window, cx);
+        true
+    }
+
     /// The annotation under a press, which it selects. A movable one starts a carry and takes the
     /// pointer; text markup leaves the press to text selection. Returns whether the press was taken.
     pub(super) fn annotation_pointer(
