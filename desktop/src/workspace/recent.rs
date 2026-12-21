@@ -65,6 +65,10 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
     /// Use the shortest trailing directory that distinguishes two equal
     /// basenames. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
@@ -174,6 +178,38 @@ impl Recent {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// True when `recentFiles.json` could not be read due to a non-missing error (W10).
+    pub fn load_failed(&self) -> bool {
+        !self.writable
+    }
+
+    /// Re-reads `recentFiles.json` from disk, recovering after a transient load error (W10).
+    pub fn reload(&mut self) -> io::Result<()> {
+        let Some(profile) = self.path.as_deref().and_then(Path::parent) else {
+            return Ok(());
+        };
+        let mut reloaded = Self::load(Some(profile), false)?;
+        if reloaded.writable {
+            reloaded.check_availability();
+            *self = reloaded;
+            Ok(())
+        } else {
+            Err(io::Error::other("recent files list could not be read"))
+        }
+    }
+
+    /// Removes one entry by exact path and persists the updated list (W10).
+    pub fn remove(&mut self, path: &Path) -> io::Result<bool> {
+        if !self.writable {
+            return Err(io::Error::other(
+                "recent files cannot be updated after a load error",
+            ));
+        }
+        let before = self.entries.len();
+        self.forget(Some(path))?;
+        Ok(self.entries.len() != before)
     }
 
     pub(super) fn check_availability(&mut self) {
@@ -310,6 +346,60 @@ impl Recent {
         }
         Ok(())
     }
+}
+
+/// Filters recent entries case-insensitively across filename and full path (`StartRecentFiles.vue`).
+pub fn filter_entries<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return entries.iter().collect();
+    }
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.file_name.to_lowercase().contains(&q)
+                || entry.original_path.to_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+/// Formats `timestamp_ms` relative to `now_ms`, matching Stable's `formatRelativeTime` (W10).
+pub fn format_relative_time(
+    timestamp_ms: i64,
+    now_ms: i64,
+    strings: &crate::shell::catalog::Strings,
+) -> String {
+    let diff_ms = now_ms.saturating_sub(timestamp_ms).max(0);
+    let seconds = diff_ms / 1_000;
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if days > 0 {
+        if days == 1 {
+            strings.text("relativeTime.yesterday").to_owned()
+        } else {
+            strings.count("relativeTime.daysAgo", days as usize)
+        }
+    } else if hours > 0 {
+        if hours == 1 {
+            strings.text("relativeTime.oneHourAgo").to_owned()
+        } else {
+            strings.count("relativeTime.hoursAgo", hours as usize)
+        }
+    } else if minutes > 0 {
+        if minutes == 1 {
+            strings.text("relativeTime.oneMinuteAgo").to_owned()
+        } else {
+            strings.count("relativeTime.minutesAgo", minutes as usize)
+        }
+    } else {
+        strings.text("relativeTime.justNow").to_owned()
+    }
+}
+
+/// Current wall-clock epoch time in milliseconds for relative-time rendering.
+pub fn current_time_ms() -> i64 {
+    now_ms()
 }
 
 #[cfg(test)]
@@ -460,6 +550,95 @@ mod tests {
                 fs::set_permissions(&list, fs::Permissions::from_mode(0o644)).unwrap();
             }
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remove_one_entry_persists_without_deleting_file_or_other_entries() {
+        let dir = crate::store::testing::scratch("recent-remove-one");
+        let a = dir.join("alpha.pdf");
+        let b = dir.join("beta.pdf");
+        fs::write(&a, b"%PDF-1.4\n").unwrap();
+        fs::write(&b, b"%PDF-1.4\n").unwrap();
+        let mut recent = Recent::load(Some(&dir), false).unwrap();
+        recent.opened(&a).unwrap();
+        recent.opened(&b).unwrap();
+        assert_eq!(recent.entries().len(), 2);
+
+        assert!(recent.remove(&a).unwrap());
+        assert!(!recent.remove(&a).unwrap());
+        assert!(a.is_file(), "removing from recent never deletes the file");
+
+        let reloaded = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(reloaded.entries().len(), 1);
+        assert_eq!(reloaded.entries()[0].file_name, "beta.pdf");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reload_recovers_after_load_error() {
+        let dir = crate::store::testing::scratch("recent-reload");
+        let list = dir.join(FILE);
+        fs::write(&list, b"{ broken").unwrap();
+        let mut recent = Recent::load(Some(&dir), false).unwrap();
+        assert!(recent.load_failed());
+        assert!(recent.reload().is_err());
+
+        let pdf = dir.join("good.pdf");
+        fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        fs::remove_file(&list).unwrap();
+        recent.reload().unwrap();
+        assert!(!recent.load_failed());
+        recent.opened(&pdf).unwrap();
+        assert_eq!(recent.entries().len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn filter_entries_and_relative_time_match_stable() {
+        let dir = crate::store::testing::scratch("recent-filter-time");
+        let a = dir.join("sub-a").join("Notes.pdf");
+        let b = dir.join("sub-b").join("Report.pdf");
+        fs::create_dir(a.parent().unwrap()).unwrap();
+        fs::create_dir(b.parent().unwrap()).unwrap();
+        fs::write(&a, b"%PDF-1.4\n").unwrap();
+        fs::write(&b, b"%PDF-1.4\n").unwrap();
+        let mut recent = Recent::load(Some(&dir), false).unwrap();
+        recent.opened(&a).unwrap();
+        recent.opened(&b).unwrap();
+
+        assert_eq!(filter_entries(recent.entries(), "").len(), 2);
+        assert_eq!(filter_entries(recent.entries(), "notes").len(), 1);
+        assert_eq!(filter_entries(recent.entries(), "sub-b").len(), 1);
+        assert!(filter_entries(recent.entries(), "missing").is_empty());
+
+        let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+        let now = 1_800_000_000_000_i64;
+        assert_eq!(format_relative_time(now - 5_000, now, &strings), "Just now");
+        assert_eq!(
+            format_relative_time(now - 65_000, now, &strings),
+            "1 minute ago"
+        );
+        assert_eq!(
+            format_relative_time(now - 5 * 60_000, now, &strings),
+            "5 minutes ago"
+        );
+        assert_eq!(
+            format_relative_time(now - 3_600_000, now, &strings),
+            "1 hour ago"
+        );
+        assert_eq!(
+            format_relative_time(now - 3 * 3_600_000, now, &strings),
+            "3 hours ago"
+        );
+        assert_eq!(
+            format_relative_time(now - 24 * 3_600_000, now, &strings),
+            "Yesterday"
+        );
+        assert_eq!(
+            format_relative_time(now - 4 * 24 * 3_600_000, now, &strings),
+            "4 days ago"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

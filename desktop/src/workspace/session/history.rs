@@ -9,30 +9,40 @@ enum Request {
     Opened(PathBuf),
     Position(PathBuf, ReadingView),
     Select(PathBuf),
+    Remove(PathBuf),
+    Reload,
     Clear,
     Flush(oneshot::Sender<()>),
 }
 
 enum Update {
-    Entries(Arc<[Entry]>),
+    Entries {
+        entries: Arc<[Entry]>,
+        load_failed: bool,
+    },
     Open(PathBuf),
     Error(&'static str, Option<PathBuf>),
 }
 
 pub(super) struct History {
     entries: Arc<[Entry]>,
+    load_failed: bool,
     requests: mpsc::UnboundedSender<Request>,
 }
 
 impl History {
     pub(super) fn start(mut recent: Recent, cx: &mut App) -> Self {
         let entries = Arc::from(recent.entries());
+        let load_failed = recent.load_failed();
         let (requests, mut jobs) = mpsc::unbounded();
         let (updates, mut results) = mpsc::unbounded();
         cx.background_executor()
             .spawn(async move {
                 let publish = |r: &Recent| {
-                    let _ = updates.unbounded_send(Update::Entries(Arc::from(r.entries())));
+                    let _ = updates.unbounded_send(Update::Entries {
+                        entries: Arc::from(r.entries()),
+                        load_failed: r.load_failed(),
+                    });
                 };
                 recent.check_availability();
                 publish(&recent);
@@ -68,6 +78,18 @@ impl History {
                             let _ = updates.unbounded_send(action);
                             continue;
                         }
+                        Request::Remove(path) => {
+                            if recent.remove(&path).is_err() {
+                                let _ = updates.unbounded_send(Update::Error(
+                                    "errors.recent.remove",
+                                    Some(path),
+                                ));
+                                continue;
+                            }
+                        }
+                        Request::Reload => {
+                            let _ = recent.reload();
+                        }
                         Request::Clear => {
                             if recent.clear().is_err() {
                                 let _ = updates
@@ -87,7 +109,10 @@ impl History {
         cx.spawn(async move |cx| {
             while let Some(result) = results.next().await {
                 cx.update(|cx| match result {
-                    Update::Entries(entries) => {
+                    Update::Entries {
+                        entries,
+                        load_failed,
+                    } => {
                         let history = &mut cx.global_mut::<Session>().recent;
                         fn label(e: &Entry) -> (&str, &str) {
                             (&e.original_path, &e.file_name)
@@ -98,12 +123,14 @@ impl History {
                             .map(label)
                             .eq(entries.iter().map(label));
                         let redraw = changed
+                            || history.load_failed != load_failed
                             || history
                                 .entries
                                 .iter()
                                 .zip(entries.iter())
                                 .any(|(a, b)| a.unavailable != b.unavailable);
                         history.entries = entries;
+                        history.load_failed = load_failed;
                         if changed {
                             crate::shell::menus(cx);
                         }
@@ -125,7 +152,11 @@ impl History {
             }
         })
         .detach();
-        Self { entries, requests }
+        Self {
+            entries,
+            load_failed,
+            requests,
+        }
     }
 }
 
@@ -161,6 +192,19 @@ pub fn open_recent(path: PathBuf, cx: &App) {
 
 pub fn clear_recent(cx: &App) {
     enqueue(Request::Clear, cx);
+}
+
+pub fn remove_recent(path: PathBuf, cx: &App) {
+    enqueue(Request::Remove(path), cx);
+}
+
+pub fn retry_recent(cx: &App) {
+    enqueue(Request::Reload, cx);
+}
+
+pub fn recent_load_failed(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .is_some_and(|session| session.recent.load_failed)
 }
 
 pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {

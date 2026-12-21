@@ -8,7 +8,7 @@ use crate::{
         self,
         catalog::Command,
         commands::{Action, Focus, Origin},
-        settings::{LABELS, Settings, ZOOMS},
+        settings::{Settings, ZOOMS},
     },
     workspace::{
         close::{Changes, Confirmations, Decision, Scope},
@@ -30,6 +30,7 @@ mod ocr;
 mod optimize;
 mod output;
 mod protected;
+mod settings_page;
 mod sheet;
 mod view;
 
@@ -42,7 +43,6 @@ enum Panel {
     },
     Recent(Vec<Entry>),
     ClearRecent,
-    Settings,
     Updates,
     ConfirmClose {
         target: u64,
@@ -91,6 +91,10 @@ pub(super) struct Controls {
     error: Option<(&'static str, Option<PathBuf>)>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
+    /// Settings rendered as a page inside this tab (C8, W25).
+    settings_page: Option<settings_page::SettingsPage>,
+    /// Start page recent-files search input (C8, W10).
+    recent_search: Option<Entity<Field>>,
 }
 
 impl Controls {
@@ -118,11 +122,12 @@ impl Controls {
     }
 
     pub(super) fn entering_page(&self) -> bool {
-        // Typed text belongs to the dialog's field.
-        matches!(
-            self.dialog.as_ref().map(|d| &d.panel),
-            Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_) | Panel::Numbering(_))
-        )
+        // Typed text belongs to the dialog's or page's field.
+        self.settings_page.is_some()
+            || matches!(
+                self.dialog.as_ref().map(|d| &d.panel),
+                Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_) | Panel::Numbering(_))
+            )
     }
 
     /// The open command menu's rows by name, for the diagnostic log.
@@ -155,10 +160,13 @@ impl Viewer {
             && self.shared().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
+            && self.controls.settings_page.is_none()
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
+        self.controls.settings_page = None;
+        self.controls.recent_search = None;
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;
@@ -563,7 +571,13 @@ impl Viewer {
                 }
             }
             ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
-            Reader(Settings) => self.show_panel(Panel::Settings, window, cx),
+            Reader(Settings) => {
+                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                    self.open_settings_page(window, cx);
+                } else {
+                    cx.emit(super::TabEvent::Workspace(Action::Reader(Settings)));
+                }
+            }
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
             PreviousPage | NextPage => self.turn(action == NextPage),
             Reader(PageNavigation) => {
@@ -823,16 +837,6 @@ impl Viewer {
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Settings if index == LABELS.len() - 1 && update::supported(cx) => {
-                return self.show_panel(Panel::Updates, window, cx);
-            }
-            Panel::Settings if index >= LABELS.len() - 1 => self.dismiss(window, cx),
-            Panel::Settings if LABELS[index] == "settings.agentMcpSetupGuide" => {
-                self.dismiss(window, cx);
-                crate::assistant::panel::open_guide(window, cx);
-            }
-            Panel::Settings if update::accepting(cx) => Settings::change(index, delta, cx),
-            Panel::Settings => return,
             Panel::Updates => {
                 if let Some(command) = update::Command::ALL.get(index)
                     && !(*command == update::Command::Cancel && update::held(cx))
@@ -963,7 +967,6 @@ impl Viewer {
         }
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
-                Panel::Settings => LABELS.len() + usize::from(update::supported(cx)),
                 Panel::Updates => update::Command::ALL.len() + 1,
                 Panel::ClearRecent => 2,
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
@@ -1000,11 +1003,6 @@ impl Viewer {
                     };
                     dialog.scroll.scroll_to_item(dialog.selected);
                     cx.notify();
-                }
-                "left" | "right"
-                    if matches!(dialog.panel, Panel::Settings) && selected + 1 < LABELS.len() =>
-                {
-                    self.activate_row(selected, if key == "left" { -1 } else { 1 }, window, cx)
                 }
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
                 _ => {}

@@ -340,6 +340,14 @@ impl Viewer {
     }
 
     pub fn title(&self, cx: &gpui::App) -> String {
+        if self.is_settings_page() {
+            return cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("toolbar.settings")
+                .to_owned();
+        }
         match (self.shared(), &self.document) {
             (Some(shared), _) => shared.read(cx).name(),
             (None, Some(document)) => document.name.clone(),
