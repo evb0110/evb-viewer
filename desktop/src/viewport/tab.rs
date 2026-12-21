@@ -2422,6 +2422,52 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn quit_cannot_acknowledge_a_changed_recovered_note_when_import_is_cancelled(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::{Store, directory::DocumentDirectory};
+        let dir = crate::store::testing::scratch("recovered-note-quit");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "stored".into();
+        let edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("tab".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let original = directory.state().drafts.unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "tab", |_| Some(PAGE)).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        shared.update(cx, |doc, cx| {
+            doc.import(cx);
+            assert_eq!(doc.flush_drafts(cx).try_recv().unwrap(), Some(true));
+            note.text.push_str(" and changed");
+            doc.set_note("tab", Some(note), cx);
+            let mut pending = doc.flush_drafts(cx);
+            assert_eq!(pending.try_recv().unwrap(), None);
+            doc.cancel_import(cx);
+            assert_eq!(pending.try_recv().unwrap(), Some(false));
+        });
+        cx.run_until_parked();
+        drop(shared);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(directory.state().drafts, Some(original));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn linked_note_warns_until_a_rejected_recovery_write_succeeds(cx: &mut TestAppContext) {
         let dir = crate::store::testing::scratch("linked-note-warning");
         let path = dir.join("sample.pdf");

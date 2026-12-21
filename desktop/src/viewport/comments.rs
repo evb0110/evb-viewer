@@ -1271,26 +1271,35 @@ mod tests {
                 viewer.shared().unwrap().clone()
             })
         });
-        cx.update(|window,cx|{
-            shared.update(cx, |doc,cx| {
-                doc.edits=Some(crate::pilot_edit::PilotEdit::new(dir.join("sample.pdf"),None));
+        cx.update(|window, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edits = Some(crate::pilot_edit::PilotEdit::new(
+                    dir.join("sample.pdf"),
+                    None,
+                ));
                 doc.set_total_pages(2280);
                 doc.import(cx);
             });
             window.draw(cx).clear(cx);
-            let tree=window.debug_a11y_tree_json().unwrap();
+            let tree = window.debug_a11y_tree_json().unwrap();
             assert!(!tree.contains("notes-loading") && !tree.contains("notes-empty"));
-            view.update(cx,|viewer,cx| {
-                viewer.notes_loading.force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .notes_loading
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            let tree=window.debug_a11y_tree_json().unwrap();
+            let tree = window.debug_a11y_tree_json().unwrap();
             assert!(tree.contains("notes-loading") && tree.contains("notes-cancel"));
-            shared.update(cx, |doc,cx| {
+            shared.update(cx, |doc, cx| {
                 doc.cancel_import(cx);
-                assert_eq!(doc.inventory().unwrap().omissions,[InventoryOmission::Cancelled]);
-                assert!(matches!(doc.begin_save(None,"rev-1",std::sync::Arc::from([]),false,cx),Some(Err(error)) if error.code=="busy"));
+                assert_eq!(
+                    doc.inventory().unwrap().omissions,
+                    [InventoryOmission::Cancelled]
+                );
+                let save = doc.begin_save(None, "rev-1", std::sync::Arc::from([]), false, cx);
+                assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
             });
         });
         cx.run_until_parked();
@@ -1319,15 +1328,25 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("full-reply", cx);
-        cx.update(|window,cx| view.update(cx,|v,cx|{
-            let (_,mut edits)=v.edit_snapshot().unwrap();
-            let reply = format!("{} Needle","a long sentence in the reply ".repeat(15));
-            let note=entity("parent",0,Kind::Note,json!({"contents":"Parent", "replies":[{"author":"Reviewer","contents":reply}]}));
-            edits.import(vec![note],"rev-1").unwrap();
-            v.commit_edits(edits,cx);
-            v.toggle_sidebar(window,cx);
-            v.show_sidebar_panel(Panel::Annotations,window,cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let reply = format!("{} Needle", "a long sentence in the reply ".repeat(15));
+                let note = entity(
+                    "parent",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": "Parent",
+                        "replies": [{"author": "Reviewer", "contents": reply}]
+                    }),
+                );
+                edits.import(vec![note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            })
+        });
         cx.run_until_parked();
         let before = cx.update(|_, cx| view.read(cx).note_bounds["parent"].0.size.height);
         cx.simulate_input("needle");
