@@ -22,6 +22,7 @@ mod export;
 mod figures;
 mod find;
 mod health;
+mod input;
 mod pages;
 mod reader;
 mod review;
@@ -1429,12 +1430,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if let Some(document) = &mut self.document {
-            if document.text.extend(event.position) {
-                cx.notify();
-            }
-            document.text.end();
-        }
+        self.release_text(event.position, cx);
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2405,14 +2401,8 @@ impl Render for Viewer {
                         cx,
                     ) {
                         viewer.input("annotation-carry", json!({}));
-                    } else if let Some(target) = (event.click_count == 1)
-                        .then(|| viewer.document.as_ref()?.text.link_at(event.position))
-                        .flatten()
-                    {
-                        viewer.input("link", json!({"page": target}));
-                        viewer.follow_link(target, cx);
-                    } else if let Some(document) = &mut viewer.document {
-                        document.text.begin(event.position, event.click_count);
+                    } else {
+                        viewer.press_text(event);
                     }
                     cx.notify();
                 }),
@@ -2448,7 +2438,6 @@ impl Render for Viewer {
                     Some(Drag::Thumb(grab)) if event.dragging() => {
                         viewer.drag_thumb(event.position.y, grab);
                         cx.notify();
-                        return;
                     }
                     Some(Drag::Pan(last)) if event.dragging() => {
                         let delta = event.position - last;
@@ -2458,20 +2447,12 @@ impl Render for Viewer {
                         );
                         viewer.drag = Some(Drag::Pan(event.position));
                         cx.notify();
-                        return;
                     }
                     Some(Drag::Area(start, _)) => {
                         viewer.drag = Some(Drag::Area(start, event.position));
                         cx.notify();
-                        return;
                     }
                     _ => {}
-                }
-                if event.dragging()
-                    && let Some(document) = &mut viewer.document
-                    && document.text.extend(event.position)
-                {
-                    cx.notify();
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
@@ -2521,6 +2502,7 @@ impl Render for Viewer {
                             let page = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
+                                viewer.scroll_selection(bounds, window);
                                 let frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
@@ -2587,6 +2569,7 @@ impl Render for Viewer {
                         if let Some(document) = &viewer.document {
                             viewer.paint_annotations(window);
                             document.text.paint(window, &viewer.search_marks());
+                            viewer.text_pointer(window, &entity);
                             if let Source::Djvu(view) = &document.source {
                                 for (page, quads, current) in viewer.djvu_marks(view) {
                                     let color = if current { CURRENT_MARK } else { MARK };

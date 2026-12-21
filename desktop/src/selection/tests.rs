@@ -401,8 +401,6 @@ fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
     text.shift_click(to);
     assert!(text.release(to).is_none());
     assert_eq!(text.copy_text(), "😀");
-    assert!(text.selected_at(pointer(120., 92.)));
-    assert!(!text.selected_at(pointer(103., 92.)));
     assert!(!text.dragging());
 }
 

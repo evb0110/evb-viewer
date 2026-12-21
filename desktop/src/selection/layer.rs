@@ -523,10 +523,6 @@ impl Layer {
             })
     }
 
-    pub fn link_at(&self, position: Point<Pixels>) -> Option<usize> {
-        self.link_target(self.link_key(position)?)
-    }
-
     pub fn cursor(&self, position: Point<Pixels>) -> gpui::CursorStyle {
         if self.link_key(position).is_some() {
             return gpui::CursorStyle::PointingHand;
@@ -538,22 +534,6 @@ impl Layer {
             return gpui::CursorStyle::IBeam;
         }
         gpui::CursorStyle::Arrow
-    }
-
-    pub fn selected_at(&self, position: Point<Pixels>) -> bool {
-        let Some((page, pdf)) = self.pdf_point(position) else {
-            return false;
-        };
-        let State::Ready(text) = &self.pages[&page].state else {
-            return false;
-        };
-        let Some((byte, end)) = text.runs.iter().find_map(|run| run.hit(pdf)) else {
-            return false;
-        };
-        let byte = if end { byte.saturating_sub(1) } else { byte };
-        self.selected()
-            .iter()
-            .any(|(number, range)| *number == page && range.bytes.contains(&byte))
     }
 
     fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
