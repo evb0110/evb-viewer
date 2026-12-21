@@ -1,0 +1,51 @@
+# `desktop/src/ui` — Design-System Layer Conventions
+
+`desktop/src/ui` is EVB Viewer Next's component wrapper layer over GPUI and `gpui-component` 1.1.0. Six tracks build on it; follow these rules for every new wrapper or edit.
+
+## 1. Layering (D32)
+`GPUI` → `gpui-component` → `desktop/src/ui/` → feature code (`shell/`, `workspace/`, `viewport/`).
+- Only files under `desktop/src/ui/` may import `gpui_component`. Feature code imports `crate::ui::…` only (`desktop/src/ui/mod.rs`).
+- Each workspace window is wrapped in `ui::Root` (`ui::root(...)`); discover views through `ui::content::<V>(&root)` (`desktop/src/ui/mod.rs`).
+
+## 2. Wrapper Shape
+- **Stateful controls** expose an owned `Entity<W>`, a constructor `W::new(.., cx) -> Entity<W>`, a free render helper (`ui::slider`, `ui::color_picker`), and `EventEmitter` events using the `XChanged` (live preview), `XCommitted` / `XReleased` (one undoable commit), and `XCancelled` (dismiss) naming (`desktop/src/ui/slider.rs`, `desktop/src/ui/color_picker.rs`).
+- **Anchored overlays** expose `Entity<W>`, `W::new(cx)`, imperative `open(...)` / `close(...)`, `EventEmitter` events (`MenuChosen`, `MenuClosed`), and a single `*_layer` render function (`desktop/src/ui/menu.rs`).
+- **Stateless modal frames** implement `RenderOnce` and are built from caller-owned state each frame (`desktop/src/ui/dialog.rs`).
+
+## 3. Tokens
+- All colours, radii, spacing, type sizes, heights, shadows and opacities live in `desktop/src/ui/tokens.rs`, generated from Stable's `app/assets/css/main.css` by `node desktop/scripts/tokens.mjs`.
+- Never hand-edit `tokens.rs` or hard-code colours/sizes outside it. `tests/unit/scripts/desktopTokens.test.ts` fails CI if `tokens.rs` drifts from `main.css`.
+
+## 4. Theme
+- Feature code reads semantic colours from `crate::shell::theme::Theme::new(dark)` (`desktop/src/shell/theme.rs`).
+- Code inside `ui/` reads `cx.theme()` (`gpui_component::ActiveTheme`), which `ui/mod.rs::sync()` keeps synchronized with `Settings` (light/dark mode, locale, palette, font family, and radii) via `cx.observe_global::<Settings>(sync)`.
+
+## 5. Strings
+- `ui/` holds no user-facing English literals and never calls `rust-i18n` directly.
+- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `ui::tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
+
+## 6. Icons
+- Every icon uses a `ph:<name>` identifier backed by byte-exact Phosphor SVGs in `desktop/src/shell/icons.rs`, served through `ui::Assets` (`gpui::AssetSource`).
+- `ui/mod.rs::library_icon()` maps `gpui-component`'s internal icon paths (`chevron-right`, `chevron-left`, `check`) onto `ph:` names so Lucide icons never reach users. `every_icon_named_in_the_source_has_an_asset` (`desktop/src/ui/mod.rs`) enforces registration.
+
+## 7. Layers
+- Floating popups render through `deferred(anchored().position(..).anchor(..).snap_to_window_with_margin(..)).with_priority(100)` (`MENU_PRIORITY` in `desktop/src/ui/menu.rs`, also used in `desktop/src/ui/menu_bar.rs`).
+- Mount each `*_layer` (e.g. `ui::menu_layer(&menu, cx)`) once per window at the window/view root so coordinates and z-order stay unambiguous.
+
+## 8. Keyboard and Focus
+- `ui::install(cx)` strips window-wide (`Root` or unscoped) key bindings installed by `gpui_component::init(cx)` so workspace shortcuts stay owned by Next (`desktop/src/ui/mod.rs::window_wide`). Component-scoped bindings remain active inside their component.
+- Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
+- `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
+- Tooltips suppress themselves while any menu is open (`ui::menu::any_open()` in `desktop/src/ui/tooltip.rs`).
+
+## 9. Tests
+- Install `Settings::load(None)` **before** calling `crate::ui::install(cx)` in every `#[gpui::test]` (`desktop/src/ui/menu.rs::tests::setup`).
+- Draw a fresh frame (`cx.update(|window, cx| window.draw(cx).clear(cx))`) before each `cx.simulate_keystrokes(...)` so key bindings match the latest dispatch tree (`desktop/src/ui/menu.rs::tests::press`).
+
+## 10. Real-Input and AT-SPI Verification (BGK)
+- Verify visible behaviour, keyboard reach, and light/dark appearance on BGK via `fleet-preland --pin bgk --raw --portable --snapshot ... -- bgk-visible-run -- <script>` using real `/dev/uinput` pointer/key events (never open windows or send synthetic input on the Mac).
+- Before inspecting AT-SPI roles and accessible names (`menu`, `menu item`, `dialog`, `button`, `checkbox`), enable the bus flag on BGK:
+  `gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'`.
+
+---
+*Extraction note (D42):* When `desktop/src/ui/` is later extracted into its own crate, the only app-specific dependencies to decouple are the generated token source (`app/assets/css/main.css` via `desktop/scripts/tokens.mjs`) and the app's `Settings`/locale string catalog (`shell::settings` / `shell::catalog`).
