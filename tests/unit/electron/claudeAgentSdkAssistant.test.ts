@@ -130,12 +130,12 @@ describe('claudeAgentSdkAssistant', () => {
             normalizeClaudeSdkModelList([
                 {
                     value: 'default',
-                    resolvedModel: 'claude-opus-5-5[1m]',
+                    resolvedModel: 'claude-opus-5-6[1m]',
                     displayName: 'Default (recommended)',
                 },
                 {
                     value: 'opus[1m]',
-                    resolvedModel: 'claude-opus-5-5[1m]',
+                    resolvedModel: 'claude-opus-5-6[1m]',
                     displayName: 'Opus (1M context)',
                 },
                 {
@@ -145,7 +145,7 @@ describe('claudeAgentSdkAssistant', () => {
                 },
                 {
                     value: 'opus',
-                    resolvedModel: 'claude-opus-5-5',
+                    resolvedModel: 'claude-opus-5-6',
                     displayName: 'Opus',
                 },
                 {
@@ -155,9 +155,9 @@ describe('claudeAgentSdkAssistant', () => {
                 },
             ]).map((model) => [model.id, model.label, model.shortLabel, model.isDefault === true]),
         ).toEqual([
-            ['opus[1m]', 'Claude Opus 5.5 (1M context)', 'Opus 5.5 (1M context)', true],
+            ['opus[1m]', 'Claude Opus 5.6 (1M context)', 'Opus 5.6 (1M context)', true],
             ['fable', 'Claude Fable 5.1', 'Fable 5.1', false],
-            ['opus', 'Claude Opus 5.5', 'Opus 5.5', false],
+            ['opus', 'Claude Opus 5.6', 'Opus 5.6', false],
             ['custom', 'Custom model', 'Custom model', false],
         ]);
     });
@@ -649,7 +649,7 @@ describe('claudeAgentSdkAssistant', () => {
             {
                 value: 'opus',
                 displayName: 'Opus',
-                resolvedModel: 'claude-opus-5-5',
+                resolvedModel: 'claude-opus-5-6',
             },
         ]);
         metadata.accountInfo.mockResolvedValue({ email: 'reader@example.test' });
@@ -662,8 +662,8 @@ describe('claudeAgentSdkAssistant', () => {
             models: [
                 {
                     id: 'opus',
-                    label: 'Claude Opus 5.5',
-                    shortLabel: 'Opus 5.5',
+                    label: 'Claude Opus 5.6',
+                    shortLabel: 'Opus 5.6',
                 },
             ],
             account: { email: 'reader@example.test' },
@@ -719,7 +719,7 @@ describe('claudeAgentSdkAssistant', () => {
                 sendPlatformEvent: (_window: unknown, _channel: unknown, event: IAssistantEvent) => events.push(structuredClone(event)),
             }));
             const metadata = new FakeClaudeQuery();
-            metadata.supportedModels.mockResolvedValue([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }]);
+            metadata.supportedModels.mockResolvedValue([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-6' }]);
             const query = new FakeClaudeQuery();
             sdkMocks.query.mockReturnValueOnce(metadata).mockReturnValue(query);
             const service = await import('@electron/features/agent/assistantService');
@@ -883,7 +883,7 @@ describe('claudeAgentSdkAssistant', () => {
         if (options.onSupportedModels) {
             metadata.supportedModels.mockImplementation(options.onSupportedModels);
         } else {
-            metadata.supportedModels.mockResolvedValue([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }]);
+            metadata.supportedModels.mockResolvedValue([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-6' }]);
         }
         if (options.account !== undefined) {
             metadata.accountInfo.mockResolvedValue(options.account);
@@ -1202,7 +1202,7 @@ describe('claudeAgentSdkAssistant', () => {
                             releaseModels = resolve;
                         });
                     }
-                    return [{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }];
+                    return [{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-6' }];
                 },
                 isWindowOpen: (windowId) => windowId !== 2 || windowOpen,
             },
