@@ -52,15 +52,6 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
     }
 }
 
-/// Vertical insets keeping the Start page strictly between the reader toolbar
-/// and status bar so recent-file rows scroll inside the card on short viewports.
-fn start_page_vertical_insets(scale: f32) -> (f32, f32) {
-    (
-        tokens::TOOLBAR_ROW_HEIGHT * scale,
-        tokens::STATUSBAR_HEIGHT * scale,
-    )
-}
-
 /// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
 /// (`font-size: var(--app-toolbar-control-size)` = 36 px per `em`) and
 /// `PdfPageDropdown.vue` (`max-width: 520px`) breakpoints so Page, Zoom and
@@ -1457,8 +1448,10 @@ impl Viewer {
                     .id("recent-title")
                     .role(Role::Heading)
                     .aria_label(title.clone())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .font_family(crate::ui::display_font(cx))
+                    .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_color(theme.strong)
                     .child(title),
             )
             .child(
@@ -1758,7 +1751,7 @@ impl Viewer {
         if let Some(page) = &self.controls.settings_page {
             // If an explicit dialog (e.g. Updates) is open on top of Settings, render the dialog.
             if self.controls.dialog.is_none() {
-                return Some(self.settings_page_element(page, theme, scale, cx));
+                return Some(self.settings_page_element(page, theme, scale, window, cx));
             }
         }
         let Some(dialog) = &self.controls.dialog else {
@@ -1770,163 +1763,105 @@ impl Viewer {
                 return None;
             }
             let action = Action::Reader(Command::OpenFile);
-            let label = text(cx, action.descriptor().1);
-            let settings_label = text(cx, "toolbar.settings");
-            let combine_label = text(cx, "menu.combineFiles");
+            let open_label = text(cx, "emptyState.openFileEllipsis");
+            let open_aria = text(cx, action.descriptor().1);
+            let subtitle = text(cx, "emptyState.openSubtitle");
             let whiteboard_label = text(cx, "menu.newWhiteboard");
             let recent = self.start_recent(theme, scale, cx);
-            let (top_inset, bottom_inset) = start_page_vertical_insets(scale);
-            return Some(
-                div()
-                    .id("start-page")
-                    .absolute()
-                    .inset_0()
-                    .top(px(top_inset))
-                    .bottom(px(bottom_inset))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .w_full()
-                            .max_w(px(680. * scale))
-                            .max_h_full()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .p_4()
-                            .items_center()
-                            .text_color(theme.muted)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_lg()
-                                    .child(text(cx, "status.noFileOpen")),
+            let open_panel = div()
+                .id("start-open-panel")
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::START_PANEL_GAP * scale))
+                .w_full()
+                .pb(px(tokens::SPACE_15XL * scale))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .id("open-document")
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(open_aria)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(tokens::SPACE_3XL * scale))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .px(px(tokens::SPACE_12XL * scale))
+                        .py(px(tokens::SPACE_3XL * scale))
+                        .bg(theme.primary)
+                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.chrome)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .child(
+                            svg()
+                                .path("ph:folder-open")
+                                .size(px(tokens::ICON_SIZE_LG * scale))
+                                .text_color(theme.chrome),
+                        )
+                        .child(open_label)
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.dispatch(action, Origin::Toolbar, None, window, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .id("start-whiteboard")
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(whiteboard_label.clone())
+                        .flex_none()
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .px(px(tokens::SPACE_9XL * scale))
+                        .py(px(tokens::SPACE_3XL * scale))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.overlay)
+                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.hover))
+                        .child(whiteboard_label)
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.dispatch(
+                                Action::NewWhiteboard,
+                                Origin::Toolbar,
+                                None,
+                                window,
+                                cx,
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("open-document")
-                                            .role(Role::Button)
-                                            .keyboard_control(theme)
-                                            .aria_label(label.clone())
-                                            .flex()
-                                            .items_center()
-                                            .gap_3()
-                                            .rounded_lg()
-                                            .px_4()
-                                            .py_2()
-                                            .bg(theme.primary)
-                                            .text_color(theme.chrome)
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.9))
-                                            .child(label)
-                                            .child(action.hint())
-                                            .on_click(cx.listener(
-                                                move |viewer, _: &ClickEvent, window, cx| {
-                                                    viewer.dispatch(
-                                                        action,
-                                                        Origin::Toolbar,
-                                                        None,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("start-combine")
-                                            .role(Role::Button)
-                                            .keyboard_control(theme)
-                                            .aria_label(combine_label.clone())
-                                            .rounded_lg()
-                                            .px_3()
-                                            .py_2()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.overlay)
-                                            .text_color(theme.text)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(theme.selected))
-                                            .child(combine_label)
-                                            .on_click(cx.listener(
-                                                |viewer, _: &ClickEvent, window, cx| {
-                                                    viewer.dispatch(
-                                                        Action::CombineFiles,
-                                                        Origin::Toolbar,
-                                                        None,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("start-whiteboard")
-                                            .role(Role::Button)
-                                            .keyboard_control(theme)
-                                            .aria_label(whiteboard_label.clone())
-                                            .rounded_lg()
-                                            .px_3()
-                                            .py_2()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.overlay)
-                                            .text_color(theme.text)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(theme.selected))
-                                            .child(whiteboard_label)
-                                            .on_click(cx.listener(
-                                                |viewer, _: &ClickEvent, window, cx| {
-                                                    viewer.dispatch(
-                                                        Action::NewWhiteboard,
-                                                        Origin::Toolbar,
-                                                        None,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("start-settings")
-                                            .role(Role::Button)
-                                            .keyboard_control(theme)
-                                            .aria_label(settings_label.clone())
-                                            .rounded_lg()
-                                            .px_3()
-                                            .py_2()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.overlay)
-                                            .text_color(theme.text)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(theme.selected))
-                                            .child(settings_label)
-                                            .on_click(cx.listener(
-                                                |viewer, _: &ClickEvent, window, cx| {
-                                                    viewer.open_settings_page(window, cx);
-                                                },
-                                            )),
-                                    ),
-                            )
-                            .child(recent),
-                    )
-                    .into_any_element(),
-            );
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0 * scale))
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(subtitle),
+                );
+            let start_main = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .gap(px(tokens::START_MAIN_GAP * scale))
+                .child(open_panel)
+                .child(recent)
+                .into_any_element();
+            return Some(self.start_shell(
+                super::settings_page::StartRailSection::Recent,
+                start_main,
+                window,
+                cx,
+            ));
         };
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
@@ -2305,9 +2240,9 @@ mod tests {
 
     #[test]
     fn start_page_insets_clear_toolbar_and_status_bar() {
-        let (top, bottom) = start_page_vertical_insets(1.0);
-        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT);
-        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT);
+        let (top, bottom) = super::super::status_bar::settings_page_vertical_insets(1.0);
+        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT.round());
+        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT.round());
         assert!(
             bottom >= 30.0,
             "Start page must leave bottom clearance for the status bar"
