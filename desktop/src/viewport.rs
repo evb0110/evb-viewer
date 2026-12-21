@@ -1347,7 +1347,7 @@ impl Viewer {
             }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, self.generation, text) {
-                    let status = document.text.status(page);
+                    let status = document.text.status(page).as_str();
                     let bytes = document.text.bytes();
                     self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
                 }
@@ -3696,7 +3696,6 @@ impl Render for Viewer {
         let toolbar = self.header(window, cx);
         let status_bar = self.status_bar(window, cx);
         let opening = self.opening_indicator(cx);
-        let text_status = self.text_status(cx);
         // Each rendered style group contributes its own button bounds.
         self.style_buttons.clear();
         let style_strip = self.style_strip(window, cx);
@@ -3930,7 +3929,6 @@ impl Render for Viewer {
                 )
                 .size_full(),
             )
-            .children(text_status)
             .children(opening)
             .children(self.scrollbar_page_bubble(theme, cx))
             .when(
@@ -4932,5 +4930,93 @@ mod tests {
             assert!(!viewer.ledger.policy().read_ahead);
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High));
         });
+    }
+
+    #[gpui::test]
+    fn empty_partial_and_failed_page_text_paint_no_overlay_or_announcement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::{
+            layer::{Layer, PageData, TextStatus},
+            tests::{inventory_empty, inventory_partial},
+        };
+
+        let (dir, view, cx) = tab::tests::editable_tab("no-text-status-badge", cx);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+
+        let cases = [
+            (
+                "empty",
+                Some(PageData::Text(inventory_empty())),
+                TextStatus::Empty,
+                "empty",
+            ),
+            (
+                "partial",
+                Some(PageData::Text(inventory_partial())),
+                TextStatus::Partial,
+                "partial",
+            ),
+            ("failed", None, TextStatus::Unavailable, "unavailable"),
+        ];
+
+        for (label, payload, expected_status, expected_tag) in cases {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let doc = viewer.document.as_mut().expect("document");
+                    doc.text = Layer::default();
+                    viewer.prepare(bounds, 1.0, false, cx);
+                    let doc = viewer.document.as_mut().expect("document");
+                    assert!(
+                        doc.text.request(viewer.generation, 1).is_some(),
+                        "{label}: request page text"
+                    );
+                    let received = doc.text.receive(viewer.generation, viewer.generation, payload);
+                    assert_eq!(received, Some(1), "{label}: text reply received");
+                    assert_eq!(doc.text.status(1), expected_status, "{label}: enum status");
+                    assert_eq!(
+                        doc.text.status(1).as_str(),
+                        expected_tag,
+                        "{label}: diagnostic tag"
+                    );
+                    assert!(
+                        viewer.overlay(window, cx).is_none(),
+                        "{label}: no modal overlay"
+                    );
+                    assert!(
+                        viewer.opening_indicator(cx).is_none(),
+                        "{label}: no opening indicator"
+                    );
+                    let entity = cx.entity();
+                    assert!(
+                        viewer.collect_toasts("tab-1", &entity, cx).is_empty(),
+                        "{label}: no toast replacement"
+                    );
+                    cx.notify();
+                });
+            });
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("document-status").is_none(),
+                "{label}: text-status badge must not be painted"
+            );
+            if let Some(tree) = cx.update(|window, _| window.debug_a11y_tree_json()) {
+                for forbidden in [
+                    "No selectable text",
+                    "Partial text",
+                    "Text unavailable",
+                    "document-status",
+                    "Page 1.",
+                ] {
+                    assert!(
+                        !tree.contains(forbidden),
+                        "{label}: accessibility tree must not contain {forbidden:?}"
+                    );
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
