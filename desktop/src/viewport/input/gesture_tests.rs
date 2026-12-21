@@ -8,6 +8,29 @@ use std::fs;
 
 const ID: &str = "evb-shape:square";
 
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_tablet_tool_follows_its_own_proximity() {
+    use evb_pointer::{PointerSample, Source, current};
+    use gpui_platform_macos::MacPlatform;
+    use objc2_app_kit::NSPointingDeviceType as Tool;
+    let point =
+        |id| PointerSample::new(MacPlatform::tablet_source(id, None)).dispatch(|| current().source);
+
+    MacPlatform::tablet_source(7, Some((Tool::Eraser, true)));
+    MacPlatform::tablet_source(8, Some((Tool::Pen, true)));
+    assert_eq!(point(7), Source::Eraser);
+    assert_eq!(point(8), Source::Pen);
+    assert_eq!(current().source, Source::Mouse);
+    MacPlatform::tablet_source(7, Some((Tool::Eraser, false)));
+    assert_eq!(point(7), Source::Pen);
+    assert_eq!(point(8), Source::Pen);
+    MacPlatform::tablet_source(8, Some((Tool::Pen, false)));
+    MacPlatform::tablet_source(7, Some((Tool::Cursor, true)));
+    assert_eq!(point(7), Source::Mouse);
+    MacPlatform::tablet_source(7, Some((Tool::Cursor, false)));
+}
+
 #[gpui::test]
 fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
     cx: &mut gpui::TestAppContext,

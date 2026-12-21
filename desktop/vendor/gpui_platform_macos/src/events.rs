@@ -1,3 +1,4 @@
+use evb_pointer::{PointerSample, Source};
 use gpui::{
     Capslock, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
@@ -14,18 +15,18 @@ use core_graphics::event::CGKeyCode;
 use objc2::{msg_send, runtime::AnyObject};
 use objc2_app_kit::{
     NSDeleteFunctionKey, NSDownArrowFunctionKey, NSEndFunctionKey, NSEvent, NSEventModifierFlags,
-    NSEventPhase, NSEventType, NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey, NSF4FunctionKey,
-    NSF5FunctionKey, NSF6FunctionKey, NSF7FunctionKey, NSF8FunctionKey, NSF9FunctionKey,
-    NSF10FunctionKey, NSF11FunctionKey, NSF12FunctionKey, NSF13FunctionKey, NSF14FunctionKey,
-    NSF15FunctionKey, NSF16FunctionKey, NSF17FunctionKey, NSF18FunctionKey, NSF19FunctionKey,
-    NSF20FunctionKey, NSF21FunctionKey, NSF22FunctionKey, NSF23FunctionKey, NSF24FunctionKey,
-    NSF25FunctionKey, NSF26FunctionKey, NSF27FunctionKey, NSF28FunctionKey, NSF29FunctionKey,
-    NSF30FunctionKey, NSF31FunctionKey, NSF32FunctionKey, NSF33FunctionKey, NSF34FunctionKey,
-    NSF35FunctionKey, NSHelpFunctionKey, NSHomeFunctionKey, NSLeftArrowFunctionKey,
-    NSModeSwitchFunctionKey, NSPageDownFunctionKey, NSPageUpFunctionKey, NSRightArrowFunctionKey,
-    NSUpArrowFunctionKey,
+    NSEventPhase, NSEventSubtype, NSEventType, NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey,
+    NSF4FunctionKey, NSF5FunctionKey, NSF6FunctionKey, NSF7FunctionKey, NSF8FunctionKey,
+    NSF9FunctionKey, NSF10FunctionKey, NSF11FunctionKey, NSF12FunctionKey, NSF13FunctionKey,
+    NSF14FunctionKey, NSF15FunctionKey, NSF16FunctionKey, NSF17FunctionKey, NSF18FunctionKey,
+    NSF19FunctionKey, NSF20FunctionKey, NSF21FunctionKey, NSF22FunctionKey, NSF23FunctionKey,
+    NSF24FunctionKey, NSF25FunctionKey, NSF26FunctionKey, NSF27FunctionKey, NSF28FunctionKey,
+    NSF29FunctionKey, NSF30FunctionKey, NSF31FunctionKey, NSF32FunctionKey, NSF33FunctionKey,
+    NSF34FunctionKey, NSF35FunctionKey, NSHelpFunctionKey, NSHomeFunctionKey,
+    NSLeftArrowFunctionKey, NSModeSwitchFunctionKey, NSPageDownFunctionKey, NSPageUpFunctionKey,
+    NSPointingDeviceType, NSRightArrowFunctionKey, NSUpArrowFunctionKey,
 };
-use std::{borrow::Cow, ffi::c_void};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, ffi::c_void};
 
 pub(crate) const ESCAPE_KEY: u16 = 0x1b;
 
@@ -116,6 +117,32 @@ fn read_modifiers(native_event: &NSEvent) -> Modifiers {
 }
 
 impl crate::MacPlatform {
+    /// AppKit only exposes the tool type on proximity events. Mouse events
+    /// carrying a tablet point have the same device ID, even across windows.
+    pub fn tablet_source(device: usize, proximity: Option<(NSPointingDeviceType, bool)>) -> Source {
+        thread_local! {
+            static TOOLS: RefCell<BTreeMap<usize, Source>> = const { RefCell::new(BTreeMap::new()) };
+        }
+        TOOLS.with_borrow_mut(|tools| {
+            if let Some((kind, entering)) = proximity {
+                let source = match kind {
+                    NSPointingDeviceType::Eraser => Source::Eraser,
+                    NSPointingDeviceType::Pen => Source::Pen,
+                    _ => Source::Mouse,
+                };
+                if entering {
+                    tools.insert(device, source);
+                } else {
+                    tools.remove(&device);
+                }
+                return source;
+            }
+            // A tablet point can be the first event if the app was opened
+            // with the tip already in range.
+            tools.get(&device).copied().unwrap_or(Source::Pen)
+        })
+    }
+
     /// GPUI 0.3 has one phase field and no touchscreen pans on macOS.
     /// Reserve Touch for AppKit's inertial continuation so it carries
     /// its own phase through the same ScrollEvent as direct input.
@@ -135,6 +162,35 @@ impl crate::MacPlatform {
             _ => TouchPhase::Moved,
         };
         (source, phase)
+    }
+}
+
+pub(crate) fn pointer_sample(event: &NSEvent) -> PointerSample {
+    let subtype = match event.r#type() {
+        NSEventType::TabletProximity => NSEventSubtype::TabletProximity,
+        NSEventType::LeftMouseDown
+        | NSEventType::LeftMouseUp
+        | NSEventType::LeftMouseDragged
+        | NSEventType::RightMouseDown
+        | NSEventType::RightMouseUp
+        | NSEventType::RightMouseDragged
+        | NSEventType::OtherMouseDown
+        | NSEventType::OtherMouseUp
+        | NSEventType::OtherMouseDragged
+        | NSEventType::MouseMoved => event.subtype(),
+        _ => return PointerSample::default(),
+    };
+    match subtype {
+        NSEventSubtype::TabletProximity => PointerSample::new(crate::MacPlatform::tablet_source(
+            event.deviceID(),
+            Some((event.pointingDeviceType(), event.isEnteringProximity())),
+        )),
+        NSEventSubtype::TabletPoint => PointerSample {
+            pressure: Some(event.pressure()),
+            ..PointerSample::new(crate::MacPlatform::tablet_source(event.deviceID(), None))
+        },
+        NSEventSubtype::Touch => PointerSample::new(Source::Touch),
+        _ => PointerSample::default(),
     }
 }
 

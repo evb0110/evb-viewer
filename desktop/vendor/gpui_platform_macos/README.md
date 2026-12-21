@@ -35,6 +35,13 @@ Next's `appkit_momentum_reaches_next_and_never_reclaims_a_jump` test injects
 both phases through the converter. Remove this mapping when GPUI exposes
 momentum directly.
 
+**Tablet input (EVB Viewer, ED-05).** `src/window.rs` receives proximity
+events and scopes the pointer sample to the normal GPUI callback.
+`src/events.rs` remembers the tool by AppKit device ID until it leaves
+proximity. A mouse click still carries no tablet information. Next's
+`appkit_tablet_tool_follows_its_own_proximity` test covers a pen and an
+eraser in range together and a tablet cursor.
+
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests`.
 Remove each patch, and the local notice entry with the last one, when the
