@@ -49,6 +49,7 @@ mod pilot_edit;
 #[cfg(test)]
 #[path = "../tests/pilot_edit/process.rs"]
 mod pilot_process;
+mod preview_cache;
 mod print;
 mod probe;
 mod profile_inspect;

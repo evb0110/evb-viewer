@@ -2017,6 +2017,14 @@ pub(super) mod tests {
             changed_pages: Default::default(),
             _pump: Task::ready(()),
             _sizes_task: None,
+            preview_cache: None,
+            preview_cached_pages: std::collections::HashSet::new(),
+            preview_cached_jpegs: std::collections::HashMap::new(),
+            preview_cached_jpeg_bytes: 0,
+            preview_loading_pages: std::collections::HashSet::new(),
+            idle_preview_in_flight: None,
+            _preview_init_task: None,
+            _preview_warm_task: None,
             labels: PageLabels::default(),
         });
         viewer
@@ -2555,6 +2563,14 @@ pub(super) mod tests {
                     changed_pages: Default::default(),
                     _pump: Task::ready(()),
                     _sizes_task: None,
+                    preview_cache: None,
+                    preview_cached_pages: std::collections::HashSet::new(),
+                    preview_cached_jpegs: std::collections::HashMap::new(),
+                    preview_cached_jpeg_bytes: 0,
+                    preview_loading_pages: std::collections::HashSet::new(),
+                    idle_preview_in_flight: None,
+                    _preview_init_task: None,
+                    _preview_warm_task: None,
                     labels: PageLabels::default(),
                 });
                 viewer

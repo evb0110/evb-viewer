@@ -1,0 +1,492 @@
+//! Bounded per-profile background preview cache for huge documents (D44).
+//!
+//! Stores tiny (~3–5 KB) JPEG previews keyed by the file's SHA-256 content hash
+//! strictly under Next's own profile root (`<profile_root>/preview-cache/`, D29):
+//! never beside the document, never inside Electron's profile, and never uploaded.
+//! Populated only while idle on non-Low hosts so fast scrollbar scrubbing across
+//! 2,000+ page documents can display an instant stand-in without waking the engine.
+
+use crate::store::fsio;
+use image::codecs::jpeg::JpegEncoder;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// Only huge documents warm a background full-document preview cache.
+pub(crate) const MIN_PAGES_FOR_WARM: usize = 100;
+/// Target preview raster width (~3–5 KB JPEG per page, ~10–11 MB for 2,280 pages).
+pub(crate) const PREVIEW_WIDTH_PX: u32 = 128;
+/// Bounded in-memory cap for preloaded compressed preview JPEGs per open document.
+pub(crate) const MAX_IN_MEMORY_BYTES: usize = 16 << 20;
+/// Idle wait after the last user input before background warming begins.
+pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(2);
+/// Gentle pacing between consecutive idle preview renders.
+pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
+
+const JPEG_QUALITY: u8 = 58;
+const SCHEMA_VERSION: u32 = 1;
+const META_NAME: &str = "meta.json";
+const MAX_TOTAL_BYTES: u64 = 128 << 20;
+const MAX_DOCUMENTS: usize = 32;
+const MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Meta {
+    schema_version: u32,
+    touched_ms: u64,
+    page_count: usize,
+    width: u32,
+}
+
+/// One document's directory inside `<profile_root>/preview-cache/<sha256>/`.
+#[derive(Debug, Clone)]
+pub(crate) struct DocCache {
+    dir: PathBuf,
+}
+
+impl DocCache {
+    pub(crate) fn page_path(&self, page: u32) -> PathBuf {
+        self.dir.join(format!("p{page:06}.jpg"))
+    }
+
+    /// Writes one GPUI BGRA8 preview tile as a compact JPEG atomically into the
+    /// cache and returns the encoded JPEG bytes for bounded in-memory lookup.
+    pub(crate) fn write_page_bgra(
+        &self,
+        page: u32,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) -> io::Result<Arc<[u8]>> {
+        let jpeg = encode_bgra_to_jpeg(bgra, width, height)
+            .ok_or_else(|| io::Error::other("failed to encode preview JPEG"))?;
+        fs::create_dir_all(&self.dir)?;
+        fsio::write_atomic(&self.page_path(page), &jpeg)?;
+        Ok(Arc::from(jpeg))
+    }
+
+    /// Reads and decodes one cached page JPEG into GPUI BGRA8 pixel bytes.
+    pub(crate) fn read_page_bgra(&self, page: u32) -> io::Result<(u32, u32, Vec<u8>)> {
+        let bytes = fs::read(self.page_path(page))?;
+        decode_jpeg_to_bgra(&bytes).ok_or_else(|| io::Error::other("corrupt preview JPEG"))
+    }
+}
+
+/// Returns Next's isolated preview-cache root (D29). Never writes beside the document.
+pub(crate) fn cache_root() -> io::Result<PathBuf> {
+    if !crate::version::is_packaged()
+        && let Some(dir) = std::env::var_os("EVB_NEXT_PREVIEW_CACHE_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+    {
+        return Ok(dir);
+    }
+    Ok(crate::application::profile_root()?.join("preview-cache"))
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Streams a document file in 64 KiB chunks to compute its SHA-256 content hash.
+pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+/// Result of opening a document's content-hashed preview cache on a background thread.
+pub(crate) struct OpenedCache {
+    pub(crate) cache: DocCache,
+    pub(crate) pages: HashSet<u32>,
+    pub(crate) jpegs: HashMap<u32, Arc<[u8]>>,
+    pub(crate) jpeg_bytes: usize,
+}
+
+/// Opens (or initializes) a document's content-hashed preview cache directory,
+/// prunes stale/oversized sibling caches, and preloads up to `MAX_IN_MEMORY_BYTES`
+/// of compressed JPEG previews so fast scrubbing decodes on Frame 1 without disk I/O.
+pub(crate) fn open_document(
+    root: &Path,
+    path: &Path,
+    page_count: usize,
+    now: u64,
+) -> io::Result<OpenedCache> {
+    let hash = hash_file(path)?;
+    open_document_with_hash(root, &hash, page_count, now)
+}
+
+pub(crate) fn open_document_with_hash(
+    root: &Path,
+    hash: &str,
+    page_count: usize,
+    now: u64,
+) -> io::Result<OpenedCache> {
+    if !is_valid_hash(hash) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid preview cache content hash",
+        ));
+    }
+    fs::create_dir_all(root)?;
+    let dir = root.join(hash);
+    fs::create_dir_all(&dir)?;
+    let meta = Meta {
+        schema_version: SCHEMA_VERSION,
+        touched_ms: now,
+        page_count,
+        width: PREVIEW_WIDTH_PX,
+    };
+    let meta_bytes = serde_json::to_vec(&meta).map_err(io::Error::other)?;
+    fsio::write_atomic(&dir.join(META_NAME), &meta_bytes)?;
+    prune(
+        root,
+        now,
+        MAX_AGE_MS,
+        MAX_DOCUMENTS,
+        MAX_TOTAL_BYTES,
+        Some(hash),
+    );
+    let (pages, jpegs, jpeg_bytes) = scan_and_preload_pages(&dir, page_count, MAX_IN_MEMORY_BYTES);
+    Ok(OpenedCache {
+        cache: DocCache { dir },
+        pages,
+        jpegs,
+        jpeg_bytes,
+    })
+}
+
+fn is_valid_hash(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn scan_and_preload_pages(
+    dir: &Path,
+    page_count: usize,
+    max_preload_bytes: usize,
+) -> (HashSet<u32>, HashMap<u32, Arc<[u8]>>, usize) {
+    let mut pages = HashSet::new();
+    let mut jpegs = HashMap::new();
+    let mut jpeg_bytes = 0usize;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (pages, jpegs, jpeg_bytes);
+    };
+    let mut found: Vec<(u32, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if let Some(rest) = name.strip_prefix('p').and_then(|s| s.strip_suffix(".jpg"))
+            && let Ok(page) = rest.parse::<u32>()
+            && page >= 1
+            && (page as usize) <= page_count
+        {
+            pages.insert(page);
+            found.push((page, entry.path()));
+        }
+    }
+    found.sort_by_key(|(page, _)| *page);
+    for (page, path) in found {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if jpeg_bytes.saturating_add(bytes.len()) > max_preload_bytes {
+            break;
+        }
+        jpeg_bytes += bytes.len();
+        jpegs.insert(page, Arc::from(bytes));
+    }
+    (pages, jpegs, jpeg_bytes)
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn read_touched_ms(dir: &Path) -> u64 {
+    if let Ok(bytes) = fs::read(dir.join(META_NAME))
+        && let Ok(meta) = serde_json::from_slice::<Meta>(&bytes)
+    {
+        return meta.touched_ms;
+    }
+    fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Removes expired document caches and evicts oldest entries until both
+/// `max_docs` and `max_bytes` are satisfied. Never deletes `keep_hash`.
+pub(crate) fn prune(
+    root: &Path,
+    now: u64,
+    max_age_ms: u64,
+    max_docs: usize,
+    max_bytes: u64,
+    keep_hash: Option<&str>,
+) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut docs: Vec<(String, PathBuf, u64, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_valid_hash(&name) {
+            continue;
+        }
+        let touched = read_touched_ms(&path);
+        let bytes = dir_size(&path);
+        if keep_hash != Some(name.as_str()) && now.saturating_sub(touched) > max_age_ms {
+            let _ = fs::remove_dir_all(&path);
+            continue;
+        }
+        docs.push((name, path, touched, bytes));
+    }
+    // Newest first so eviction pops from the tail.
+    docs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let mut total_bytes: u64 = docs.iter().map(|d| d.3).sum();
+    let mut kept_count = docs.len();
+    for (name, path, _, bytes) in docs.into_iter().rev() {
+        if kept_count <= max_docs && total_bytes <= max_bytes {
+            break;
+        }
+        if keep_hash == Some(name.as_str()) {
+            continue;
+        }
+        if fs::remove_dir_all(&path).is_ok() {
+            kept_count = kept_count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(bytes);
+        }
+    }
+}
+
+/// Encodes GPUI BGRA8 pixels as a compact RGB JPEG (quality 65).
+pub(crate) fn encode_bgra_to_jpeg(bgra: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    if width == 0 || height == 0 || bgra.len() != pixels.checked_mul(4)? {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    for px in bgra.as_chunks::<4>().0 {
+        rgb.push(px[2]);
+        rgb.push(px[1]);
+        rgb.push(px[0]);
+    }
+    let mut out = Vec::with_capacity(4096);
+    let mut encoder = JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
+    encoder
+        .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(out)
+}
+
+/// Decodes a cached JPEG directly to GPUI BGRA8 pixel bytes.
+pub(crate) fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut bgra = rgba.into_raw();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Some((width, height, bgra))
+}
+
+/// Picks the next uncached 1-based page outward from `anchor`, returning `None`
+/// once every page in `1..=page_count` is cached.
+pub(crate) fn next_missing_page(
+    anchor: usize,
+    page_count: usize,
+    cached: &HashSet<u32>,
+) -> Option<u32> {
+    if page_count == 0 || cached.len() >= page_count {
+        return None;
+    }
+    let center = anchor.clamp(1, page_count);
+    for dist in 0..page_count {
+        if let Some(forward) = center.checked_add(dist)
+            && forward <= page_count
+            && !cached.contains(&(forward as u32))
+        {
+            return Some(forward as u32);
+        }
+        if dist > 0
+            && let Some(backward) = center.checked_sub(dist)
+            && backward >= 1
+            && !cached.contains(&(backward as u32))
+        {
+            return Some(backward as u32);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_page_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut rgba = vec![245u8; (w * h * 4) as usize];
+        for y in (12..h.saturating_sub(12)).step_by(10) {
+            for x in 10..w.saturating_sub(10) {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx] = 35;
+                rgba[idx + 1] = 40;
+                rgba[idx + 2] = 45;
+                rgba[idx + 3] = 255;
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn jpeg_preview_round_trip_stays_compact_and_decodes_bgra() {
+        let w = PREVIEW_WIDTH_PX;
+        let h = 207;
+        let rgba = synthetic_page_rgba(w, h);
+        let jpeg = encode_bgra_to_jpeg(&rgba, w, h).expect("encode jpeg");
+        assert!(
+            jpeg.len() <= 12 * 1024,
+            "160px preview JPEG should stay compact (~3-6 KB), got {} B",
+            jpeg.len()
+        );
+        let (dw, dh, bgra) = decode_jpeg_to_bgra(&jpeg).expect("decode bgra");
+        assert_eq!((dw, dh), (w, h));
+        assert_eq!(bgra.len(), (w * h * 4) as usize);
+        // Verify BGRA -> JPEG RGB -> BGRA preserves R/B channels without swapping.
+        let mut red_bgra_in = vec![0u8; 16 * 16 * 4];
+        for px in red_bgra_in.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[30, 20, 220, 255]);
+        }
+        let red_jpg = encode_bgra_to_jpeg(&red_bgra_in, 16, 16).unwrap();
+        let (_, _, red_bgra_out) = decode_jpeg_to_bgra(&red_jpg).unwrap();
+        // In BGRA, B is byte 0 (~30) and R is byte 2 (~220).
+        assert!(red_bgra_out[2] > 180 && red_bgra_out[0] < 70);
+    }
+
+    #[test]
+    fn open_document_hashes_file_writes_atomic_and_prunes_by_age_count_and_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("preview-cache");
+        let doc_a = tmp.path().join("book_a.pdf");
+        fs::write(&doc_a, b"%PDF-1.4 synthetic book A").unwrap();
+
+        let opened = open_document(&root, &doc_a, 200, 1_000_000).unwrap();
+        let cache_a = opened.cache;
+        assert!(opened.pages.is_empty());
+        assert!(opened.jpegs.is_empty());
+        // Never writes anything beside the document itself.
+        assert_eq!(
+            fs::read_dir(tmp.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("book_a"))
+                .count(),
+            1
+        );
+
+        let rgba = synthetic_page_rgba(128, 166);
+        let written = cache_a.write_page_bgra(42, 128, 166, &rgba).unwrap();
+        assert!(!written.is_empty());
+        let (w, h, bgra) = cache_a.read_page_bgra(42).unwrap();
+        assert_eq!((w, h), (128, 166));
+        assert_eq!(bgra.len(), (128 * 166 * 4) as usize);
+
+        // Re-opening the same content discovers and preloads page 42 immediately.
+        let reopened = open_document(&root, &doc_a, 200, 1_000_500).unwrap();
+        assert!(reopened.pages.contains(&42));
+        assert_eq!(
+            reopened.jpegs.get(&42).map(|b| b.len()),
+            Some(written.len())
+        );
+
+        // Seed an expired doc, an older doc, and a newer doc to test pruning.
+        let h_old = format!("{:064x}", 1u64);
+        let h_mid = format!("{:064x}", 2u64);
+        let h_new = format!("{:064x}", 3u64);
+        let c_old = open_document_with_hash(&root, &h_old, 10, 100)
+            .unwrap()
+            .cache;
+        let c_mid = open_document_with_hash(&root, &h_mid, 10, 500_000)
+            .unwrap()
+            .cache;
+        let c_new = open_document_with_hash(&root, &h_new, 10, 999_000)
+            .unwrap()
+            .cache;
+        c_old.write_page_bgra(1, 128, 166, &rgba).unwrap();
+        c_mid.write_page_bgra(1, 128, 166, &rgba).unwrap();
+        c_new.write_page_bgra(1, 128, 166, &rgba).unwrap();
+
+        // Age pruning removes h_old (touched at 100 vs now 1_000_000, max_age 100_000),
+        // and count cap = 2 removes h_mid while keeping h_new and keep_hash.
+        let keep_hash = hash_file(&doc_a).unwrap();
+        prune(&root, 1_000_500, 600_000, 2, u64::MAX, Some(&keep_hash));
+        assert!(!root.join(&h_old).exists(), "expired entry must be pruned");
+        assert!(
+            !root.join(&h_mid).exists(),
+            "oldest over count cap must be pruned"
+        );
+        assert!(root.join(&h_new).exists());
+        assert!(root.join(&keep_hash).exists());
+
+        // Byte-budget pruning removes h_new while preserving keep_hash.
+        prune(&root, 1_000_500, u64::MAX, 32, 1024, Some(&keep_hash));
+        assert!(
+            !root.join(&h_new).exists(),
+            "over byte budget must be pruned"
+        );
+        assert!(root.join(&keep_hash).exists(), "active document stays kept");
+    }
+
+    #[test]
+    fn next_missing_page_expands_outward_from_anchor() {
+        let mut cached = HashSet::new();
+        assert_eq!(next_missing_page(5, 8, &cached), Some(5));
+        cached.insert(5);
+        assert_eq!(next_missing_page(5, 8, &cached), Some(6));
+        cached.insert(6);
+        assert_eq!(next_missing_page(5, 8, &cached), Some(4));
+        for p in 1..=8 {
+            cached.insert(p);
+        }
+        assert_eq!(next_missing_page(5, 8, &cached), None);
+    }
+}
