@@ -1,0 +1,348 @@
+#![allow(dead_code)] // Track D wires ui::SegmentedControl into settings_page.rs.
+//! Segmented control: Stable's `AppRadioGroup variant="table" indicator="hidden"`
+//! / `.app-segmented` (Theme with icon + label segments; Interface Size with
+//! equal-width text segments).
+//!
+//! Stateless `RenderOnce` control: the caller owns the selected value `T`,
+//! passes localized labels and optional `ph:` icon names, and handles updates
+//! in [`SegmentedControl::on_change`].
+use super::tokens::{
+    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, FONT_SIZE_SM, OPACITY_DISABLED,
+    SPACE_LG, SPACE_SM,
+};
+use crate::shell::{settings::Settings, theme::Theme};
+use gpui::{
+    App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px, rgba, svg,
+};
+use std::rc::Rc;
+
+/// One option inside [`SegmentedControl`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentOption<T> {
+    pub value: T,
+    pub label: SharedString,
+    pub icon: Option<&'static str>,
+    pub disabled: bool,
+}
+
+impl<T> SegmentOption<T> {
+    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            icon: None,
+            disabled: false,
+        }
+    }
+
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+type ChangeHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+/// Continuous horizontal segmented choice bar matching Stable's `.app-segmented`
+/// / `.app-choice--table.app-choice--segment`.
+#[derive(IntoElement)]
+pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
+    id: ElementId,
+    label: SharedString,
+    options: Vec<SegmentOption<T>>,
+    selected: T,
+    disabled: bool,
+    on_change: Option<ChangeHandler<T>>,
+}
+
+impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        options: Vec<SegmentOption<T>>,
+        selected: T,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            options,
+            selected,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_change(mut self, handler: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+fn next_enabled<T>(
+    options: &[SegmentOption<T>],
+    current: usize,
+    delta: isize,
+    group_disabled: bool,
+) -> Option<usize> {
+    if group_disabled || options.is_empty() {
+        return None;
+    }
+    let len = options.len();
+    for step in 1..=len {
+        let idx = ((current as isize + delta * step as isize).rem_euclid(len as isize)) as usize;
+        if !options[idx].disabled {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn edge_enabled<T>(
+    options: &[SegmentOption<T>],
+    last: bool,
+    group_disabled: bool,
+) -> Option<usize> {
+    if group_disabled {
+        return None;
+    }
+    if last {
+        options.iter().rposition(|o| !o.disabled)
+    } else {
+        options.iter().position(|o| !o.disabled)
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx
+            .try_global::<Settings>()
+            .is_some_and(|settings| settings.active.dark);
+        let theme = Theme::new(dark);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
+        let toned: gpui::Hsla = rgba(palette.text_toned).into();
+        let group_disabled = self.disabled;
+        let selected_ix = self
+            .options
+            .iter()
+            .position(|o| o.value == self.selected)
+            .unwrap_or(0);
+
+        let handles: Vec<FocusHandle> = (0..self.options.len())
+            .map(|ix| {
+                let key = (self.id.clone(), SharedString::from(ix.to_string()));
+                let is_tab_stop = !group_disabled && ix == selected_ix;
+                let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+                state.read(cx).clone().tab_stop(is_tab_stop)
+            })
+            .collect();
+
+        let mut row = div()
+            .id(self.id.clone())
+            .role(Role::RadioGroup)
+            .aria_label(self.label)
+            .flex()
+            .w_full()
+            .min_h(px(CONTROL_HEIGHT_SM))
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.strong_border)
+            .rounded(px(CONTROL_RADIUS))
+            .bg(theme.chrome)
+            .when(group_disabled, |el| el.opacity(OPACITY_DISABLED));
+
+        let option_count = self.options.len();
+        let all_options = self.options;
+        for (ix, option) in all_options.iter().enumerate() {
+            let is_selected = option.value == self.selected;
+            let item_disabled = group_disabled || option.disabled;
+            let handle = handles[ix].clone();
+            let focused = handle.is_focused(window);
+            let value = option.value.clone();
+            let on_click = self.on_change.clone();
+            let on_key_change = self.on_change.clone();
+            let nav_options = all_options.clone();
+            let nav_handles = handles.clone();
+
+            let (bg, fg) = if is_selected && !item_disabled {
+                (theme.primary, primary_fg)
+            } else if is_selected {
+                (theme.selected, toned)
+            } else if item_disabled {
+                (gpui::transparent_black(), theme.muted)
+            } else {
+                (gpui::transparent_black(), toned)
+            };
+
+            let mut segment = div()
+                .id((self.id.clone(), SharedString::from(ix.to_string())))
+                .role(Role::RadioButton)
+                .aria_label(option.label.clone())
+                .aria_selected(is_selected)
+                .aria_toggled(if is_selected {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .track_focus(&handle)
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .gap(px(SPACE_LG))
+                .px(px(SPACE_LG))
+                .py(px(SPACE_SM))
+                .bg(bg)
+                .text_color(fg)
+                .text_size(px(FONT_SIZE_SM))
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .when(ix > 0, |el| {
+                    el.border_l_1().border_color(theme.strong_border)
+                })
+                .when(!item_disabled, |el| el.cursor_pointer())
+                .when(!is_selected && !item_disabled, |el| {
+                    let hover_bg = theme.hover;
+                    let hover_fg = theme.text;
+                    el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                })
+                .when(focused && !item_disabled, |el| {
+                    let ring = if is_selected {
+                        primary_fg
+                    } else {
+                        theme.primary
+                    };
+                    el.border_2().border_color(ring)
+                })
+                .when(ix == 0, |el| {
+                    el.rounded_l(px((CONTROL_RADIUS - 1.).max(0.)))
+                })
+                .when(ix + 1 == option_count, |el| {
+                    el.rounded_r(px((CONTROL_RADIUS - 1.).max(0.)))
+                })
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    if item_disabled {
+                        return;
+                    }
+                    window.focus(&handle, cx);
+                    if !is_selected && let Some(handler) = &on_click {
+                        handler(value.clone(), window, cx);
+                    }
+                })
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if group_disabled {
+                        return;
+                    }
+                    let target = match event.keystroke.key.as_str() {
+                        "right" | "down" => next_enabled(&nav_options, ix, 1, group_disabled),
+                        "left" | "up" => next_enabled(&nav_options, ix, -1, group_disabled),
+                        "home" => edge_enabled(&nav_options, false, group_disabled),
+                        "end" => edge_enabled(&nav_options, true, group_disabled),
+                        "space" | "enter" if !item_disabled => Some(ix),
+                        _ => None,
+                    };
+                    if let Some(next_ix) = target {
+                        cx.stop_propagation();
+                        window.focus(&nav_handles[next_ix], cx);
+                        if let Some(handler) = &on_key_change {
+                            handler(nav_options[next_ix].value.clone(), window, cx);
+                        }
+                    }
+                });
+
+            if let Some(icon) = option.icon {
+                segment = segment.child(
+                    svg()
+                        .path(icon)
+                        .size(px(CONTROL_ICON_SM))
+                        .flex_none()
+                        .text_color(fg),
+                );
+            }
+            segment = segment.child(option.label.clone());
+            row = row.child(segment);
+        }
+
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Choice {
+        Light,
+        Dark,
+    }
+
+    struct SegmentedHarness {
+        selected: Choice,
+    }
+
+    impl Render for SegmentedHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            div().p(px(12.)).w(px(360.)).child(
+                SegmentedControl::new(
+                    "theme-segmented",
+                    "Theme",
+                    vec![
+                        SegmentOption::new(Choice::Light, "Light").icon("ph:sun"),
+                        SegmentOption::new(Choice::Dark, "Dark").icon("ph:moon"),
+                    ],
+                    self.selected,
+                )
+                .on_change(move |next, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.selected = next;
+                        cx.notify();
+                    });
+                }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn segmented_control_switches_selection_with_arrow_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(400.), px(100.)), |_, _| SegmentedHarness {
+            selected: Choice::Light,
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), Choice::Dark);
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), Choice::Light);
+    }
+}
