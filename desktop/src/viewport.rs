@@ -3071,7 +3071,6 @@ impl Render for Viewer {
         });
         let toolbar = self.header(window, cx);
         let status_bar = self.status_bar(window, cx);
-        let status = self.notice(cx);
         let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
         // Each rendered style group contributes its own button bounds.
@@ -3080,14 +3079,10 @@ impl Render for Viewer {
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
-        let update = self.update_notice(cx);
-        let ocr = self.ocr_notice(cx);
-        let made = self.scan_notice(cx);
         let djvu_banner = self.djvu_banner(cx);
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
         }
-        let export = self.export_notice(cx);
         let modal = self.overlay(window, cx);
         let hint = hint_text.map(|hint_text| {
             div()
@@ -3370,12 +3365,7 @@ impl Render for Viewer {
             .bg(theme.chrome)
             .text_color(theme.text)
             .child(toolbar)
-            .children(status)
-            .children(update)
-            .children(ocr)
-            .children(made)
             .children(djvu_banner)
-            .children(export)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
                     viewer.move_sidebar_drag(event, cx);
@@ -3428,6 +3418,26 @@ impl Render for Viewer {
 }
 
 impl Viewer {
+    /// Collect all notices this viewer wants in the window's toast stack (W15).
+    pub(crate) fn collect_toasts(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &gpui::App,
+    ) -> Vec<crate::ui::ToastItem> {
+        let mut items = self.notice_toasts(tab_id, viewer, cx);
+        if let Some(ocr) = self.ocr_toast(tab_id, viewer, cx) {
+            items.push(ocr);
+        }
+        if let Some(scan) = self.scan_toast(tab_id, cx) {
+            items.push(scan);
+        }
+        if let Some(export) = self.export_toast(tab_id, viewer, cx) {
+            items.push(export);
+        }
+        items
+    }
+
     /// Another frame is needed to drain retired tiles or to log a rest.
     fn busy(&self) -> bool {
         !self.closing.is_empty()

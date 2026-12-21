@@ -1157,7 +1157,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             if let Some(handle) = front(cx) {
                 let _ = handle.update(cx, |workspace, _, cx| {
                     if !startup_notices.is_empty() {
-                        workspace.add_notices(startup_notices, cx);
+                        workspace.add_persistent_notices(startup_notices, cx);
                     }
                     for (original, kept) in kept_originals {
                         workspace.add_kept_notice(original, &kept, cx);

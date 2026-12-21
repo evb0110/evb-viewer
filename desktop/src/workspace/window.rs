@@ -293,7 +293,9 @@ pub(super) struct MenuSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WindowNotice {
+    pub id: u64,
     pub text: String,
+    pub persistent: bool,
     /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
     pub kept_original_for: Option<PathBuf>,
 }
@@ -326,6 +328,17 @@ fn split_direction_label(direction: Direction) -> &'static str {
     }
 }
 
+fn toast_labels(cx: &App) -> ui::ToastLabels {
+    let strings = &cx.global::<Settings>().active.strings;
+    ui::ToastLabels {
+        dismiss: strings.text("common.dismiss").to_owned().into(),
+        dismiss_all: strings.text("common.dismissAll").to_owned().into(),
+        details: strings.text("errors.runtime.details").to_owned().into(),
+        copy: strings.text("errors.runtime.copy").to_owned().into(),
+        copied: strings.text("errors.runtime.copied").to_owned().into(),
+    }
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -345,6 +358,8 @@ pub struct WorkspaceWindow {
     outgoing: HashMap<String, Rc<()>>,
     merge: Option<(WorkspaceHandle, VecDeque<String>)>,
     notices: Vec<WindowNotice>,
+    next_notice_id: u64,
+    toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
@@ -504,6 +519,7 @@ impl WorkspaceWindow {
                 cx.notify();
             },
         );
+        let toasts = ui::ToastHost::new(toast_labels(cx), cx);
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
             model,
@@ -520,6 +536,8 @@ impl WorkspaceWindow {
             outgoing: HashMap::new(),
             merge: None,
             notices: Vec::new(),
+            next_notice_id: 1,
+            toasts,
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
@@ -552,7 +570,11 @@ impl WorkspaceWindow {
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some(name) = &seed.lost {
-                workspace.notice("errors.workspace.workingCopyLostDescription", name, cx);
+                workspace.persistent_notice(
+                    "errors.workspace.workingCopyLostDescription",
+                    name,
+                    cx,
+                );
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -618,6 +640,7 @@ impl WorkspaceWindow {
             let id = id.clone();
             move |workspace, _, cx| {
                 workspace.check_kept_notice(&id, cx);
+                workspace.sync_toasts(cx);
                 workspace.schedule_checkpoint(cx);
             }
         });
@@ -1119,12 +1142,26 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
+        self.push_notices(notices, false, cx);
+    }
+
+    pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
+        self.push_notices(notices, true, cx);
+    }
+
+    fn push_notices(&mut self, notices: Vec<String>, persistent: bool, cx: &mut Context<Self>) {
         for text in notices {
             if !self.notices.iter().any(|existing| existing.text == text) {
-                self.notices.push(WindowNotice {
+                let id = self.next_notice_id;
+                self.next_notice_id += 1;
+                let notice = WindowNotice {
+                    id,
                     text,
+                    persistent,
                     kept_original_for: None,
-                });
+                };
+                self.push_window_notice_toast(&notice, cx);
+                self.notices.push(notice);
             }
         }
         cx.notify();
@@ -1142,20 +1179,88 @@ impl WorkspaceWindow {
             notice.text == text || notice.kept_original_for.as_ref() == Some(&original)
         }) {
             existing.text = text;
+            existing.persistent = true;
             existing.kept_original_for = Some(original);
+            let updated = existing.clone();
+            self.push_window_notice_toast(&updated, cx);
         } else {
-            self.notices.push(WindowNotice {
+            let id = self.next_notice_id;
+            self.next_notice_id += 1;
+            let notice = WindowNotice {
+                id,
                 text,
+                persistent: true,
                 kept_original_for: Some(original),
-            });
+            };
+            self.push_window_notice_toast(&notice, cx);
+            self.notices.push(notice);
         }
         session::log(json!({"event": "kept-original-notice-shown"}), cx);
         cx.notify();
     }
 
+    fn push_window_notice_toast(&self, notice: &WindowNotice, cx: &mut Context<Self>) {
+        let toast_id = format!("window-notice-{}", notice.id);
+        let notice_id = notice.id;
+        let weak = cx.weak_entity();
+        let expire_weak = weak.clone();
+        let tone = if notice.kept_original_for.is_some() || notice.persistent {
+            ui::ToastTone::Warning
+        } else {
+            ui::ToastTone::Error
+        };
+        let lifetime = if notice.persistent || notice.kept_original_for.is_some() {
+            ui::ToastLifetime::Persistent
+        } else {
+            ui::ToastLifetime::Failure
+        };
+        let item = ui::ToastItem::new(toast_id, tone, notice.text.clone())
+            .details(notice.text.clone())
+            .copy_text(notice.text.clone())
+            .lifetime(lifetime)
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |workspace, cx| {
+                    workspace.dismiss_notice_by_id(notice_id, cx);
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_weak.update(cx, |workspace, cx| {
+                    workspace.notices.retain(|entry| entry.id != notice_id);
+                    cx.notify();
+                });
+            });
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    fn sync_toasts(&self, cx: &mut Context<Self>) {
+        let labels = toast_labels(cx);
+        let mut items = Vec::new();
+        let mut seen_tabs = BTreeSet::new();
+        for pane in &self.model.panes {
+            if let Some(tab) = pane.active.as_ref()
+                && seen_tabs.insert(tab.clone())
+                && let Some(viewer) = self.tabs.get(tab)
+            {
+                items.extend(viewer.read(cx).collect_toasts(tab, viewer, cx));
+            }
+        }
+        if let Some(update) = Viewer::update_toast(self.active_viewer().cloned(), cx) {
+            items.push(update);
+        }
+        self.toasts.update(cx, |host, cx| {
+            host.set_labels(labels, cx);
+            host.sync_group("viewer", items, cx);
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn notice_texts(&self) -> Vec<String> {
         self.notices.iter().map(|n| n.text.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn toasts(&self) -> Entity<ui::ToastHost> {
+        self.toasts.clone()
     }
 
     fn check_kept_notice(&mut self, tab: &str, cx: &mut Context<Self>) {
@@ -1183,8 +1288,18 @@ impl WorkspaceWindow {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.notices.len() {
+        if let Some(id) = self.notices.get(index).map(|notice| notice.id) {
+            self.toasts.update(cx, |host, cx| {
+                host.remove(&format!("window-notice-{id}"), cx);
+            });
+            self.dismiss_notice_by_id(id, cx);
+        }
+    }
+
+    fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
             if let Some(original) = removed.kept_original_for
                 && let Some(profile) = session::profile(cx)
@@ -1209,13 +1324,23 @@ impl WorkspaceWindow {
         self.add_notices(vec![text], cx);
     }
 
+    fn persistent_notice(&mut self, key: &'static str, file: &str, cx: &mut Context<Self>) {
+        let text = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text(key)
+            .replace("{fileName}", file);
+        self.add_persistent_notices(vec![text], cx);
+    }
+
     fn not_reopened(&mut self, documents: Vec<NotReopened>, cx: &mut Context<Self>) {
         for document in documents {
             let name = document
                 .file_name
                 .or(document.source_ref)
                 .unwrap_or_default();
-            self.notice("errors.workspace.documentNotReopenedDescription", &name, cx);
+            self.persistent_notice("errors.workspace.documentNotReopenedDescription", &name, cx);
         }
     }
 
@@ -3307,56 +3432,12 @@ impl Render for WorkspaceWindow {
             self.split_preview = None;
         }
         self.sync_menus(window, cx);
+        self.sync_toasts(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let layout = match &self.maximized_pane {
             Some(pane) => Node::leaf(pane),
             None => self.model.layout.clone(),
         };
-        let notices: Vec<AnyElement> = self
-            .notices
-            .iter()
-            .enumerate()
-            .map(|(index, notice)| {
-                let text = &notice.text;
-                div()
-                    .id(("workspace-notice", index))
-                    .role(Role::Alert)
-                    .aria_label(text.clone())
-                    .flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(theme.overlay)
-                    .text_sm()
-                    .text_color(theme.error)
-                    .child(div().flex_1().whitespace_normal().child(text.clone()))
-                    .child(
-                        div()
-                            .id(("dismiss-notice", index))
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .aria_label(
-                                cx.global::<Settings>()
-                                    .active
-                                    .strings
-                                    .text("common.dismiss")
-                                    .to_owned(),
-                            )
-                            .cursor_pointer()
-                            .child(
-                                cx.global::<Settings>()
-                                    .active
-                                    .strings
-                                    .text("common.dismiss")
-                                    .to_owned(),
-                            )
-                            .on_click(cx.listener(move |workspace, _: &ClickEvent, _, cx| {
-                                workspace.dismiss_notice(index, cx);
-                            })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
         let menu_bar = self
             .frame
             .drawn(window)
@@ -3624,10 +3705,9 @@ impl Render for WorkspaceWindow {
                 )
                 .children(assistant),
         )
-        // Below the panes, so the top panes' strips stay the window's top row.
-        .children(notices)
         .children(overlays)
         .children(ui::menu_layer(&self.split_menu, cx))
+        .child(ui::toast_layer(&self.toasts, cx))
     }
 }
 
