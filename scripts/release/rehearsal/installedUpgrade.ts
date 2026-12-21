@@ -291,6 +291,9 @@ export async function exerciseInstalledUpdates(
                 kinds: [note.kind, second.kind],
             }),
         );
+    } catch (error) {
+        await reader.captureFailure().catch(() => console.warn('Failed to capture rehearsal diagnostics'));
+        throw error;
     } finally {
         const requests = feed.requests
             .slice(start)

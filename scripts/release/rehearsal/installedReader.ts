@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rename } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -131,9 +131,10 @@ export async function installedReader(directory: string, { platform }: INativeTa
         await output('swiftc', ['scripts/release/rehearsal/installedWindow.swift', '-o', input]);
         await mkdir(dirname(root), { recursive: true });
     } else if (platform === 'linux') {
-        await output('cc', ['scripts/release/rehearsal/installedWindow.c', '-lxcb', '-o', input]);
+        await output('cc', ['scripts/release/rehearsal/installedWindow.c', '-lxcb', '-lpng', '-o', input]);
     }
     let linuxPid: number | undefined;
+    let linuxStderr = '';
     async function linuxWindow() {
         const windows = await output('xdotool', ['search', '--onlyvisible', '--name', '.']).catch((error: unknown) => {
             if (error instanceof Error && 'code' in error && error.code === 1) {
@@ -147,6 +148,22 @@ export async function installedReader(directory: string, { platform }: INativeTa
         const ids = windows.split(/\s+/u);
         assert.equal(ids.length, 1, 'Expected one reader window on the isolated X server');
         return v.parse(v.pipe(v.string(), v.regex(/^\d+$/u)), ids[0]);
+    }
+
+    async function captureFailure() {
+        if (platform !== 'linux') {
+            return;
+        }
+        // nativeDrill removes its work directory, including the private feed.
+        // Only these two files from the disposable reader may leave the job.
+        const diagnostics = join(dirname(directory), 'next-linux-reader');
+        await mkdir(diagnostics);
+        await writeFile(join(diagnostics, 'reader.stderr.log'), linuxStderr, { flag: 'wx' });
+        const pid = linuxPid;
+        const id = pid && (await linuxWindow());
+        if (id && (await output('xdotool', ['getwindowpid', id])) === String(pid)) {
+            await output(input, [id, join(diagnostics, 'reader.png')]);
+        }
     }
 
     async function readyPid() {
@@ -257,11 +274,16 @@ export async function installedReader(directory: string, { platform }: INativeTa
     }
 
     function start(source?: string) {
-        const child = spawn(executable, source ? [source] : [], { stdio: 'ignore' });
+        const child = spawn(executable, source ? [source] : [], { stdio: ['ignore', 'ignore', platform === 'linux' ? 'pipe' : 'ignore'] });
         child.on('error', (error) => console.error('Reader launch failed', error.message));
         if (platform === 'linux') {
             linuxPid = child.pid;
-            child.once('exit', () => {
+            linuxStderr = '';
+            child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+                linuxStderr = (linuxStderr + chunk).slice(-65_536);
+            });
+            child.once('exit', (code, signal) => {
+                console.log('Installed Linux reader exited', child.pid, code, signal);
                 if (linuxPid === child.pid) {
                     linuxPid = undefined;
                 }
@@ -381,6 +403,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
         uninstall,
         disable,
         readyPid,
+        captureFailure,
         keys,
         stageIdle,
     };

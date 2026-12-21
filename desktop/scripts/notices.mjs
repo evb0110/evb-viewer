@@ -16,6 +16,10 @@ const read = (...parts) =>
         .replaceAll('\r\n', '\n')
         .trim();
 const key = (pkg) => `${pkg.name} ${pkg.version}`;
+const gpuiBackports = new Map([
+    ['gpui_platform_linux 0.3.0', 848],
+    ['gpui_platform_macos 0.3.0', 761],
+]);
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
 function inventory() {
@@ -47,9 +51,9 @@ function inventory() {
         } else if (
             pkg.source === 'registry+https://github.com/rust-lang/crates.io-index' ||
             (pkg.source === null &&
-                key(pkg) === 'gpui_platform_macos 0.3.0' &&
+                gpuiBackports.has(key(pkg)) &&
                 pkg.license === 'Apache-2.0' &&
-                pkg.manifest_path === path.join(desktop, 'vendor', 'gpui_platform_macos', 'Cargo.toml'))
+                pkg.manifest_path === path.join(desktop, 'vendor', pkg.name, 'Cargo.toml'))
         ) {
             packages.set(key(pkg), pkg);
         } else {
@@ -200,7 +204,8 @@ function crateNotices(pkg, packages, register) {
     }
     const authors = pkg.authors.join(', ') || `${pkg.name} contributors`;
     const upstream = `https://static.crates.io/crates/${pkg.name}/${pkg.name}-${pkg.version}.crate`;
-    const source = pkg.source === null ? `${upstream} (modified in desktop/vendor/${pkg.name}, GPUI #761)` : upstream;
+    const source =
+        pkg.source === null ? `${upstream} (modified in desktop/vendor/${pkg.name}, GPUI #${gpuiBackports.get(key(pkg))})` : upstream;
     return [`${key(pkg)} | ${elected.join(' AND ')} | ${authors}`, `  Source: ${source}`, `  ${refs.join(', ')}`].join('\n');
 }
 
