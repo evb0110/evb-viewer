@@ -531,7 +531,7 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// The sidebar's tabs: the page list and its search, or the annotations.
+    /// The sidebar's tabs: Pages, Annotations, Bookmarks, and Search (C6, Handoff 12).
     pub(super) fn sidebar_tabs(&self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
@@ -563,10 +563,14 @@ impl Viewer {
         div()
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
                 entity.update(cx, |viewer, _| {
-                    for (id, bounds) in
-                        ["sidebar-pages", "sidebar-annotations", "sidebar-bookmarks"]
-                            .into_iter()
-                            .zip(bounds)
+                    for (id, bounds) in [
+                        "sidebar-pages",
+                        "sidebar-annotations",
+                        "sidebar-bookmarks",
+                        "sidebar-search",
+                    ]
+                    .into_iter()
+                    .zip(bounds)
                     {
                         viewer.sidebar_bounds.insert(id, bounds);
                     }
@@ -575,7 +579,7 @@ impl Viewer {
             .id("sidebar-tabs")
             .role(Role::TabList)
             .flex()
-            // Three tabs (M18's Bookmarks) wrap in a narrow sidebar rather than clip.
+            // Four tabs wrap in a narrow sidebar rather than clip.
             .flex_wrap()
             .gap_1()
             .child(tab(
@@ -596,6 +600,12 @@ impl Viewer {
                 "sidebar.bookmarks",
                 "ph:bookmark",
             ))
+            .child(tab(
+                "sidebar-search",
+                Panel::Search,
+                "sidebar.search",
+                "ph:magnifying-glass",
+            ))
             .into_any_element()
     }
 
@@ -612,7 +622,10 @@ impl Viewer {
         self.note_bounds.clear();
         self.rested = false;
         let focus = match panel {
-            Panel::Pages => sidebar.query.clone(),
+            Panel::Pages => {
+                window.focus(&sidebar.focuses.rail, cx);
+                None
+            }
             Panel::Annotations => Some(
                 sidebar
                     .notes_query
@@ -622,6 +635,15 @@ impl Viewer {
             Panel::Bookmarks => {
                 window.focus(&sidebar.focuses.outline, cx);
                 None
+            }
+            Panel::Search => {
+                let text = sidebar.text.clone();
+                Some(
+                    sidebar
+                        .query
+                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                        .clone(),
+                )
             }
         };
         if let Some(field) = focus {

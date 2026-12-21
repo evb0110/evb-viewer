@@ -419,6 +419,7 @@ impl Viewer {
         match self.tab.sidebar.as_ref().map(|s| s.panel) {
             Some(super::tab::Panel::Annotations) => "annotations",
             Some(super::tab::Panel::Bookmarks) => "bookmarks",
+            Some(super::tab::Panel::Search) => "search",
             _ => "thumbnails",
         }
     }

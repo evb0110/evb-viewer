@@ -1,5 +1,5 @@
-//! The search-results sidebar (M16): the query of the M14 sidebar runs a
-//! document search, and the panel lists one bounded window of its matches.
+//! The dedicated Search sidebar tab (M16, C6 Handoff 12): the search query
+//! runs a document search, and the panel lists one bounded window of its matches.
 //! Next and Previous walk the matches across windows the way Electron's
 //! `goToResult` does: past a truncated window the next one starts after its
 //! last ordinal, before the first a window ends just before it, and with
@@ -172,6 +172,36 @@ mod tests {
             viewer.on_wheel(&event, cx);
             assert!(!viewer.found().unwrap().reveal);
             assert_eq!(viewer.found().unwrap().current, Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::tab::Panel;
+        use gpui::Focusable;
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            // Opening the sidebar normally lands on Pages without mixing Search into it.
+            viewer.toggle_sidebar(window, cx);
+            assert_eq!(viewer.tab.sidebar.as_ref().unwrap().panel, Panel::Pages);
+
+            // Ctrl+F / focus_search switches to the dedicated Search tab and focuses its query.
+            viewer.focus_search(window, cx);
+            let sidebar = viewer.tab.sidebar.as_ref().unwrap();
+            assert!(sidebar.open);
+            assert_eq!(sidebar.panel, Panel::Search);
+            let query = sidebar.query.as_ref().expect("search query field exists");
+            assert!(
+                query.read(cx).focus_handle(cx).is_focused(window),
+                "focus_search must focus the Search tab query field"
+            );
+
+            // Switching to Pages and back to Search preserves the query state.
+            viewer.show_sidebar_panel(Panel::Pages, window, cx);
+            assert_eq!(viewer.tab.sidebar.as_ref().unwrap().panel, Panel::Pages);
+            viewer.show_sidebar_panel(Panel::Search, window, cx);
+            assert_eq!(viewer.tab.sidebar.as_ref().unwrap().panel, Panel::Search);
         });
     }
 }
