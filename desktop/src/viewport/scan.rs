@@ -19,8 +19,10 @@ use crate::{
         job::{self, Layout, Preview, Summary},
         review::{Ended, RunEnd},
         settings::{
-            Alignment, Binarization, CopyScope, Despeckle, Half, LayoutMode, MARGIN_MAX_MM,
-            Margins, Options, OutputMode, PageLayout, PageOverride, ReadingOrder, Rect,
+            AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Alignment, Binarization, CopyScope,
+            Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES, MANUAL_SKEW_MIN_DEGREES,
+            MARGIN_MAX_MM, Margins, Options, OutputMode, PageLayout, PageOverride, ReadingOrder,
+            Rect,
         },
     },
     shell::{settings::Settings, theme::Theme},
@@ -108,6 +110,94 @@ fn resolve_mixed<T: PartialEq>(values: impl IntoIterator<Item = T>) -> ScopeValu
     }
 }
 
+/// Keyboard step for manual deskew angle (`Act::PageSkew`, PR-S10).
+const SKEW_STEP_DEGREES: f64 = 0.5;
+/// Keyboard step for auto-dewarp depth (`Act::DewarpDepth`, PR-S09).
+const DEWARP_DEPTH_STEP: f64 = 0.5;
+
+fn round_tenth(v: f64) -> f64 {
+    let r = (v * 10.0).round() / 10.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn step_dewarp_depth(current: Option<f64>, delta: i32) -> f64 {
+    let base = current.unwrap_or(1.0);
+    round_tenth(
+        (base + f64::from(delta) * DEWARP_DEPTH_STEP)
+            .clamp(AUTO_DEWARP_DEPTH_MIN, AUTO_DEWARP_DEPTH_MAX),
+    )
+}
+
+fn step_manual_skew(current: Option<f64>, delta: i32) -> f64 {
+    round_tenth(
+        (current.unwrap_or(0.0) + f64::from(delta) * SKEW_STEP_DEGREES)
+            .clamp(MANUAL_SKEW_MIN_DEGREES, MANUAL_SKEW_MAX_DEGREES),
+    )
+}
+
+const FIXED_ALIGNMENTS: [Alignment; 9] = [
+    Alignment::TopLeft,
+    Alignment::TopCenter,
+    Alignment::TopRight,
+    Alignment::CenterLeft,
+    Alignment::Center,
+    Alignment::CenterRight,
+    Alignment::BottomLeft,
+    Alignment::BottomCenter,
+    Alignment::BottomRight,
+];
+
+fn alignment_grid_pos(alignment: Alignment) -> (i32, i32) {
+    match alignment {
+        Alignment::TopLeft => (0, 0),
+        Alignment::TopCenter => (1, 0),
+        Alignment::TopRight => (2, 0),
+        Alignment::CenterLeft => (0, 1),
+        Alignment::Center | Alignment::Ink => (1, 1),
+        Alignment::CenterRight => (2, 1),
+        Alignment::BottomLeft => (0, 2),
+        Alignment::BottomCenter => (1, 2),
+        Alignment::BottomRight => (2, 2),
+    }
+}
+
+fn alignment_at_grid(col: i32, row: i32) -> Alignment {
+    let idx = (row.clamp(0, 2) * 3 + col.clamp(0, 2)) as usize;
+    FIXED_ALIGNMENTS[idx]
+}
+
+fn alignment_from_normalized(nx: f64, ny: f64) -> Alignment {
+    let col = if nx < 1.0 / 3.0 {
+        0
+    } else if nx < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    let row = if ny < 1.0 / 3.0 {
+        0
+    } else if ny < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    alignment_at_grid(col, row)
+}
+
+fn nudge_alignment(current: Alignment, dx: i32, dy: i32) -> Alignment {
+    let (col, row) = alignment_grid_pos(current);
+    alignment_at_grid(col + dx, row + dy)
+}
+
+fn alignment_anchor_point(alignment: Alignment) -> Option<(f32, f32)> {
+    if alignment == Alignment::Ink {
+        return None;
+    }
+    let (col, row) = alignment_grid_pos(alignment);
+    let coords = [0.15_f32, 0.5_f32, 0.85_f32];
+    Some((coords[col as usize], coords[row as usize]))
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Back,
@@ -128,6 +218,8 @@ enum Act {
     Margin(Side),
     Lossless,
     Illumination,
+    Dewarp,
+    DewarpDepth,
     Despeckle,
     Thickness,
     ResetDocument,
@@ -138,9 +230,13 @@ enum Act {
     PageScope,
     CopyToScope,
     Rotation,
+    PageSkew,
     PageLayout,
     PageOutput,
     Include,
+    PageMargin(Side),
+    ResetPageMargins,
+    PagePlacement(Half),
     ContentBox(Half),
     Edge(Half, Side),
     ResetPage,
@@ -259,6 +355,14 @@ struct Drag {
     now: Area,
 }
 
+/// An in-progress placement drag on a cleaned output canvas (PR-S11).
+struct PlacementDrag {
+    half: Half,
+    bounds: Bounds<Pixels>,
+    from: Option<Alignment>,
+    hover: Alignment,
+}
+
 #[derive(Default)]
 pub(super) struct Workspace {
     open: bool,
@@ -278,6 +382,12 @@ pub(super) struct Workspace {
     pending: Option<(Key, Stop)>,
     failed: Option<(Key, String)>,
     drag: Option<Drag>,
+    /// In-progress drag on a cleaned output canvas to snap its placement anchor (PR-S11).
+    placement_drag: Option<PlacementDrag>,
+    /// Output half focused on the cleaned preview for arrow-key placement nudging (PR-S11).
+    active_placement: Option<Half>,
+    /// Painted bounds of each cleaned output canvas, for placement hit-testing and dragging.
+    output_bounds: Vec<(Half, Bounds<Pixels>)>,
     /// Where the original was painted last.
     image: Option<Bounds<Pixels>>,
     /// The last `scan-layout` line written, so a frame that moved nothing writes none.
@@ -681,6 +791,9 @@ impl Viewer {
         if page != self.scan.page {
             self.scan.page = page;
             self.scan.drag = None;
+            self.scan.placement_drag = None;
+            self.scan.active_placement = None;
+            self.scan.output_bounds.clear();
             self.record(
                 json!({"event": "scan-page", "page": page, "selected": self.scan.selected.len()}),
             );
@@ -837,11 +950,39 @@ impl Viewer {
                 t("scanCleanup.output.preserveOriginalQuality"),
                 options.preserve_original_quality,
             ),
-            toggle(
-                Act::Illumination,
-                t("scanCleanup.advanced.normalizeIllumination"),
-                options.normalize_illumination,
-            ),
+            Row {
+                enabled: !options.preserve_original_quality,
+                ..toggle(
+                    Act::Illumination,
+                    t("scanCleanup.advanced.normalizeIllumination"),
+                    options.normalize_illumination,
+                )
+            },
+            Row {
+                enabled: !options.preserve_original_quality,
+                ..toggle(
+                    Act::Dewarp,
+                    t("scanCleanup.advanced.autoDewarp"),
+                    options.auto_dewarp,
+                )
+            },
+        ]);
+        if options.auto_dewarp && !options.preserve_original_quality {
+            let depth_val = options.auto_dewarp_depth.map_or_else(
+                || t("scanCleanup.advanced.autoDewarpDepthAutomatic"),
+                |depth| format!("{depth:.1}"),
+            );
+            rows.push(Row {
+                notice: (options.page_alignment == Alignment::Ink)
+                    .then(|| t("scanCleanup.settings.inkNeedsContentBoxes")),
+                ..row(
+                    Act::DewarpDepth,
+                    t("scanCleanup.advanced.autoDewarpDepth"),
+                    depth_val,
+                )
+            });
+        }
+        rows.extend([
             row(
                 Act::Despeckle,
                 t("scanCleanup.advanced.despeckle.label"),
@@ -1003,12 +1144,26 @@ impl Viewer {
                 }
             };
 
+        let skew_val = match resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees)) {
+            ScopeValue::Uniform(None) => t("scanCleanup.settings.automatic"),
+            ScopeValue::Uniform(Some(deg)) => format!("{deg:+.1}°"),
+            ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+        };
+
         rows.extend([
             row(
                 Act::Rotation,
                 t("scanCleanup.settings.rotation"),
                 rotation_val,
             ),
+            Row {
+                enabled: !options.preserve_original_quality,
+                ..row(
+                    Act::PageSkew,
+                    t("scanCleanup.settings.manualSkew"),
+                    skew_val,
+                )
+            },
             row(Act::PageLayout, t("scanCleanup.layout.label"), layout_val),
             row(
                 Act::PageOutput,
@@ -1024,6 +1179,54 @@ impl Viewer {
                 )
             },
         ]);
+        for side in Side::ALL {
+            let side_val = match resolve_mixed(scope_overrides.iter().map(|p| {
+                let m = p.margins_mm.unwrap_or(options.margins_mm);
+                match side {
+                    Side::Left => m.left_mm,
+                    Side::Top => m.top_mm,
+                    Side::Right => m.right_mm,
+                    Side::Bottom => m.bottom_mm,
+                }
+            })) {
+                ScopeValue::Uniform(mm) => format!("{mm}"),
+                ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+            };
+            rows.push(row(Act::PageMargin(side), t(side.margin_key()), side_val));
+        }
+        let has_page_margins = scope_overrides.iter().any(|p| p.margins_mm.is_some());
+        if has_page_margins {
+            rows.push(row(
+                Act::ResetPageMargins,
+                t("scanCleanup.settings.resetToDocument"),
+                String::new(),
+            ));
+        }
+        let placement_halves: Vec<Half> = self
+            .scan_current_preview()
+            .filter(|shown| !shown.outputs.is_empty())
+            .map(|shown| shown.outputs.iter().map(|o| o.half).collect())
+            .unwrap_or_else(|| vec![Half::Full]);
+        for half in placement_halves {
+            let placement_val = match resolve_mixed(
+                scope_overrides
+                    .iter()
+                    .map(|p| p.placement_overrides.get(half).copied()),
+            ) {
+                ScopeValue::Uniform(None) => t("scanCleanup.pages.outputModeFollowDocument"),
+                ScopeValue::Uniform(Some(alignment)) => t(alignment_key(alignment)),
+                ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+            };
+            rows.push(row(
+                Act::PagePlacement(half),
+                format!(
+                    "{} · {}",
+                    t("scanCleanup.settings.contentPlacement"),
+                    t(half_key(half))
+                ),
+                placement_val,
+            ));
+        }
         if let Some(shown) = self.scan_current_preview() {
             for output in &shown.outputs {
                 if output.content.is_none() {
@@ -1163,6 +1366,9 @@ impl Viewer {
         if page != self.scan.page {
             self.scan.page = page;
             self.scan.drag = None;
+            self.scan.placement_drag = None;
+            self.scan.active_placement = None;
+            self.scan.output_bounds.clear();
             self.record(json!({"event": "scan-page", "page": page}));
             cx.notify();
         }
@@ -1267,6 +1473,20 @@ impl Viewer {
             ),
             Act::Illumination => {
                 self.scan_edit(|o| o.normalize_illumination = !o.normalize_illumination, cx)
+            }
+            Act::Dewarp => self.scan_edit(|o| o.auto_dewarp = !o.auto_dewarp, cx),
+            Act::DewarpDepth => {
+                if delta == 0 {
+                    self.scan_edit(|o| o.auto_dewarp_depth = None, cx);
+                } else {
+                    self.scan_edit(
+                        |o| {
+                            o.auto_dewarp_depth =
+                                Some(step_dewarp_depth(o.auto_dewarp_depth, delta))
+                        },
+                        cx,
+                    );
+                }
             }
             Act::Despeckle => self.scan_edit(
                 |o| o.despeckle_level = cycle(Despeckle::ALL, o.despeckle_level, forward),
@@ -1380,6 +1600,15 @@ impl Viewer {
                 let turn = (i32::from(current) + 90 * forward).rem_euclid(360) as u16;
                 self.scan_edit_scope(|p| p.rotate_to(turn), cx);
             }
+            Act::PageSkew => {
+                if delta == 0 {
+                    self.scan_edit_scope(|p| p.manual_skew_degrees = None, cx);
+                } else {
+                    let options = self.scan_options(cx);
+                    let next = step_manual_skew(options.page(page).manual_skew_degrees, delta);
+                    self.scan_edit_scope(|p| p.manual_skew_degrees = Some(next), cx);
+                }
+            }
             Act::PageLayout => {
                 let options = self.scan_options(cx);
                 let next = cycle(PageLayout::ALL, options.page(page).layout_override, forward);
@@ -1402,6 +1631,39 @@ impl Viewer {
                     ScopeValue::Mixed | ScopeValue::Empty => false,
                 };
                 self.scan_edit_scope(|p| p.excluded = next_excluded, cx);
+            }
+            Act::PageMargin(side) => {
+                if delta != 0 {
+                    let doc_margins = self.scan_options(cx).margins_mm;
+                    self.scan_edit_scope(
+                        |p| {
+                            let mut m = p.margins_mm.unwrap_or(doc_margins);
+                            let value = match side {
+                                Side::Left => &mut m.left_mm,
+                                Side::Top => &mut m.top_mm,
+                                Side::Right => &mut m.right_mm,
+                                Side::Bottom => &mut m.bottom_mm,
+                            };
+                            *value = (value.round() + f64::from(delta)).clamp(0.0, MARGIN_MAX_MM);
+                            p.margins_mm = Some(m.clamped());
+                        },
+                        cx,
+                    );
+                }
+            }
+            Act::ResetPageMargins => {
+                if delta == 0 {
+                    self.scan_edit_scope(|p| p.margins_mm = None, cx);
+                }
+            }
+            Act::PagePlacement(half) => {
+                let options = self.scan_options(cx);
+                let all: Vec<Option<Alignment>> = std::iter::once(None)
+                    .chain(Alignment::ALL.iter().copied().map(Some))
+                    .collect();
+                let current = options.page(page).placement_overrides.get(half).copied();
+                let next = cycle(&all, current, forward);
+                self.scan_edit_scope(|p| p.placement_overrides.set(half, next), cx);
             }
             Act::ContentBox(half) => {
                 if delta == 0 {
@@ -1483,6 +1745,52 @@ impl Viewer {
         }
         if m.control || m.platform || m.alt {
             return false;
+        }
+        if let Some(half) = self.scan.active_placement {
+            let page = self.scan.page;
+            match key {
+                "left" | "right" | "up" | "down" => {
+                    let (dx, dy) = match key {
+                        "left" => (-1, 0),
+                        "right" => (1, 0),
+                        "up" => (0, -1),
+                        _ => (0, 1),
+                    };
+                    let options = self.scan_options(cx);
+                    let current = options
+                        .page(page)
+                        .placement_overrides
+                        .get(half)
+                        .copied()
+                        .unwrap_or(options.page_alignment);
+                    let next = nudge_alignment(current, dx, dy);
+                    self.scan_edit(
+                        |o| o.edit_page(page, |p| p.placement_overrides.set(half, Some(next))),
+                        cx,
+                    );
+                    self.record(json!({"event": "scan-placement-nudge", "page": page, "half": half.id(), "alignment": next}));
+                    cx.notify();
+                    return true;
+                }
+                "backspace" | "delete" => {
+                    self.scan_edit(
+                        |o| o.edit_page(page, |p| p.placement_overrides.set(half, None)),
+                        cx,
+                    );
+                    self.record(
+                        json!({"event": "scan-placement-reset", "page": page, "half": half.id()}),
+                    );
+                    cx.notify();
+                    return true;
+                }
+                "escape" => {
+                    self.scan.active_placement = None;
+                    self.scan.placement_drag = None;
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
         }
         let rows = self.scan_rows(cx);
         if rows.is_empty() {
@@ -1879,6 +2187,85 @@ impl Viewer {
         cx.notify();
     }
 
+    fn scan_output_painted(&mut self, half: Half, bounds: Bounds<Pixels>) {
+        if let Some(entry) = self.scan.output_bounds.iter_mut().find(|(h, _)| *h == half) {
+            entry.1 = bounds;
+        } else {
+            self.scan.output_bounds.push((half, bounds));
+        }
+    }
+
+    fn scan_placement_press(&mut self, half: Half, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.scan.active_placement = Some(half);
+        let Some((_, bounds)) = self
+            .scan
+            .output_bounds
+            .iter()
+            .copied()
+            .find(|(h, _)| *h == half)
+        else {
+            cx.notify();
+            return;
+        };
+        let options = self.scan_options(cx);
+        let from = options
+            .page(self.scan.page)
+            .placement_overrides
+            .get(half)
+            .copied();
+        let hover = self.scan_placement_at(bounds, event.position);
+        self.scan.placement_drag = Some(PlacementDrag {
+            half,
+            bounds,
+            from,
+            hover,
+        });
+        self.record(
+            json!({"event": "scan-placement-start", "page": self.scan.page, "half": half.id()}),
+        );
+        cx.notify();
+    }
+
+    fn scan_placement_at(&self, bounds: Bounds<Pixels>, pos: Point<Pixels>) -> Alignment {
+        let w = f32::from(bounds.size.width).max(1.0);
+        let h = f32::from(bounds.size.height).max(1.0);
+        let nx = f64::from((f32::from(pos.x - bounds.origin.x) / w).clamp(0.0, 1.0));
+        let ny = f64::from((f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0));
+        alignment_from_normalized(nx, ny)
+    }
+
+    fn scan_placement_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(bounds) = self.scan.placement_drag.as_ref().map(|d| d.bounds) else {
+            return;
+        };
+        let hover = self.scan_placement_at(bounds, event.position);
+        if let Some(drag) = &mut self.scan.placement_drag
+            && drag.hover != hover
+        {
+            drag.hover = hover;
+            cx.notify();
+        }
+    }
+
+    fn scan_placement_release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.scan.placement_drag.take() else {
+            return;
+        };
+        if drag.from != Some(drag.hover) {
+            let page = self.scan.page;
+            self.scan_edit(
+                |o| {
+                    o.edit_page(page, |p| {
+                        p.placement_overrides.set(drag.half, Some(drag.hover))
+                    })
+                },
+                cx,
+            );
+            self.record(json!({"event": "scan-placement", "page": page, "half": drag.half.id(), "alignment": drag.hover}));
+        }
+        cx.notify();
+    }
+
     fn scan_page_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let strings = cx.global::<Settings>().active.strings.clone();
         let (records, options, acknowledged_sizes) = self
@@ -2090,6 +2477,7 @@ impl Viewer {
                 | Act::StopRun
                 | Act::ResetDocument
                 | Act::ResetPage
+                | Act::ResetPageMargins
                 | Act::PrevFlagged
                 | Act::NextFlagged
                 | Act::FindingAction(_)
@@ -2170,6 +2558,7 @@ impl Viewer {
                 s.cursor_pointer()
                     .hover(move |s| s.bg(theme.selected))
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.scan.active_placement = None;
                         viewer.scan.row = index;
                         if !steps
                             || matches!(
@@ -2180,11 +2569,14 @@ impl Viewer {
                                     | Act::ReadingOrder
                                     | Act::Alignment
                                     | Act::Despeckle
+                                    | Act::DewarpDepth
                                     | Act::PageScope
                                     | Act::CopyToScope
                                     | Act::Rotation
+                                    | Act::PageSkew
                                     | Act::PageLayout
                                     | Act::PageOutput
+                                    | Act::PagePlacement(_)
                             )
                         {
                             viewer.scan_apply(act, 0, window, cx);
@@ -2321,22 +2713,42 @@ impl Viewer {
                 );
             }
             for (index, output) in shown.outputs.iter().enumerate() {
+                let half = output.half;
                 let image = output.image.clone();
+                let half_label = strings.text(half_key(half)).to_owned();
                 let label = format!(
-                    "{} · {}",
+                    "{} · {} · {}",
                     fill(
                         strings.text("scanCleanup.preview.cleanedAlt"),
-                        &[
-                            ("page", page.to_string()),
-                            ("half", strings.text(half_key(output.half)).to_owned()),
-                        ],
+                        &[("page", page.to_string()), ("half", half_label.clone())],
                     ),
-                    strings.text(short_mode_key(output.mode))
+                    strings.text(short_mode_key(output.mode)),
+                    fill(
+                        strings.text("scanCleanup.preview.placement"),
+                        &[("half", half_label)],
+                    ),
                 );
                 let (w, h) = {
                     let s = image.size(0);
                     (s.width.0 as f32, s.height.0 as f32)
                 };
+                let is_active = self.scan.active_placement == Some(half)
+                    || self
+                        .scan
+                        .placement_drag
+                        .as_ref()
+                        .is_some_and(|d| d.half == half);
+                let active_alignment = self
+                    .scan
+                    .placement_drag
+                    .as_ref()
+                    .filter(|d| d.half == half)
+                    .map(|d| d.hover)
+                    .or_else(|| own.placement_overrides.get(half).copied())
+                    .unwrap_or(options.page_alignment);
+                let primary_color = theme.primary;
+                let muted_color = theme.muted;
+                let entity_out = entity.clone();
                 cleaned = cleaned.child(
                     div()
                         .id(("scan-output", index))
@@ -2345,11 +2757,18 @@ impl Viewer {
                         .flex_1()
                         .min_w_0()
                         .h_full()
+                        .cursor_pointer()
+                        .when(is_active, |s| s.border_1().border_color(primary_color))
                         .child(
                             canvas(
-                                |_, _, _| {},
-                                move |bounds, (), window, _| {
+                                move |bounds, _, cx| {
                                     let fitted = fit(bounds, w, h);
+                                    entity_out.update(cx, |viewer, _| {
+                                        viewer.scan_output_painted(half, fitted)
+                                    });
+                                    fitted
+                                },
+                                move |_, fitted, window, _| {
                                     window.paint_quad(fill_quad(fitted, rgb(0xffffff)));
                                     let _ = window.paint_image(
                                         fitted,
@@ -2359,9 +2778,61 @@ impl Viewer {
                                         0,
                                         false,
                                     );
+                                    if is_active {
+                                        let (ox, oy) = (
+                                            f32::from(fitted.origin.x),
+                                            f32::from(fitted.origin.y),
+                                        );
+                                        let (fw, fh) = (
+                                            f32::from(fitted.size.width),
+                                            f32::from(fitted.size.height),
+                                        );
+                                        for anchor in FIXED_ALIGNMENTS {
+                                            if let Some((ax, ay)) = alignment_anchor_point(anchor) {
+                                                let nearest = anchor == active_alignment;
+                                                let radius =
+                                                    if nearest { 5.0_f32 } else { 3.0_f32 };
+                                                let color = if nearest {
+                                                    primary_color
+                                                } else {
+                                                    muted_color
+                                                };
+                                                window.paint_quad(fill_quad(
+                                                    Bounds::new(
+                                                        point(
+                                                            px(ox + ax * fw - radius),
+                                                            px(oy + ay * fh - radius),
+                                                        ),
+                                                        size(px(radius * 2.0), px(radius * 2.0)),
+                                                    ),
+                                                    color,
+                                                ));
+                                            }
+                                        }
+                                    }
                                 },
                             )
                             .size_full(),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                if let Some(focus) = viewer.scan.focus.clone() {
+                                    window.focus(&focus, cx);
+                                }
+                                viewer.scan_placement_press(half, event, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                            if event.dragging() {
+                                viewer.scan_placement_move(event, cx);
+                            }
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::scan_placement_release))
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(Self::scan_placement_release),
                         ),
                 );
             }
@@ -2461,6 +2932,7 @@ impl Viewer {
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
                     // The keyboard stays with the workspace: its undo follows a drag.
                     window.prevent_default();
+                    viewer.scan.active_placement = None;
                     if let Some(focus) = viewer.scan.focus.clone() {
                         window.focus(&focus, cx);
                     }
@@ -2853,5 +3325,43 @@ mod tests {
         );
         assert_eq!(resolve_mixed([90u16, 90, 90]), ScopeValue::Uniform(90));
         assert_eq!(resolve_mixed([0u16, 90]), ScopeValue::Mixed);
+    }
+
+    #[test]
+    fn dewarp_depth_and_manual_skew_step_within_contract_bounds() {
+        assert_eq!(step_dewarp_depth(None, 1), 1.5);
+        assert_eq!(step_dewarp_depth(None, -1), 0.5);
+        assert_eq!(step_dewarp_depth(Some(0.5), -1), AUTO_DEWARP_DEPTH_MIN);
+        assert_eq!(step_dewarp_depth(Some(4.0), 1), AUTO_DEWARP_DEPTH_MAX);
+
+        assert_eq!(step_manual_skew(None, 1), 0.5);
+        assert_eq!(step_manual_skew(None, -1), -0.5);
+        assert_eq!(step_manual_skew(Some(-0.5), 1), 0.0);
+        assert_eq!(step_manual_skew(Some(15.0), 1), MANUAL_SKEW_MAX_DEGREES);
+        assert_eq!(step_manual_skew(Some(-15.0), -1), MANUAL_SKEW_MIN_DEGREES);
+    }
+
+    #[test]
+    fn placement_drag_and_arrow_nudge_snap_across_the_3x3_anchor_grid() {
+        assert_eq!(alignment_from_normalized(0.1, 0.1), Alignment::TopLeft);
+        assert_eq!(alignment_from_normalized(0.5, 0.1), Alignment::TopCenter);
+        assert_eq!(alignment_from_normalized(0.9, 0.1), Alignment::TopRight);
+        assert_eq!(alignment_from_normalized(0.5, 0.5), Alignment::Center);
+        assert_eq!(alignment_from_normalized(0.9, 0.9), Alignment::BottomRight);
+
+        assert_eq!(
+            nudge_alignment(Alignment::Ink, -1, 0),
+            Alignment::CenterLeft
+        );
+        assert_eq!(nudge_alignment(Alignment::Ink, 0, -1), Alignment::TopCenter);
+        assert_eq!(
+            nudge_alignment(Alignment::TopLeft, -1, -1),
+            Alignment::TopLeft
+        );
+        assert_eq!(nudge_alignment(Alignment::TopLeft, 1, 1), Alignment::Center);
+        assert_eq!(
+            nudge_alignment(Alignment::BottomRight, 1, 1),
+            Alignment::BottomRight
+        );
     }
 }
