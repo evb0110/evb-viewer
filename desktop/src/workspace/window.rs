@@ -158,6 +158,13 @@ impl Render for DraggedTab {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WindowNotice {
+    pub text: String,
+    /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
+    pub kept_original_for: Option<PathBuf>,
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -174,7 +181,9 @@ pub struct WorkspaceWindow {
     incoming: HashMap<String, Incoming>,
     outgoing: HashMap<String, Rc<()>>,
     merge: Option<(WindowHandle<WorkspaceWindow>, VecDeque<String>)>,
-    notices: Vec<String>,
+    notices: Vec<WindowNotice>,
+    /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
+    checked_kept_notices: HashMap<String, PathBuf>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     dragging: Option<String>,
     ready: Option<oneshot::Sender<()>>,
@@ -303,6 +312,7 @@ impl WorkspaceWindow {
             outgoing: HashMap::new(),
             merge: None,
             notices: Vec::new(),
+            checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             dragging: None,
             ready,
@@ -378,11 +388,16 @@ impl WorkspaceWindow {
                 workspace.on_tab_event(&id, event, window, cx)
             }
         });
-        let changes = cx.observe(&viewer, |workspace, _, cx| {
-            workspace.schedule_checkpoint(cx)
+        let changes = cx.observe(&viewer, {
+            let id = id.clone();
+            move |workspace, _, cx| {
+                workspace.check_kept_notice(&id, cx);
+                workspace.schedule_checkpoint(cx);
+            }
         });
         self.subscriptions.insert(id.clone(), vec![events, changes]);
         self.tabs.insert(id.clone(), viewer);
+        self.check_kept_notice(&id, cx);
         if !placed || self.model.pane_of(&id).is_none() {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
@@ -469,9 +484,81 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        for notice in notices {
-            if !self.notices.contains(&notice) {
-                self.notices.push(notice);
+        for text in notices {
+            if !self.notices.iter().any(|existing| existing.text == text) {
+                self.notices.push(WindowNotice {
+                    text,
+                    kept_original_for: None,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn add_kept_notice(
+        &mut self,
+        original: PathBuf,
+        kept: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let text = crate::store::kept_notices::format_notice(kept, strings);
+        if let Some(existing) = self.notices.iter_mut().find(|notice| {
+            notice.text == text || notice.kept_original_for.as_ref() == Some(&original)
+        }) {
+            existing.text = text;
+            existing.kept_original_for = Some(original);
+        } else {
+            self.notices.push(WindowNotice {
+                text,
+                kept_original_for: Some(original),
+            });
+        }
+        session::log(json!({"event": "kept-original-notice-shown"}), cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn notice_texts(&self) -> Vec<String> {
+        self.notices.iter().map(|n| n.text.clone()).collect()
+    }
+
+    fn check_kept_notice(&mut self, tab: &str, cx: &mut Context<Self>) {
+        let current = self
+            .tabs
+            .get(tab)
+            .and_then(|viewer| viewer.read(cx).owner())
+            .map(|owner| owner.read(cx).destination());
+        if self.checked_kept_notices.get(tab) == current.as_ref() {
+            return;
+        }
+        match current {
+            Some(destination) => {
+                self.checked_kept_notices
+                    .insert(tab.to_owned(), destination.clone());
+                if let Some(profile) = session::profile(cx)
+                    && let Some(kept) = crate::store::kept_notices::find(&profile, &destination)
+                {
+                    self.add_kept_notice(destination, &kept, cx);
+                }
+            }
+            None => {
+                self.checked_kept_notices.remove(tab);
+            }
+        }
+    }
+
+    pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.notices.len() {
+            let removed = self.notices.remove(index);
+            if let Some(original) = removed.kept_original_for
+                && let Some(profile) = session::profile(cx)
+                && let Err(error) = crate::store::kept_notices::forget(&profile, &original)
+            {
+                eprintln!(
+                    "evb-viewer-next: could not forget kept-original notice for {}: {error}",
+                    original.display()
+                );
             }
         }
         cx.notify();
@@ -484,8 +571,7 @@ impl WorkspaceWindow {
             .strings
             .text(key)
             .replace("{fileName}", file);
-        self.notices.push(text);
-        cx.notify();
+        self.add_notices(vec![text], cx);
     }
 
     fn not_reopened(&mut self, documents: Vec<NotReopened>, cx: &mut Context<Self>) {
@@ -660,6 +746,9 @@ impl WorkspaceWindow {
                 {
                     self.focus_active(window, cx);
                 }
+                if ok {
+                    self.check_kept_notice(tab, cx);
+                }
                 let restoring = self.restoring.remove(tab);
                 if restoring {
                     session::restored_tab(tab, ok, cx);
@@ -812,6 +901,7 @@ impl WorkspaceWindow {
             return;
         };
         self.subscriptions.remove(tab);
+        self.checked_kept_notices.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
             self.add(
@@ -1114,6 +1204,7 @@ impl WorkspaceWindow {
         let last = self.tabs.len() <= 1;
         if let Some(viewer) = self.tabs.remove(tab) {
             self.subscriptions.remove(tab);
+            self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
         }
@@ -1139,6 +1230,7 @@ impl WorkspaceWindow {
         self.incoming.remove(tab);
         if let Some(viewer) = self.tabs.remove(tab) {
             self.subscriptions.remove(tab);
+            self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
         }
@@ -1642,7 +1734,8 @@ impl Render for WorkspaceWindow {
             .notices
             .iter()
             .enumerate()
-            .map(|(index, text)| {
+            .map(|(index, notice)| {
+                let text = &notice.text;
                 div()
                     .id(("workspace-notice", index))
                     .role(Role::Alert)
@@ -1676,10 +1769,7 @@ impl Render for WorkspaceWindow {
                                     .to_owned(),
                             )
                             .on_click(cx.listener(move |workspace, _: &ClickEvent, _, cx| {
-                                if index < workspace.notices.len() {
-                                    workspace.notices.remove(index);
-                                }
-                                cx.notify();
+                                workspace.dismiss_notice(index, cx);
                             })),
                     )
                     .into_any_element()

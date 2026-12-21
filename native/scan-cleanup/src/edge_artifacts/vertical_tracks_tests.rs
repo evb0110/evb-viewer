@@ -279,6 +279,64 @@ fn an_outer_leaf_edge_line_and_a_chain_of_dashes_are_owned() {
     assert!(!covers_any(&mask, 100, 80, 400, 640));
 }
 
+/// Comb binding holes copied with a book: dashes of 44 to 48 rows, 6 mm
+/// apart, stepping up to 1 mm sideways from one to the next. Returns each
+/// dash's centre column and middle row.
+fn comb_dashes(sheet: &mut Sheet) -> Vec<(usize, usize)> {
+    let mut dashes = Vec::new();
+    for (index, (x, length)) in [
+        (22, 46),
+        (21, 47),
+        (27, 48),
+        (28, 46),
+        (25, 47),
+        (27, 44),
+        (23, 48),
+        (26, 47),
+        (28, 46),
+        (25, 47),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let top = 10 + index * 84;
+        if top + length > HEIGHT {
+            break;
+        }
+        sheet.fill(x, top, 18, length, 0);
+        dashes.push((x + 9, top + length / 2));
+    }
+    dashes
+}
+
+#[test]
+fn a_comb_binding_dash_column_is_owned_whole_beside_a_scan_border() {
+    let mut sheet = Sheet::new().text_blocks();
+    let dashes = comb_dashes(&mut sheet);
+    // The scan's bottom bar and right rail are one component whose box spans
+    // the sheet, so it lies "near" every dash.
+    sheet.fill(0, HEIGHT - 14, WIDTH - 6, 6, 0);
+    sheet.fill(WIDTH - 12, 4, 6, HEIGHT - 12, 0);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for &(x, y) in &dashes {
+        assert!(mask.get(x, y), "dash at row {y} stays in the page");
+    }
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+}
+
+#[test]
+fn a_comb_binding_dash_column_inside_a_leaf_edge_line_is_owned() {
+    let mut sheet = Sheet::new().text_blocks();
+    let dashes = comb_dashes(&mut sheet);
+    // The leaf's own edge, a hairline between the dashes and the sheet edge.
+    sheet.fill(4, 0, 2, 300, 0);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for &(x, y) in &dashes {
+        assert!(mask.get(x, y), "dash at row {y} stays in the page");
+    }
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+}
+
 #[test]
 fn a_plate_edge_with_adjacent_tone_stays_authored() {
     let mut sheet = Sheet::new();

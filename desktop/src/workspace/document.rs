@@ -496,8 +496,13 @@ impl SharedDocument {
     }
 
     /// S5: settles the Save on the history as it is now. Views reopen at the bytes that hold the edits.
-    pub fn finish_save(&mut self, done: SaveDone, cx: &mut Context<Self>) -> Result<String, Error> {
+    pub fn finish_save(
+        &mut self,
+        mut done: SaveDone,
+        cx: &mut Context<Self>,
+    ) -> Result<String, Error> {
         self.saving = false;
+        let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.destination = edits.source();
@@ -516,6 +521,18 @@ impl SharedDocument {
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);
+        // ED-24: persist kept-original notices and surface them until dismissed.
+        for (original, kept) in kept_originals {
+            if let Some(profile) = session::profile(cx)
+                && let Err(error) = crate::store::kept_notices::remember(&profile, &original, &kept)
+            {
+                eprintln!(
+                    "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                    original.display()
+                );
+            }
+            session::add_kept_notice(original, kept, cx);
+        }
         cx.notify();
         result.map(|saved| match saved {
             crate::pilot_edit::Saved::Done => "Saved".to_owned(),
