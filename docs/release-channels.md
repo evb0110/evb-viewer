@@ -1,6 +1,6 @@
-# Stable and Nightly releases
+# Stable, Nightly and EVB Viewer Next
 
-EVB Viewer has one installation and one update preference. In Settings → Updates,
+The Electron desktop app has one installation and one update preference. In Settings → Updates,
 choosing Nightly opts into a less-tested feed and also receives newer Stable
 releases whenever Stable overtakes Nightly. Selecting Nightly does not install
 anything by itself. If the selected build is ahead of Stable, changing back to
@@ -62,7 +62,7 @@ valid signatures embedding that same publisher. Keep the pin configured in
 Stable while users may still be on Nightly, even if Nightly is paused. Never
 weaken signature verification once enrolled.
 
-## Manual cut
+## Manual cut for Electron and Android
 
 Use a clean checkout of `evb0110/evb-viewer` and the exact green main push.
 First run this read-only plan (it fetches Git refs; it does not dispatch):
@@ -110,3 +110,40 @@ edit or re-sign them. Close the write gate to stop future publications; also
 withdraw a bad release from selection and verify every active delivery path.
 Repair with a strictly newer signed build. A write gate alone does not remove
 a release that users can already download.
+
+## Standalone EVB Viewer Next
+
+Next installs alongside the Electron app. It has its own profile and accepts
+only Next updates. Keep the existing Stable and Nightly commands, Android,
+mirrors and Store separate. The shared release workflow permits one run at a time.
+
+For the private installation and recovery rehearsal, dispatch `release.yml`
+on protected `main` with `channel=nightly`, the exact green `candidate_sha`,
+`dry_run=true` and `native_drill=true`. Leave the version and tag blank and
+both `android` and `publish_next` off. The five jobs keep their installations,
+loopback feeds and test credentials on the runners.
+
+After M27 sign-off and publication clearance, use a clean checkout and run
+`node scripts/release/cut-next.mjs --plan`. This checks the shared slot and
+push CI, updates Git refs and prints the candidate SHA, version and tag.
+It never dispatches. Next uses `next-v<next-patch>-nightly.YYYYMMDD.N`.
+Its sequence starts at 1 each UTC day. Failed attempts, drafts, withdrawn
+releases and tags reserve their slots independently of Electron.
+
+Dispatch `release.yml` once on `main` with `channel=nightly`, `publish_next=true`,
+`candidate_sha` and `version` from the plan. Leave `tag` blank and all other
+switches off. Keep main fixed through validation and hold workflow changes
+until tag creation. Record the run ID before retrying any interrupted request.
+
+The protected Nightly environment signs and notarizes the macOS build.
+Windows follows the repository publisher enrollment. Each package job checks
+its update metadata against the final bytes. The publisher verifies five
+build records, then checks all nine GitHub asset digests and the tag commit
+both before and after publishing the prerelease. Check `/api/releases/next`,
+GitHub Latest and the Electron feeds after publication. The Next endpoint
+must select the new tag and the other feeds must keep their existing releases.
+
+If an upload stops after creating a tag or draft, preserve it for inspection
+and plan a fresh version. To withdraw a public release, add its full
+`next-v` tag to `NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service. Verify
+the endpoint no longer selects it and deliver a higher known-good Next build.
