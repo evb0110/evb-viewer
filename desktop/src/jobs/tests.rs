@@ -36,7 +36,7 @@ if options.get("output"):
     with open(os.path.join(scratch, "job", "output"), "w") as f:
         f.write("pages %d" % steps)
     output = "job/output"
-emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done}}})
+emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done, "cores": request.get("cores"), "memoryMb": request.get("memoryMb")}}})
 "#;
 
 struct Fixture {
@@ -59,10 +59,19 @@ impl Fixture {
     }
 
     fn supervisor(&self, max_running: usize) -> Supervisor {
+        self.supervisor_with_timeout(max_running, DEFAULT_INACTIVITY_TIMEOUT)
+    }
+
+    fn supervisor_with_timeout(
+        &self,
+        max_running: usize,
+        inactivity_timeout: Duration,
+    ) -> Supervisor {
         Supervisor::new(Config {
             engine: self.engine.clone(),
             root: self.root.clone(),
             max_running,
+            inactivity_timeout,
         })
     }
 
@@ -385,5 +394,58 @@ fn shutdown_keeps_a_checkpoint_for_the_next_session() {
     ));
     supervisor.cancel(id);
     assert!(matches!(ending(&updates).report, Report::Cancelled));
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+}
+
+/// PR-P07: a job that keeps reporting progress completes past the timeout window,
+/// whereas a stalled job times out, reaps its child and cleans up non-resumable scratch.
+#[test]
+fn stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer() {
+    let fixture = Fixture::new("inactivity-timeout");
+    let supervisor = fixture.supervisor_with_timeout(1, Duration::from_millis(350));
+
+    // Active job: 6 steps × 100 ms = 600 ms total > 350 ms timeout, but each step resets timer.
+    let (sender, updates) = mpsc::channel();
+    supervisor
+        .submit(
+            spec(
+                1,
+                json!({"steps": 6, "delayMs": 100, "checkpoint": false}),
+                false,
+            ),
+            sender,
+        )
+        .unwrap();
+    let done = ending(&updates);
+    let Report::Completed { report, .. } = done.report else {
+        panic!("active job should complete when progress resets inactivity timer");
+    };
+    // PR-P08: verify live `cores` and `memoryMb` were delivered on the job request.
+    assert!(report["cores"].as_u64().is_some_and(|c| c >= 1));
+    assert!(report["memoryMb"].as_u64().is_some_and(|m| m >= 512));
+
+    // Stalled job: sleeps 2000 ms before emitting progress -> exceeds 350 ms timeout.
+    let pid_file = fixture.pid_file("stalled");
+    let (sender, updates) = mpsc::channel();
+    supervisor
+        .submit(
+            spec(
+                1,
+                json!({"steps": 1, "delayMs": 2000, "pidFile": pid_file, "checkpoint": false}),
+                false,
+            ),
+            sender,
+        )
+        .unwrap();
+    let pid = read_pid(&pid_file);
+    let timed_out = ending(&updates);
+    match timed_out.report {
+        Report::Failed { error, retryable } => {
+            assert_eq!(error.code, "timeout");
+            assert!(!retryable);
+        }
+        _ => panic!("stalled job must fail with timeout"),
+    }
+    assert!(!alive(pid), "timed-out engine {pid} must be reaped");
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
 }

@@ -25,6 +25,8 @@ const WINDOW: u32 = 64;
 
 pub struct Request {
     pub source: Source,
+    /// Optional 1-based physical pages to export in ascending order; `None` exports all pages (§7).
+    pub pages: Option<Vec<u32>>,
     pub reviewed: HashMap<String, Draft>,
     pub fallback_rtl: bool,
 }
@@ -104,8 +106,13 @@ impl Request {
         stop: &Stop,
         progress: &dyn Fn(u32, u32),
     ) -> Result<Outcome, Failure> {
+        let target_pages: Vec<u32> = match &self.pages {
+            Some(pages) => pages.clone(),
+            None => (1..=self.source.total).collect(),
+        };
+        let total = target_pages.len() as u32;
         let mut unavailable = Vec::new();
-        let mut window_start = 1;
+        let mut offset: usize = 0;
         let mut queued: std::collections::VecDeque<DocxPage> = Default::default();
         // The first page with text decides whether there is a document to write at all.
         let mut next_page = |unavailable: &mut Vec<u32>| -> io::Result<Option<DocxPage>> {
@@ -113,12 +120,12 @@ impl Request {
                 if let Some(page) = queued.pop_front() {
                     return Ok(Some(page));
                 }
-                if window_start > self.source.total || stop.stopped() {
+                if offset >= target_pages.len() || stop.stopped() {
                     return Ok(None);
                 }
-                let last = (window_start + WINDOW - 1).min(self.source.total);
-                let numbers: Vec<u32> = (window_start..=last).collect();
-                let read = catalog::read_pages(input, &numbers)
+                let end = (offset + WINDOW as usize).min(target_pages.len());
+                let numbers = &target_pages[offset..end];
+                let read = catalog::read_pages(input, numbers)
                     .map_err(|error| io::Error::other(error.to_string()))?;
                 for (number, page) in read {
                     snapshot::check(stop)?;
@@ -138,8 +145,8 @@ impl Request {
                         Read::Empty => {}
                     }
                 }
-                progress(last, self.source.total);
-                window_start = last + 1;
+                offset = end;
+                progress(offset as u32, total);
             }
         };
         let Some(first) = next_page(&mut unavailable)? else {

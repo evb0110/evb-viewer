@@ -177,6 +177,66 @@ pub enum RunEvent {
     Finished(Result<JobResult, Error>),
 }
 
+/// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobBudget {
+    pub cores: usize,
+    pub memory_mb: u64,
+}
+
+/// Computes a per-job `cores` and `memoryMb` budget from live host availability
+/// divided across `active_jobs` concurrent job processes (PR-P08).
+pub fn job_budget_for(
+    logical_cpus: usize,
+    available_ram_bytes: Option<u64>,
+    total_ram_bytes: Option<u64>,
+    active_jobs: usize,
+) -> JobBudget {
+    let slots = active_jobs.max(1);
+    let cores = (logical_cpus.max(1) / slots).max(1);
+    let pool_bytes = available_ram_bytes
+        .filter(|&bytes| bytes > 0)
+        .or_else(|| total_ram_bytes.filter(|&bytes| bytes > 0).map(|b| b / 2))
+        .unwrap_or(2048 * 1024 * 1024);
+    let per_job_mb = (pool_bytes / (1024 * 1024)) / (slots as u64);
+    JobBudget {
+        cores,
+        memory_mb: per_job_mb.max(512),
+    }
+}
+
+/// Live host resource budget for one `evb-engine run` process among `active_jobs`.
+pub fn job_budget(active_jobs: usize) -> JobBudget {
+    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
+    let env_mem = env::var("EVB_MEMORY_MIB")
+        .ok()
+        .and_then(|mib| mib.parse::<u64>().ok())
+        .map(|mib| mib.saturating_mul(1024 * 1024));
+    let total = env_mem.or_else(crate::ledger::host_memory);
+    let available = match (env_mem, crate::ledger::host_available_memory()) {
+        (Some(cap), Some(avail)) => Some(avail.min(cap)),
+        (Some(cap), None) => Some(cap),
+        (None, avail) => avail,
+    };
+    job_budget_for(logical_cpus, available, total, active_jobs)
+}
+
+/// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
+pub(crate) fn build_run_request(
+    inputs: &[&Path],
+    scratch: &Path,
+    job: &Value,
+    budget: JobBudget,
+) -> Value {
+    json!({
+        "inputs": inputs,
+        "scratch": scratch,
+        "job": job,
+        "cores": budget.cores,
+        "memoryMb": budget.memory_mb,
+    })
+}
+
 /// One `evb-engine run` process for one durable job. A thread forwards its
 /// checked events until the result. Dropping it kills the engine.
 pub struct RunProcess {
@@ -191,9 +251,21 @@ impl RunProcess {
         inputs: &[&Path],
         scratch: &Path,
         job: &Value,
+        events: impl FnMut(RunEvent) + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::spawn_with_budget(engine, inputs, scratch, job, job_budget(1), events)
+    }
+
+    /// Starts `engine` on one job with an explicit per-job resource `budget` (PR-P08).
+    pub fn spawn_with_budget(
+        engine: &Path,
+        inputs: &[&Path],
+        scratch: &Path,
+        job: &Value,
+        budget: JobBudget,
         mut events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        let request = json!({ "inputs": inputs, "scratch": scratch, "job": job });
+        let request = build_run_request(inputs, scratch, job, budget);
         let mut line =
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
@@ -1122,5 +1194,29 @@ mod tests {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
         let error = parse_reply(&reply[..], &mut |_, _| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
+    }
+
+    #[test]
+    fn job_run_request_carries_cores_and_memory_mb_divided_by_concurrency() {
+        let single = job_budget_for(8, Some(8 * 1024 * 1024 * 1024), None, 1);
+        assert_eq!(single.cores, 8);
+        assert_eq!(single.memory_mb, 8192);
+
+        let shared = job_budget_for(8, Some(8 * 1024 * 1024 * 1024), None, 2);
+        assert_eq!(shared.cores, 4);
+        assert_eq!(shared.memory_mb, 4096);
+
+        let clamped = job_budget_for(1, Some(256 * 1024 * 1024), None, 4);
+        assert_eq!(clamped.cores, 1);
+        assert_eq!(clamped.memory_mb, 512);
+
+        let payload = build_run_request(
+            &[Path::new("/tmp/a.pdf")],
+            Path::new("/tmp/scratch"),
+            &json!({"kind": "ocr", "options": {}}),
+            shared,
+        );
+        assert_eq!(payload["cores"], 4);
+        assert_eq!(payload["memoryMb"], 4096);
     }
 }

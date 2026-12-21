@@ -15,7 +15,7 @@ pub mod checkpoint;
 pub mod scratch;
 pub mod shutdown;
 
-use crate::engine::{Error, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path};
+use crate::engine::{Error, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget};
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
 use serde_json::Value;
@@ -25,12 +25,15 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Queue limits, as at BASE (`jobBroker.ts`).
 const MAX_QUEUED: usize = 256;
 const MAX_QUEUED_PER_OWNER: usize = 64;
+
+/// Default per-job inactivity timeout (30 minutes, PR-P07 / Stable `jobBroker.ts`).
+pub const DEFAULT_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -111,12 +114,13 @@ pub struct Update {
     pub report: Report,
 }
 
-/// Where and how many: the engine, the scratch root and the limit on
-/// engines running at once across all windows.
+/// Where and how many: the engine, the scratch root, the limit on
+/// engines running at once across all windows, and the inactivity timeout.
 pub struct Config {
     pub engine: PathBuf,
     pub root: PathBuf,
     pub max_running: usize,
+    pub inactivity_timeout: Duration,
 }
 
 impl Config {
@@ -126,6 +130,7 @@ impl Config {
             engine: engine_path()?,
             root: env::temp_dir().join("evb-viewer-next-jobs"),
             max_running: native_process_capacity(),
+            inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         })
     }
 }
@@ -211,6 +216,12 @@ fn host_memory_bytes() -> Option<u64> {
         .and_then(|mib| mib.parse::<u64>().ok())
         .map(|mib| mib.saturating_mul(MIB))
         .or_else(crate::ledger::host_memory)
+}
+
+/// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
+pub fn host_tier() -> HostTier {
+    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
+    detect_host_tier(logical_cpus, host_memory_bytes())
 }
 
 /// Engines that may run at once across all windows, bounded by both cores and
@@ -558,10 +569,12 @@ impl Shared {
             let attempt = job.attempt;
             let spec = job.spec.clone();
             let shared = self.clone();
+            let active_jobs = state.running + 1;
             let spawned = thread::Builder::new()
                 .name(format!("evb-job-{id}"))
                 .spawn(move || {
-                    let ending = shared.run_attempt(id, attempt, &spec, control, inbox);
+                    let ending =
+                        shared.run_attempt(id, attempt, &spec, active_jobs, control, inbox);
                     shared.end(id, attempt, ending);
                 });
             match spawned {
@@ -620,6 +633,7 @@ impl Shared {
         id: JobId,
         attempt: AttemptId,
         spec: &Spec,
+        active_jobs: usize,
         control: mpsc::Sender<Msg>,
         inbox: mpsc::Receiver<Msg>,
     ) -> Ending {
@@ -651,11 +665,13 @@ impl Shared {
         let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
-        let process = match RunProcess::spawn(
+        let budget = job_budget(active_jobs);
+        let process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,
             &dir,
             &spec.job,
+            budget,
             move |event| {
                 let _ = events.send(Msg::Engine(event));
             },
@@ -669,8 +685,9 @@ impl Shared {
         };
         let engine = process.id();
         self.report(id, attempt, Report::Started { resumed, engine });
+        let inactivity = self.config.inactivity_timeout;
         let result = loop {
-            match inbox.recv() {
+            match inbox.recv_timeout(inactivity) {
                 Ok(Msg::Engine(RunEvent::Progress { completed, total })) => {
                     self.report(id, attempt, Report::Progress { completed, total })
                 }
@@ -680,7 +697,21 @@ impl Shared {
                     self.release(slot, scratch, keep_checkpoint, proven);
                     return Ending::Stopped;
                 }
-                Err(_) => break Err(Error::new("exited", "the engine reports stopped")),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // PR-P07: kill stalled engine after inactivity timeout.
+                    let proven = process.kill().is_ok();
+                    self.release(slot, scratch, spec.resumable, proven);
+                    return failed(
+                        Error::new(
+                            "timeout",
+                            "The background job stopped reporting progress and timed out.",
+                        ),
+                        spec.resumable,
+                    );
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(Error::new("exited", "the engine reports stopped"));
+                }
             }
         };
         match result {

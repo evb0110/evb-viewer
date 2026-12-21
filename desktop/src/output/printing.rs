@@ -42,11 +42,51 @@ impl Pdf {
     }
 }
 
+/// One per-page print layout warning remapped to its original 1-based physical page (PR-X03).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub page: u32,
+    pub code: String,
+    pub reason: Option<String>,
+}
+
+/// Remaps `printLayoutFile` warnings from 1-based subset indices back to the
+/// caller's original 1-based physical `selected_pages` (PR-X03, matching Stable
+/// `remapPrintLayoutReportPages`).
+pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warning> {
+    let Some(items) = data["warnings"].as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let raw_page = item["pageNumber"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())?;
+            let mapped = raw_page
+                .checked_sub(1)
+                .and_then(|idx| selected_pages.get(idx as usize).copied())
+                .unwrap_or(raw_page);
+            let code = item["code"]
+                .as_str()
+                .unwrap_or("annotation-appearance-omitted")
+                .to_owned();
+            let reason = item["reason"].as_str().map(str::to_owned);
+            Some(Warning {
+                page: mapped,
+                code,
+                reason,
+            })
+        })
+        .collect()
+}
+
 pub struct Prepared {
     pdf: Pdf,
     title: PathBuf,
     pub sheets: u32,
     pub omitted: u32,
+    pub warnings: Vec<Warning>,
 }
 
 impl Prepared {
@@ -82,7 +122,7 @@ impl Print {
         format!("{layout} {orientation}")
     }
 
-    fn sheets(self, pages: u32) -> u32 {
+    pub fn sheets(self, pages: u32) -> u32 {
         match self.layout {
             ViewMode::Single => pages,
             ViewMode::Facing => pages.div_ceil(2),
@@ -100,6 +140,7 @@ impl Print {
         if !valid_pages(&pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
+        let selected_pages = pages.clone();
         let count = pages.len() as u32;
         let snapshot = source.snapshot(stop)?;
         let pdf = if source.components.is_some() {
@@ -140,6 +181,7 @@ impl Print {
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(invalid)?;
+        let warnings = remap_warnings(&report["data"], &selected_pages);
         if report["pageCount"] != sheets {
             return Err(invalid());
         }
@@ -169,6 +211,7 @@ impl Print {
             title: source.destination.clone(),
             sheets,
             omitted,
+            warnings,
         })
     }
 }
@@ -192,6 +235,33 @@ mod tests {
                 assert_eq!(print.sheets(i as u32 + 1), expected);
             }
         }
+    }
+
+    #[test]
+    fn print_warnings_remap_subset_indices_to_original_physical_pages() {
+        let data = json!({
+            "omittedAnnotationCount": 2,
+            "warnings": [
+                {"code": "annotation-appearance-omitted", "pageNumber": 1, "reason": "unsupported-widget"},
+                {"code": "annotation-appearance-omitted", "pageNumber": 2, "reason": "missing-ap"}
+            ]
+        });
+        let warnings = remap_warnings(&data, &[3, 7, 11]);
+        assert_eq!(
+            warnings,
+            vec![
+                Warning {
+                    page: 3,
+                    code: "annotation-appearance-omitted".into(),
+                    reason: Some("unsupported-widget".into()),
+                },
+                Warning {
+                    page: 7,
+                    code: "annotation-appearance-omitted".into(),
+                    reason: Some("missing-ap".into()),
+                },
+            ]
+        );
     }
 
     #[test]

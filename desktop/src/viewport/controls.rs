@@ -1090,7 +1090,7 @@ impl Viewer {
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
-            Reader(ExportDocx) => self.export_docx(cx),
+            Reader(ExportDocx) => self.open_output(action, window, cx),
             Reader(CaptureRegion) => self.arm_capture(window, cx),
             Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
                 self.open_output(action, window, cx)

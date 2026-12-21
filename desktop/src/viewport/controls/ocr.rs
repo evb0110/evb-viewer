@@ -695,7 +695,13 @@ impl Viewer {
             }
             Act::ExportDocx => {
                 self.dismiss(window, cx);
-                self.export_docx(cx);
+                self.open_output(
+                    crate::shell::commands::Action::Reader(
+                        crate::shell::catalog::Command::ExportDocx,
+                    ),
+                    window,
+                    cx,
+                );
             }
             Act::Close | Act::Hide => self.dismiss(window, cx),
         }
@@ -1039,7 +1045,7 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::rgba(0x141c254f))
+            .bg(theme.scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseDownEvent, window, cx| {

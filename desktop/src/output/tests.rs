@@ -91,8 +91,32 @@ fn request(format: Format, pages: &[u32]) -> Export {
     Export {
         format,
         pages: pages.to_vec(),
-        conversion: Conversion::Compact,
+        conversion: Conversion::CompactBalanced,
         bookmarks: true,
+    }
+}
+
+#[test]
+fn djvu_conversion_presets_match_stable_strategies_and_subsamples() {
+    assert_eq!(Conversion::default(), Conversion::CompactBalanced);
+    let cases = [
+        (Conversion::CompactSmall, "compact-djvu-aware", 4),
+        (Conversion::CompactBalanced, "compact-djvu-aware", 2),
+        (Conversion::CompactArchival, "compact-djvu-aware", 1),
+        (Conversion::Original, "direct", 1),
+        (Conversion::Half, "direct", 2),
+        (Conversion::Quarter, "direct", 4),
+    ];
+    for (conversion, expected_strategy, expected_subsample) in cases {
+        let export = Export {
+            format: Format::Pdf,
+            pages: vec![1, 2],
+            conversion,
+            bookmarks: true,
+        };
+        let job = export.job(Format::Pdf, true, &[]);
+        assert_eq!(job["options"]["pdfStrategy"], expected_strategy);
+        assert_eq!(job["options"]["subsample"], expected_subsample);
     }
 }
 
@@ -134,6 +158,7 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
     assert!(!dst.exists());
     let word = docx::Request {
         source,
+        pages: None,
         reviewed: Default::default(),
         fallback_rtl: false,
     };

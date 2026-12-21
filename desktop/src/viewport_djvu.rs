@@ -29,6 +29,8 @@ pub struct Djvu {
     reading: Option<(u64, u32)>,
     /// Normalized read-only outline entries from `{"op": "outline"}` (SB-B3).
     pub outline: Arc<Vec<Value>>,
+    /// Representative source DPI of the opened DjVu pages (for DjVu Convert dialog).
+    pub source_dpi: Option<u32>,
     /// Where this frame placed each page, for painting matches.
     pub places: BTreeMap<u32, crate::selection::layer::Placement>,
 }
@@ -75,6 +77,12 @@ impl Djvu {
                 }
             })
             .collect();
+        let source_dpi = document
+            .pages
+            .iter()
+            .flatten()
+            .map(|size| if size.dpi == 0 { 300 } else { size.dpi })
+            .next();
         Ok((
             Self {
                 components: Arc::default(),
@@ -86,6 +94,7 @@ impl Djvu {
                 zones: BTreeMap::new(),
                 reading: None,
                 outline: Arc::default(),
+                source_dpi,
                 places: BTreeMap::new(),
             },
             pages,
