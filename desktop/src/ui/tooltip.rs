@@ -4,8 +4,8 @@
 //! `element.tooltip(ui::tooltip(label, shortcut))` on any stateful element.
 
 use gpui::{
-    AnyView, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyView, App, AppContext as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 
@@ -20,6 +20,9 @@ pub fn tooltip(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let (label, shortcut) = (label.into(), shortcut.into());
     move |window, cx| {
+        if super::menu::any_open() {
+            return cx.new(|_| Hidden).into();
+        }
         let (label, shortcut) = (label.clone(), shortcut.clone());
         Tooltip::element(move |_, cx| {
             let muted = cx.theme().muted_foreground;
@@ -41,5 +44,14 @@ pub fn tooltip(
                 .into_any_element()
         })
         .build(window, cx)
+    }
+}
+
+/// Nothing: a tooltip under an open menu.
+struct Hidden;
+
+impl Render for Hidden {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
     }
 }

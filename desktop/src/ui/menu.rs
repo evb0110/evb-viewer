@@ -121,7 +121,34 @@ pub struct MenuChosen<T>(pub T);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuClosed;
 
+thread_local! {
+    /// Menus open on this (the UI) thread: a tooltip does not show over one.
+    static OPEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one open menu while it lives.
+struct Shown;
+
+impl Shown {
+    fn new() -> Self {
+        OPEN.with(|open| open.set(open.get() + 1));
+        Self
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        OPEN.with(|open| open.set(open.get().saturating_sub(1)));
+    }
+}
+
+/// Whether a menu is open, so a tooltip stays hidden behind it (Stable hides it).
+pub(super) fn any_open() -> bool {
+    OPEN.with(|open| open.get() > 0)
+}
+
 struct Open {
+    _shown: Shown,
     popup: Entity<PopupMenu>,
     anchor: MenuAnchor,
     previous: Option<FocusHandle>,
@@ -194,6 +221,7 @@ impl<T: Clone + 'static> Menu<T> {
         });
         popup.focus_handle(cx).focus(window, cx);
         self.open = Some(Open {
+            _shown: Shown::new(),
             popup,
             anchor,
             previous,
@@ -281,7 +309,12 @@ fn fill<T: Clone + 'static>(
                 )
             }
             MenuEntry::Item(item) => {
-                let leading = icon(item.icon);
+                // A checked row shows the check in its icon's place.
+                let leading = icon(if item.checked == Some(true) {
+                    Some("ph:check")
+                } else {
+                    item.icon
+                });
                 menu.item(row(item, owner.clone()).when_some(leading, PopupMenuItem::icon))
             }
         };
@@ -510,7 +543,9 @@ mod tests {
         let (host, cx, seen) = setup(cx);
         open(&host, cx);
         let menu = cx.read(|cx| host.read(cx).menu.clone());
+        assert!(any_open(), "a tooltip stays hidden while the menu is open");
         cx.update(|window, cx| menu.update(cx, |menu, cx| menu.close(window, cx)));
+        assert!(!any_open());
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["closed"]);
         press(cx, "enter");
