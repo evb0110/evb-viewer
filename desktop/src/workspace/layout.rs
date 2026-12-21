@@ -186,6 +186,35 @@ impl Node {
         }
     }
 
+    /// Whether `pane` touches the layout's top, left and right edges: the top
+    /// panes' strips make the title row, which keeps the window controls at its
+    /// two ends.
+    pub fn edges(&self, pane: &str) -> (bool, bool, bool) {
+        match self {
+            Self::Leaf { pane_id } => {
+                let here = pane_id == pane;
+                (here, here, here)
+            }
+            Self::Split {
+                orientation,
+                first,
+                second,
+                ..
+            } => {
+                let in_first = first.panes().iter().any(|p| p == pane);
+                let (top, left, right) = if in_first {
+                    first.edges(pane)
+                } else {
+                    second.edges(pane)
+                };
+                match orientation {
+                    Orientation::Horizontal => (top, left && in_first, right && !in_first),
+                    Orientation::Vertical => (top && in_first, left, right),
+                }
+            }
+        }
+    }
+
     /// The share the first side shows: a restored ratio is clamped as a drag would.
     pub fn shown_ratio(ratio: f64) -> f32 {
         if ratio.is_finite() {
@@ -225,6 +254,24 @@ mod tests {
             unreachable!()
         };
         assert!(matches!(**second, Node::Split { ratio, .. } if ratio == MIN_RATIO));
+    }
+
+    #[test]
+    fn the_title_row_is_the_top_panes_with_the_window_controls_at_its_ends() {
+        // a | (b over c)
+        let tree = Node::leaf("a")
+            .split("a", "b", Direction::Right, "s1")
+            .split("b", "c", Direction::Down, "s2");
+        assert_eq!(tree.edges("a"), (true, true, false));
+        assert_eq!(tree.edges("b"), (true, false, true));
+        assert_eq!(tree.edges("c"), (false, false, true));
+        assert_eq!(Node::leaf("a").edges("a"), (true, true, true));
+        // (a over b) | c
+        let tree = Node::leaf("a")
+            .split("a", "c", Direction::Right, "s1")
+            .split("a", "b", Direction::Down, "s2");
+        assert_eq!(tree.edges("b"), (false, true, false));
+        assert_eq!(tree.edges("c"), (true, false, true));
     }
 
     #[test]

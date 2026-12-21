@@ -31,7 +31,11 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, tokens},
+    ui::{
+        self,
+        chrome::{self, Frame},
+        tokens,
+    },
     viewport::{
         Opened, Options, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer,
         WorkspaceContext, pool_tier, resolve_tab_lifecycle,
@@ -41,8 +45,8 @@ use futures::channel::oneshot;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, Role, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowId, WindowOptions, canvas, div, prelude::*, px, relative, size,
+    Render, Role, Styled, Subscription, Window, WindowBounds, WindowHandle, WindowId,
+    WindowOptions, canvas, div, prelude::*, px, relative, size, svg,
 };
 use serde_json::json;
 use std::{
@@ -62,7 +66,6 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
 const TITLE_LIMIT: usize = 60;
 const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
-const TAB_STRIP: f32 = 32.0;
 
 /// How a tab starts: a seed for its view, and the pane it goes in.
 pub struct Seed {
@@ -214,8 +217,13 @@ fn open_window(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow + 'static,
 ) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
-    cx.open_window(window_options(cx), move |window, cx| {
-        let workspace = cx.new(|cx| build(window, cx));
+    // The `systemTitleBar` setting chooses how a window is built when it opens.
+    let frame = Frame::chosen(cx);
+    cx.open_window(window_options(frame, cx), move |window, cx| {
+        let workspace = cx.new(|cx| WorkspaceWindow {
+            frame,
+            ..build(window, cx)
+        });
         cx.new(|cx| ui::root(workspace, window, cx))
     })
 }
@@ -317,6 +325,12 @@ pub struct WorkspaceWindow {
     dragging: Option<String>,
     /// The title the platform window shows now.
     title: String,
+    /// How the window was built: the system's title bar or the drawn title row.
+    frame: Frame,
+    /// Title-row move/double-click gesture state, kept across re-renders.
+    title_drag: Rc<chrome::DragState>,
+    /// The assistant panel takes the title row's end in this frame.
+    assistant_shown: bool,
     tab_menu: Option<OpenTabMenu>,
     maximized_pane: Option<String>,
     menu_snapshot: MenuSnapshot,
@@ -326,21 +340,20 @@ pub struct WorkspaceWindow {
     _restore_focus: Subscription,
 }
 
-fn window_options(cx: &App) -> WindowOptions {
+fn window_options(frame: Frame, cx: &App) -> WindowOptions {
     let (width, height) = cx.global::<session::Session>().size;
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(width), px(height)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(440.), px(280.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(crate::version::product_name().into()),
+    frame.window_options(
+        crate::version::product_name().into(),
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(width), px(height)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(440.), px(280.))),
             ..Default::default()
-        }),
-        ..Default::default()
-    }
+        },
+    )
 }
 
 /// Opens a window with `seeds` as its tabs. `ready` fires once the window exists.
@@ -451,6 +464,9 @@ impl WorkspaceWindow {
             dragging: None,
             // The first frame names the window.
             title: String::new(),
+            frame: Frame::System,
+            title_drag: Rc::default(),
+            assistant_shown: false,
             tab_menu: None,
             maximized_pane: None,
             menu_snapshot: MenuSnapshot::default(),
@@ -831,6 +847,69 @@ impl WorkspaceWindow {
     /// The name the platform and the Window menu give this window (W20).
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// The title row's ends on a drawn frame: the window menu button at the
+    /// start and the caption buttons at the end, over the strips. An in-window
+    /// menu bar (C4) goes in the end group before the caption buttons, and its
+    /// width joins `Frame::reserve`'s end.
+    fn caption_overlays(
+        &self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.frame.drawn(window) {
+            return Vec::new();
+        }
+        let strings = &cx.global::<Settings>().active.strings;
+        let labels = chrome::Labels {
+            minimize: strings.text("menu.minimizeWindow").to_owned(),
+            maximize: strings.text("menu.maximizeWindow").to_owned(),
+            restore: strings.text("menu.restoreWindow").to_owned(),
+            close: strings.text("common.close").to_owned(),
+            menu: strings.text("toolbar.appMenu").to_owned(),
+        };
+        let workspace = cx.weak_entity();
+        let menu = chrome::window_menu_button(theme, &labels, move |window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.dispatch_viewer_action(Action::Menu, Origin::Platform, window, cx);
+            });
+        });
+        let workspace = cx.weak_entity();
+        // The caption Close runs the same handshake as the window manager's.
+        let close = move |window: &mut Window, cx: &mut App| {
+            let closes = workspace
+                .update(cx, |workspace, cx| workspace.try_close(window, cx))
+                .unwrap_or(true);
+            if closes {
+                window.remove_window();
+            }
+        };
+        let captions = chrome::caption_controls(theme, &labels, close, window);
+        let mut overlays: Vec<AnyElement> = Vec::new();
+        if let Some(menu) = menu {
+            overlays.push(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(menu)
+                    .into_any_element(),
+            );
+        }
+        if let Some(captions) = captions {
+            overlays.push(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .flex()
+                    .child(captions)
+                    .into_any_element(),
+            );
+        }
+        overlays
     }
 
     fn sync_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1977,25 +2056,43 @@ impl WorkspaceWindow {
         let theme = Theme::new(settings.active.dark);
         let strings = settings.active.strings.clone();
         let scale = settings.active.scale();
-        let mut strip = div()
-            .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
+        // The top panes' strips are the title row of a drawn frame (`--pane-tab-start/end`).
+        let (top, left_edge, right_edge) = self.model.layout.edges(&pane.id);
+        let title_row = top && self.frame.drawn(window);
+        let (reserve_start, reserve_end) = if title_row {
+            self.frame.reserve(window)
+        } else {
+            (px(0.), px(0.))
+        };
+        let reserve_start = if left_edge { reserve_start } else { px(0.) };
+        let reserve_end = if right_edge && !self.assistant_shown {
+            reserve_end
+        } else {
+            px(0.)
+        };
+        let row = (chrome::ROW * scale).max(if title_row { chrome::ROW } else { 0. });
+        // Only the front pane's shown tab joins the toolbar at full contrast (`split-inactive`).
+        let quiet = self.model.panes.len() > 1 && !active_pane;
+        let only = pane.tabs.len() == 1;
+        let mut list = div()
+            .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
             .role(Role::TabList)
             .aria_label(strings.text("tabs.tabListLabel").to_owned())
             .flex()
-            .flex_none()
-            .items_end()
-            .gap_1()
-            .px_1()
-            .h(px((TAB_STRIP * scale).round()))
+            .flex_shrink(1.)
+            .min_w_0()
+            .items_stretch()
             .overflow_x_scroll()
-            .bg(theme.tab_bar)
-            .border_b_1()
-            .border_color(theme.border);
+            .pl(px(tokens::SPACE_3XL * scale))
+            .pt(px(tokens::SPACE_3XS * scale));
+        let mut previous_shown = true;
         for tab in &pane.tabs {
             let Some(viewer) = self.tabs.get(tab) else {
                 continue;
             };
             let shown = pane.active.as_deref() == Some(tab.as_str());
+            let divider = !shown && !previous_shown;
+            previous_shown = shown;
             let reader = viewer.read(cx);
             let mut title = reader.title(cx);
             if title.is_empty() {
@@ -2028,9 +2125,33 @@ impl WorkspaceWindow {
             };
             let lifted = tab.clone();
             let workspace = cx.weak_entity();
-            strip = strip.child(
+            let group = gpui::SharedString::from(format!("tab-{tab}"));
+            let close_size = px(tokens::TAB_CLOSE_SIZE * scale);
+            // The close button's place: an unsaved tab shows a dot there until hovered.
+            let mark = if unsaved {
+                Some(
+                    div()
+                        .size(px(7. * scale))
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .group_hover(group.clone(), |style| style.invisible())
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+            let close_icon = svg()
+                .path("ph:x")
+                .size(px(14. * scale))
+                .text_color(theme.dimmed)
+                .when(unsaved, |icon| {
+                    icon.invisible()
+                        .group_hover(group.clone(), |style| style.visible())
+                });
+            list = list.child(
                 div()
-                    .id(gpui::SharedString::from(format!("tab-{tab}")))
+                    .id(group.clone())
+                    .group(group.clone())
                     .debug_selector(|| format!("tab-{tab}"))
                     .role(Role::Tab)
                     .keyboard_control(theme)
@@ -2040,21 +2161,55 @@ impl WorkspaceWindow {
                         label.clone()
                     })
                     .aria_selected(shown)
+                    // Its presses are its own, not the title row's.
+                    .occlude()
+                    .relative()
                     .flex()
+                    .flex_shrink(1.)
                     .items_center()
-                    .gap_1()
-                    .max_w(px(220. * scale))
-                    .h(px(((TAB_STRIP - 4.) * scale).round()))
-                    .px_2()
-                    .rounded_t_md()
-                    .text_size(px(13. * scale))
-                    .cursor_pointer()
-                    .when(shown, |tab| tab.bg(theme.chrome).text_color(theme.text))
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .h_full()
+                    .min_w(px((tokens::TAB_CLOSE_SIZE
+                        + tokens::SPACE_3XL
+                        + tokens::SPACE_SM)
+                        * 2.
+                        * scale))
+                    .when(only, |tab| {
+                        tab.max_w(px(if title_row { 608. } else { 288. } * scale))
+                    })
+                    .pl(px(tokens::SPACE_9XL * scale))
+                    .pr(px((tokens::TAB_CLOSE_SIZE
+                        + tokens::SPACE_3XL
+                        + tokens::SPACE_SM)
+                        * scale))
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .text_color(theme.dimmed)
+                    .when(shown && !quiet, |tab| {
+                        tab.bg(theme.chrome)
+                            .text_color(theme.text)
+                            .rounded_t(px(tokens::CONTROL_RADIUS))
+                    })
+                    .when(shown && quiet, |tab| {
+                        tab.bg(theme.tab_quiet)
+                            .text_color(theme.muted)
+                            .rounded_t(px(tokens::CONTROL_RADIUS))
+                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                    })
                     .when(!shown, |tab| {
-                        tab.text_color(theme.muted)
-                            .hover(move |s| s.bg(theme.hover))
+                        tab.hover(move |s| s.bg(theme.tab_hover).text_color(theme.text))
                     })
                     .when(moving, |tab| tab.opacity(0.6))
+                    .when(divider, |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(relative(0.28))
+                                .bottom(relative(0.28))
+                                .w(px(1.))
+                                .bg(theme.tab_divider),
+                        )
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_mouse_down(
                         MouseButton::Right,
@@ -2089,6 +2244,7 @@ impl WorkspaceWindow {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .child(format!("\u{2068}{title}\u{2069}")),
@@ -2096,19 +2252,35 @@ impl WorkspaceWindow {
                     .when(working, |tab| {
                         tab.child(div().text_color(theme.primary).child("…"))
                     })
-                    .when(unsaved, |tab| {
-                        tab.child(div().text_color(theme.muted).child("●"))
-                    })
                     .child(
                         div()
                             .id(gpui::SharedString::from(format!("close-{close_id}")))
                             .role(Role::Button)
                             .keyboard_control(theme)
                             .aria_label(strings.text("tabs.closeTab").to_owned())
-                            .px_1()
-                            .rounded_sm()
-                            .hover(move |s| s.bg(theme.hover))
-                            .child("×")
+                            .absolute()
+                            .right(px(tokens::SPACE_3XL * scale))
+                            .top(px((row
+                                - tokens::SPACE_3XS * scale
+                                - tokens::TAB_CLOSE_SIZE * scale)
+                                / 2.))
+                            .size(close_size)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(tokens::RADIUS_XS))
+                            .when(!shown && !unsaved, |close| {
+                                close
+                                    .invisible()
+                                    .group_hover(group.clone(), |s| s.visible())
+                            })
+                            .hover(move |s| s.bg(theme.subtle_hover))
+                            .children(mark)
+                            .child(close_icon)
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 workspace.close_tab(&close_id, window, cx)
@@ -2117,26 +2289,58 @@ impl WorkspaceWindow {
             );
         }
         let pane_id = pane.id.clone();
-        strip = strip.child(
-            div()
-                .id(gpui::SharedString::from(format!("new-tab-{}", pane.id)))
-                .role(Role::Button)
-                .keyboard_control(theme)
-                .aria_label(strings.text("tabs.newTab").to_owned())
-                .px_2()
-                .h(px(((TAB_STRIP - 4.) * scale).round()))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(theme.primary)
-                .hover(move |s| s.bg(theme.hover))
-                .child("+")
-                .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                    workspace.model.activate_pane(&pane_id);
-                    workspace.run(Action::NewTab, window, cx)
-                })),
-        );
+        let new_tab = div()
+            .id(gpui::SharedString::from(format!("new-tab-{}", pane.id)))
+            .role(Role::Button)
+            .keyboard_control(theme)
+            .aria_label(strings.text("tabs.newTab").to_owned())
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .self_center()
+            .w(px(tokens::TAB_NEW_WIDTH * scale))
+            .h(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
+            .mx(px(tokens::SPACE_SM * scale))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .cursor_pointer()
+            .text_color(theme.dimmed)
+            .hover(move |s| s.bg(theme.subtle_hover).text_color(theme.text))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(
+                svg()
+                    .path("ph:plus")
+                    .size(px(14. * scale))
+                    .text_color(theme.dimmed),
+            )
+            .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                workspace.model.activate_pane(&pane_id);
+                workspace.run(Action::NewTab, window, cx)
+            }));
+        let mut strip = div()
+            .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
+            .flex()
+            .flex_none()
+            .items_stretch()
+            .w_full()
+            .min_w_0()
+            .h(px(row.round()))
+            .pl(reserve_start)
+            .pr(reserve_end)
+            .bg(theme.tab_bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_stretch()
+                    .child(list)
+                    .child(new_tab),
+            );
+        if title_row {
+            strip = chrome::drag_area(strip, &self.title_drag);
+        }
         let strip_pane = pane.id.clone();
         strip = strip.on_drop(
             cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
@@ -2175,12 +2379,6 @@ impl WorkspaceWindow {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .border_1()
-            .border_color(if active_pane && self.model.panes.len() > 1 {
-                theme.primary
-            } else {
-                theme.border
-            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
@@ -2488,8 +2686,37 @@ impl Render for WorkspaceWindow {
                     .into_any_element()
             })
             .collect();
+        // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
+        let assistant = crate::assistant::panel::mount(
+            self.model.active_tab().cloned(),
+            self.active_viewer().cloned(),
+            window,
+            cx,
+        );
+        self.assistant_shown = assistant.is_some();
+        let assistant = assistant.map(|panel| {
+            let (_, end) = self.frame.reserve(window);
+            div()
+                .flex()
+                .flex_col()
+                .h_full()
+                .when(end > px(0.), |column| {
+                    column.child(chrome::drag_area(
+                        div()
+                            .id("assistant-title-row")
+                            .flex_none()
+                            .h(px(chrome::ROW))
+                            .bg(theme.tab_bar),
+                        &self.title_drag,
+                    ))
+                })
+                .child(div().flex_1().min_h_0().child(panel))
+                .into_any_element()
+        });
+        let overlays = self.caption_overlays(theme, window, cx);
         let root = div()
             .id("workspace")
+            .relative()
             .key_context("Workspace")
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
@@ -2705,7 +2932,6 @@ impl Render for WorkspaceWindow {
                 }
             }),
         )
-        .children(notices)
         .child(
             div()
                 .flex_1()
@@ -2718,13 +2944,11 @@ impl Render for WorkspaceWindow {
                         .size_full()
                         .child(self.node_element(&layout, window, cx)),
                 )
-                .children(crate::assistant::panel::mount(
-                    self.model.active_tab().cloned(),
-                    self.active_viewer().cloned(),
-                    window,
-                    cx,
-                )),
+                .children(assistant),
         )
+        // Below the panes, so the top panes' strips stay the window's top row.
+        .children(notices)
+        .children(overlays)
     }
 }
 

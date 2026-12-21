@@ -56,6 +56,9 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:arrow-right" => include_bytes!("../../assets/phosphor/arrow-right.svg"),
         "ph:sidebar-simple" => include_bytes!("../../assets/phosphor/sidebar-simple.svg"),
         "ph:plus" => include_bytes!("../../assets/phosphor/plus.svg"),
+        "ph:minus" => include_bytes!("../../assets/phosphor/minus.svg"),
+        "ph:square" => include_bytes!("../../assets/phosphor/square.svg"),
+        "ph:copy-simple" => include_bytes!("../../assets/phosphor/copy-simple.svg"),
         _ => return None,
     })
 }
