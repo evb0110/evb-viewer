@@ -285,6 +285,7 @@ struct GeometryKey {
     continuous: bool,
     row_start: usize,
     scale_bits: u64,
+    target_row_height_bits: u64,
     viewport_w_bits: u64,
     viewport_h_bits: u64,
     scale_factor_bits: u32,
@@ -501,6 +502,7 @@ impl LayoutCache {
         continuous: bool,
         page: usize,
         scale: f64,
+        target_row_height: Option<f64>,
         viewport: (f64, f64),
         scale_factor: f32,
         navigation_top_inset: f64,
@@ -515,11 +517,21 @@ impl LayoutCache {
         );
         let (first, last) = view_mode.row_bounds(page, self.sizes.len());
         let row_start = if continuous { 0 } else { first };
+        let target_row_height = if continuous {
+            target_row_height.filter(|height| height.is_finite() && *height > 0.0)
+        } else {
+            None
+        };
         let key = GeometryKey {
             metrics,
             continuous,
             row_start,
-            scale_bits: scale.to_bits(),
+            scale_bits: if target_row_height.is_some() {
+                0
+            } else {
+                scale.to_bits()
+            },
+            target_row_height_bits: target_row_height.map_or(0, f64::to_bits),
             viewport_w_bits: viewport.0.to_bits(),
             viewport_h_bits: viewport.1.to_bits(),
             scale_factor_bits: scale_factor.to_bits(),
@@ -548,6 +560,7 @@ impl LayoutCache {
         let built = Arc::new(Geometry::layout(&LayoutInput {
             pages: shown,
             scale,
+            target_row_height,
             gap: GUTTER,
             scale_row_gap: continuous,
             padding: GUTTER,
@@ -743,8 +756,10 @@ impl ViewMode {
 pub struct LayoutInput {
     pub pages: Vec<(f64, f64)>,
     pub scale: f64,
+    /// Available row height for per-row continuous Fit Height (`rowScaleMode: 'fit-height'`).
+    pub target_row_height: Option<f64>,
     pub gap: f64,
-    /// Continuous scroll scales the divider with the zoom.
+    /// Continuous scroll scales the divider with the zoom (uniform scale only).
     pub scale_row_gap: bool,
     pub padding: f64,
     /// One device pixel in layout units, when page boxes snap to it.
@@ -772,6 +787,10 @@ pub struct Geometry {
     pub physical_scroll_height: f64,
     pub page_rects: Vec<Rect>,
     pub rows: Vec<Row>,
+    /// Per-row scale factors when per-row continuous Fit Height is active;
+    /// empty for uniform layouts.
+    #[serde(skip)]
+    pub row_scales: Vec<f64>,
 }
 
 impl Geometry {
@@ -779,6 +798,9 @@ impl Geometry {
     /// `createPdfViewportGeometryFromLayout` lay out single view mode.
     pub fn layout(input: &LayoutInput) -> Self {
         let scale = positive_or_one(input.scale);
+        let per_row_target = input
+            .target_row_height
+            .filter(|height| height.is_finite() && *height > 0.0);
         let gap = if input.gap.is_finite() {
             input.gap.max(0.0)
         } else {
@@ -801,7 +823,9 @@ impl Geometry {
         };
         let widths: Vec<f64> = input.pages.iter().map(|page| dimension(page.0)).collect();
         let heights: Vec<f64> = input.pages.iter().map(|page| dimension(page.1)).collect();
-        let row_gap = if input.scale_row_gap {
+        // Per-row continuous Fit Height has no uniform zoom, so it keeps the
+        // unscaled gutter between rows (`buildPageLayoutMetrics.ts`).
+        let row_gap = if per_row_target.is_none() && input.scale_row_gap {
             (gap * scale * 64.0).round() / 64.0
         } else {
             gap
@@ -817,32 +841,58 @@ impl Geometry {
             })
             .collect();
         let row_count = bounds.len();
+        let row_scales: Vec<f64> = match per_row_target {
+            Some(target) => row_heights
+                .iter()
+                .map(|&height| {
+                    if height > 0.0 {
+                        clamp_fit_scale(target / height)
+                    } else {
+                        scale
+                    }
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let row_scale = |row: usize| row_scales.get(row).copied().unwrap_or(scale);
         // Row tops: the sum of the row heights above plus the dividers.
         // Without snapping the TypeScript scales a prefix of base heights;
         // with snapping it sums snapped heights, or multiplies one when all
         // rows are equal.
         let mut sums = Vec::with_capacity(row_count + 1);
         sums.push(0.0);
-        match step {
-            None => {
-                let mut running = 0.0;
-                for height in &row_heights {
-                    running += height;
-                    sums.push(running * scale);
-                }
+        if per_row_target.is_some() {
+            let mut running = 0.0;
+            for (row_index, &height) in row_heights.iter().enumerate() {
+                let scaled = height * row_scale(row_index);
+                running += match step {
+                    Some(_) => snap(scaled, step),
+                    None => scaled,
+                };
+                sums.push(running);
             }
-            Some(_) => {
-                let positive = row_heights.iter().copied().filter(|height| *height > 0.0);
-                let min = positive.clone().fold(f64::INFINITY, f64::min);
-                let max = row_heights.iter().copied().fold(0.0, f64::max);
-                if min.is_finite() && (max - min).abs() <= 1e-9 {
-                    let snapped = snap(min * scale, step);
-                    sums.extend((1..=row_count).map(|rows| rows as f64 * snapped));
-                } else {
+        } else {
+            match step {
+                None => {
                     let mut running = 0.0;
                     for height in &row_heights {
-                        running += snap(height * scale, step);
-                        sums.push(running);
+                        running += height;
+                        sums.push(running * scale);
+                    }
+                }
+                Some(_) => {
+                    let positive = row_heights.iter().copied().filter(|height| *height > 0.0);
+                    let min = positive.clone().fold(f64::INFINITY, f64::min);
+                    let max = row_heights.iter().copied().fold(0.0, f64::max);
+                    if min.is_finite() && (max - min).abs() <= 1e-9 {
+                        let snapped = snap(min * scale, step);
+                        sums.extend((1..=row_count).map(|rows| rows as f64 * snapped));
+                    } else {
+                        let mut running = 0.0;
+                        for height in &row_heights {
+                            running += snap(height * scale, step);
+                            sums.push(running);
+                        }
                     }
                 }
             }
@@ -850,42 +900,50 @@ impl Geometry {
         let row_top = |row: usize| padding + sums[row] + row as f64 * row_gap;
         let content_height =
             padding + padding + sums[row_count] + row_count.saturating_sub(1) as f64 * row_gap;
-        let page_width = |index: usize| snap(widths[index] * scale, step);
-        let page_height = |index: usize| snap(heights[index] * scale, step);
+        let page_width = |row: usize, index: usize| snap(widths[index] * row_scale(row), step);
+        let page_height = |row: usize, index: usize| snap(heights[index] * row_scale(row), step);
         let padding_inline = input.padding_inline.max(0.0);
-        let row_width = |&(start, end): &(usize, usize)| {
-            (start..=end).map(|page| page_width(page - 1)).sum::<f64>() + (end - start) as f64 * gap
+        let row_width = |row: usize, &(start, end): &(usize, usize)| {
+            (start..=end)
+                .map(|page| page_width(row, page - 1))
+                .sum::<f64>()
+                + (end - start) as f64 * gap
         };
         let widest = match step {
             // `maxRowBaseWidthByColumns`: the widest base row of each shape.
             None => bounds
                 .iter()
-                .map(|&(start, end)| {
-                    (start..=end).map(|page| widths[page - 1]).sum::<f64>() * scale
+                .enumerate()
+                .map(|(row, &(start, end))| {
+                    (start..=end).map(|page| widths[page - 1]).sum::<f64>() * row_scale(row)
                         + (end - start) as f64 * gap
                 })
                 .fold(0.0, f64::max),
-            Some(_) => bounds.iter().map(row_width).fold(0.0, f64::max),
+            Some(_) => bounds
+                .iter()
+                .enumerate()
+                .map(|(row, range)| row_width(row, range))
+                .fold(0.0, f64::max),
         };
         let content_width = input.viewport_width.max(widest + padding_inline * 2.0);
         let mut page_rects = Vec::with_capacity(count);
         let mut rows = Vec::with_capacity(row_count);
         for (row_index, range) in bounds.iter().enumerate() {
-            let mut left = padding_inline.max((content_width - row_width(range)) / 2.0);
+            let mut left = padding_inline.max((content_width - row_width(row_index, range)) / 2.0);
             let top = 0.0 + row_top(row_index);
             for index in range.0 - 1..range.1 {
-                let width = page_width(index);
+                let width = page_width(row_index, index);
                 page_rects.push(Rect {
                     left,
                     top,
                     width,
-                    height: page_height(index),
+                    height: page_height(row_index, index),
                 });
                 left += width + gap;
             }
             let first = page_rects[range.0 - 1];
             let last = page_rects[range.1 - 1];
-            let row_height = snap(row_heights[row_index] * scale, step);
+            let row_height = snap(row_heights[row_index] * row_scale(row_index), step);
             rows.push(Row {
                 start_page: range.0,
                 end_page: range.1,
@@ -919,7 +977,22 @@ impl Geometry {
             physical_scroll_height: 0.0 + content_height,
             page_rects,
             rows,
+            row_scales,
         }
+    }
+
+    /// Scale of the row holding one-based geometry `page` (`row_scales` in
+    /// per-row continuous Fit Height, else `fallback`).
+    pub fn scale_for_page(&self, page: usize, fallback: f64) -> f64 {
+        if self.row_scales.is_empty() || self.rows.is_empty() {
+            return fallback;
+        }
+        let page = page.clamp(1, self.page_rects.len().max(1));
+        let index = self.rows.partition_point(|row| row.end_page < page);
+        self.row_scales
+            .get(index.min(self.rows.len() - 1))
+            .copied()
+            .unwrap_or(fallback)
     }
 
     /// The row holding `page`, found by bisection.
@@ -1406,6 +1479,7 @@ mod tests {
                 (672.0, 1008.0),
             ],
             scale,
+            target_row_height: None,
             gap: GUTTER,
             scale_row_gap: true,
             padding: GUTTER,
@@ -1545,6 +1619,7 @@ mod tests {
                     .map(|page| (number(&page["width"]), number(&page["height"])))
                     .collect(),
                 scale: number(&input["scale"]),
+                target_row_height: None,
                 gap: number(&input["gap"]),
                 scale_row_gap: input["scaleRowGap"].as_bool().unwrap(),
                 padding: number(&input["padding"]),
@@ -1822,6 +1897,7 @@ mod tests {
             true,
             1,
             cached_fw,
+            None,
             (1000.0, 800.0),
             2.0,
             0.0,
@@ -1836,6 +1912,7 @@ mod tests {
             true,
             500,
             cached_fw,
+            None,
             (1000.0, 800.0),
             2.0,
             0.0,
@@ -1857,6 +1934,7 @@ mod tests {
             true,
             1,
             eq_fw,
+            None,
             (1000.0, 800.0),
             2.0,
             0.0,
@@ -1874,6 +1952,85 @@ mod tests {
         assert!(
             eq_fw > cached_fw,
             "equalizing wider outlier pages increases continuous fit-width scale"
+        );
+    }
+
+    #[test]
+    fn per_row_continuous_fit_height_scales_each_row_independently_and_reuses_cache() {
+        let pages = vec![
+            PageBox {
+                view_box: [0.0, 0.0, 40.0, 40.0], // 600/40 = 15 -> clamps to 10 (400 px)
+                rotation: 0,
+                user_unit: 1.0,
+            },
+            PageBox {
+                view_box: [0.0, 0.0, 500.0, 600.0], // unclamped -> 1.0 (600 px)
+                rotation: 0,
+                user_unit: 1.0,
+            },
+            PageBox {
+                view_box: [0.0, 0.0, 5000.0, 8000.0], // 600/8000 = 0.075 -> clamps to 0.10 (800 px)
+                rotation: 0,
+                user_unit: 1.0,
+            },
+            PageBox {
+                view_box: [0.0, 0.0, 500.0, 300.0], // unclamped -> 2.0 (600 px)
+                rotation: 0,
+                user_unit: 1.0,
+            },
+        ];
+        let mut cache = LayoutCache::default();
+        let g1 = cache.geometry(
+            1,
+            1,
+            &pages,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            1,
+            1.0,
+            Some(600.0),
+            (900.0, 640.0),
+            1.0,
+            0.0,
+        );
+        let g2 = cache.geometry(
+            1,
+            1,
+            &pages,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            3,
+            0.1,
+            Some(600.0),
+            (900.0, 640.0),
+            1.0,
+            0.0,
+        );
+        assert!(
+            Arc::ptr_eq(&g1, &g2),
+            "per-row continuous Fit Height must reuse Arc<Geometry> across page changes"
+        );
+        close(g1.scale_for_page(1, 1.0), ZOOM_MAX, "clamped 1000% row");
+        close(g1.scale_for_page(2, 1.0), 1.0, "unclamped 100% row");
+        close(g1.scale_for_page(3, 1.0), ZOOM_MIN, "clamped 10% row");
+        close(g1.scale_for_page(4, 1.0), 2.0, "unclamped 200% row");
+        close(g1.page_rects[0].height, 400.0, "row 0 clamped height");
+        close(g1.page_rects[1].height, 600.0, "row 1 fitted height");
+        close(g1.page_rects[2].height, 800.0, "row 2 clamped height");
+        close(g1.page_rects[3].height, 600.0, "row 3 fitted height");
+        close(
+            g1.row_gap.unwrap(),
+            GUTTER,
+            "per-row Fit Height keeps unscaled gutter",
+        );
+        close(
+            g1.content_height,
+            20.0 + 400.0 + 600.0 + 800.0 + 600.0 + 3.0 * 20.0 + 20.0,
+            "content height sums per-row heights and unscaled gutters",
         );
     }
 }
