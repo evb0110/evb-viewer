@@ -52,11 +52,18 @@ import {
 
 const PNPM_CMD = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 
+const graphicsObservationSchema = v.object({
+    backend: v.nullable(v.string()),
+    adapter: v.nullable(v.string()),
+    software: v.nullable(v.boolean()),
+});
+
 const pairedJsonSchema = v.object({
     cases: v.array(
         v.object({
             caseId: v.picklist(['P01', 'P02', 'P04', 'P05']),
             failures: v.array(v.unknown()),
+            nativeGraphics: v.optional(v.array(graphicsObservationSchema)),
             metrics: v.array(
                 v.object({
                     key: v.string(),
@@ -77,6 +84,7 @@ const singleSummaryJsonSchema = v.object({
             runs: v.number(),
             failures: v.array(v.unknown()),
             pageMatchFailures: v.array(v.unknown()),
+            nativeGraphics: v.optional(v.array(graphicsObservationSchema)),
             metrics: v.array(
                 v.object({
                     key: v.string(),
@@ -352,6 +360,11 @@ async function runLinuxCgroupPressureSuite(options: {
               { name: 'cgroup_80M_le2g', memoryHigh: '80M', extraEnv: { EVB_MEMORY_MIB: '2048' } },
           ];
     const hasSystemdRun = spawnSync('systemd-run', ['--user', '--scope', '--quiet', 'true'], { stdio: 'ignore' }).status === 0;
+    if (!hasSystemdRun) {
+        mkdirSync(dirname(options.outPath), { recursive: true });
+        writeFileSync(options.outPath, `${JSON.stringify({ hasSystemdRun, scenarios: [] }, null, 2)}\n`);
+        return [];
+    }
     const results: IM25PressureScenarioSummary[] = [];
 
     for (const scenario of scenarios) {
@@ -436,29 +449,28 @@ async function runLinuxCgroupPressureSuite(options: {
     return results;
 }
 
-function scanLocalInstallers(
+export function scanLocalInstallers(
     dir: string | null,
 ): Pick<IM25InstallerSummary, 'nativeWindowsX64Bytes' | 'nativeMacosArm64Bytes' | 'nativeLinuxX64Bytes'> {
     if (!dir || !existsSync(dir)) {
         return { nativeWindowsX64Bytes: null, nativeMacosArm64Bytes: null, nativeLinuxX64Bytes: null };
     }
-    let win: number | null = null;
-    let mac: number | null = null;
-    let linux: number | null = null;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isFile()) {
-            continue;
-        }
-        const size = statSync(join(dir, entry.name)).size;
-        if (entry.name.endsWith('-x64-setup.exe') || entry.name.endsWith('.exe')) {
-            win ??= size;
-        } else if (entry.name.endsWith('-arm64.dmg') || entry.name.endsWith('.dmg')) {
-            mac ??= size;
-        } else if (entry.name.endsWith('-amd64.deb') || entry.name.endsWith('.deb')) {
-            linux ??= size;
-        }
-    }
-    return { nativeWindowsX64Bytes: win, nativeMacosArm64Bytes: mac, nativeLinuxX64Bytes: linux };
+    const files = readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name)
+        .sort((left, right) => left.localeCompare(right));
+    const isArm = /(?:^|[-_.])(?:arm64|aarch64)(?:[-_.]|$)/iu;
+    const isX64 = /(?:^|[-_.])(?:x64|amd64|x86_64)(?:[-_.]|$)/iu;
+    const pickArch = (exact: RegExp, ext: RegExp, wantArch: RegExp, rejectArch: RegExp) => {
+        const match =
+            files.find((name) => exact.test(name)) ?? files.find((name) => ext.test(name) && wantArch.test(name) && !rejectArch.test(name));
+        return match ? statSync(join(dir, match)).size : null;
+    };
+    return {
+        nativeWindowsX64Bytes: pickArch(/-x64-setup\.exe$/iu, /\.exe$/iu, isX64, isArm),
+        nativeMacosArm64Bytes: pickArch(/-arm64\.dmg$/iu, /\.dmg$/iu, isArm, isX64),
+        nativeLinuxX64Bytes: pickArch(/-amd64\.deb$/iu, /\.deb$/iu, isX64, isArm),
+    };
 }
 
 function parseSingleSummary(outDir: string): IM25SingleCaseSummary[] | null {
@@ -472,6 +484,7 @@ function parseSingleSummary(outDir: string): IM25SingleCaseSummary[] | null {
         runs: entry.runs,
         failureCount: entry.failures.length,
         pageMatchFailureCount: entry.pageMatchFailures.length,
+        nativeGraphics: entry.nativeGraphics ?? [],
         metrics: Object.fromEntries(entry.metrics.map((metric) => [metric.key, metric.median])),
     }));
 }
@@ -485,6 +498,7 @@ function parsePairedSummary(outDir: string): IM25PairedCaseSummary[] | null {
     return parsed.cases.map((entry) => ({
         caseId: entry.caseId,
         failureCount: entry.failures.length,
+        nativeGraphics: entry.nativeGraphics ?? [],
         metrics: entry.metrics,
     }));
 }
@@ -803,6 +817,19 @@ async function executeStep(options: {
                     dryRun: options.dryRun,
                 });
                 options.onPressure(scenarios);
+                const applied = scenarios.filter((item) => item.memoryHigh !== null);
+                if (applied.length === 0) {
+                    return {
+                        id: step.id,
+                        kind: step.kind,
+                        title: step.title,
+                        status: 'skipped',
+                        durationMs: Math.round(performance.now() - started),
+                        outputPath: step.outputPath,
+                        summary: 'not run: systemd-run --user --scope unavailable (no cgroup memory limit applied)',
+                        error: null,
+                    };
+                }
                 const bad = scenarios.filter((item) => item.stallsOrFailures > 0 || item.cgroupOomEvents > 0);
                 if (bad.length > 0) {
                     throw new Error(`stalls/OOM in ${bad.map((item) => item.scenario).join(', ')}`);
