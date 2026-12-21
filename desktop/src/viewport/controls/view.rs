@@ -10,7 +10,7 @@ use crate::shell::{
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
-    SharedString, Window, div, prelude::*, px, rgba, svg,
+    SharedString, Window, div, prelude::*, px, svg,
 };
 
 struct Tip(String, Theme);
@@ -1194,7 +1194,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x141c254f))
+                .bg(theme.scrim)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|viewer, _: &MouseDownEvent, window, cx| {

@@ -5,7 +5,7 @@ use super::{Dialog, Viewer};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, Role, SharedString, Window, div,
-    prelude::*, px, rgba,
+    prelude::*, px,
 };
 
 pub(super) struct Sheet {
@@ -124,7 +124,7 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x141c254f))
+            .bg(theme.scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
