@@ -124,6 +124,29 @@ fn current(check: &Check) -> PathBuf {
         .map_or_else(|| check.edits.source(), |lease| lease.path.clone())
 }
 
+/// A date that crosses midnight in UTC+4 must round trip as the same instant.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn annotation_time_keeps_utc_when_the_note_is_saved() {
+    let mut doc = check("note-time", 1);
+    let pages = boxes(&doc);
+    let instant = 1_781_559_240_000_i64;
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    Arc::make_mut(&mut note.base).fields["createdAt"] = instant.into();
+    note.text = "Local date".into();
+    doc.edits.accept_sticky(note).unwrap();
+    let started = super::now() / 1000 * 1000;
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let finished = super::now();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved[0].fields["createdAt"], instant);
+    let modified = saved[0].fields["modifiedAt"].as_i64().unwrap();
+    assert!(
+        (started..=finished).contains(&modified),
+        "saved /M was {modified}"
+    );
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn heavy_ink_saves_and_reopens_every_stroke_across_the_mutation_limit() {
