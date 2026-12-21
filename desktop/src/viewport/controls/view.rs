@@ -90,14 +90,6 @@ fn toolbar_separator(theme: Theme, scale: f32) -> gpui::Div {
         .bg(theme.border)
 }
 
-fn segmented_divider(theme: Theme, scale: f32) -> gpui::Div {
-    div()
-        .flex_none()
-        .w(px(1.0))
-        .h(px(20.0 * scale))
-        .bg(theme.border.opacity(0.75))
-}
-
 fn toolbar_icon_color(selected: bool, theme: Theme) -> gpui::Hsla {
     if selected {
         theme.primary
@@ -503,23 +495,15 @@ impl Viewer {
             .flex_none()
             .flex()
             .items_center()
-            .rounded(px(tokens::TOOLBAR_SEGMENTED_RADIUS))
-            .border_1()
-            .border_color(theme.border)
+            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
             .when(show_edges, |group| {
-                group
-                    .child(self.edge_page_button(false, focus, cx))
-                    .child(segmented_divider(theme, scale))
+                group.child(self.edge_page_button(false, focus, cx))
             })
             .child(self.icon_control(Action::PreviousPage, Some("ph:caret-left"), true, focus, cx))
-            .child(segmented_divider(theme, scale))
             .child(display)
-            .child(segmented_divider(theme, scale))
             .child(self.icon_control(Action::NextPage, Some("ph:caret-right"), true, focus, cx))
             .when(show_edges, |group| {
-                group
-                    .child(segmented_divider(theme, scale))
-                    .child(self.edge_page_button(true, focus, cx))
+                group.child(self.edge_page_button(true, focus, cx))
             })
             .into_any_element()
     }
@@ -598,13 +582,9 @@ impl Viewer {
             .flex_none()
             .flex()
             .items_center()
-            .rounded(px(tokens::TOOLBAR_SEGMENTED_RADIUS))
-            .border_1()
-            .border_color(theme.border)
+            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
             .child(self.icon_control(Action::ZoomOut, Some("ph:minus"), true, focus, cx))
-            .child(segmented_divider(theme, scale))
             .child(display)
-            .child(segmented_divider(theme, scale))
             .child(self.icon_control(
                 Action::Reader(Command::Zoom),
                 Some("ph:plus"),
@@ -841,11 +821,8 @@ impl Viewer {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .rounded(px(tokens::TOOLBAR_SEGMENTED_RADIUS))
-                        .border_1()
-                        .border_color(theme.border)
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                         .child(self.icon_control(Reader(NavigateBack), None, true, focus, cx))
-                        .child(segmented_divider(theme, scale))
                         .child(self.icon_control(Reader(NavigateForward), None, true, focus, cx)),
                 );
             }
@@ -2140,7 +2117,7 @@ impl Viewer {
                 .aria_label(SharedString::from(format!("{label} {value}")))
                 .aria_selected(selected)
                 .when(disabled, |s| {
-                    s.opacity(0.45)
+                    s.opacity(tokens::OPACITY_DISABLED)
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                         .aria_description(text(cx, "scanCleanup.settingsBadges.values.disabled"))
                 })

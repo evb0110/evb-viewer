@@ -1689,7 +1689,7 @@ impl Viewer {
             .clone();
         let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
         let summary = self.sidebar_summary(panel);
-        let header = self.sidebar_header(panel, summary, theme, &strings);
+        let header = self.sidebar_header(panel, summary, theme, &strings, cx);
         let pages = (panel == Panel::Pages).then(|| {
             (
                 self.rail_element(cx),

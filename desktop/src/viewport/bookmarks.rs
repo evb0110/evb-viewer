@@ -178,6 +178,9 @@ pub(super) struct Outline {
     pub collapsed: BTreeSet<Path>,
     pub rename: Option<RenameState>,
     pub scroll: UniformListScrollHandle,
+    /// Stable's bookmark Edit Mode (`DocumentBookmarkToolbar.vue`): off in read mode,
+    /// where right-click does nothing; on when editing bookmarks and opening the outline menu.
+    pub edit_mode: bool,
     /// Last explicitly activated bookmark path on the current page (for equal-page tie breaking).
     active: Option<Path>,
     /// The `(document_id, edits_generation)` produced by this panel's own `edit_outline`, so
@@ -193,6 +196,7 @@ impl Default for Outline {
             collapsed: BTreeSet::new(),
             rename: None,
             scroll: UniformListScrollHandle::new(),
+            edit_mode: false,
             active: None,
             local_source_key: None,
             cache: None,
@@ -1120,6 +1124,29 @@ impl Viewer {
         });
     }
 
+    pub(super) fn bookmark_edit_mode(&self) -> bool {
+        self.tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.outline.edit_mode)
+    }
+
+    pub(super) fn toggle_bookmark_edit_mode(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(outline) = self.outline() else {
+            return;
+        };
+        outline.edit_mode = !outline.edit_mode;
+        if !outline.edit_mode {
+            outline.rename = None;
+            self.close_menu(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn bookmark_menu_state(
         &mut self,
         path: &[usize],
@@ -1346,7 +1373,8 @@ impl Viewer {
         let Some((shown, _, is_djvu)) = self.sync_outline() else {
             return;
         };
-        if !is_djvu && super::context_menu::is_context_menu_key(event) {
+        if !is_djvu && self.bookmark_edit_mode() && super::context_menu::is_context_menu_key(event)
+        {
             if let Some(path) = self.selected_bookmark() {
                 let anchor = self.bookmark_keyboard_anchor(window);
                 self.bookmark_context_menu(path, anchor, window, cx);
@@ -1554,6 +1582,12 @@ impl Viewer {
             .border_color(theme.border)
             .child(display_group);
         if !is_djvu {
+            let edit_mode = self.bookmark_edit_mode();
+            let edit_mode_key = if edit_mode {
+                "bookmarks.exitEditMode"
+            } else {
+                "bookmarks.enterEditMode"
+            };
             controls = controls.child(
                 div()
                     .flex()
@@ -1586,6 +1620,16 @@ impl Viewer {
                         .on_click(
                             cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.remove_bookmark(cx)),
                         ),
+                    )
+                    .child(
+                        icon_button("bookmark-edit-mode", edit_mode_key, "ph:pen-nib", editable)
+                            .aria_selected(edit_mode)
+                            .when(edit_mode, |b| {
+                                b.bg(theme.selected).border_color(theme.primary)
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.toggle_bookmark_edit_mode(window, cx)
+                            })),
                     ),
             );
         }
@@ -1755,12 +1799,18 @@ impl Viewer {
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     move |event: &MouseDownEvent, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                        window.focus(&focus_right, cx);
                                         let path = right_path.clone();
                                         let position = event.position;
                                         entity_right.update(cx, |viewer, cx| {
+                                            // Match Stable `DocumentBookmarkTreeItem.vue:182`:
+                                            // open outline actions only in Edit Mode; in read
+                                            // mode right-click does nothing.
+                                            if !viewer.bookmark_edit_mode() {
+                                                return;
+                                            }
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            window.focus(&focus_right, cx);
                                             if let Some(outline) = viewer.outline() {
                                                 outline.selected = Some(path.clone());
                                             }

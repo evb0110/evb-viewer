@@ -258,7 +258,7 @@ impl RenderOnce for Dialog {
                         div()
                             .id("dialog-title")
                             .role(Role::Heading)
-                            .font_family(tokens::FONT_DISPLAY[0])
+                            .font_family(super::display_font(cx))
                             .text_size(pad(tokens::TEXT_SIZE_DISPLAY))
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SNUG))
                             .text_color(theme.strong)

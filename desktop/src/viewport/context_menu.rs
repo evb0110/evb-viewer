@@ -641,6 +641,7 @@ impl Viewer {
     }
 
     /// Outline (bookmarks) context menu matching Stable's `PdfOutlineContextMenu.vue`.
+    /// Only opens in bookmark Edit Mode, matching `DocumentBookmarkTreeItem.vue:182`.
     pub(super) fn bookmark_context_menu(
         &mut self,
         path: Vec<usize>,
@@ -648,7 +649,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.accepts_input() || !update::accepting(cx) || path.is_empty() {
+        if !self.accepts_input()
+            || !update::accepting(cx)
+            || !self.bookmark_edit_mode()
+            || path.is_empty()
+        {
             return;
         }
         let Some((bold, italic, color, editable)) = self.bookmark_menu_state(&path) else {
@@ -969,6 +974,18 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
+                // Read mode (default): right-click / bookmark context menu does nothing,
+                // matching Stable `DocumentBookmarkTreeItem.vue:182`.
+                assert!(!viewer.bookmark_edit_mode());
+                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                assert!(
+                    !viewer.controls.menu_open(cx),
+                    "outline context menu must stay closed in read mode"
+                );
+
+                // Edit Mode: menu opens with Stable's exact items and order.
+                viewer.toggle_bookmark_edit_mode(window, cx);
+                assert!(viewer.bookmark_edit_mode());
                 viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
                 assert!(viewer.controls.menu_open(cx));
                 let names = viewer.controls.choices(cx);
@@ -1024,12 +1041,20 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
                 assert!(
                     viewer.bookmark_menu_state(&[1]).is_none(),
                     "removing [0] leaves one root bookmark"
                 );
+                // Leaving Edit Mode closes any open menu and blocks reopening.
+                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                assert!(viewer.controls.menu_open(cx));
+                viewer.toggle_bookmark_edit_mode(window, cx);
+                assert!(!viewer.bookmark_edit_mode());
+                assert!(!viewer.controls.menu_open(cx));
+                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                assert!(!viewer.controls.menu_open(cx));
             });
         });
         let _ = fs::remove_dir_all(dir);

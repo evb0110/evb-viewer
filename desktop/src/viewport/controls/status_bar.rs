@@ -148,10 +148,16 @@ impl Viewer {
 
         let file_path = self.file(cx);
         let can_show_in_folder = file_path.as_deref().is_some_and(|p| p.is_absolute());
-        let display_path = file_path
+        let full_path = file_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty());
+        let display_name = file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
+            .or_else(|| full_path.clone())
             .unwrap_or_else(|| {
                 let title = self.title(cx);
                 if title.is_empty() {
@@ -176,7 +182,7 @@ impl Viewer {
             .text_color(if can_show_in_folder {
                 theme.muted
             } else {
-                theme.muted.opacity(0.45)
+                theme.muted.opacity(tokens::OPACITY_DISABLED)
             })
             .children(icon_svg(
                 "ph:folder-open",
@@ -184,7 +190,7 @@ impl Viewer {
                 if can_show_in_folder {
                     theme.muted
                 } else {
-                    theme.muted.opacity(0.45)
+                    theme.muted.opacity(tokens::OPACITY_DISABLED)
                 },
             ));
         if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
@@ -204,7 +210,7 @@ impl Viewer {
         let folder_btn = folder_btn
             .tooltip(move |_, cx| cx.new(|_| StatusTip(folder_tip.clone(), theme)).into());
 
-        let path_tip = display_path.clone();
+        let path_tip = full_path.unwrap_or_else(|| display_name.clone());
         let path_label = div()
             .id("status-file-path")
             .flex_initial()
@@ -212,7 +218,7 @@ impl Viewer {
             .max_w(px(512. * scale))
             .truncate()
             .text_ellipsis_middle()
-            .child(format!("\u{2068}{display_path}\u{2069}"))
+            .child(format!("\u{2068}{display_name}\u{2069}"))
             .tooltip(move |_, cx| cx.new(|_| StatusTip(path_tip.clone(), theme)).into());
 
         let left = div()
