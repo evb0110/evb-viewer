@@ -162,9 +162,20 @@ struct Proposed {
     done: oneshot::Sender<bool>,
 }
 
+/// A startup notice produced while loading `settings.json` (W24).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartupNotice {
+    /// A corrupt or newer-version file was quarantined (with the quarantine path when the rename
+    /// succeeded) and defaults were restored.
+    Recovered(Option<PathBuf>),
+    /// The file could not be read due to an I/O or permission error and was left untouched.
+    StorageUnavailable,
+}
+
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
+    startup_notice: Option<StartupNotice>,
     path: Option<PathBuf>,
     data: Value,
     saved: Option<Vec<u8>>,
@@ -174,6 +185,8 @@ pub struct Settings {
     pub saving: bool,
     pending: bool,
     proposed: Option<Proposed>,
+    /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
+    waiters: Vec<oneshot::Sender<bool>>,
 }
 
 impl Global for Settings {}
@@ -205,40 +218,139 @@ fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
     fsio::write_atomic(path, bytes)
 }
 
+fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    for attempt in 0u32.. {
+        let suffix = if attempt == 0 {
+            format!("{now_ms}.corrupt")
+        } else {
+            format!("{now_ms}.{attempt}.corrupt")
+        };
+        let candidate = PathBuf::from(format!("{}.{suffix}", path.display()));
+        if fs::symlink_metadata(&candidate).is_err() {
+            fs::rename(path, &candidate)?;
+            return Ok(candidate);
+        }
+    }
+    unreachable!("attempt counter is unbounded")
+}
+
 impl Settings {
     pub fn load(profile: Option<&Path>) -> Self {
         let path = profile.map(|dir| dir.join("settings.json"));
-        let mut saved = None;
-        let result = (|| {
-            let Some(path) = &path else {
-                return Ok(json!({}));
-            };
-            saved = read(path).map_err(|_| "errors.settings.storageUnavailable")?;
-            let Some(bytes) = &saved else {
-                return Ok(json!({}));
-            };
-            let data: Value = serde_json::from_slice(bytes).map_err(|_| "errors.settings.load")?;
-            if !data.is_object() || (data.get("version").is_some() && !data["version"].is_u64()) {
-                return Err("errors.settings.load");
+        let Some(file) = path.as_deref() else {
+            return Self::from_state(None, json!({}), None, None, None, true);
+        };
+        let bytes = match read(file) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Self::from_state(path, json!({}), None, None, None, true),
+            Err(_) => {
+                // Leave the file untouched on transient I/O or permission errors (W24).
+                return Self::from_state(
+                    path,
+                    json!({}),
+                    None,
+                    Some("errors.settings.storageUnavailable"),
+                    Some(StartupNotice::StorageUnavailable),
+                    false,
+                );
             }
-            if data["version"].as_u64().is_some_and(|v| v > VERSION) {
-                return Err("errors.settings.newerVersion");
+        };
+        let parsed = serde_json::from_slice::<Value>(&bytes).ok().filter(|data| {
+            data.is_object()
+                && data.get("version").is_none_or(Value::is_u64)
+                && data["version"].as_u64().is_none_or(|v| v <= VERSION)
+        });
+        if let Some(data) = parsed {
+            return Self::from_state(path, data, Some(bytes), None, None, true);
+        }
+        // Corrupt or newer-version file: quarantine it aside, write writable defaults, and tell
+        // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
+        match quarantine_corrupt_file(file) {
+            Ok(quarantined) => {
+                let data = json!({ "version": VERSION });
+                let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
+                let (saved, error) = match fsio::write_atomic(file, &default_bytes) {
+                    Ok(()) => (Some(default_bytes), None),
+                    Err(_) => (None, Some("errors.settings.save")),
+                };
+                Self::from_state(
+                    path,
+                    data,
+                    saved,
+                    error,
+                    Some(StartupNotice::Recovered(Some(quarantined))),
+                    true,
+                )
             }
-            Ok(data)
-        })();
-        let error = result.as_ref().err().copied();
-        let data = result.unwrap_or_else(|_| json!({}));
+            Err(_) => Self::from_state(
+                path,
+                json!({}),
+                Some(bytes),
+                Some("errors.settings.load"),
+                Some(StartupNotice::Recovered(None)),
+                false,
+            ),
+        }
+    }
+
+    fn from_state(
+        path: Option<PathBuf>,
+        data: Value,
+        saved: Option<Vec<u8>>,
+        error: Option<&'static str>,
+        startup_notice: Option<StartupNotice>,
+        writable: bool,
+    ) -> Self {
         Self {
             active: Preferences::from_json(&data),
             path,
             data,
             error,
+            startup_notice,
             saved,
-            writable: error.is_none(),
+            writable,
             saving: false,
             pending: false,
             proposed: None,
+            waiters: Vec::new(),
         }
+    }
+
+    /// Consumes and formats the startup notice from loading `settings.json`, if any (W24).
+    pub fn take_startup_notice(cx: &mut App) -> Option<String> {
+        let store = cx.global_mut::<Self>();
+        let notice = store.startup_notice.take()?;
+        let strings = &store.active.strings;
+        Some(match notice {
+            StartupNotice::Recovered(Some(path)) => strings
+                .text("errors.settings.recoveredWithPath")
+                .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display())),
+            StartupNotice::Recovered(None) => strings.text("errors.settings.recovered").to_owned(),
+            StartupNotice::StorageUnavailable => strings
+                .text("errors.settings.storageUnavailable")
+                .to_owned(),
+        })
+    }
+
+    /// Resolves once every pending settings edit (including edits queued while an earlier flush is
+    /// in flight) has settled on disk (W26).
+    pub fn drain(cx: &mut App) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        if !cx.has_global::<Self>() {
+            let _ = tx.send(true);
+            return rx;
+        }
+        Self::flush(cx);
+        let store = cx.global_mut::<Self>();
+        if !store.saving && !store.pending && store.proposed.is_none() {
+            let _ = tx.send(store.error.is_none());
+        } else {
+            store.waiters.push(tx);
+        }
+        rx
     }
 
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
@@ -381,6 +493,12 @@ impl Settings {
                             let _ = proposal.done.send(true);
                         }
                         Self::flush(cx);
+                        let store = cx.global_mut::<Self>();
+                        if !store.saving && !store.pending && store.proposed.is_none() {
+                            for waiter in store.waiters.drain(..) {
+                                let _ = waiter.send(true);
+                            }
+                        }
                     }
                     Err(_) => {
                         store.pending |= edited;
@@ -390,6 +508,12 @@ impl Settings {
                             let _ = proposal.done.send(false);
                         }
                         store.error = Some("errors.settings.save");
+                        let notice = store.active.strings.text("errors.settings.save").to_owned();
+                        for waiter in store.waiters.drain(..) {
+                            let _ = waiter.send(false);
+                        }
+                        // W24: keep save failures visible in the window even after Settings closes.
+                        crate::workspace::session::add_notice(notice, cx);
                     }
                 }
                 cx.refresh_windows();
@@ -530,11 +654,51 @@ mod tests {
         for bad in [r#"{"version":99}"#, "[]", "broken"] {
             fs::write(&file, bad).unwrap();
             assert!(write(&file, Some(&bytes), &bytes).is_err());
-            let rejected = Settings::load(Some(&dir));
-            assert!(!rejected.writable);
-            assert!(rejected.error.is_some());
-            assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+            let recovered = Settings::load(Some(&dir));
+            assert!(
+                recovered.writable,
+                "quarantined settings must start writable on defaults (W24)"
+            );
+            assert!(recovered.error.is_none());
+            let Some(StartupNotice::Recovered(Some(quarantined))) = recovered.startup_notice else {
+                panic!("expected quarantine startup notice for {bad}");
+            };
+            assert_eq!(fs::read_to_string(&quarantined).unwrap(), bad);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["version"],
+                VERSION
+            );
         }
+        // Unreadable settings (e.g., directory at settings.json) are left untouched and reported.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let unreadable = Settings::load(Some(&dir));
+        assert!(!unreadable.writable);
+        assert_eq!(unreadable.error, Some("errors.settings.storageUnavailable"));
+        assert_eq!(
+            unreadable.startup_notice,
+            Some(StartupNotice::StorageUnavailable)
+        );
+        assert!(file.is_dir());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn drain_waits_for_edits_made_during_the_final_flush(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut drained = cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+            assert!(cx.global::<Settings>().saving);
+            // Queue a second edit while the first flush is already in flight.
+            Settings::change(3, 1, cx);
+            assert!(cx.global::<Settings>().pending);
+            Settings::drain(cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(drained.try_recv().unwrap(), Some(true));
+        let reloaded = Settings::load(Some(dir.path()));
+        assert!(reloaded.active.dark);
+        assert_eq!(reloaded.data["defaultZoomPreset"], "fit-height");
     }
 }

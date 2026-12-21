@@ -7,8 +7,8 @@
 //! Electron's `pageOverrideDefaults` (choices for all pages) has no native control yet; a stored one
 //! is kept as it is when the entry is written again.
 use super::settings::{
-    Alignment, Binarization, Despeckle, LayoutMode, MARGIN_MAX_MM, Margins, Options, OutputMode,
-    PageOverride, ReadingOrder,
+    Alignment, Binarization, Despeckle, Half, LayoutMode, MARGIN_MAX_MM, Margins, Options,
+    OutputMode, PageLayout, PageOverride, ReadingOrder,
 };
 use crate::store::fsio;
 use serde_json::{Map, Value, json};
@@ -176,27 +176,126 @@ pub fn path(profile: &Path) -> PathBuf {
     profile.join(FILE_NAME)
 }
 
-/// Reads the file. One that cannot be read is moved aside and the defaults are used.
-pub fn load(profile: &Path, now_ms: f64) -> Saved {
+/// Reads the file. A missing file starts with defaults; a corrupt or unsupported file is moved
+/// aside and defaults are used. Any other I/O error is returned so callers do not treat an
+/// unreadable file as empty and overwrite other documents' choices.
+pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
-        Err(_) => return Saved::default(),
+        Err(error) if fsio::is_missing(&error) => return Ok(Saved::default()),
+        Err(error) => return Err(error),
     };
     match serde_json::from_slice::<Value>(&bytes)
         .ok()
         .as_ref()
         .and_then(decode)
     {
-        Some(saved) => saved,
+        Some(saved) => Ok(saved),
         None => {
             let _ = std::fs::rename(
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
             );
-            Saved::default()
+            Ok(Saved::default())
         }
     }
+}
+
+/// Merges edits made before `loaded` arrived (compared against `Options::default()`) on top of
+/// `loaded`, keeping stored preferences and per-document choices for every field the user did not
+/// touch while loading.
+pub fn merge_edits(loaded: &Options, edited: &Options) -> Options {
+    let base = Options::default();
+    let mut merged = loaded.clone();
+    if edited.preserve_original_quality != base.preserve_original_quality {
+        merged.preserve_original_quality = edited.preserve_original_quality;
+    }
+    if edited.layout_mode != base.layout_mode {
+        merged.layout_mode = edited.layout_mode;
+    }
+    if edited.output_mode != base.output_mode {
+        merged.output_mode = edited.output_mode;
+    }
+    if edited.binarization != base.binarization {
+        merged.binarization = edited.binarization;
+    }
+    if edited.normalize_illumination != base.normalize_illumination {
+        merged.normalize_illumination = edited.normalize_illumination;
+    }
+    if edited.thickness != base.thickness {
+        merged.thickness = edited.thickness;
+    }
+    if edited.crop != base.crop {
+        merged.crop = edited.crop;
+    }
+    if edited.match_page_size != base.match_page_size {
+        merged.match_page_size = edited.match_page_size;
+    }
+    if edited.page_alignment != base.page_alignment {
+        merged.page_alignment = edited.page_alignment;
+    }
+    if edited.margins_mm.left_mm != base.margins_mm.left_mm {
+        merged.margins_mm.left_mm = edited.margins_mm.left_mm;
+    }
+    if edited.margins_mm.top_mm != base.margins_mm.top_mm {
+        merged.margins_mm.top_mm = edited.margins_mm.top_mm;
+    }
+    if edited.margins_mm.right_mm != base.margins_mm.right_mm {
+        merged.margins_mm.right_mm = edited.margins_mm.right_mm;
+    }
+    if edited.margins_mm.bottom_mm != base.margins_mm.bottom_mm {
+        merged.margins_mm.bottom_mm = edited.margins_mm.bottom_mm;
+    }
+    if edited.despeckle_level != base.despeckle_level {
+        merged.despeckle_level = edited.despeckle_level;
+    }
+    if edited.auto_dewarp != base.auto_dewarp {
+        merged.auto_dewarp = edited.auto_dewarp;
+    }
+    if edited.auto_dewarp_depth != base.auto_dewarp_depth {
+        merged.auto_dewarp_depth = edited.auto_dewarp_depth;
+    }
+    if edited.reading_order != base.reading_order {
+        merged.reading_order = edited.reading_order;
+    }
+    if edited.skip_blank_pages != base.skip_blank_pages {
+        merged.skip_blank_pages = edited.skip_blank_pages;
+    }
+    for (&page, edited_page) in &edited.page_overrides {
+        let mut target = merged.page(page);
+        if edited_page.rotation_degrees != 0 {
+            target.rotate_to(edited_page.rotation_degrees);
+        }
+        if edited_page.layout_override != PageLayout::Auto {
+            target.layout_override = edited_page.layout_override;
+        }
+        if edited_page.excluded {
+            target.excluded = true;
+        }
+        if let Some(split) = edited_page.manual_split {
+            target.manual_split = Some(split);
+        }
+        if let Some(skew) = edited_page.manual_skew_degrees {
+            target.manual_skew_degrees = Some(skew);
+        }
+        if let Some(output) = edited_page.output_mode_override {
+            target.output_mode_override = Some(output);
+        }
+        for half in [Half::Full, Half::Left, Half::Right] {
+            if let Some(box_rect) = edited_page.manual_content_boxes.get(half).copied() {
+                target.manual_content_boxes.set(half, Some(box_rect));
+            }
+            if let Some(alignment) = edited_page.placement_overrides.get(half).copied() {
+                target.placement_overrides.set(half, Some(alignment));
+            }
+        }
+        if let Some(page_margins) = edited_page.margins_mm {
+            target.margins_mm = Some(page_margins);
+        }
+        merged.set_page(page, target);
+    }
+    merged
 }
 
 impl Saved {
@@ -306,7 +405,7 @@ pub fn update(
 ) -> std::io::Result<()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms);
+    let mut saved = load(profile, now_ms)?;
     saved.record(options, sha256, now_ms);
     save(profile, &saved)
 }
@@ -377,7 +476,7 @@ mod tests {
             });
         });
         update(&dir, &options, Some(A), 1_000.0).unwrap();
-        let saved = load(&dir, 2_000.0);
+        let saved = load(&dir, 2_000.0).unwrap();
         assert_eq!(
             saved.options_for(Some(A)),
             options,
@@ -398,7 +497,7 @@ mod tests {
         );
         // Returning a document to its preferences removes its entry.
         update(&dir, &other, Some(A), 3_000.0).unwrap();
-        assert!(load(&dir, 4_000.0).documents.is_empty());
+        assert!(load(&dir, 4_000.0).unwrap().documents.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -423,10 +522,84 @@ mod tests {
             "past 180 days entries go"
         );
         std::fs::write(path(&dir), b"{ not json").unwrap();
-        assert_eq!(load(&dir, 7.0), Saved::default());
+        assert_eq!(load(&dir, 7.0).unwrap(), Saved::default());
         assert!(!path(&dir).exists());
         assert!(dir.join(format!("{FILE_NAME}.7.corrupt")).exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_error_other_than_missing_fails_load_and_refuses_to_overwrite() {
+        let dir = scratch("read-error");
+        let file = path(&dir);
+        // A directory at the settings path triggers a non-missing read error on every OS.
+        std::fs::create_dir(&file).unwrap();
+        let err = load(&dir, 1_000.0).unwrap_err();
+        assert!(!fsio::is_missing(&err));
+        let options = Options {
+            binarization: Binarization::Wolf,
+            ..Default::default()
+        };
+        assert!(update(&dir, &options, Some(A), 2_000.0).is_err());
+        assert!(file.is_dir(), "unreadable path must remain untouched");
+        std::fs::remove_dir(&file).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut book_a = Options::default();
+            book_a.edit_page(1, |page| page.excluded = true);
+            update(&dir, &book_a, Some(A), 1_000.0).unwrap();
+            let before = std::fs::read(&file).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let readable_as_root = std::fs::read(&file).is_ok();
+            if !readable_as_root {
+                assert!(load(&dir, 2_000.0).is_err());
+                assert!(update(&dir, &options, Some(B), 2_000.0).is_err());
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+                assert_eq!(
+                    std::fs::read(&file).unwrap(),
+                    before,
+                    "a read failure must not drop other books' choices"
+                );
+            } else {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn merge_edits_keeps_loaded_choices_and_applies_preload_edits() {
+        let mut loaded = Options {
+            binarization: Binarization::Wolf,
+            layout_mode: LayoutMode::ForceTwoPage,
+            margins_mm: Margins::all(8.0),
+            ..Default::default()
+        };
+        loaded.edit_page(2, |page| {
+            page.rotate_to(90);
+            page.layout_override = PageLayout::Spread;
+        });
+        let mut edited = Options {
+            crop: false,
+            ..Default::default()
+        };
+        edited.edit_page(2, |page| page.excluded = true);
+        edited.edit_page(3, |page| {
+            page.output_mode_override = Some(OutputMode::Color)
+        });
+
+        let merged = merge_edits(&loaded, &edited);
+        assert_eq!(merged.binarization, Binarization::Wolf);
+        assert_eq!(merged.layout_mode, LayoutMode::ForceTwoPage);
+        assert_eq!(merged.margins_mm, Margins::all(8.0));
+        assert!(!merged.crop);
+        let page2 = merged.page(2);
+        assert_eq!(page2.rotation_degrees, 90);
+        assert_eq!(page2.layout_override, PageLayout::Spread);
+        assert!(page2.excluded);
+        assert_eq!(merged.page(3).output_mode_override, Some(OutputMode::Color));
     }
 
     /// A file Electron wrote reads as it reads there: schema 1's `top-center` is the old default, a
