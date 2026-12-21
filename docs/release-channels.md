@@ -163,8 +163,13 @@ the endpoint no longer selects it and deliver a higher known-good Next build.
   `desktop/updater/**`, `desktop/scripts/**`, `desktop/build.rs`, embedded
   external inputs, deleted files, or platform-gated `.rs` files) and every
   `main` push run all three desktop OSes plus `Desktop Native Windows Exe`
-  (`evb-viewer-next-x86_64-pc-windows-msvc`). Nightly and `release.yml` keep
-  full thin-LTO release builds across all five targets.
+  (`evb-viewer-next-x86_64-pc-windows-msvc`). PR and `main` CI desktop Windows
+  jobs (`desktop_native`, `desktop_native_windows_exe`, and `warm-ci-caches.yml`)
+  run on `windows-2025` for fast cache extraction, with `Desktop Native Windows Exe`
+  compiling `evb-desktop` at `opt-level=1` over `-O2` dependencies (`LTO=off`,
+  `CGU=16`) for functional `bgk-win11` D25 checks. `release.yml`, `ci-nightly.yml`,
+  `store-appx.yml`, and `offload.yml` stay on `windows-2022` and keep full
+  thin-LTO `-O3` (`CGU=1`) release builds across all five targets.
 - To request the PR-built `evb-viewer-next-x86_64-pc-windows-msvc` artifact on
   a platform-neutral PR (for `bgk-win11` D25 checks), either apply the
   `windows-exe` PR label or include `[windows-exe]` in the PR body. Use the
@@ -194,9 +199,10 @@ sets a single top-level switch: `DESKTOP_FOCUS: 'true'`.
   (`workflow_dispatch` or `schedule`) passed `gates_ok` on that commit. EVB Viewer
   Next (`publish_next=true`) and rehearsals keep using `main`'s exact-SHA push
   `gates_ok` verdict directly. A red daily scheduled run automatically opens or
-  comments on a `ci-daily-failure` GitHub issue with the failing jobs and commit
-  range since the last green daily run, blocking the next Stable release (not
-  Next desktop work).
+  comments on a `ci-daily-failure` GitHub issue with only public facts (run URL,
+  failing job names, and commit range since the last green daily run), blocking
+  the next Stable release (not Next desktop work), and automatically closes any
+  open `ci-daily-failure` issue on the next green scheduled run.
 - **How to undo:** flip `DESKTOP_FOCUS: 'true'` to `DESKTOP_FOCUS: 'false'` in
   `.github/workflows/ci.yml` (one line) to restore full cross-product gating on
   `native/**` pushes and normal `push`-verdict Stable cutting.

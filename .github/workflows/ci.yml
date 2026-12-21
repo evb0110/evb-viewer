@@ -1115,7 +1115,6 @@ jobs:
       # Match native/Cargo.toml's debug = false in CI so desktop debug/test builds
       # link faster and stay well within the 10 GB cache ceiling.
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
 
     steps:
       - name: Checkout
@@ -1262,18 +1261,52 @@ jobs:
         env:
           DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
         run: |
-          pkg_args=()
+          crates=()
           while IFS= read -r crate; do
-            [ -n "$crate" ] && pkg_args+=(-p "$crate")
+            [ -n "$crate" ] && crates+=("$crate")
           done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
-          if ((${#pkg_args[@]} == 0)); then
-            pkg_args=(--workspace)
+          needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
+          if [ "$needs_desktop_integration" = "false" ]; then
+            if ((${#crates[@]} == 0)); then
+              cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
+              cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
+              cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
+            else
+              run_desktop=false
+              other_pkg_args=()
+              for crate in "${crates[@]}"; do
+                if [ "$crate" = "evb-desktop" ]; then
+                  run_desktop=true
+                else
+                  other_pkg_args+=(-p "$crate")
+                fi
+              done
+              if [ "$run_desktop" = "true" ]; then
+                cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
+                cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
+              fi
+              if ((${#other_pkg_args[@]} > 0)); then
+                cargo test --locked --offline --target "$TARGET" "${other_pkg_args[@]}"
+              fi
+            fi
+          else
+            pkg_args=()
+            for crate in "${crates[@]}"; do
+              pkg_args+=(-p "$crate")
+            done
+            if ((${#pkg_args[@]} == 0)); then
+              pkg_args=(--workspace)
+            fi
+            cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
           fi
-          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
 
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc' }}
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' && matrix.mode == 'full' }}
+        run: rm -rf "target/$TARGET/debug/build/evb-desktop"
 
   # Runs in parallel with desktop_native on main, platform-sensitive PRs, and
   # neutral PRs carrying the `windows-exe` / `all-desktop-os` label or
@@ -1284,7 +1317,7 @@ jobs:
     name: Desktop Native Windows Exe
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.desktop_windows_exe == 'true' }}
     needs: changed_areas
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 30
     defaults:
       run:
@@ -1295,6 +1328,7 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      EVB_DESKTOP_RELEASE_OPT_LEVEL: '1'
 
     steps:
       - name: Checkout
@@ -1355,7 +1389,7 @@ jobs:
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Release build
-        run: cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next
+        run: cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next --config 'profile.release.package.evb-desktop.opt-level=1'
 
       - name: Build report
         run: node scripts/build-report.mjs --target "$TARGET"
@@ -1368,6 +1402,10 @@ jobs:
           path: desktop/target/x86_64-pc-windows-msvc/release/evb-viewer-next.exe
           if-no-files-found: error
           retention-days: 14
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: rm -rf "target/$TARGET/release/build/evb-desktop" "target/$TARGET/release/evb-viewer-next"*
 
   # The one desktop production build of a run: the strict build, held to the
   # warning allowlist, of the renderer the packaged app loads, the Nitro server
@@ -2526,8 +2564,8 @@ jobs:
           if-no-files-found: error
 
   notify_scheduled_failure:
-    name: Report scheduled full-CI failure
-    if: ${{ always() && github.event_name == 'schedule' && needs.gates_ok.result != 'success' }}
+    name: Sync scheduled full-CI status issue
+    if: ${{ always() && github.event_name == 'schedule' }}
     needs: [gates_ok]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -2544,18 +2582,27 @@ jobs:
           filter: blob:none
           sparse-checkout: scripts
 
-      - name: File or update daily full-CI failure issue
+      - name: Sync daily full-CI status issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          GATES_RESULT: ${{ needs.gates_ok.result }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HEAD_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$GATES_RESULT" = "success" ]; then
+            open_issues="$(gh issue list --repo "$GH_REPO" --state open --label ci-daily-failure --limit 20 --json number --jq '.[].number')"
+            for num in $open_issues; do
+              gh issue close "$num" --repo "$GH_REPO" \
+                --comment "Daily full cross-product CI on \`main\` is green again: ${RUN_URL} (\`${HEAD_SHA:0:10}\`)."
+            done
+            exit 0
+          fi
           failed_jobs="$(gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
-            --jq '.jobs[] | select(.name != "Report scheduled full-CI failure" and .name != "gates_ok" and .conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion // .status)"')"
+            --jq '.jobs[] | select(.name != "Sync scheduled full-CI status issue" and .name != "gates_ok" and .conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion // .status)"')"
           if [ -z "$failed_jobs" ]; then
             failed_jobs="- gates_ok (or upstream job did not succeed)"
           fi
@@ -2573,10 +2620,10 @@ jobs:
             "### Failing jobs" \
             "${failed_jobs}" \
             "Inspect the failing job logs above and route a fix before cutting Stable.")"
-          gh label create ci-daily-failure --color B60205 --description "Daily full cross-product CI failure on main" 2>/dev/null || true
-          existing="$(gh issue list --state open --label ci-daily-failure --limit 1 --json number --jq '.[0].number // ""')"
+          gh label create ci-daily-failure --repo "$GH_REPO" --color B60205 --description "Daily full cross-product CI failure on main" 2>/dev/null || true
+          existing="$(gh issue list --repo "$GH_REPO" --state open --label ci-daily-failure --limit 1 --json number --jq '.[0].number // ""')"
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "$body"
+            gh issue comment "$existing" --repo "$GH_REPO" --body "$body"
           else
-            gh issue create --title "Daily full CI failed on main (${HEAD_SHA:0:10})" --label ci-daily-failure --body "$body"
+            gh issue create --repo "$GH_REPO" --title "Daily full CI failed on main (${HEAD_SHA:0:10})" --label ci-daily-failure --body "$body"
           fi

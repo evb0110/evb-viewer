@@ -595,6 +595,7 @@ function isUniqueSubset(values, allowed) {
 
 const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
     'desktop/updater/**',
+    'desktop/src/version.rs',
     'desktop/Cargo.toml',
     'desktop/Cargo.lock',
     'desktop/.cargo/**',
@@ -626,7 +627,7 @@ const DESKTOP_NATIVE_FULL_MATRIX = Object.freeze([
         label: 'Desktop Native (aarch64-apple-darwin)',
     }),
     Object.freeze({
-        os: 'windows-2022',
+        os: 'windows-2025',
         target: 'x86_64-pc-windows-msvc',
         mode: /** @type {'full'} */ ('full'),
         label: 'Desktop Native (x86_64-pc-windows-msvc)',
@@ -641,7 +642,7 @@ const DESKTOP_NATIVE_NEUTRAL_MATRIX = Object.freeze([
         label: 'Desktop Native (x86_64-unknown-linux-gnu)',
     }),
     Object.freeze({
-        os: 'windows-2022',
+        os: 'windows-2025',
         target: 'x86_64-pc-windows-msvc',
         mode: /** @type {'check'} */ ('check'),
         label: 'Desktop Native Check (x86_64-pc-windows-msvc)',
@@ -743,10 +744,11 @@ export function selectDesktopScope(
 }
 
 /**
- * Selects which desktop workspace crates need clippy and test coverage on a PR.
- * Returns `[]` (full desktop workspace) on push/dispatch, null file lists, or
- * any change touching `desktop/updater/**`, desktop Cargo manifests/toolchain,
- * vendored crates, or unclassified fallback files.
+ * Selects which desktop workspace crates need clippy and test coverage on a PR
+ * or main push. Returns `[]` (full desktop workspace) on dispatch/schedule,
+ * null file lists, or any change touching `desktop/updater/**`,
+ * `desktop/src/version.rs`, desktop Cargo manifests/toolchain, vendored crates,
+ * or unclassified fallback files.
  * @param {string[] | null} files
  * @param {string} event
  * @param {boolean} desktopSelected
@@ -754,7 +756,13 @@ export function selectDesktopScope(
  * @returns {string[]}
  */
 function selectDesktopCrates(files, event, desktopSelected, fellBackToAll) {
-    if (!desktopSelected || event !== 'pull_request' || !Array.isArray(files) || files.length === 0 || fellBackToAll) {
+    if (
+        !desktopSelected ||
+        (event !== 'pull_request' && event !== 'push') ||
+        !Array.isArray(files) ||
+        files.length === 0 ||
+        fellBackToAll
+    ) {
         return [];
     }
     if (files.some((file) => matchesAny(file, DESKTOP_FULL_WORKSPACE_PATTERNS))) {
@@ -1157,7 +1165,7 @@ export function requireWorkflowGates(needs, event) {
         const desktopCrates = JSON.parse(outputs.desktop_crates);
         if (
             !isUniqueSubset(desktopCrates, CANONICAL_DESKTOP_CRATES) ||
-            (desktopCrates.length > 0 && (event !== 'pull_request' || !jobs.has('desktop_native')))
+            (desktopCrates.length > 0 && ((event !== 'pull_request' && event !== 'push') || !jobs.has('desktop_native')))
         ) {
             throw new Error('Invalid desktop_native crate selection');
         }
