@@ -1165,7 +1165,21 @@ impl Viewer {
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
             return;
         }
-        let focus = self.focus_state(window, cx);
+        let mut focus = self.focus_state(window, cx);
+        // A page menu can outlive the view's edit projection. Let the
+        // document refuse these captured targets before starting a write.
+        if !focus.editable
+            && matches!(
+                action,
+                DeletePages | RotatePagesClockwise | RotatePagesCounterclockwise
+            )
+            && let Some(targets) = &pages
+            && targets.generation == self.shown_generation()
+            && let Some(shared) = self.shared().map(|shared| shared.read(cx))
+            && shared.current(targets.generation).is_err()
+        {
+            focus.editable = shared.edits.as_ref().is_some_and(PilotEdit::editable);
+        }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
             return;

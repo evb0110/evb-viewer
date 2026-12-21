@@ -3030,6 +3030,43 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn a_captured_delete_cannot_start_on_a_read_only_document(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "read-only-page-menu");
+        let (shared, a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (
+                linked.shared.clone(),
+                linked.a.clone(),
+                linked.log.clone(),
+                linked.dir.clone(),
+            )
+        });
+        let delete = cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(3), gpui::point(px(10.), px(10.)), window, cx);
+                viewer
+                    .controls
+                    .menu_choice(Action::DeletePages, cx)
+                    .unwrap()
+            })
+        });
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.edits = None;
+                shared.commit_moved(
+                    crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap(),
+                    cx,
+                );
+            })
+        });
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.chosen(delete, window, cx)));
+        assert!(operated(&log, "tab-a").is_empty());
+        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// C3: F10 opens the application menu anchored to its button, not a modal list, with the menu
     /// bar's commands; a page's menu offers Stable's page commands for the page it opened on.
     #[gpui::test]
