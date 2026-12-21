@@ -91,6 +91,43 @@ impl RgbImage {
         if out_width <= self.width && out_height <= self.height {
             return self.area_average_to_dimensions(out_width, out_height);
         }
+        self.interpolate(out_width, out_height, (0, 0), (out_width, out_height))
+    }
+
+    /// The `width` by `height` rectangle at (`x`, `y`) of
+    /// `resample_to_dimensions(out_width, out_height)`, byte for byte. Where
+    /// the image grows, only that rectangle is allocated and sampled.
+    pub fn resample_region(
+        &self,
+        (out_width, out_height): (usize, usize),
+        (x, y): (usize, usize),
+        (width, height): (usize, usize),
+    ) -> Self {
+        assert!(width > 0 && x + width <= out_width);
+        assert!(height > 0 && y + height <= out_height);
+        let shrinks = out_width <= self.width && out_height <= self.height;
+        if !shrinks {
+            return self.interpolate(out_width, out_height, (x, y), (width, height));
+        }
+        let full = self.resample_to_dimensions(out_width, out_height);
+        let mut data = Vec::with_capacity(width * height * 3);
+        for row in y..y + height {
+            data.extend_from_slice(&full.row(row)[x * 3..(x + width) * 3]);
+        }
+        Self {
+            width,
+            height,
+            data,
+        }
+    }
+
+    fn interpolate(
+        &self,
+        out_width: usize,
+        out_height: usize,
+        (left, top): (usize, usize),
+        (width, height): (usize, usize),
+    ) -> Self {
         let intermediate = if out_width < self.width {
             Cow::Owned(self.area_average_to_dimensions(out_width, self.height))
         } else if out_height < self.height {
@@ -101,17 +138,19 @@ impl RgbImage {
         let x_map: Vec<(usize, usize, f64, f64)> =
             crate::gray::axis_samples(intermediate.width, out_width)
                 .into_iter()
+                .skip(left)
+                .take(width)
                 .map(|(x0, x1, wx)| (x0.wrapping_mul(3), x1.wrapping_mul(3), 1.0 - wx, wx))
                 .collect();
         let y_map = crate::gray::axis_samples(intermediate.height, out_height);
         let in_row_bytes = intermediate.width.wrapping_mul(3);
-        let mut output = Self::new(out_width, out_height, [0; 3]);
+        let mut output = Self::new(width, height, [0; 3]);
         output
             .data_mut()
-            .par_chunks_mut(out_width * 3)
+            .par_chunks_mut(width * 3)
             .enumerate()
             .for_each(|(output_y, row)| {
-                let (y0, y1, wy) = y_map[output_y];
+                let (y0, y1, wy) = y_map[top + output_y];
                 let wy0 = 1.0 - wy;
                 let top_row = intermediate.row(y0);
                 let bottom_row = intermediate.row(y1);
@@ -128,7 +167,7 @@ impl RgbImage {
                 #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
                 let mut ox = 0usize;
 
-                while ox < out_width {
+                while ox < width {
                     let (b0, b1, wx0, wx) = x_map[ox];
                     debug_assert!(b0 + 2 < in_row_bytes && b1 + 2 < in_row_bytes);
                     // SAFETY: `axis_samples` returns indices `< intermediate.width`, so
@@ -592,6 +631,23 @@ mod tests {
                 expected.data(),
                 "mismatch for {sw}x{sh} -> {ow}x{oh}"
             );
+            // Whole, unaligned, last column and row, and the far corner.
+            for (x, y, w, h) in [
+                (0, 0, ow, oh),
+                (ow / 3, oh / 3, ow.div_ceil(2), oh.div_ceil(2)),
+                (ow - 1, 0, 1, oh),
+                (0, oh - 1, ow, 1),
+                (ow - ow.min(7), oh - oh.min(5), ow.min(7), oh.min(5)),
+            ] {
+                let region = src.resample_region((ow, oh), (x, y), (w, h));
+                for row in 0..h {
+                    assert_eq!(
+                        region.row(row),
+                        &expected.row(y + row)[x * 3..(x + w) * 3],
+                        "region {x},{y} {w}x{h} of {sw}x{sh} -> {ow}x{oh}"
+                    );
+                }
+            }
         }
     }
 }

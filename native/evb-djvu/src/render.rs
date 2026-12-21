@@ -1102,10 +1102,14 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
     let Some(mut raster) = native(page, options.mode)? else {
         return Ok(None);
     };
+    let (mut x, mut y) = (x, y);
     if (raster.width(), raster.height()) != (tw, th) {
-        raster = raster.resample_to_dimensions(tw, th);
+        raster = raster.resample_region((tw, th), (x, y), (width, height));
+        (x, y) = (0, 0);
     }
-    if options.pixel_format == PixelFormat::Rgb && options.rect.is_none() {
+    if options.pixel_format == PixelFormat::Rgb
+        && (raster.width(), raster.height()) == (width, height)
+    {
         return Ok(Some(Raster {
             width,
             height,
