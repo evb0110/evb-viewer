@@ -627,9 +627,11 @@ mod tests {
         assert!(!djvu_names.contains(&strings.text("menu.pages")));
         let mut djvu_items = Vec::new();
         collect_actions(&djvu_menus, &mut djvu_items);
-        assert!(djvu_items
-            .iter()
-            .any(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::ConvertDjvu)));
+        assert!(
+            djvu_items
+                .iter()
+                .any(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::ConvertDjvu))
+        );
 
         // Focused text field enables Edit > Undo and Redo even when document is clean.
         let field_focused = MenuContext {
