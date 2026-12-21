@@ -18,7 +18,13 @@ use crate::ledger::{Lease, Ledger};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+/// Consecutive failure cap per thumbnail before surfacing an error until retry (SB-T4).
+pub const THUMBNAIL_MAX_ATTEMPTS: u8 = 3;
+/// Per-thumbnail render timeout matching Stable's thumbnail scheduler (SB-T4).
+pub const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The pixels of a tile are a function of exactly these fields.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -214,14 +220,19 @@ pub struct Counts {
 #[derive(Debug)]
 pub struct Tiles<I> {
     entries: HashMap<TileKey, Entry<I>>,
-    /// Requests in send order with their generation. The view process
-    /// answers in order; the session drops replies of older generations.
+    /// Viewport requests in send order with their generation.
     in_flight: VecDeque<(TileKey, u64)>,
+    /// Separate thumbnail lane requests in send order with generation and start time (SB-T4).
+    rail_in_flight: VecDeque<(TileKey, u64, Instant)>,
+    /// Consecutive thumbnail render failures per key (capped at `THUMBNAIL_MAX_ATTEMPTS`, SB-T4).
+    rail_failures: HashMap<TileKey, u8>,
     /// Retired tiles waiting for a frame painted without them.
     draining: Vec<(Option<I>, Lease, u64)>,
-    /// The wanted keys in priority order.
+    /// The wanted visible keys in priority order (viewport tiles, then visible rail thumbnails).
     plan: Vec<TileKey>,
-    /// Read-ahead keys, requested only after every wanted one.
+    /// Ordered thumbnail demand: visible thumbnails first, then render-overscan thumbnails (SB-T4/T5).
+    rail_plan: Vec<TileKey>,
+    /// Viewport read-ahead keys, requested only after every wanted viewport tile.
     ahead: Vec<TileKey>,
     frame: u64,
     pub counts: Counts,
@@ -232,8 +243,11 @@ impl<I> Default for Tiles<I> {
         Self {
             entries: HashMap::new(),
             in_flight: VecDeque::new(),
+            rail_in_flight: VecDeque::new(),
+            rail_failures: HashMap::new(),
             draining: Vec::new(),
             plan: Vec::new(),
+            rail_plan: Vec::new(),
             ahead: Vec::new(),
             frame: 0,
             counts: Counts::default(),
@@ -258,17 +272,18 @@ impl<I> Tiles<I> {
     /// reserved before prefetch, and speculation never sheds).
     #[cfg(test)]
     pub fn plan_ahead(&mut self, wanted: Vec<TileKey>, ahead: Vec<TileKey>, ledger: &mut Ledger) {
-        self.plan_with_rail(wanted, Vec::new(), ahead, ledger);
+        self.plan_with_rail(wanted, Vec::new(), Vec::new(), ahead, ledger);
     }
 
     /// Plans viewport visible tiles (`wanted`, always admitted via V-R06),
-    /// thumbnail rail tiles (`rail`, provisional and excluded from viewport
-    /// stand-ins), and speculative read-ahead (`ahead`, provisional and
-    /// bounded by combined CPU+GPU headroom).
+    /// visible thumbnail rail tiles (`rail_visible`, provisional), render-overscan
+    /// rail thumbnails (`rail_overscan`, provisional `ahead`), and speculative
+    /// viewport read-ahead (`ahead`, provisional and bounded by combined headroom).
     pub fn plan_with_rail(
         &mut self,
         wanted: Vec<TileKey>,
-        rail: Vec<TileKey>,
+        rail_visible: Vec<TileKey>,
+        rail_overscan: Vec<TileKey>,
         ahead: Vec<TileKey>,
         ledger: &mut Ledger,
     ) {
@@ -282,7 +297,14 @@ impl<I> Tiles<I> {
                 entry.ahead = true;
             }
         }
-        for key in &rail {
+        for key in &rail_overscan {
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.wanted = true;
+                entry.ahead = true;
+                entry.thumbnail = true;
+            }
+        }
+        for key in &rail_visible {
             if let Some(entry) = self.entries.get_mut(key) {
                 entry.wanted = true;
                 entry.ahead = false;
@@ -294,6 +316,19 @@ impl<I> Tiles<I> {
                 entry.wanted = true;
                 entry.ahead = false;
                 entry.thumbnail = false;
+            }
+        }
+        // Keep a larger committed thumbnail satisfying a smaller visible/overscan
+        // demand alive so it is not evicted during bucket downsizes (SB-T4).
+        let satisfied_holders: Vec<TileKey> = rail_visible
+            .iter()
+            .chain(&rail_overscan)
+            .filter_map(|demand| self.larger_committed_thumbnail_key(demand).cloned())
+            .collect();
+        for holder in &satisfied_holders {
+            if let Some(entry) = self.entries.get_mut(holder) {
+                entry.wanted = true;
+                entry.thumbnail = true;
             }
         }
         // Painted tiles only read ahead again are old views, evicted first.
@@ -357,20 +392,36 @@ impl<I> Tiles<I> {
                 },
             );
         }
-        // Demand-first rail thumbnails: provisional admission after visible tiles.
-        let new_rail: Vec<&TileKey> = rail
+        // Demand-first rail thumbnails: visible first, then render overscan.
+        // Skip keys already satisfied by a larger committed bucket or capped at 3 failures.
+        let mut rail_plan = Vec::with_capacity(rail_visible.len() + rail_overscan.len());
+        let mut new_rail: Vec<(&TileKey, bool)> = Vec::new();
+        for (key, is_overscan) in rail_visible
             .iter()
-            .filter(|key| !self.entries.contains_key(*key))
-            .collect();
+            .map(|k| (k, false))
+            .chain(rail_overscan.iter().map(|k| (k, true)))
+        {
+            if self.thumbnail_failed(key) {
+                continue;
+            }
+            if self.has_exact_or_larger_thumbnail(key) {
+                continue;
+            }
+            rail_plan.push(key.clone());
+            if !self.entries.contains_key(key) {
+                new_rail.push((key, is_overscan));
+            }
+        }
         let mut shed_rail = false;
-        for (index, key) in new_rail.iter().enumerate() {
+        for (index, &(key, is_overscan)) in new_rail.iter().enumerate() {
             let lease = match ledger.reserve(key.bytes()) {
                 Some(lease) => lease,
-                None if !shed_rail => {
+                None if !shed_rail && !is_overscan => {
                     shed_rail = true;
                     let needed: u64 = new_rail[index..]
                         .iter()
-                        .map(|key| key.bytes().saturating_mul(2))
+                        .filter(|(_, overscan)| !*overscan)
+                        .map(|(key, _)| key.bytes().saturating_mul(2))
                         .sum();
                     self.shed(needed, &wanted, true, ledger);
                     match ledger.reserve(key.bytes()) {
@@ -382,25 +433,28 @@ impl<I> Tiles<I> {
                     }
                 }
                 None => {
-                    self.counts.refused += 1;
+                    if !is_overscan {
+                        self.counts.refused += 1;
+                    }
                     continue;
                 }
             };
             self.entries.insert(
-                (*key).clone(),
+                key.clone(),
                 Entry {
                     state: State::Reserved,
                     lease,
                     wanted: true,
-                    ahead: false,
+                    ahead: is_overscan,
                     thumbnail: true,
                     painted: 0,
                 },
             );
         }
         let mut plan = wanted;
-        plan.extend(rail);
+        plan.extend(rail_visible);
         self.plan = plan;
+        self.rail_plan = rail_plan;
         // Old tiles stay only inside the reserve: keep room for one more view
         // of this size (combined CPU + GPU), and cap retained off-screen bytes
         // so large-RAM pools do not bloat idle RSS on ordinary documents, while
@@ -559,7 +613,8 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// The next request to send, if the policy allows one more in flight.
+    /// The next viewport tile request to send, if the policy allows one more in flight.
+    /// Viewport tiles (visible, then read-ahead) stay isolated from the thumbnail lane.
     pub fn next_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
         if self.in_flight.len() >= ledger.policy().in_flight {
             return None;
@@ -567,6 +622,7 @@ impl<I> Tiles<I> {
         let key = self
             .plan
             .iter()
+            .filter(|key| self.entries.get(*key).is_some_and(|e| !e.thumbnail))
             .chain(&self.ahead)
             .find(|key| {
                 self.entries
@@ -580,6 +636,74 @@ impl<I> Tiles<I> {
         Some(key)
     }
 
+    /// The next thumbnail request for the separate rail lane (SB-T4):
+    /// respects `policy.thumbnail_in_flight` (1/2/4 by tier), orders visible
+    /// thumbnails before render overscan, and yields while visible viewport
+    /// tiles are still waiting to be sent.
+    pub fn next_rail_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
+        if self.rail_in_flight.len() >= ledger.policy().thumbnail_in_flight.max(1) {
+            return None;
+        }
+        let viewport_waiting = self.plan.iter().any(|key| {
+            self.entries
+                .get(key)
+                .is_some_and(|entry| !entry.thumbnail && matches!(entry.state, State::Reserved))
+        });
+        if viewport_waiting {
+            return None;
+        }
+        let key = self
+            .rail_plan
+            .iter()
+            .find(|key| {
+                self.entries
+                    .get(*key)
+                    .is_some_and(|entry| entry.thumbnail && matches!(entry.state, State::Reserved))
+            })?
+            .clone();
+        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.rail_in_flight
+            .push_back((key.clone(), generation, Instant::now()));
+        self.counts.requests += 1;
+        Some(key)
+    }
+
+    /// Expires thumbnail renders that exceeded `THUMBNAIL_TIMEOUT` (30 s, SB-T4).
+    /// Increments their failure counter and returns the expired generations.
+    pub fn expire_timed_out_thumbnails(&mut self, now: Instant, ledger: &mut Ledger) -> Vec<u64> {
+        let mut expired = Vec::new();
+        let mut index = 0;
+        while index < self.rail_in_flight.len() {
+            if now.saturating_duration_since(self.rail_in_flight[index].2) >= THUMBNAIL_TIMEOUT {
+                let (key, generation, _) = self.rail_in_flight.remove(index).expect("indexed");
+                *self.rail_failures.entry(key.clone()).or_insert(0) = self
+                    .rail_failures
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                let _ = self.retire(&key, ledger);
+                expired.push(generation);
+            } else {
+                index += 1;
+            }
+        }
+        expired
+    }
+
+    /// Clears thumbnail failure counts so failed thumbnails can be retried (SB-T4).
+    pub fn retry_failed_thumbnails(&mut self) {
+        self.rail_failures.clear();
+    }
+
+    /// Whether `key` has reached the consecutive thumbnail failure limit (3 attempts, SB-T4).
+    pub fn thumbnail_failed(&self, key: &TileKey) -> bool {
+        self.rail_failures
+            .get(key)
+            .copied()
+            .is_some_and(|count| count >= THUMBNAIL_MAX_ATTEMPTS)
+    }
+
     /// The view process replies in send order. A tile reply carries no
     /// page number, so only its queued request can identify that page.
     pub fn pending(&self, generation: u64) -> Option<&TileKey> {
@@ -587,6 +711,17 @@ impl<I> Tiles<I> {
             .iter()
             .find(|(_, sent)| *sent == generation)
             .map(|(key, _)| key)
+            .or_else(|| {
+                self.rail_in_flight
+                    .iter()
+                    .find(|(_, sent, _)| *sent == generation)
+                    .map(|(key, _, _)| key)
+            })
+    }
+
+    /// Accounts for a cancelled tile request without charging a thumbnail failure attempt.
+    pub fn cancelled(&mut self, generation: u64, ledger: &mut Ledger) -> Delivery {
+        self.deliver(generation, false, true, ledger)
     }
 
     /// Accounts for a tile reply or a failure for `generation`. Stale unwanted
@@ -594,6 +729,16 @@ impl<I> Tiles<I> {
     /// dropped by the session, so they are retired here; wanted requests match
     /// by exact generation so pipelined replies can complete in any order.
     pub fn delivered(&mut self, generation: u64, ok: bool, ledger: &mut Ledger) -> Delivery {
+        self.deliver(generation, ok, false, ledger)
+    }
+
+    fn deliver(
+        &mut self,
+        generation: u64,
+        ok: bool,
+        cancelled: bool,
+        ledger: &mut Ledger,
+    ) -> Delivery {
         while self.in_flight.front().is_some_and(|(key, sent)| {
             *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
         }) {
@@ -601,28 +746,63 @@ impl<I> Tiles<I> {
             self.counts.stale += 1;
             let _ = self.retire(&key, ledger);
         }
-        let Some(position) = self
+        while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
+            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
+        }) {
+            let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
+            self.counts.stale += 1;
+            let _ = self.retire(&key, ledger);
+        }
+        if let Some(position) = self
             .in_flight
             .iter()
             .position(|(_, sent)| *sent == generation)
+        {
+            let (key, _) = self.in_flight.remove(position).expect("positioned");
+            let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
+            if !ok || !wanted {
+                self.counts.stale += u64::from(ok);
+                let _ = self.retire(&key, ledger);
+                return Delivery::Stale;
+            }
+            self.counts.delivered += 1;
+            self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
+            return Delivery::Ready(key);
+        }
+        let Some(position) = self
+            .rail_in_flight
+            .iter()
+            .position(|(_, sent, _)| *sent == generation)
         else {
             return Delivery::Unexpected;
         };
-        let (key, _) = self.in_flight.remove(position).expect("positioned");
+        let (key, _, _) = self.rail_in_flight.remove(position).expect("positioned");
         let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
-        if !ok || !wanted {
-            self.counts.stale += u64::from(ok);
+        if !ok {
+            if wanted && !cancelled {
+                let attempts = self.rail_failures.entry(key.clone()).or_insert(0);
+                *attempts = attempts.saturating_add(1);
+            }
+            let _ = self.retire(&key, ledger);
+            return Delivery::Stale;
+        }
+        self.rail_failures.remove(&key);
+        if !wanted {
+            self.counts.stale += 1;
             let _ = self.retire(&key, ledger);
             return Delivery::Stale;
         }
         self.counts.delivered += 1;
-        self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
+        self.entries.get_mut(&key).expect("rail in flight").state = State::CpuReady;
         Delivery::Ready(key)
     }
 
     /// The view process ended: no reply will come for anything in flight.
     pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
         while let Some((key, _)) = self.in_flight.pop_front() {
+            self.retire(&key, ledger);
+        }
+        while let Some((key, _, _)) = self.rail_in_flight.pop_front() {
             self.retire(&key, ledger);
         }
     }
@@ -644,6 +824,76 @@ impl<I> Tiles<I> {
             }
             _ => None,
         }
+    }
+
+    fn larger_committed_thumbnail_key(&self, demand: &TileKey) -> Option<&TileKey> {
+        self.entries
+            .iter()
+            .filter(|(existing, entry)| {
+                entry.thumbnail
+                    && matches!(
+                        entry.state,
+                        State::UploadPending(_) | State::Visible(_) | State::Retained(_)
+                    )
+                    && existing.document == demand.document
+                    && existing.revision == demand.revision
+                    && existing.appearance == demand.appearance
+                    && existing.page == demand.page
+                    && existing.rotation == demand.rotation
+                    && existing.raster.0 >= demand.raster.0
+            })
+            .max_by_key(|(existing, entry)| (existing.raster.0, entry.painted))
+            .map(|(existing, _)| existing)
+    }
+
+    /// Whether `demand` is already satisfied by an exact or larger committed
+    /// thumbnail bucket for the same `(document, revision, appearance, page, rotation)`
+    /// (`isCommittedDemandSatisfied`, SB-T4).
+    pub fn has_exact_or_larger_thumbnail(&self, demand: &TileKey) -> bool {
+        self.image(demand).is_some() || self.larger_committed_thumbnail_key(demand).is_some()
+    }
+
+    /// Best thumbnail image to paint for `demand` without blanking (SB-T7):
+    /// exact match first, then a larger committed bucket of the same revision
+    /// and appearance, then the newest retained thumbnail stand-in for the same
+    /// `(document, page)` across Save, page-op reopens, and annotation edits.
+    pub fn thumbnail_image<'a>(&'a self, demand: &'a TileKey) -> Option<(&'a TileKey, &'a I)> {
+        if let Some((key, entry)) = self.entries.get_key_value(demand)
+            && let State::UploadPending(image) | State::Visible(image) | State::Retained(image) =
+                &entry.state
+        {
+            return Some((key, image));
+        }
+        if let Some(holder) = self.larger_committed_thumbnail_key(demand)
+            && let Some((key, entry)) = self.entries.get_key_value(holder)
+            && let State::UploadPending(image) | State::Visible(image) | State::Retained(image) =
+                &entry.state
+        {
+            return Some((key, image));
+        }
+        self.entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                if !entry.thumbnail || key.document != demand.document || key.page != demand.page {
+                    return None;
+                }
+                let image = match &entry.state {
+                    State::UploadPending(image)
+                    | State::Visible(image)
+                    | State::Retained(image) => image,
+                    _ => return None,
+                };
+                let rank = (
+                    key.rotation == demand.rotation,
+                    key.revision == demand.revision,
+                    key.appearance == demand.appearance,
+                    entry.painted,
+                    key.raster.0,
+                );
+                Some((rank, (key, image)))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, pair)| pair)
     }
 
     /// Whether every key in `keys` (non-empty) has an image ready to paint
@@ -780,11 +1030,10 @@ impl<I> Tiles<I> {
         let keys: Vec<TileKey> = previous.entries.keys().cloned().collect();
         for key in keys {
             let can_adopt = previous.entries.get(&key).is_some_and(|entry| {
-                !entry.thumbnail
-                    && matches!(
-                        entry.state,
-                        State::Visible(_) | State::Retained(_) | State::UploadPending(_)
-                    )
+                matches!(
+                    entry.state,
+                    State::Visible(_) | State::Retained(_) | State::UploadPending(_)
+                )
             });
             let mapped_page = if !can_adopt || key.page == 0 {
                 None
@@ -823,7 +1072,7 @@ impl<I> Tiles<I> {
                     lease: entry.lease,
                     wanted: false,
                     ahead: false,
-                    thumbnail: false,
+                    thumbnail: entry.thumbnail,
                     painted: entry.painted,
                 },
             ) {
@@ -840,6 +1089,7 @@ impl<I> Tiles<I> {
             }
         }
         previous.plan.clear();
+        previous.rail_plan.clear();
         previous.ahead.clear();
         previous
     }
@@ -938,6 +1188,8 @@ impl<I> Tiles<I> {
             self.retire(&key, ledger);
         }
         self.plan.clear();
+        self.rail_plan.clear();
+        self.rail_failures.clear();
         self.ahead.clear();
     }
 
@@ -948,23 +1200,39 @@ impl<I> Tiles<I> {
             self.entries
                 .get(key)
                 .is_some_and(|entry| entry.ahead && entry.wanted)
-        }) && self.plan.iter().all(|key| {
+        }) && self.rail_in_flight.iter().all(|(key, _, _)| {
             self.entries
                 .get(key)
-                .is_some_and(|entry| matches!(entry.state, State::Visible(_)))
+                .is_some_and(|entry| entry.ahead && entry.wanted)
+        }) && self.plan.iter().all(|key| {
+            self.entries.get(key).is_some_and(|entry| {
+                matches!(entry.state, State::Visible(_))
+                    || (entry.thumbnail
+                        && (self.has_exact_or_larger_thumbnail(key) || self.thumbnail_failed(key)))
+            }) || self.has_exact_or_larger_thumbnail(key)
+                || self.thumbnail_failed(key)
         })
     }
 
-    /// Requests in flight for tiles the view needs now, read-ahead aside.
+    /// Requests in flight for tiles the view needs now, read-ahead and rail overscan aside.
     pub fn wanted_in_flight(&self) -> usize {
         self.in_flight
             .iter()
             .filter(|(key, _)| !self.entries.get(key).is_some_and(|entry| entry.ahead))
             .count()
+            + self
+                .rail_in_flight
+                .iter()
+                .filter(|(key, _, _)| !self.entries.get(key).is_some_and(|entry| entry.ahead))
+                .count()
     }
 
     pub fn in_flight_len(&self) -> usize {
         self.in_flight.len()
+    }
+
+    pub fn rail_in_flight_len(&self) -> usize {
+        self.rail_in_flight.len()
     }
 
     /// How many entries are in each state, wanted or not, for diagnostics.
@@ -1020,6 +1288,7 @@ impl<I> Tiles<I> {
     pub fn release_hidden(&mut self, ledger: &mut Ledger) -> Vec<I> {
         let mut dropped = self.discard_settled(ledger);
         self.plan.clear();
+        self.rail_plan.clear();
         self.ahead.clear();
         // An owed reply retires on arrival instead of being kept.
         for entry in self.entries.values_mut() {
@@ -1036,7 +1305,11 @@ impl<I> Tiles<I> {
     pub fn missing(&self) -> usize {
         self.plan
             .iter()
-            .filter(|key| !self.entries.contains_key(*key))
+            .filter(|key| {
+                !self.entries.contains_key(*key)
+                    && !self.has_exact_or_larger_thumbnail(key)
+                    && !self.thumbnail_failed(key)
+            })
             .count()
     }
 
@@ -1071,14 +1344,24 @@ mod tests {
         Ledger::new(Policy::CONSTRAINED)
     }
 
-    /// Requests and delivers every wanted tile, then paints two frames.
+    /// Requests and delivers every wanted tile and rail thumbnail, then paints two frames.
     fn settle(tiles: &mut Tiles<u32>, ledger: &mut Ledger, generation: u64) {
-        while let Some(key) = tiles.next_request(generation, ledger) {
+        let mut seq = generation * 100;
+        while let Some(key) = tiles.next_request(seq, ledger) {
             assert_eq!(
-                tiles.delivered(generation, true, ledger),
+                tiles.delivered(seq, true, ledger),
                 Delivery::Ready(key.clone())
             );
             tiles.uploaded(&key, 0);
+            seq += 1;
+        }
+        while let Some(key) = tiles.next_rail_request(seq, ledger) {
+            assert_eq!(
+                tiles.delivered(seq, true, ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 0);
+            seq += 1;
         }
         paint(tiles, ledger);
     }
@@ -1159,6 +1442,7 @@ mod tests {
             in_flight: 1,
             read_ahead: true,
             read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
         });
         let mut tiles = Tiles::<u32>::default();
         tiles.plan_ahead(vec![visible.clone()], vec![next.clone()], &mut tight);
@@ -1195,6 +1479,7 @@ mod tests {
             in_flight: 1,
             read_ahead: true,
             read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
         });
         // Combined share = 6 MiB. Page 1 holds 3 painted tiles (3 MiB CPU + 3 MiB GPU = 6 MiB).
         let mut tiles = Tiles::<u32>::default();
@@ -1338,6 +1623,7 @@ mod tests {
             in_flight: 1,
             read_ahead: false,
             read_ahead_pages: 0,
+            ..Policy::CONSTRAINED
         });
         let mut tiles = Tiles::<u32>::default();
         let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
@@ -1380,6 +1666,7 @@ mod tests {
             in_flight: 1,
             read_ahead: false,
             read_ahead_pages: 0,
+            ..Policy::CONSTRAINED
         });
         let mut tiles = Tiles::<u32>::default();
         let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
@@ -1412,6 +1699,7 @@ mod tests {
             in_flight: 1,
             read_ahead: true,
             read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
         });
         let mut tiles = Tiles::<u32>::default();
 
@@ -1488,6 +1776,7 @@ mod tests {
             in_flight: 1,
             read_ahead: false,
             read_ahead_pages: 0,
+            ..Policy::CONSTRAINED
         });
         let mut tiles = Tiles::<u32>::default();
 
@@ -1635,6 +1924,7 @@ mod tests {
             in_flight: 1,
             read_ahead: true,
             read_ahead_pages: 4,
+            ..Policy::CONSTRAINED
         });
         let mut tiles = Tiles::<u32>::default();
         // Page 1 at 1.0x (2 MiB, painted) + 4 MiB unpainted read-ahead (pages 2..3).
@@ -1798,6 +2088,7 @@ mod tests {
             vec![p1.clone(), p2.clone(), p3.clone()],
             vec![thumb1.clone()],
             Vec::new(),
+            Vec::new(),
             &mut ledger,
         );
         settle(&mut old, &mut ledger, 1);
@@ -1806,8 +2097,8 @@ mod tests {
         let deleted = PageMap::delete(3, &[1]).unwrap();
         let mut after_delete = Tiles::<u32>::default();
         let mut draining = after_delete.adopt_stand_ins(old, 2, Some(&deleted), 2, &mut ledger);
-        // Old page 2 + thumb1 were retired into draining (2 painted tiles).
-        assert_eq!(draining.draining(), 2);
+        // Only deleted old page 2 was retired into draining; surviving thumb1 was adopted for SB-T7.
+        assert_eq!(draining.draining(), 1);
         draining.frame_painted(&mut ledger);
         draining.frame_painted(&mut ledger);
         assert_eq!(draining.draining(), 0);
@@ -1823,13 +2114,24 @@ mod tests {
             page: 2,
             ..p1.clone()
         };
-        // New page 1 has old page 1's stand-in (not the thumbnail); new page 2 has old page 3's.
+        // New page 1 has old page 1's viewport stand-in (NEVER the thumbnail, D31/R09);
+        // new page 2 has old page 3's viewport stand-in.
         let s1: Vec<_> = after_delete.stand_ins(&new_p1).collect();
         assert_eq!(s1.len(), 1);
         assert_eq!(s1[0].0.scale, 1.0_f64.to_bits());
         let s2: Vec<_> = after_delete.stand_ins(&new_p2).collect();
         assert_eq!(s2.len(), 1);
         assert_eq!(s2[0].0.page, 2);
+        // SB-T7: rail thumbnail for surviving page 1 stays non-blank across reopen!
+        let new_thumb1 = TileKey {
+            document: 2,
+            revision: "r2".into(),
+            ..thumb1.clone()
+        };
+        assert!(
+            after_delete.thumbnail_image(&new_thumb1).is_some(),
+            "surviving page 1 keeps its thumbnail stand-in across reopen (SB-T7)"
+        );
 
         // Insert a new page after page 1 (zero-based after=1): new page 2 is Inserted -> NO stand-in!
         let inserted = PageMap::insert(2, 1, 1).unwrap();
@@ -1869,6 +2171,7 @@ mod tests {
         let ahead_p3 = key(10, 3, 1.0, 0);
         with_ahead.plan_with_rail(
             vec![key(10, 1, 1.0, 0)],
+            Vec::new(),
             Vec::new(),
             vec![ahead_p3.clone()],
             &mut ledger,
@@ -1924,6 +2227,7 @@ mod tests {
             vec![vp_p3.clone()],
             vec![thumb_p3.clone()],
             Vec::new(),
+            Vec::new(),
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
@@ -1932,6 +2236,7 @@ mod tests {
         tiles.plan_with_rail(
             vec![vp_p1.clone()],
             vec![thumb_p3.clone()],
+            Vec::new(),
             Vec::new(),
             &mut ledger,
         );
@@ -1943,6 +2248,174 @@ mod tests {
             tiles.image(&vp_p3).is_some(),
             "off-screen viewport page 3 must remain cached when its sidebar thumbnail is visible"
         );
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    /// SB-T4 / SB-T5: the separate thumbnail lane runs up to 1/2/4 concurrent renders
+    /// by tier, prioritizes visible thumbnails before render overscan, and yields while
+    /// visible viewport tiles are still queued.
+    #[test]
+    fn thumbnail_lane_respects_tier_concurrency_and_prioritizes_visible_before_overscan() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 32 << 20,
+            gpu_bytes: 32 << 20,
+            in_flight: 2,
+            thumbnail_in_flight: 4,
+            ..Policy::CONSTRAINED
+        });
+        let thumb = |page: u32| TileKey {
+            document: 1,
+            revision: "r1".into(),
+            appearance: 0,
+            page,
+            rotation: 0,
+            scale: 0.25_f64.to_bits(),
+            raster: (192, 256),
+            rect: [0, 0, 192, 256],
+        };
+        let mut tiles = Tiles::<u32>::default();
+        let vp1 = key(1, 1, 1.0, 0);
+        let visible = vec![thumb(2), thumb(3)];
+        let overscan = vec![thumb(4), thumb(5), thumb(6)];
+        tiles.plan_with_rail(
+            vec![vp1.clone()],
+            visible.clone(),
+            overscan.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        // While visible viewport tile is still Reserved, rail yields.
+        assert_eq!(tiles.next_rail_request(10, &ledger), None);
+        assert_eq!(tiles.next_request(1, &ledger), Some(vp1.clone()));
+        // Once viewport visible tile is in flight (no longer Reserved), rail fills up to 4 concurrent!
+        assert_eq!(
+            tiles.next_rail_request(10, &ledger),
+            Some(visible[0].clone())
+        );
+        assert_eq!(
+            tiles.next_rail_request(11, &ledger),
+            Some(visible[1].clone())
+        );
+        assert_eq!(
+            tiles.next_rail_request(12, &ledger),
+            Some(overscan[0].clone())
+        );
+        assert_eq!(
+            tiles.next_rail_request(13, &ledger),
+            Some(overscan[1].clone())
+        );
+        // 5th thumbnail waits at the cap of 4.
+        assert_eq!(tiles.next_rail_request(14, &ledger), None);
+        assert_eq!(tiles.rail_in_flight_len(), 4);
+        // Deliver viewport + visible thumbnails; overscan thumbnails in flight do NOT block rest.
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(vp1.clone())
+        );
+        tiles.uploaded(&vp1, 1);
+        tiles.painted(&vp1, &mut ledger);
+        for (req_id, k) in [(10, &visible[0]), (11, &visible[1])] {
+            assert_eq!(
+                tiles.delivered(req_id, true, &mut ledger),
+                Delivery::Ready(k.clone())
+            );
+            tiles.uploaded(k, req_id as u32);
+            tiles.painted(k, &mut ledger);
+        }
+        assert!(
+            tiles.at_rest(),
+            "render-overscan thumbnails in flight must not block rest"
+        );
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    /// SB-T4 + §7 Second review: a larger committed thumbnail bucket satisfies a
+    /// smaller demand without re-rendering, and 3 consecutive thumbnail failures
+    /// stop retries until explicitly reset.
+    #[test]
+    fn thumbnail_larger_bucket_satisfies_smaller_demand_and_failures_stop_after_three_attempts() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        let large = TileKey {
+            document: 1,
+            revision: "r1".into(),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 0.4_f64.to_bits(),
+            raster: (256, 320),
+            rect: [0, 0, 256, 320],
+        };
+        let small = TileKey {
+            scale: 0.3_f64.to_bits(),
+            raster: (192, 240),
+            rect: [0, 0, 192, 240],
+            ..large.clone()
+        };
+        tiles.plan_with_rail(
+            Vec::new(),
+            vec![large.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_rail_request(1, &ledger), Some(large.clone()));
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(large.clone())
+        );
+        tiles.uploaded(&large, 42);
+        tiles.painted(&large, &mut ledger);
+        // Demand shrinks to 192 px bucket: 256 px bucket satisfies it with zero new requests.
+        tiles.plan_with_rail(
+            Vec::new(),
+            vec![small.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(tiles.has_exact_or_larger_thumbnail(&small));
+        assert_eq!(tiles.next_rail_request(2, &ledger), None);
+        assert_eq!(tiles.thumbnail_image(&small).map(|(_, img)| *img), Some(42));
+        assert!(tiles.at_rest());
+
+        // 3 consecutive failures on page 2 stop further requests until retry_failed_thumbnails().
+        let failing = TileKey { page: 2, ..small };
+        for attempt in 1..=3u64 {
+            tiles.plan_with_rail(
+                Vec::new(),
+                vec![failing.clone()],
+                Vec::new(),
+                Vec::new(),
+                &mut ledger,
+            );
+            assert_eq!(
+                tiles.next_rail_request(10 + attempt, &ledger),
+                Some(failing.clone())
+            );
+            assert_eq!(
+                tiles.delivered(10 + attempt, false, &mut ledger),
+                Delivery::Stale
+            );
+        }
+        assert!(tiles.thumbnail_failed(&failing));
+        tiles.plan_with_rail(
+            Vec::new(),
+            vec![failing.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_rail_request(20, &ledger), None);
+        assert!(tiles.at_rest());
+        tiles.retry_failed_thumbnails();
+        assert!(!tiles.thumbnail_failed(&failing));
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);

@@ -143,6 +143,12 @@ pub struct Policy {
     pub read_ahead: bool,
     /// Leading-edge pages to read ahead in the scroll direction (0/1/2/4 by tier, V-R04).
     pub read_ahead_pages: usize,
+    /// Concurrent thumbnail renders for the sidebar rail (1/2/4 by tier, SB-T4).
+    pub thumbnail_in_flight: usize,
+    /// Virtualization overscan for thumbnail rows in logical pixels (320 low / 700 normal, SB-T5).
+    pub thumbnail_virtual_overscan_px: u32,
+    /// Render demand overscan for thumbnail rows in logical pixels (120 low / 420 normal, SB-T5).
+    pub thumbnail_render_overscan_px: u32,
 }
 
 impl Policy {
@@ -152,6 +158,9 @@ impl Policy {
         in_flight: 1,
         read_ahead: false,
         read_ahead_pages: 0,
+        thumbnail_in_flight: 1,
+        thumbnail_virtual_overscan_px: 320,
+        thumbnail_render_overscan_px: 120,
     };
 
     /// Combined CPU + GPU budget across all windows (V-R06).
@@ -173,6 +182,12 @@ impl Policy {
             Tier::Medium => 2,
             Tier::Large => 4,
         };
+        let (thumbnail_in_flight, thumbnail_virtual_overscan_px, thumbnail_render_overscan_px) =
+            match tier {
+                Tier::Constrained | Tier::Small => (1, 320, 120),
+                Tier::Medium => (2, 700, 420),
+                Tier::Large => (4, 700, 420),
+            };
         // Two pipelined tile requests on non-constrained tiers (B1 BGK sweep).
         Self {
             cpu_bytes: half,
@@ -180,6 +195,9 @@ impl Policy {
             in_flight: 2,
             read_ahead: read_ahead_pages > 0,
             read_ahead_pages,
+            thumbnail_in_flight,
+            thumbnail_virtual_overscan_px,
+            thumbnail_render_overscan_px,
         }
     }
 }
@@ -467,6 +485,7 @@ mod tests {
             in_flight: 1,
             read_ahead: false,
             read_ahead_pages: 0,
+            ..Policy::CONSTRAINED
         });
         // Combined CPU + GPU pool is 200 bytes.
         let mut first = ledger.reserve(60).unwrap();
@@ -493,6 +512,34 @@ mod tests {
     fn pool_scales_from_physical_ram_and_stays_bounded() {
         assert_eq!(resolve_pool_bytes(Some(2 * GIB)), 96 * MIB);
         assert_eq!(resolve_pool_bytes(Some(4 * GIB)), 192 * MIB);
+        // SB-T4 / SB-T5: thumbnail concurrency (1/2/4) and overscan (320/120 low, 700/420 normal).
+        let low = Policy::for_memory(Some(4 * GIB));
+        assert_eq!(
+            (
+                low.thumbnail_in_flight,
+                low.thumbnail_virtual_overscan_px,
+                low.thumbnail_render_overscan_px
+            ),
+            (1, 320, 120)
+        );
+        let med = Policy::for_memory(Some(8 * GIB));
+        assert_eq!(
+            (
+                med.thumbnail_in_flight,
+                med.thumbnail_virtual_overscan_px,
+                med.thumbnail_render_overscan_px
+            ),
+            (2, 700, 420)
+        );
+        let high = Policy::for_memory(Some(32 * GIB));
+        assert_eq!(
+            (
+                high.thumbnail_in_flight,
+                high.thumbnail_virtual_overscan_px,
+                high.thumbnail_render_overscan_px
+            ),
+            (4, 700, 420)
+        );
         assert_eq!(resolve_pool_bytes(None), 192 * MIB);
         let pool_8g = resolve_pool_bytes(Some(8 * GIB));
         assert!(

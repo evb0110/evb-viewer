@@ -786,7 +786,20 @@ impl Viewer {
             }
             SelectAll => {
                 // In the query field, Select All is the field's own.
-                if self.focus.is_focused(window)
+                // In the thumbnail rail, Select All selects every page (SB-T9).
+                if self
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .is_some_and(|s| s.focuses.rail.is_focused(window))
+                {
+                    let count = self.pages().len();
+                    if count > 0 {
+                        self.rail.selection.select_all(count);
+                        self.rested = false;
+                        self.input("select-all", json!({}));
+                    }
+                } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
                     && document.text.select_all()
