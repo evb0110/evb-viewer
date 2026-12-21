@@ -4,7 +4,9 @@
 //! Hooks for the release track's updater (section 13): `on_session_inspected` runs once the start-up
 //! claim has decided what the session holds, with the number of documents it brought back. The clean
 //! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
-//! and the last window's close quits the application, which runs GPUI's `on_app_quit` handlers.
+//! and the last window's close quits through the shutdown owner (`application::shutdown`), which
+//! ends with GPUI's `on_app_quit` handlers. A system shutdown skips the prompts: `preserve` makes
+//! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
 #[cfg(test)]
 mod tests;
@@ -59,6 +61,8 @@ enum Job {
         window: String,
         tag: &'static str,
     },
+    /// Answers once every job queued before it is done: true when no write since the last barrier failed.
+    Barrier(oneshot::Sender<bool>),
 }
 
 /// Checkpoint files are written in order on one thread. A window that closed is never written again:
@@ -77,6 +81,7 @@ impl Writer {
         let _ = thread::Builder::new()
             .name("evb-checkpoints".into())
             .spawn(move || {
+                let mut failed = false;
                 for job in receiver {
                     let tag = match job {
                         Job::Write {
@@ -99,9 +104,14 @@ impl Writer {
                                 let _ = written.send(result.is_ok());
                             }
                             if result.is_err() {
+                                failed = true;
                                 continue;
                             }
                             tag
+                        }
+                        Job::Barrier(done) => {
+                            let _ = done.send(!std::mem::take(&mut failed));
+                            continue;
                         }
                         Job::Remove { window, tag } => {
                             let _closed = shut.lock().unwrap();
@@ -381,6 +391,63 @@ pub fn retire_checkpoint_tagged(window: &str, tag: &'static str, cx: &App) {
     }
 }
 
+/// Resolves once every checkpoint queued so far is on disk: false when one of them failed.
+pub fn checkpoints_written(cx: &App) -> oneshot::Receiver<bool> {
+    let (done, receiver) = oneshot::channel();
+    match &cx.global::<Session>().writer {
+        Some(writer) => {
+            if let Err(mpsc::SendError(Job::Barrier(done))) = writer.sender.send(Job::Barrier(done))
+            {
+                let _ = done.send(false);
+            }
+        }
+        None => {
+            let _ = done.send(true);
+        }
+    }
+    receiver
+}
+
+/// Writes each window's pending checkpoint now, instead of after its delay.
+pub fn write_checkpoints(cx: &mut App) {
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| workspace.write_checkpoint_now(cx));
+    }
+}
+
+/// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
+/// pending scan preferences, pending settings writes, then each window's checkpoint naming their
+/// directories. True once all of it is on disk.
+pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    let drafts = documents(cx)
+        .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
+        .collect::<Vec<_>>();
+    let scan_prefs = documents(cx)
+        .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
+        .collect::<Vec<_>>();
+    let settings = crate::shell::settings::Settings::drain(cx);
+    cx.spawn(async move |cx| {
+        let mut written = true;
+        for draft in drafts {
+            written &= draft.await.unwrap_or(false);
+        }
+        for prefs in scan_prefs {
+            written &= prefs.await.unwrap_or(false);
+        }
+        written &= settings.await.unwrap_or(false);
+        let checkpoints = cx.update(|cx| {
+            write_checkpoints(cx);
+            checkpoints_written(cx)
+        });
+        written & checkpoints.await.unwrap_or(false)
+    })
+}
+
+/// Any document with unsaved edits or an open note.
+pub fn unsaved(cx: &App) -> bool {
+    documents(cx).any(|document| document.read(cx).unsaved())
+}
+
 pub fn is_quitting(cx: &App) -> bool {
     cx.global::<Session>().quitting.is_some()
 }
@@ -551,10 +618,24 @@ pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
     }
 }
 
+/// Adds a user-visible notice to the front workspace window, if one is open.
+pub fn add_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_notices(vec![notice], cx)
+        });
+    }
+}
+
 /// Obtain every answer before releasing any window. While a prompt is
 /// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
     if !is_quitting(cx) {
+        // A prompt can wait for the reader while the system ends the session.
+        write_checkpoints(cx);
         cx.global_mut::<Session>().quitting = Some(Confirmations::default());
         cx.defer(continue_quit);
     }
@@ -586,7 +667,10 @@ fn continue_quit(cx: &mut App) {
                 cx.global_mut::<Session>().quitting = Some(answers);
                 return;
             }
-            Ok(Decision::Blocked) | Err(_) => return,
+            Ok(Decision::Blocked) | Err(_) => {
+                crate::application::shutdown::quit_cancelled();
+                return;
+            }
         }
     }
     for handle in windows {
@@ -596,12 +680,13 @@ fn continue_quit(cx: &mut App) {
         });
     }
     if cx.windows().is_empty() {
-        cx.quit();
+        crate::application::shutdown::quit(cx);
     }
 }
 
 pub fn cancel_quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
+    crate::application::shutdown::quit_cancelled();
 }
 
 /// A document directory reopened at start-up, its recovery run.
@@ -770,22 +855,32 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         }
         _ => {}
     }
+    let mut startup_notices = Vec::new();
+    if let Some(notice) = cx.update(crate::shell::settings::Settings::take_startup_notice) {
+        cx.update(|cx| log(json!({"event": "settings-startup-notice"}), cx));
+        startup_notices.push(notice);
+    }
     if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            match recovery {
+                Ok(kept) => startup_notices.extend(kept.iter().map(|file| file.notice(strings))),
+                Err(error) => {
+                    eprintln!("evb-viewer-next: export recovery: {error}");
+                    startup_notices
+                        .push(strings.text("errors.export.restoredOnNextStart").to_owned());
+                }
+            }
+        });
+    }
+    if !startup_notices.is_empty() {
         cx.update(|cx| {
             if let Some(handle) = front(cx) {
                 let _ = handle.update(cx, |workspace, _, cx| {
-                    let strings = &cx
-                        .global::<crate::shell::settings::Settings>()
-                        .active
-                        .strings;
-                    let notices = match recovery {
-                        Ok(kept) => kept.iter().map(|file| file.notice(strings)).collect(),
-                        Err(error) => {
-                            eprintln!("evb-viewer-next: export recovery: {error}");
-                            vec![strings.text("errors.export.restoredOnNextStart").to_owned()]
-                        }
-                    };
-                    workspace.add_notices(notices, cx);
+                    workspace.add_notices(startup_notices, cx);
                 });
             }
         });

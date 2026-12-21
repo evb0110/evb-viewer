@@ -17,8 +17,8 @@ const read = (...parts) =>
         .trim();
 const key = (pkg) => `${pkg.name} ${pkg.version}`;
 const gpuiBackports = new Map([
-    ['gpui_platform_linux 0.3.0', 848],
-    ['gpui_platform_macos 0.3.0', 761],
+    ['gpui_platform_linux 0.3.0', 'GPUI #848'],
+    ['gpui_platform_macos 0.3.0', 'GPUI #761 and applicationShouldTerminate:'],
 ]);
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
@@ -204,8 +204,7 @@ function crateNotices(pkg, packages, register) {
     }
     const authors = pkg.authors.join(', ') || `${pkg.name} contributors`;
     const upstream = `https://static.crates.io/crates/${pkg.name}/${pkg.name}-${pkg.version}.crate`;
-    const source =
-        pkg.source === null ? `${upstream} (modified in desktop/vendor/${pkg.name}, GPUI #${gpuiBackports.get(key(pkg))})` : upstream;
+    const source = pkg.source === null ? `${upstream} (modified in desktop/vendor/${pkg.name}: ${gpuiBackports.get(key(pkg))})` : upstream;
     return [`${key(pkg)} | ${elected.join(' AND ')} | ${authors}`, `  Source: ${source}`, `  ${refs.join(', ')}`].join('\n');
 }
 

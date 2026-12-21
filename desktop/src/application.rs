@@ -5,6 +5,7 @@
 mod dock;
 pub mod grant;
 mod instance;
+pub(crate) mod shutdown;
 pub(crate) mod update;
 pub(crate) use instance::Instance;
 
@@ -347,6 +348,7 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        shutdown::install(cx);
         update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(
@@ -370,7 +372,7 @@ pub fn run(
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                shutdown::quit(cx);
             }
         })
         .detach();

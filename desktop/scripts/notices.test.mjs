@@ -49,7 +49,10 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
     assert.ok(text.includes(`Desktop Cargo packages (${entries.length})`));
     for (const [, name, version, selected, authors, url, refs] of entries) {
         assert.ok(authors.trim());
-        assert.equal(url, `https://static.crates.io/crates/${name}/${name}-${version}.crate`);
+        // A vendored GPUI backport names its directory and patches after the upstream crate.
+        const [crate, vendored] = url.split(' (modified in desktop/vendor/');
+        assert.equal(crate, `https://static.crates.io/crates/${name}/${name}-${version}.crate`);
+        assert.ok(vendored === undefined || vendored.startsWith(`${name}: GPUI #`), name);
         assert.doesNotMatch(selected, /GPL| OR /u);
         for (const id of selected.split(' AND ')) {
             assert.ok(refs.includes(`${id} [`), name);

@@ -1,0 +1,446 @@
+# EVB Viewer Next: Stable parity ledger
+
+Status: ACTIVE from 21 December 2026. Baseline `7c7a15f337`.
+
+This ledger follows `docs/gpui-migration.md`: M00–M28 are done and Next shipped as `next-v0.1.636-nightly.20261221.1`. It covers what the migration did not reach:
+- **Look and feel.** Make Next look and behave like Stable, including dark mode.
+- **Dropped logic.** Restore hard-earned Stable logic that Next lacks, weakens or gets wrong.
+
+The work runs in three parallel tracks (section 2) and ships in rolling Nightlies (section 3).
+
+## Evidence
+
+The seven research reports are in `docs/gpui-next-parity/`. All of them were read at `7c7a15f337` without running either app. They are the specification: a stage lists its rows and only what the reports do not say.
+
+| Report | Scope | Present | Partial | Missing | By design |
+|---|---|---:|---:|---:|---:|
+| `audit-viewer.md` (prefix **V-**) | Rendering, scrolling, zoom, gestures, selection; interactions, keys and context menus during fast scroll | 21 | 12 | 10 | 3 |
+| `audit-editing.md` (prefix **ED-**) | Annotations, history, save and recovery, page mutation, dragging during scroll | 13 | 12 | 12 | 3 |
+| `audit-processing.md` (prefix **PR-**) | OCR, scan cleanup, optimize, export, combine, print | 20 | 8 | 11 | 5 |
+| `audit-sidebar.md` (prefix **SB-**) | Search, outline, thumbnails, links, history; thumbnails and context menus during fast scroll | 17 | 14 | 15 | 2 |
+| `audit-workspace.md` (prefix **W**) | Tabs, windows, session, open errors, settings, shortcuts, updates, assistant | 18 | 11 | 12 | 3 |
+| `inventory.md` | Surface-by-surface UI gaps, Stable primitives with their reka-ui parts, all 144 colour tokens in light and dark | | | | |
+| `ecosystem.md` | GPUI 0.3.0 primitives, `gpui-component`, options A–D | | | | |
+
+The reports cover 222 behaviours: 89 present, 57 partial, 60 missing and 16 different by design.
+
+**Row references.** Rows are cited with their report prefix. `V-R01` is row R01 in `audit-viewer.md`; `SB-T1` is row T1 in `audit-sidebar.md`; `PR-P06` is row P06 in `audit-processing.md`. Stages are named by track: `A1`–`A7`, `B1`–`B6`, `C0`–`C10`.
+
+**Reviews.** The plan was reviewed independently by GPT 6.3 Astra (high) and Gemini Neon (high), then by fifteen further reviews. Section 7 lists what changed.
+
+## 0. Decisions
+
+**D30. Next matches Stable's look and dark mode (owner, 21 December 2026).**
+- **Scope.** This revises D26. The owner said: "we should start working on ui to make it more like the stable version" and "Also match Stable's dark mode". Stable is the visual reference: layout, spacing, typography, colour tokens in light and dark, component shapes, menus and overlays.
+- **Unchanged rules.** D26's behaviour rules still apply.
+- **Unreachable details.** Where GPUI cannot reproduce a detail, record the difference in section 5 with a reason.
+- **Rows brought into scope.** The D28 dispositions that cited D26 as their reason are back in scope: V-X02, ED-37, ED-38 and ED-39.
+
+**D31. The Stable baseline is `7c7a15f337`.**
+- **What counts.** An audit row counts when Stable at the baseline has the behaviour. Fixes that Stable later removed on purpose are not targets. Two examples: viewport compact previews, removed in #2374 and `45e6d03370` because of a HiDPI blur flash; and persistent assistant chats, made temporary in `2f9792d339`.
+- **Later Stable changes.** At N4 and in the final sweep (C10), reconcile Stable PRs merged after the baseline under AS7 of the migration ledger. For each one, either add a row or record it as out of scope.
+- **What stays.** D29 stays fully in force: separate profile, data, update channel, file associations and telemetry identity. Settings (C8) must not read Electron's profile or change those decisions.
+
+**D32. Component layer: a hybrid.**
+- **Library.** Depend on `gpui-component` (Apache-2.0, `longbridge/gpui-kit`), pinned exactly. Version 1.1.0 depends on crates.io `gpui =0.3.0` and resolves to one gpui with our vendored patches (`ecosystem.md`). Use it for everything it has: window chrome and the Linux frame, the Windows and Linux menu bar, popovers, dropdown and context menus rendered in-window, dialogs, form controls, settings pages, resizable panels, toasts, tooltips, scrollbars and the Markdown view.
+- **Own code.** The viewport, thumbnail rail, document views and their accessibility stay on raw GPUI.
+- **One module.** `desktop/src/ui/` is the single owner of the theme mapping and the thin wrappers. Feature code never calls the library directly.
+- **Wrapper rules.** Every wrapper takes caller-supplied, localized strings and Next's Phosphor icons, so the library's `rust-i18n` text (which has no de, nl or pt) and its Lucide icons never reach users.
+- **Context menus with swatches** use the in-window popup menu, not the native menu.
+- **Text editing stays.** Next's own text editor, `desktop/src/field.rs` (M03 bidi, IME and grapheme work), stays. A library input may replace it only after passing the M03/M24 bidi, grapheme, IME, undo, selection, accessibility and clipboard witnesses in all nine locales.
+- **Licence.** Zed's GPL `ui` crate is an architecture reference only.
+- **Fallback.** If C1 cannot wire the library without breaking workspace discovery or a target build, use option B in `ecosystem.md` (vendor a subset under Apache-2.0, recorded in the notices) and re-estimate C2–C5.
+
+**D33. Torn pages: require the observable result, then the mechanism.**
+- **Complete reveal.** A visible page's sharp raster appears only as a complete set over its paper shell or its old picture. The thumbnail rail and read-ahead requests are excluded. Stable's rule is "never a sharp island on a softer base" (`createPdfDetailRaster.ts:301`).
+- **Shells already paint.** Next paints every placed page's paper shell in each frame (`viewport.rs:2514-2523`, V-R02). Stable's fling backdrop is not ported unless captured frames show a remaining void.
+- **Reuse after a change.** After a Save, page operation or edit, a picture may stand in for a page only when page identity is proven through `PageMap::map`. The deleted-page fallback in `locate` (`history/pages.rs:153-166`) never qualifies. This covers rotation, reorder, deletion, changed annotations and linked views.
+- **No preview layer.** Next does not add a low-resolution preview layer in the viewport (D31).
+
+**D34. Data loss and wrong-page mutation come first.** Impact-1 rows land before any other work merges in the same files. C0 holds them.
+
+**D35. One owning track for each shared mechanism.** A track that needs a change to another track's mechanism asks the owner. It does not build a private copy.
+
+| Mechanism | Owner | Consumers |
+|---|---|---|
+| Gesture and momentum state; wheel, pointer and key handlers | A | B (rail follow, zoom during a fling) |
+| Selection, link targets and the external-URL rule | A | C (context menus, bookmarks) |
+| Annotation model, history and saved output | A | C (context menu actions) |
+| Tile residency, stand-ins, complete reveal and the memory pool, for viewport and rail | B | A (ED-14) |
+| Layout geometry and anchors | B | A, C |
+| Engine requests and document jobs | B | |
+| Revision-bound page and context targets (hotfix 1's mechanism) | C | A, B |
+| Command and action dispatch, keymap, menus | C | A, B |
+| Components, overlays, tokens and theme (`desktop/src/ui/`) | C | A, B |
+| Settings storage | C | A, B |
+| Windows, tabs, session and shutdown | C | B (W22) |
+| Releases, workflows and packaging | C | |
+
+**D36. Three tracks (21 December 2026).**
+- **Track A, GPT-6.3 Astra, persistent effort.** Input model, selection, editing correctness and saved output, search correctness, open errors. Astra may use GPT-6.1 Terra low subagents for mechanical parts.
+- **Track B, Gemini Neon.** All performance work: rendering, tiles, memory, large documents and the thumbnail rail. Also processing and scan-cleanup review. Neon may use Gemini Helium subagents for simple parts and up to two parallel Neon subagents for complex ones.
+- **Track C, the orchestrator (Claude Opus with Opus and Sonnet workers).** The visible UI stream, the hotfixes and the safety queue, integration and every release.
+- **Scope discipline.** A stage is finished at its "Done when". A case that its rows and fixtures do not reach is logged in one line in section 8 and left out of the PR. A performance problem found by A or C goes to B.
+
+**D37. Rolling Nightlies (owner, 21 December 2026).** This replaces the two-release model.
+- **Trigger.** The orchestrator cuts a Next Nightly through the protected workflow whenever one or more stages, or a coherent part of one, have landed on main and main is green.
+- **Contract.** The M28 contract: nine assets, the independent feed, Electron feeds unchanged, D24's installed-update and recovery checks. One dispatch, by the orchestrator only, with one release in flight. The installed-update check starts from the previous public Next. For N1 that is the public 0.1.636 install.
+- **Cost.** About half a worker-day each. A release adds no checks of its own.
+
+**D38. A fourth track (owner, 21 December 2026).** The owner allowed "one more neon track to speed up".
+- **Track D, Gemini Neon (a second thread).** Takes four of C's stages: the C0 safety queue (not the hotfixes), C8 settings storage and pages, C7 bookmarks and C9 assistant, update dialog and whiteboard. Same subagent allowance as Track B. Stage IDs, rows and "Done when" stay as written in 2.4.
+- **Why.** C ran at about 2 wd per day under the two-worker limit, not the 3 assumed, which put it past day 18. Moving 13.5 wd leaves C with 32.5 wd: hotfixes, C1–C6, C10, the `viewport.rs` split and releases.
+- **Unchanged.** C still owns `ui/`, theme, menus, windows, tabs, session and releases. D asks C for a crate, a command or a wrapper change (D35).
+
+## 1. Rules
+
+1. **Acceptance.** A stage's rows are its audit rows plus its accepted second-review items in section 7. "Done when" is the binding acceptance. Every Partial and Missing row has an owning stage or a section 5 entry (see section 6).
+2. **Tests.** A fix lands with a test that failed before it. A user-visible change is also checked once with real input on BGK, in the PR that lands it.
+3. **Lanes (D27).**
+   - **BGK** (KDE Wayland with Xwayland) is the working lane for windows and real input.
+   - **Windows-only and macOS-only rows** are checked once, in their stage, on the CI-built executable: Windows on `bgk-win11`, macOS through the hosted macOS job.
+   - **Owner's Mac.** Nothing may appear on the owner's Mac. It runs builds and windowless checks only.
+4. **Hardware rows.** Physical trackpad momentum, Windows precision touchpads, pen tablets and spoken screen-reader output cannot be proven on these lanes. Such a row passes on state tests with synthetic events plus its stage's lane. The physical check is the owner's use of the Nightly and never blocks (AS4).
+5. **Saved output.** Every saved-output row is read back with an independent tool: qpdf, pypdf or Poppler. Every wrong-page row identifies the resulting pages by content markers.
+6. **Kept protections.** The G08 data-loss checks, the OCR quality gate, the scan-cleanup oracles, D29 and the private-name denylist stay intact.
+7. **Fixtures.** Use synthetic fixtures only, shared by all tracks. Private documents, titles, paths and host addresses never enter commits, CI, PRs or this ledger.
+
+## 2. Tracks
+
+Effort is in worker-days (wd). Day 1 is 22 December 2026 and days are weekdays. A day range assumes the track's own parallelism: about 1.5 wd per day for A, 2.5 for B and 3 for C.
+
+### 2.1 Files
+
+Each track lists its hot files. PRs stay inside them.
+
+| Track | Hot files under `desktop/src/` |
+|---|---|
+| A | `viewport/wheel.rs`, `viewport/input.rs`, `selection/`, `selection.rs`, `viewport/editor.rs`, `viewport/annotations.rs`, `viewport/figures.rs`, `viewport/styles.rs`, `viewport/controls/crop.rs`, `pilot_edit.rs`, `pilot_edit/kinds.rs`, `history/`, `viewport/find.rs`, `search/`, `djvu.rs`, `main.rs`; `vendor/gpui_platform_*/src/events.rs` |
+| B | `tiles.rs`, `ledger.rs`, `layout.rs`, `viewport/pipeline.rs`, `viewport/reader.rs`, `viewport/health.rs`, `viewport/thumbnails.rs`, `viewport_djvu.rs`, `engine.rs`, `jobs/`, `output/`, `print.rs`, `ocr/`, `scan/`, `viewport/scan.rs`, `viewport/export.rs`, `viewport/controls/{ocr,optimize,output}.rs`, `workspace/document_scan.rs`, `workspace/document_ocr.rs` |
+| D | `workspace/recent.rs`, `shell/settings.rs`, the Start page, `viewport/bookmarks.rs`, `assistant/`, `application/update.rs`, `updates.rs`, the whiteboard, and the files each C0 queue row cites |
+| C | `ui/`, `shell/` (except `settings.rs`), `field.rs` (look only), `workspace/` (except the two files above), `application/`, `viewport/controls.rs`, `viewport/controls/{view,sheet,numbering,combine,protected}.rs`, `viewport/tab.rs`, `viewport/pages.rs`, `viewport/comments.rs`, `viewport/bookmarks.rs`, `assistant/`, `store/`; `Cargo.toml`, `desktop/scripts/`, `.github/workflows/`, `vendor/gpui_platform_macos/src/platform.rs` |
+
+Shared files:
+- **`viewport.rs`** is split once, by pure moves with no behaviour change, in one C PR right after hotfixes 1 and 3 merge: the wheel, pinch, key and mouse handlers move to `viewport/input.rs` (A's), and `prepare`, `place`, `plan`, `send_requests`, `frame` and `painted` move to `viewport/pipeline.rs` (B's). What is left (open, reply, `render`) is C's. One PR avoids two parallel edits of the same file.
+- **`viewport/tab.rs::reopen`** is C's. B adds the tile carry (V-R07) and A the search carry (SB-S4) as one small PR each.
+- **`application.rs`** is C's for lifecycle. A6 owns the open queue and error mapping in it.
+- **C0 queue items** in A's and B's files land on days 1–3, before those tracks reach the files.
+
+### 2.2 Track A · GPT-6.3 Astra · 24.5 wd · days 1–17
+
+**A1. Gesture and momentum** · 4 wd · days 1–3
+- Rows: V-I01, I02, I03, I07, and the rows of the fast-scroll matrix (`audit-viewer.md` section 5) that follow from them.
+- One wheel gesture stream with phases and momentum in `viewport/wheel.rs`. GPUI's macOS backend drops `momentumPhase` (`gpui_platform_macos/src/events.rs:269-295`): pass it through the vendored patch and register the patch in `notices.mjs`. Windows and Linux use the phase signals they have.
+- Expose one `Motion` state (moving, coasting) for B.
+- Done when:
+  - state tests replay phase and momentum sequences in each platform's shape;
+  - on BGK with real input, a page-field jump, a link and a search hit issued during a scroll burst land and stay, and a paged-mode flick turns one page;
+  - one hosted macOS run injects a momentum sequence and shows the phase reaches Next.
+
+**A2. Selection, pointer and links** · 3 wd · days 3–5
+- Rows: V-T01, T02, T03, X02; SB-X2, X3 (the same fix as V-T02), L2, L3, L4.
+- Copy returns the full text of a selection whose pages scrolled past. Edge auto-scroll speeds up with the distance past the edge.
+- External links open only `http`, `https` and `mailto`, through one helper that C7 reuses for bookmarks.
+- Add the point hit test (page point, annotation, selection, link) to C's context target.
+- Done when, on BGK with real input: a drag from page 1 past the bottom edge onto page 3 copies the full text; a drag that starts on a link selects it; each link kind in the synthetic link fixture lands as in Stable; a `file:` or `javascript:` link does not open.
+
+**A3. Annotation gestures** · 1.5 wd · days 5–6
+- Rows: ED-02, ED-03, ED-04, ED-13; ED-14 (the original is hidden under the drag ghost).
+- Done when each row passes with real input on BGK, and a jittery click leaves the document clean with no undo entry.
+
+**A4. Editing and saved output** · 8.5 wd · days 6–12
+- Rows: ED-06, ED-07, ED-08, ED-09, ED-10, ED-23, ED-32, ED-37, ED-39; W25 (default annotation colour).
+- Order: the saved-output rows first (ED-09, ED-08, ED-07, ED-10, ED-23), then ED-32, ED-37, and ED-06 and ED-39 with Stable's style editor (slider, fill control, swatches).
+- Logic lands on the existing row controls. The style editor, the crop dialog and the note windows move to C's wrappers when those exist.
+- Done when every saved-output row is read back from the saved file (rule 5), the other rows pass with real input on BGK, and one fixture shows a Hebrew, a Syriac and an Arabic note and text box rendered correctly.
+
+**A5. Search correctness** · 2.5 wd · days 12–13
+- Rows: SB-S3, S4, S5, S6, S9, S13.
+- Done when: on a synthetic OCR fixture whose indexed text differs from the view's text, every hit is painted and scrolled to; a regex search keeps its flags and current hit through a page operation; a superseded query stops its lookup; an invalid regex is refused before indexing, in the user's language; stepping through hits adds one Back entry.
+
+**A6. Open and startup errors** · 2 wd · days 14–15
+- Rows: W04, W05, W11, W12.
+- Done when: each refusal in the synthetic bad-file set (missing, empty, HTML named `.djvu`, no pages) names its cause in the user's language; a forced startup failure shows a message instead of a silent exit (BGK, and once on `bgk-win11`); after a forced panic the next launch says what happened and what it restored.
+
+**A7. Pen tablet mode** · 3 wd · days 15–17 · does not gate the final Nightly
+- Rows: ED-05; W25 (pen settings).
+- Eraser tool and tablet mode: pen draws, mouse selects, the eraser end erases, palm touches are blocked. GPUI mouse events carry no pointer type (`interactive.rs:148-164`): add pen and eraser identification through the vendored platform patches where the OS exposes it. Pressure stays out (D28).
+- Done when the mode rules pass state tests with synthetic pointer types and a mouse-driven check on BGK. The physical pen is the owner's check (rule 4).
+
+### 2.3 Track B · Gemini Neon · 32.5 wd · days 1–15
+
+**B1. Complete reveal and scheduling** · 3.5 wd · days 1–3
+- Rows: V-R01, R04, R05, R17. This is the owner's main complaint: pages torn into tiles during a fast scroll.
+- Complete reveal under D33, for visible pages only. During a zoom the old scale stays, stretched and anchored under the pointer, until the new scale is complete.
+- Measure 2 and 3 requests in flight. The shared reader runs requests one at a time (`viewport/reader.rs:394-409`). Adopt more only if settle time improves.
+- Until A1's `Motion` lands, "moving" means "scrolled within the last 120 ms".
+- Done when, on BGK, with the 116-page synthetic CCITT book, the 21,601-page synthetic PDF and a DjVu book, flung forwards and backwards:
+  - no captured frame shows a partially tiled visible page;
+  - settle time and blank time per visible page are no worse than before the change, measured with the existing harness on the same lane;
+  - the page indicator stays correct, and G08, G09 and the M25 memory gates pass.
+
+**B2. Memory and stand-ins** · 4 wd · days 4–6
+- Rows: V-R06, R07, R08; ED-14 (no blank refill after an edit); W22.
+- The visible set is always admitted and the pool is sized from RAM. Visible rasters, retained stand-ins and GPU copies are budgeted together.
+- Done when: Save, Undo, a page operation, a rotation and an annotation edit show no blank refill in captured frames; a 4K full-screen window and split panes show no refused visible tile; a background tab released under the tab memory policy resumes at its page and zoom; the memory gates pass.
+
+**B3. Large documents and layout** · 3.5 wd · days 4–6
+- Rows: V-R11, R12, L03, L06; ED-36; W25 (default view mode, equalize widths).
+- Done when, on the 21,601-page synthetic PDF: the first page shows before the page-size read ends; frame cost at rest matches the 116-page book; pages draw before the annotation import ends, and a capped import says so. A resize burst near the document end returns to the committed reading point. Equalize page widths matches Stable on a mixed-size fixture.
+
+**B4. Thumbnail rail** · 3 wd · days 7–9
+- Rows: SB-T4, T5, T6, T7, T8, T9, T10; ED-30, ED-31; inventory "Pages pane" rows (label, checkbox, selection bar).
+- Rail follow uses A1's `Motion`. The page context menu uses C3's menu and C's page targets.
+- Done when, on the 21,601-page PDF: a rail fling fills several rows at a time and keeps finished ones; the rail does not blank after Save or a page operation; a reorder drag reaches a slot beyond the visible rail; files dropped on the rail land at that slot, checked by content markers.
+
+**B5. Processing, print and DjVu** · 6.5 wd · days 7–10
+- Rows: PR-P07, PR-P08, PR-X03; W25 (Optimize on Save As).
+- Print dialog as Stable's `PdfPrintDialog.vue`: page-scope radio group, layout and orientation grid sized for Dutch and Russian labels, live sheet summary. Print starts from the active view mode.
+- DjVu UI: the conversion banner, `DjvuConvertDialog` (metadata, source resolution, presets, retry) and the conversion overlay.
+- The OCR, Optimize and Output dialogs move to C's dialog wrapper.
+- Done when every row passes with real input on BGK, print sheet counts match Stable on the fixtures, and the OCR quality gate is green.
+
+**B6. Scan-cleanup review** · 12 wd · days 10–15
+- Rows: PR-S04 to PR-S14.
+- Order: S04, S05, S06 (workflow), then S09, S10, S11 (per-page controls), S07, S08 (overlays), S13, S12 (preview), S14 (the rail, reusing B4's rows).
+- Done when every row passes with real input on BGK on one synthetic scan fixture, and the OCR quality gate and the scan-cleanup oracles stay green.
+
+### 2.4 Track C · orchestrator · 46 wd · days 1–18
+
+Under D38, Track D (Gemini Neon) runs the C0 queue, C7, C8 and C9 below. The orchestrator keeps the hotfixes, C1–C6, C10 and releases (32.5 wd).
+
+**C0. Hotfixes and safety queue** · 4.5 wd for the queue · days 1–3
+
+| Item | Rows | State |
+|---|---|---|
+| **Hotfix 1: wrong pages.** Selection follows page identity through drag, linked-view changes and undo/redo. Context menu targets are captured at open and invalidated when pages change. Commands are refused or remapped while a view shows an older revision. Crop, Print and Export dialogs carry their originating revision and remap or refuse on Apply. A remap older than the 32 kept move maps is refused, not folded from a partial chain. A failed reopen leaves the view's generation unchanged, so its stale pages cannot pass the check | SB-T1, SB-T2, SB-T3 | In flight |
+| **Hotfix 2: quit.** Quit initiated by the OS keeps work: macOS `applicationShouldTerminate`, Windows end-session, Linux SIGTERM and SIGHUP. Pending checkpoint and crash draft are flushed through one shutdown owner | W42, ED-26 | In flight |
+| **Hotfix 3: ink and notes.** Ink is split at the page edge instead of pinned to it or bridged across scroll gaps. Escape keeps a note's typed text | ED-01, ED-11 | In flight |
+| Scan-cleanup preferences: merge edits made while loading; flush the debounced write on close; retry a failed write. A read error other than a missing file is not treated as an empty file (`scan/preferences.rs:180-185`), so the next write cannot drop other books' choices | PR-S03 | Queue |
+| Recent files: a read error other than a missing file does not start an empty list that the next open then saves over the history (`workspace/recent.rs:131-135`) | W09, W10 | Queue |
+| Optimize: re-check the source revision after the destination chooser closes (`viewport/controls/optimize.rs:759`) | PR-X07 | Queue |
+| New annotations carry the author name (OS user by default; D29 still holds) | W25 (author part) | Queue |
+| Kept-file notices after interrupted or conflicted saves | ED-24 | Queue |
+| Settings quarantine: set a corrupt or newer file aside, start writable, tell the user | W24 | Queue |
+| Cleanup completion reports lost accessibility tags | PR-S15 | Queue |
+| A refused chmod no longer fails Save | ED-22 | Queue |
+| Unreadable recovery data and a failed session claim are reported | W08 | Queue |
+| Settings edits made during the final flush are drained | W26 | Queue |
+| OCR start is blocked while a text-review Apply writes | PR-P06 | Queue |
+
+Done when every item has landed with a test that failed before the fix. The author name is read back from a saved file. The four notices (ED-24, W24, W08, PR-S15) are checked in one BGK session.
+
+**C1. Library, tokens, theme and font** · 5.5 wd · days 1–4
+- **Library.** Add `gpui-component` on main behind `desktop/src/ui/` and wrap each workspace window in its `Root`. `session::workspaces()` finds windows by downcasting the root (`workspace/session.rs:392`), so every window must stay discoverable. Library key bindings must not override Next's dispatch. The library locale is set from Next's locale. Needs hotfix 2 merged.
+- **Tokens.** Generate `desktop/src/ui/tokens.rs` from the root and dark declarations of Stable's `app/assets/css/main.css`, with radii, spacing, type scale, shadows and motion. A script test in the existing scripts lane fails when the CSS and `tokens.rs` disagree. Component-local tokens are added by hand when a surface needs one. This part needs no library and starts on day 1.
+- **Theme defects.** Fix the white text fields with a red caret, the single scrim colour, the missing error, info, success, elevated and soft-accent tokens, and the light canvas and selected colours that differ from Stable.
+- **Font.** Embed EVB Noto Sans as TTF or OTF, one file per style, under Stable's family name. Register it in the `notices.mjs` font receipts.
+- **Icons.** Give the sidebar tab icons an asset source (`viewport/comments.rs:503`).
+- Done when:
+  - the session tests pass with `Root`, and two windows, a tab transfer and a cancelled quit work with real input on BGK;
+  - hosted CI builds its targets, one `ci:offload` run builds the arm64 targets, and `node desktop/scripts/notices.mjs --check FILE` passes;
+  - a Next window on BGK switches light and dark and every surface takes its Stable token, with document paper white in both themes;
+  - the executable's growth is read from the next Nightly's assets against 0.1.636. Above 6 MB, turn off unused library features before the following Nightly.
+
+**C2. Window chrome, tabs and titles** · 5.5 wd · days 3–7
+- Rows: W16, W17, W20; inventory "Title bar and tabs". Starts when C1's library PR lands. The tab context menu follows C3's menu.
+- The hosted macOS driver finds the window by process and layer, not by the exact title (`Window.swift:73`), in the same PR that adds document names to the title.
+- Done when:
+  - on BGK (X11 and KDE Wayland) the drawn title row matches Stable in both settings of the system title bar, and move, resize, maximize and the window menu work with real input;
+  - one nested Mutter smoke shows the drawn frame under GNOME. If it cannot run on BGK, it is listed in section 5 for the owner;
+  - on `bgk-win11` the caption buttons hit-test correctly (upstream issue #4598), and the hosted macOS job captures the title row;
+  - every tab-menu action, and a tab drag across panes and onto a split edge, pass a real-input check.
+
+**C3. Overlays** · 5.5 wd · days 3–8
+- Rows: V-X01, ED-12, ED-33, W15; inventory rows for menus, context menus, dialogs, toasts and tooltips. Starts when C1's library PR lands.
+- PR order: menus and tooltips, dialogs, toasts, then context menus.
+- A context menu captures its target when it opens (page, text selection, annotation, link or empty canvas) and closes when its document's page set changes.
+- `Panel` and `Sheet` give way to the dialog wrapper. Each track moves its own dialogs (A4, B5). C moves the rest and deletes both when the last user is gone.
+- Done when: no command list is shown as a modal; a right-click at a point offers that point's actions and they act on the captured target; the keyboard alone reaches every item; AT-SPI shows correct roles and names on BGK.
+
+**C4. Menus and one command path** · 4 wd · days 1–4 for macOS, the Windows and Linux bar with C2
+- Rows: W21, W31, W32; inventory "Native menu bar".
+- Every app shortcut is a GPUI key binding bound to one action per command. Remove the hand-matched table in `shell/commands.rs:425`, or keep an entry only for a key GPUI cannot bind, with a reason. Commands stay isolated while IME composition or a dialog owns input. M24's guarantee of one live menu set holds.
+- The macOS part needs no library. Windows and Linux use the library menu bar, built from the same menu list, inside C2's chrome.
+- Done when: every command in the migration ledger's Appendix A is reachable from the menu bar on each OS with Stable's shortcut shown; a test asserts that each menu action and its binding dispatch the same command; the Russian-layout shortcut check passes on X11 and once on `bgk-win11`.
+
+**C5. Toolbar and status bar** · 4 wd · days 6–9
+- Rows: W44; inventory "Toolbar" and "Status bar". Needs C3's menus and C4's actions.
+- Add `shell/reveal.rs` (Show in folder) here. C2 and C8 use it.
+- Done when the screenshot pairs match at minimum width, 1280 px and 1920 px in both themes, and each control works with real input.
+
+**C6. Sidebar shell and panes** · 3 wd · days 8–10
+- Rows: W34, SB-T11, ED-38; inventory "Sidebar shell", "Search pane" (its own tab), "Annotations pane", and the collapsible "Number Pages" footer.
+- The library's resizable panel serves the sidebar, the pane splitter and the assistant panel.
+- Done when the widths resize by mouse and keyboard and persist, the pairs match, and one fixture shows Hebrew, Syriac and Arabic labels and snippets rendered correctly.
+
+**C7. Bookmarks** · 2.5 wd · days 9–11
+- Rows: SB-B1 to SB-B7; inventory "Bookmarks pane". URI bookmarks use A2's URL helper.
+- Done when every row passes with real input on BGK, including a DjVu outline and a tree large enough to need virtualization.
+
+**C8. Settings and Start page** · 3.5 wd · storage on day 4, pages on days 8–10
+- Rows: W25 (controls and storage), W10; inventory "Settings" and "Empty / welcome".
+- **Storage first.** One early PR adds every Stable preference that Next keeps, so A and B can read their keys. D29 leaves out the default-viewer prompt and the usage count. Diagnostics consent waits for W13 (section 5).
+- **Pages.** Settings is a page in a tab, built on the library's settings pages. The Start page gets remove, search and opened time for recent files.
+- Done when every control persists across quit and relaunch, and the pairs match.
+
+**C9. Assistant, update dialog, whiteboard** · 3 wd · days 11–13
+- Rows: W38, W39, ED-34. The transcript uses the library's Markdown view.
+- Update dialog as Stable's `AppUpdatesDialog`: Defer, Skip, Download and Install, progress, and stage-only announcements on direct-distribution builds. Linux development builds keep the updater off.
+- Done when every row passes with real input on BGK.
+
+**C10. Final sweep** · 1.5 wd · days 16–18
+- Run the pairs over what changed since each stage's own check, in both themes. Fix each difference or record it in section 5.
+- Reconcile later Stable changes (D31) and update section 6.
+- Done when every surface in `inventory.md` section 3 matches or has a recorded difference, and the owner has seen the final Nightly.
+
+**Releases** · 3.5 wd · seven at half a day each (section 3).
+
+### 2.5 Handoffs
+
+A consumer never waits. It does the "Meanwhile" and swaps when the interface lands.
+
+| # | From → to | Interface or PR | Lands | First used by | Meanwhile |
+|---|---|---|---|---|---|
+| 1 | C → A, B | Hotfixes 1 and 3 merged | day 1–2 | The `viewport.rs` moves; A3; B4's page menu | A starts in `viewport/wheel.rs`, B in `tiles.rs` |
+| 2 | C → A, B | `desktop/src/ui/` wrappers: library wired (C1), then menu, tooltip, dialog, toast (C3) | days 3–8 | A4 (style editor, crop dialog, note windows), B4 (checkbox, page menu), B5 and B6 (dialogs and controls) | Land the logic on the existing `Panel` and `Sheet` rows, restyle later |
+| 3 | C → A, B | `ui/tokens.rs` | day 3 | Any new surface | Use `shell/theme.rs` as today |
+| 4 | C → A, B | Settings keys (C8 storage PR) | day 4 | A4, A7, B2, B3, B5 | A constant with Stable's default |
+| 5 | C → A, B | A new command or shortcut (C4) | on request | A7 (pen mode), B3 (equalize), B4 (Select All, Invert) | The command runs from the existing dispatch without a shortcut |
+| 6 | A → B | `Motion` (moving, coasting) from A1 | day 3 | B1 (zoom during a fling), B4 (rail follow) | "Scrolled within the last 120 ms" |
+| 7 | A → C | Point hit test for the context target (A2) | day 5 | C3's context menus | C3 ships menus, dialogs, toasts and the tab, page and outline menus first |
+| 8 | A → C | External-URL helper (A2) | day 5 | C7 (URI bookmarks) | URI bookmarks stay inert |
+| 9 | B → A | Stand-ins across an appearance change (B2) | day 6 | ED-14 | A3 hides the original under the ghost. B2 removes the blank refill. Neither waits |
+| 10 | B → C | Equalize page widths in the layout (B3) | day 6 | C5's zoom menu | The menu item is added when B3 lands |
+| 11 | C → B | Sidebar width (C6) | day 10 | B4's thumbnail sizes | The fixed 200 px |
+| 12 | C → A | Search pane in its own tab (C6, one PR in `viewport/find.rs`) | day 10 | A5 | A5 starts after it. No overlap |
+
+### 2.6 Integration
+
+1. **Small PRs.** Each track lands small PRs to main through `land-pr`, with auto-merge on green CI and one review round. Rebase on main at least daily and before every push.
+2. **Releases.** Only the orchestrator dispatches releases and merges workflow files. Workflow-file merges wait while a release is in flight.
+3. **Another track's file.** Tell the owner track first and keep the PR to the lines needed. A mechanism change is the owner's to make (D35).
+4. **New crates.** A dependency lands as its own PR through C, with the notices updated.
+5. **Record.** A finished stage gets one line in section 8 with its PRs. Nothing else in this ledger changes per stage, except section 5 and section 6 when a row moves.
+
+## 3. Releases, critical path and estimate
+
+Expected release points (D37). A release goes out earlier or later as stages land. Stage day ranges are in section 2.
+
+| Nightly | Day (date) | Expected content | Tracks |
+|---|---|---|---|
+| N1 | 2 (23 Dec) | The three data-loss hotfixes | C |
+| N2 | 4 (25 Dec) | Stable's colours, dark mode and font; themed fields; the safety queue; complete reveal during fast scroll (B1) | C, B |
+| N3 | 7 (30 Dec) | Title bar with tabs, native menus with shortcuts, anchored menus and tooltips; gesture model (A1); stand-ins and memory (B2) | C, A, B |
+| N4 | 10 (4 Jan) | Toolbar, status bar, dialogs, toasts, context menus; selection, links and annotation gestures (A2, A3); large documents and rail (B3, B4) | C, A, B |
+| N5 | 13 (7 Jan) | Sidebar, bookmarks, settings and Start page, assistant, update dialog, whiteboard; editing and search (A4, A5); processing, print and DjVu (B5) | C, A, B |
+| N6 | 16 (12 Jan) | Open and startup errors (A6); scan-cleanup review (B6) | A, B |
+| N7 | 18 (14 Jan) | Final sweep (C10); pen tablet mode (A7) if it is green | C, A |
+
+**First visible parity.** N2 on day 4 shows Stable's colours, dark mode and font, and carries B1's fix for torn pages. N3 on day 7 adds the title bar, tabs and menus. N4 on day 10 completes the visible shell with the toolbar and status bar.
+
+**Critical path.**
+- To N3: hotfix 2 merged → C1's library PR (day 3) → C2 chrome (day 7).
+- To the end: Track A's serial chain A1 → A2 → A3 → A4 → A5 → A6 (day 15), level with B6, then C10 and N7 (day 18). A7 does not gate N7; if it is late it ships in a later Nightly.
+
+**Estimate.** About 103 worker-days: 24.5 for A, 32.5 for B, 32.5 for C and 13.5 for D (D38). That is 20 fewer than the 123 before the simplification. Calendar time is about 18 working days, under four weeks, with no allowance for holidays. Re-estimate after C1 and at N4. If C1 falls back to option B (D32), add 3–5 weeks to C2–C5.
+
+## 4. Visual check
+
+UI work from every track is checked against Stable with screenshot pairs. Track C captures each surface in Stable and in Next with the same synthetic fixture and window size, in light and dark, and puts the two side by side. Stable uses the existing `scripts/visual-review` capture. Next uses a window capture on BGK. A surface passes when:
+- **Colours.** Every colour comes from a generated token. No colour is hard-coded outside `desktop/src/ui/tokens.rs`.
+- **Layout.** Order, grouping, sizes and spacing match the Stable capture. Sizes come from Stable's CSS values.
+- **Text.** No text is clipped where Stable shows it in full, checked with the surface's longest label across the nine locales.
+- **Theming and icons.** No unthemed region in dark mode. No missing icon.
+- **Focus.** A visible focus ring on every focusable control.
+
+## 5. Recorded differences and deferred rows
+
+| Row or surface | Difference | Reason |
+|---|---|---|
+| V-R02 (fling backdrop) | Not ported | Next paints every page shell each frame (D33). Revisit only if frames show a void |
+| V-R18 (jump keeps the old picture) | Covered by B1 | Stable folded its hold into the paper shell (`e0e4d07cbd`). Complete reveal over the shell gives the same result |
+| V-I05 (zoom grace) | Next keeps 28 ms | A deliberate tuning (`d47edd83f4`). The migration ledger's 180 ms line is stale. Revisit only if B1 shows abandoned plans |
+| D33 bare paper | Stricter than Stable | Stable shows a partial sharp raster when nothing is underneath. Next waits for the complete set |
+| PR rows marked "by design" in the report | As reported | D29 keeps Next's profile separate, so Stable's OCR models are not reused |
+| PR-P09 (one warm engine child for OCR) | Deferred | Invisible to the user (impact 5) |
+| PR-X08 (hide a running Optimize) | Deferred | Polish (impact 5), already acknowledged at M27 |
+| W13 (crash reporting with consent) | Deferred until after parity | A new module and dependency with no visible parity effect. D29's identity rule applies when it is built |
+| SB-T12, SB-T13, SB-T14 | No work | The report marks them present |
+| Physical-hardware rows (trackpad momentum, precision touchpad, pen, spoken screen-reader output) | State tests plus the owner's use of the Nightly | AS4: no such hardware on the lanes |
+
+## 6. Row accounting
+
+Every Partial or Missing row and its owner:
+
+| Report | Rows → stage |
+|---|---|
+| Viewer | R01 R04 R05 R17 → B1 · R06 R07 R08 → B2 · R11 R12 L03 L06 → B3 · I01 I02 I03 I07 → A1 · T01 T02 T03 X02 → A2 · X01 → C3 · R18 I05 → section 5 |
+| Editing | ED-01 ED-11 ED-22 ED-24 ED-26 → C0 · ED-02 ED-03 ED-04 ED-13 → A3 · ED-14 → A3 (ghost), B2 (refill) · ED-06 ED-07 ED-08 ED-09 ED-10 ED-23 ED-32 ED-37 ED-39 → A4 · ED-05 → A7 · ED-12 ED-33 → C3 · ED-30 ED-31 → B4 · ED-36 → B3 · ED-38 → C6 · ED-34 → C9 |
+| Processing | S03 S15 PR-P06 → C0 · PR-P07 PR-P08 X03 → B5 · S04 S05 S06 S07 S08 S09 S10 S11 S12 S13 S14 → B6 · PR-P09 X08 → section 5 |
+| Sidebar | T1 T2 T3 → C0 · T4 T5 T6 T7 T8 T9 T10 → B4 · T11 → C6 · S3 S4 S5 S6 S9 S13 → A5 · B1 B2 B3 B4 B5 B6 B7 → C7 · X2 X3 L2 L3 L4 → A2 |
+| Workspace | W08 W24 W26 W42 → C0 · W25 → C0 (author), C8 (controls, storage), A4, A7, B2, B3, B5 (behaviour) · W16 W17 W20 → C2 · W15 → C3 · W21 W31 W32 → C4 · W44 → C5 · W34 → C6 · W10 → C8 · W38 W39 → C9 · W04 W05 W11 W12 → A6 · W22 → B2 · W13 → section 5 |
+
+Rows a report marks "different by design" stay as decided unless D30 brings them into scope (ED-37–39, V-X02). The inventory's UI gaps are owned by C1–C9, and by A4, B4, B5 and B6 for their own dialogs and panes.
+
+## 7. Review changes
+
+**First reviews.** The Astra and Neon reviews produced D31, D33 and D35, the `Root` and workspace-discovery check in C1, the wrapper rules and kept `field.rs` in D32, the print, DjVu and update UI, the RTL checks, prefixed row IDs and the row accounting in section 6.
+
+### Second review
+
+Fifteen GPT-6.2 Astra High reviews of `551c4eef8d`. Accepted items were checked against the code where they claim a Next defect. They bind their stage like any other row. The C0 items are folded into the C0 table.
+
+| Stage | Accepted |
+|---|---|
+| A1 | A flick turns at most one page, but sustained drive keeps turning and fresh contact after momentum turns at once. Held paging steps from the pending target, not the painted page. Linux smooth scrolling is tested with real XI2 events |
+| A2 | Named-destination jumps during a coast are tested here, after A1 |
+| A3 | Escape removes one layer per press: gesture, selection, then tool |
+| A4 | Undo of a FreeText edit restores its original appearance in the saved file. Re-applying an identical highlight is a no-op and keeps Redo. Annotation Select All is document-wide. A new text box keeps the chosen type size in the saved file |
+| A5 | A search rerun reuses the stored literal |
+| A6 | Stalled launch probes do not block later files. The 64-file cap counts distinct paths (`application.rs:92` counts before removing duplicates). An open that fails after a session restore keeps the file name and Retry |
+| B1 | Test a cold shell and a painted base separately. Blank time is measured per visible page. An abandoned DjVu decode is cancelled like a PDF one |
+| B4 | Thumbnail overscan and concurrency follow Stable's performance tier (700/420 px normal, 320/120 px low, 1/2/4 renders), with sizes in 32 px buckets |
+| B5 | DOCX export has Stable's page scope dialog. Copy Lines keeps untouched lines and their separators. DjVu presets match Stable: recommended Compact sends subsample 2 (`output.rs:218` sends 1), plus compact small, balanced and archival at 4, 2 and 1. The print summary counts selected pages, as Stable. Print and raster-export ranges accept `5-2`, `2..5`, en and em dashes and empty fields. `cores` and `memoryMb` go on job requests only. Save As runs the optimize policy with its setting off, as Stable |
+| B6 | Returning to a shown scan preview retires the pending one, so its late failure cannot replace the good preview |
+| C1 | `notices.mjs --check FILE`. The font registered under Stable's alias family name. Paper stays white in dark |
+| C2 | Right-clicking an inactive tab does not activate it; only the chosen command does. Dragging a tab across panes and onto split edges works by drag, not only by menu; dropping the selected linkable PDF on its own pane edge opens a linked view, an inactive one moves. The system title bar setting chooses the window construction on all three platforms |
+| C3 | Toast lifetimes follow Stable: 5 s default, 10 s for failures, persistent notices stay until dismissed (PR-S15 and recovery failures use these) |
+| C4 | Save As is enabled for a clean PDF (`shell/commands.rs:361` requires dirty). Menus follow Stable's platform and capability conditions, not a fixed list of eight. Edit > Undo and Redo act on a focused text field before the document. macOS: closing the last window no longer quits (`application.rs:371-375`) |
+| C5 | Toolbar includes Undo, Redo, Back and Forward. A failed save stays visible and clickable for retry; Stable's order is saving, failed, then dirty or clean |
+| C6 | Dock threshold 548 px. Comments ordered by page, creation time, then source order. W34 covers sidebar, pane splitter and assistant panel widths |
+| C7 | Add top-level bookmark appends to the root whatever is selected, also after the last root is deleted (`viewport/bookmarks.rs:288-295` inserts after the selection). A pending rename follows its bookmark when a linked view changes the outline. SB-B1: new bookmarks use the page top, as Stable; following saved mid-page destinations is the gap |
+| C9 | Assistant messages are keyed by item, so a second message does not overwrite the first. Each tab keeps its own assistant model choice. Update Skip also works after Download (`application/update.rs:319` admits it only before) |
+
+Declined, one reason each:
+- Windows 200% Auto scale witnesses, 4K tile-grid phase and RAM-tier matrices, high-contrast state sheets, semantic token audits: hardening with no observed failure.
+- Per-row executable witness lists, extra acceptance lanes and the dependency graph rewrite: stages already require a failing-before test and real input.
+- A BGK harness for live update offers and second-release withdrawal semantics: no failing path at the current release cadence; revisit if a withdrawal is ever needed.
+- OS quit evidence beyond hotfix 2's real-signal checks and pen barrel-button cases: already in hotfix 2's scope, or the owner's hardware check (rule 4).
+- Duplicate window titles in the move-to-window menu: rare, and the list still names distinct windows by order.
+
+### Simplifications
+
+Made on 21 December 2026. The number is worker-days saved; the total is 20.
+
+- **Library gate (2).** It lands on main behind `ui/`: no spike branch, no separate equal-LTO build, no seven-scenario list. Size is read from the Nightly's assets.
+- **Harness and lanes (3.5).** Screenshot pairs with existing tools replace the rubric harness; the GNOME lane is one smoke in C2; the event-trace tooling is dropped because the reports already say what each platform delivers.
+- **Token drift (1).** A script test in an existing full-checkout lane replaces the new CI job, which makes the accepted sparse-checkout item moot.
+- **Verification per D27 (2.5).** A platform-only row is checked once in its stage; the per-row input matrix and per-stage Windows lanes are gone.
+- **Rendering acceptance (1.5).** B1 compares with Next before the change on the existing harness, not with a fresh Stable run; the frame check stays.
+- **Safety queue (1.5).** One failing-before test per item and one BGK session for the four notices.
+- **Visual sweep (3).** Each UI stage checks its own pairs; the rubric lost its 200%, contrast and pixel-difference clauses because the tokens and sizes are Stable's own.
+- **Deferred rows (2.5).** PR-P09, PR-X08 and W13 moved to section 5, with V-R18 and V-I05.
+- **Present rows and duplicates (0.5).** SB-T12–T14 need no work. Merged: SB-X3 with V-T02, SB-T11 with W34, ED-30 with SB-T8, ED-31 with SB-T9, ED-12 with V-X01, W15 into the toasts, W44 into the surfaces that use it.
+- **Library components (0.5).** Settings pages, resizable panels, the Markdown transcript, scrollbars and sliders come from the library (D32).
+- **Processing and scan review (3).** One owner for both rails, one scan fixture and one pass.
+- **Releases (1.5 more).** Seven half-day Nightlies replace two release stages (D37).
+- **Stages regrouped by file owner (0).** The input stage became A1–A3, the sidebar stage was split by pane, and the workspace stage went to A6, B2, C3, C8 and C9. Stage text cites the reports instead of repeating them.
+- **Dependencies loosened to interfaces (calendar only).** Tokens, overlays, chrome and the macOS menus no longer wait for each other; rendering no longer waits for the gesture model; editing, processing and scan logic land on the existing row controls and are restyled later.
+
+## 8. Log
+
+Newest last.
+- 2026-12-21 · Research · Seven reports at `7c7a15f337`. Hotfixes started for SB-T1–T3 (extended to dialogs), W42/ED-26 and ED-01/ED-11.
+- 2026-12-21 · Second review · Fifteen reviews triaged (section 7). Retention and failed-reopen cases sent to hotfix 1. Estimate 123 worker-days.
+- 2026-12-21 · Simplified and split into three tracks · Tracks A (Astra), B (Neon) and C (orchestrator) with one owner per mechanism (D35, D36). Rolling Nightlies replace the two releases (D37). Estimate 103 worker-days, about 18 working days.

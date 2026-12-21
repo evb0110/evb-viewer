@@ -13,9 +13,11 @@
 //! workspace closes; nobody reaches an annotation's undo from the cleanup workspace).
 use super::{
     job::{Basis, Records, Summary},
+    preferences,
     settings::Options,
 };
 use crate::jobs::Stop;
+use futures::channel::oneshot;
 use std::sync::Arc;
 
 /// Review edits kept for undo, as the text review keeps 100.
@@ -63,6 +65,16 @@ pub struct PendingOutput {
     pub document: gpui::Entity<crate::workspace::document::SharedDocument>,
 }
 
+/// Lifecycle of reading `<profile>/scan-cleanup-settings.json` for this document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoadState {
+    #[default]
+    Unloaded,
+    Loading,
+    Loaded,
+    Failed,
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
@@ -80,12 +92,22 @@ pub struct Review {
     pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
     pub made: Option<Summary>,
-    /// The saved choices were read (or there is no profile to read them from).
-    pub loaded: bool,
+    /// Whether the saved choices have been read (or failed to read).
+    pub load_state: LoadState,
     /// The key of this document's saved choices: the SHA-256 of the bytes they were read for.
     pub sha256: Option<String>,
-    /// Bumped by each edit; only the newest schedules a write of the saved choices.
+    /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
     pub saves: u64,
+    /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
+    pub prefs_dirty: u64,
+    /// Highest `prefs_dirty` generation confirmed written to disk.
+    pub prefs_saved: u64,
+    /// Whether a background preference write is currently in flight.
+    pub prefs_writing: bool,
+    /// Number of consecutive automatic retries attempted for the current failed write.
+    pub prefs_retries: u32,
+    /// Waiters awaiting the pending preference write to settle (flush on close or shutdown).
+    pub prefs_flushes: Vec<oneshot::Sender<bool>>,
 }
 
 impl Review {
@@ -132,6 +154,29 @@ impl Review {
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
+    }
+
+    /// Merges the stored choices that finished loading with any edits made meanwhile, and rebases
+    /// the in-memory undo/redo snapshots so Undo returns to the loaded choices instead of defaults.
+    pub fn apply_loaded(&mut self, loaded: Options) {
+        self.options = preferences::merge_edits(&loaded, &self.options);
+        for snapshot in &mut self.undo {
+            *snapshot = preferences::merge_edits(&loaded, snapshot);
+        }
+        for snapshot in &mut self.redo {
+            *snapshot = preferences::merge_edits(&loaded, snapshot);
+        }
+    }
+
+    /// Whether there are edits that have not reached disk yet and the store loaded cleanly.
+    pub fn has_pending_prefs(&self) -> bool {
+        self.load_state == LoadState::Loaded && self.prefs_dirty > self.prefs_saved
+    }
+
+    pub fn settle_prefs_flushes(&mut self, written: bool) {
+        for waiter in self.prefs_flushes.drain(..) {
+            let _ = waiter.send(written);
+        }
     }
 
     /// The records measured on the document's bytes of `generation` for the current choices, if any.

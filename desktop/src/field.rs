@@ -1,13 +1,15 @@
 //! A multiline text field on GPUI's input handler (section 8.2). Layout and
 //! caret geometry come from `text_layout`; GPUI shapes each directional run.
 mod accessibility;
+use crate::shell::{settings::Settings, theme::Theme};
 use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
+use crate::ui::tokens;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
     ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
+    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgba, size,
 };
 use std::{borrow::Cow, ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -191,6 +193,8 @@ pub struct Field {
     logged_layout: Option<String>,
     /// The accessible name of an annotation or a review paragraph.
     label: Option<String>,
+    /// The text colour of the last render, from the active theme.
+    ink: Hsla,
 }
 
 impl Field {
@@ -293,6 +297,7 @@ impl Field {
             logged: None,
             logged_layout: None,
             label: None,
+            ink: colors(Theme::new(false)).text,
         }
     }
 
@@ -752,6 +757,7 @@ impl Field {
             self.width,
             self.direction,
             self.marked(),
+            self.ink,
         )
     }
 
@@ -1093,16 +1099,16 @@ impl Render for Field {
         let label = if let Some(own) = &self.label {
             own.as_str()
         } else if matches!(self.mode, Mode::Page | Mode::Search | Mode::Composer) {
-            cx.global::<crate::shell::settings::Settings>()
-                .active
-                .strings
-                .text(label)
+            cx.global::<Settings>().active.strings.text(label)
         } else {
             label
         };
         let access = window
             .is_a11y_active()
             .then(|| Rc::new(accessibility::Text::default()));
+        let colors = colors(active_theme(cx));
+        self.ink = colors.text;
+        let focused = self.focus_handle.is_focused(window);
         div()
             .id(id)
             .role(
@@ -1149,14 +1155,49 @@ impl Render for Field {
             .w(px(self.width + 2.0 * 6.0))
             .p(px(6.0))
             .border_1()
-            .border_color(rgb(0x8a8a8a))
-            .bg(rgb(0xffffff))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .border_color(if focused {
+                colors.focused_border
+            } else {
+                colors.border
+            })
+            .bg(colors.background)
             .child(FieldElement {
                 field: cx.entity(),
                 access,
                 first_line: 0,
             })
     }
+}
+
+/// Stable's text field (`AppInput`): the window background, an accented
+/// hairline that turns primary with focus, and typed text and caret in the
+/// highlighted text colour.
+#[derive(Debug, PartialEq)]
+struct Colors {
+    background: Hsla,
+    border: Hsla,
+    focused_border: Hsla,
+    text: Hsla,
+    caret: Hsla,
+}
+
+fn colors(theme: Theme) -> Colors {
+    Colors {
+        background: theme.chrome,
+        border: theme.strong_border,
+        focused_border: theme.primary,
+        text: theme.strong,
+        caret: theme.strong,
+    }
+}
+
+/// The toolkit probe runs without the reader's settings; it stays light.
+fn active_theme(cx: &App) -> Theme {
+    Theme::new(
+        cx.try_global::<Settings>()
+            .is_some_and(|settings| settings.active.dark),
+    )
 }
 
 /// Text runs for a range of `text`: a face per grapheme, and the marked range
@@ -1200,8 +1241,8 @@ fn lay_out(
     width: f32,
     direction: BaseDirection,
     marked: Option<&Range<usize>>,
+    color: Hsla,
 ) -> Layout<Piece> {
-    let color: Hsla = rgb(0x1f1f1f).into();
     text_layout::layout(text, width, direction, &mut |text, range, rtl| {
         // One shape per face, ordered here: GPUI's Linux shaper puts the faces
         // of one right-to-left word in logical order.
@@ -1491,7 +1532,7 @@ impl Element for FieldElement {
                     point(bounds.left() + px(caret.1 - 1.0), line_top(caret.0)),
                     size(px(2.0), px(LINE_HEIGHT)),
                 ),
-                rgb(0xd0021b),
+                colors(active_theme(cx)).caret,
             ));
         }
         let layout = layout.clone();
@@ -1540,6 +1581,7 @@ mod tests {
     struct NoteHost {
         field: Entity<Field>,
         submitted: Option<String>,
+        escaped: usize,
     }
 
     impl Render for NoteHost {
@@ -1548,11 +1590,35 @@ mod tests {
                 .on_action(cx.listener(|host, _: &CommitNote, _, cx| {
                     host.submitted = host.field.update(cx, Field::begin_commit);
                 }))
-                .on_action(cx.listener(|host, _: &CancelNote, _, cx| {
-                    host.field.update(cx, Field::clear);
+                // As the reader, Escape keeps the draft; the reader adds a changed one.
+                .on_action(cx.listener(|host, _: &CancelNote, _, _| {
+                    host.escaped += 1;
                 }))
                 .child(self.field.clone())
         }
+    }
+
+    /// A dark window's field draws Stable's dark input, not a white box with
+    /// a red caret.
+    #[gpui::test]
+    fn the_field_takes_the_active_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install(cx);
+            let mut settings = Settings::load(None);
+            settings.active.dark = true;
+            cx.set_global(settings);
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::search("", cx));
+        cx.run_until_parked();
+        let dark = colors(Theme::new(true));
+        assert_eq!(dark.background, rgba(0x222321ff).into());
+        assert_eq!(dark.border, rgba(0x6f6c65ff).into());
+        assert_eq!(dark.focused_border, rgba(0xb3cde4ff).into());
+        assert_eq!((dark.text, dark.caret), (gpui::white(), gpui::white()));
+        assert_eq!(cx.update(|_, cx| field.read(cx).ink), gpui::white());
+        let light = colors(Theme::new(false));
+        assert_eq!(light.background, rgba(0xfcfbf8ff).into());
+        assert_eq!(light.caret, rgba(0x222321ff).into());
     }
 
     #[gpui::test]
@@ -1564,6 +1630,7 @@ mod tests {
             NoteHost {
                 field,
                 submitted: None,
+                escaped: 0,
             }
         });
         let field = cx.update(|_, cx| host.read(cx).field.clone());
@@ -1591,6 +1658,7 @@ mod tests {
         compose(&field, cx, &[("に", 1)]);
         cx.simulate_keystrokes("escape");
         assert_eq!(text(&field, cx), supported, "cancel only the preedit");
+        assert_eq!(cx.update(|_, cx| host.read(cx).escaped), 0);
         compose(&field, cx, &[("に", 1), ("日本語", 3)]);
         cx.simulate_keystrokes(submit);
         assert_eq!(submitted(cx), None, "preedit cannot enter document history");
@@ -1623,8 +1691,10 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(text(&field, cx), "\n");
         cx.simulate_keystrokes("escape");
+        assert_eq!(cx.update(|_, cx| host.read(cx).escaped), 1);
+        assert_eq!(text(&field, cx), "\n", "Escape keeps the draft");
         cx.simulate_keystrokes(undo);
-        assert_eq!(text(&field, cx), "", "Escape discards the whole draft");
+        assert_eq!(text(&field, cx), "", "and its undo history");
     }
 
     #[gpui::test]
@@ -1678,14 +1748,22 @@ mod tests {
         for (name, sample) in crate::probe::SAMPLES {
             for width in [200.0, 240.0, 360.0] {
                 for direction in [BaseDirection::Auto, BaseDirection::Ltr, BaseDirection::Rtl] {
-                    let layout = lay_out(&text_system, sample, width, direction, None);
+                    let layout =
+                        lay_out(&text_system, sample, width, direction, None, gpui::black());
                     let (outside, worst) = glyph_outside(&layout);
                     assert!(outside < 0.5, "{name}, {width} px, {direction:?}: {worst}");
                 }
             }
         }
         let arabic = crate::probe::SAMPLES[0].1;
-        let layout = lay_out(&text_system, arabic, 200.0, BaseDirection::Auto, None);
+        let layout = lay_out(
+            &text_system,
+            arabic,
+            200.0,
+            BaseDirection::Auto,
+            None,
+            gpui::black(),
+        );
         let first_line = &layout.lines[0];
         let rightmost = first_line
             .clusters

@@ -2691,7 +2691,7 @@ impl Render for Viewer {
                 viewer.commit_note(window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CancelNote, window, cx| {
-                viewer.cancel_note(window, cx)
+                viewer.escape_note(window, cx)
             }))
             .size_full()
             .flex()

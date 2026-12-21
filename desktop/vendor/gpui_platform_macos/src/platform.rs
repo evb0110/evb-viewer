@@ -1,4 +1,5 @@
-// EVB Viewer backport of the bounded AppKit menu action tables (upstream #760, #761).
+// EVB Viewer backport of the bounded AppKit menu action tables (upstream #760, #761),
+// and the EVB Viewer `applicationShouldTerminate:` patch (see `Termination`).
 use crate::{
     AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
     MacWindow, events::key_to_menu_equivalent, main_thread_marker, ns_string,
@@ -40,13 +41,13 @@ use objc2_app_kit::{
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSURL,
-    NSUTF8StringEncoding,
+    NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSUInteger,
+    NSURL, NSUTF8StringEncoding,
 };
 use parking_lot::Mutex;
 use semver::Version;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::{CStr, OsStr, c_void},
     os::{raw::c_char, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
@@ -90,6 +91,10 @@ unsafe fn build_classes() {
             decl.add_method(
                 sel!(applicationShouldHandleReopen:hasVisibleWindows:),
                 should_handle_reopen as extern "C-unwind" fn(_, Sel, *mut AnyObject, Bool) -> Bool,
+            );
+            decl.add_method(
+                sel!(applicationShouldTerminate:),
+                should_terminate as extern "C-unwind" fn(_, Sel, *mut AnyObject) -> NSUInteger,
             );
             decl.add_method(
                 sel!(applicationWillTerminate:),
@@ -667,9 +672,17 @@ impl Platform for MacPlatform {
         }
 
         extern "C" fn quit(_: *mut c_void) {
+            let route = TERMINATION.with_borrow_mut(Termination::quit);
             unsafe {
                 let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-                let _: () = msg_send![app, terminate: ptr::null_mut::<AnyObject>()];
+                match route {
+                    QuitRoute::Terminate => {
+                        let _: () = msg_send![app, terminate: ptr::null_mut::<AnyObject>()];
+                    }
+                    QuitRoute::Reply => {
+                        let _: () = msg_send![app, replyToApplicationShouldTerminate: Bool::YES];
+                    }
+                }
             }
         }
     }
@@ -1514,6 +1527,101 @@ extern "C-unwind" fn should_handle_reopen(
     Bool::YES
 }
 
+/// EVB Viewer patch. AppKit asks `applicationShouldTerminate:` before a
+/// termination the app did not start: Dock-menu Quit, logout, restart and
+/// shutdown. GPUI 0.3.0 implements only `applicationWillTerminate:`, so those
+/// ended the process without the app's quit flow. When the app registers
+/// [`on_termination_request`], AppKit waits (`NSTerminateLater`) until GPUI
+/// quits, which replies YES, or until [`cancel_termination`] replies NO.
+/// GPUI's own quit, and an app without the hook, terminate at once.
+#[derive(Debug, Default)]
+struct Termination {
+    /// GPUI's own quit sent `terminate:`.
+    quitting: bool,
+    /// AppKit waits for `replyToApplicationShouldTerminate:`.
+    pending: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum TerminateReply {
+    Now,
+    Later,
+}
+
+#[derive(Debug, PartialEq)]
+enum QuitRoute {
+    Terminate,
+    Reply,
+}
+
+impl Termination {
+    fn should_terminate(&mut self, hooked: bool) -> TerminateReply {
+        if self.quitting || !hooked {
+            return TerminateReply::Now;
+        }
+        self.pending = true;
+        TerminateReply::Later
+    }
+
+    fn quit(&mut self) -> QuitRoute {
+        if std::mem::take(&mut self.pending) {
+            QuitRoute::Reply
+        } else {
+            self.quitting = true;
+            QuitRoute::Terminate
+        }
+    }
+
+    fn cancel(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+thread_local! {
+    static TERMINATION: RefCell<Termination> = RefCell::default();
+    static TERMINATION_REQUEST: RefCell<Option<Box<dyn FnMut()>>> = RefCell::default();
+}
+
+/// Called on the main thread when AppKit asks to terminate and GPUI did not
+/// start it. The app must then quit through GPUI or call [`cancel_termination`].
+pub fn on_termination_request(callback: impl FnMut() + 'static) {
+    TERMINATION_REQUEST.set(Some(Box::new(callback)));
+}
+
+/// Answers a waiting termination request with NO, so the app keeps running.
+pub fn cancel_termination() {
+    unsafe {
+        DispatchQueue::main().exec_async_f(ptr::null_mut(), cancel);
+    }
+
+    extern "C" fn cancel(_: *mut c_void) {
+        if TERMINATION.with_borrow_mut(Termination::cancel) {
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let _: () = msg_send![app, replyToApplicationShouldTerminate: Bool::NO];
+            }
+        }
+    }
+}
+
+extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> NSUInteger {
+    let request = TERMINATION_REQUEST.with_borrow_mut(Option::take);
+    let reply = TERMINATION.with_borrow_mut(|state| state.should_terminate(request.is_some()));
+    if let Some(mut request) = request {
+        if reply == TerminateReply::Later {
+            request();
+        }
+        TERMINATION_REQUEST.with_borrow_mut(|slot| {
+            slot.get_or_insert(request);
+        });
+    }
+    // NSApplicationTerminateReply: NSTerminateNow = 1, NSTerminateLater = 2.
+    match reply {
+        TerminateReply::Now => 1,
+        TerminateReply::Later => 2,
+    }
+}
+
 extern "C-unwind" fn will_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let platform = unsafe { get_mac_platform(this) };
     let mut lock = platform.0.lock();
@@ -1831,5 +1939,72 @@ mod menu_action_tests {
         assert!(actions.get(9).is_none());
         assert!(actions.get(DOCK_TAG_BASE).is_none());
         assert!(actions.get(-1).is_none());
+    }
+}
+
+#[cfg(test)]
+mod termination_tests {
+    use super::{
+        APP_DELEGATE_CLASS, QuitRoute, TerminateReply, Termination, on_termination_request,
+    };
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_foundation::NSUInteger;
+    use std::{cell::Cell, ptr, rc::Rc};
+
+    /// The registered delegate answers AppKit's question without NSApplication or a window.
+    #[test]
+    fn the_delegate_answers_should_terminate() {
+        let ask = || -> NSUInteger {
+            unsafe {
+                let delegate: *mut AnyObject = msg_send![APP_DELEGATE_CLASS, new];
+                let reply: NSUInteger =
+                    msg_send![delegate, applicationShouldTerminate: ptr::null_mut::<AnyObject>()];
+                let _: () = msg_send![delegate, release];
+                reply
+            }
+        };
+        // NSTerminateNow without the hook, as upstream behaves.
+        assert_eq!(ask(), 1);
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        on_termination_request(move || count.set(count.get() + 1));
+        // NSTerminateLater, and the app's quit flow was asked once.
+        assert_eq!(ask(), 2);
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn without_the_hook_appkit_terminates_at_once() {
+        let mut state = Termination::default();
+        assert_eq!(state.should_terminate(false), TerminateReply::Now);
+        assert!(!state.cancel());
+        assert_eq!(state.quit(), QuitRoute::Terminate);
+    }
+
+    #[test]
+    fn an_os_request_waits_for_gpui_to_quit() {
+        let mut state = Termination::default();
+        assert_eq!(state.should_terminate(true), TerminateReply::Later);
+        // The app's quit flow resolves: GPUI replies instead of terminating again.
+        assert_eq!(state.quit(), QuitRoute::Reply);
+        assert!(!state.cancel());
+    }
+
+    #[test]
+    fn a_cancelled_request_replies_once_and_the_next_one_waits_again() {
+        let mut state = Termination::default();
+        assert_eq!(state.should_terminate(true), TerminateReply::Later);
+        assert!(state.cancel());
+        assert!(!state.cancel());
+        assert_eq!(state.should_terminate(true), TerminateReply::Later);
+        assert_eq!(state.quit(), QuitRoute::Reply);
+    }
+
+    #[test]
+    fn gpuis_own_quit_terminates_now() {
+        let mut state = Termination::default();
+        assert_eq!(state.quit(), QuitRoute::Terminate);
+        assert_eq!(state.should_terminate(true), TerminateReply::Now);
+        assert!(!state.cancel());
     }
 }

@@ -1,6 +1,7 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
-use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgb};
+use crate::ui::tokens;
+use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
 /// leaves the control's size and its neighbours' hit targets unchanged.
@@ -31,32 +32,129 @@ pub trait KeyboardControl: StatefulInteractiveElement {
 
 impl KeyboardControl for gpui::Stateful<gpui::Div> {}
 
-#[derive(Clone, Copy)]
+/// The workspace colours of one mode, each taken from Stable's token of the
+/// same role (`ui::tokens`, generated from main.css).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
+    /// `--app-toolbar-bg`: toolbar, sidebar and window chrome.
     pub chrome: Hsla,
+    /// `--app-document-viewer-bg`: the canvas around the pages.
     pub canvas: Hsla,
+    /// `--app-document-page-bg`: document paper, white in both modes.
+    pub page: Hsla,
+    /// `--app-surface-overlay`: menus, popovers and dialogs.
     pub overlay: Hsla,
+    /// `--app-bg-elevated`.
+    pub elevated: Hsla,
+    /// `--app-text`.
     pub text: Hsla,
+    /// `--app-text-highlighted`: typed text.
+    pub strong: Hsla,
+    /// `--app-text-muted`.
     pub muted: Hsla,
+    /// `--app-border`.
     pub border: Hsla,
+    /// `--app-border-accented`: text field outlines.
+    pub strong_border: Hsla,
+    /// `--app-primary`.
     pub primary: Hsla,
+    /// `--app-toolbar-control-active-bg`: an active or selected control.
     pub selected: Hsla,
+    /// `--app-chrome-hover`: a hovered control.
+    pub hover: Hsla,
+    /// `--app-accent-soft-bg`.
+    pub accent_soft: Hsla,
+    /// `--app-tabbar-bg`.
+    pub tab_bar: Hsla,
+    /// `--app-modal-scrim`: behind a modal dialog.
+    pub scrim: Hsla,
+    /// `--app-error`.
+    pub error: Hsla,
+    /// The error ink under its earlier name (`--app-error`). Readers move to
+    /// `error`; Stable's amber `--app-warning` is not used yet.
     pub warning: Hsla,
+    /// `--app-info`.
+    pub info: Hsla,
+    /// `--app-success`.
+    pub success: Hsla,
 }
 
 impl Theme {
     pub fn new(dark: bool) -> Self {
-        let token = |light, night| rgb(if dark { night } else { light }).into();
+        let tokens = if dark { tokens::DARK } else { tokens::LIGHT };
+        let color = |value: u32| -> Hsla { rgba(value).into() };
         Self {
-            chrome: token(0xfcfbf8, 0x222321),
-            canvas: token(0xe7e5df, 0x191a19),
-            overlay: token(0xfffefd, 0x302f2d),
-            text: token(0x302f2d, 0xfcfbf8),
-            muted: token(0x585751, 0xc1beb7),
-            border: token(0xdcd9d2, 0x454541),
-            primary: token(0x384f66, 0xb3cde4),
-            selected: token(0xdce8f3, 0x2a3e52),
-            warning: token(0x8a3612, 0xffc497),
+            chrome: color(tokens.toolbar_bg),
+            canvas: color(tokens.document_viewer_bg),
+            page: color(tokens.document_page_bg),
+            overlay: color(tokens.surface_overlay),
+            elevated: color(tokens.bg_elevated),
+            text: color(tokens.text),
+            strong: color(tokens.text_highlighted),
+            muted: color(tokens.text_muted),
+            border: color(tokens.border),
+            strong_border: color(tokens.border_accented),
+            primary: color(tokens.primary),
+            selected: color(tokens.toolbar_control_active_bg),
+            hover: color(tokens.chrome_hover),
+            accent_soft: color(tokens.accent_soft_bg),
+            tab_bar: color(tokens.tabbar_bg),
+            scrim: color(tokens.modal_scrim),
+            error: color(tokens.error),
+            warning: color(tokens.error),
+            info: color(tokens.info),
+            success: color(tokens.success),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Theme;
+    use gpui::{Hsla, rgba};
+
+    fn hex(value: u32) -> Hsla {
+        rgba(value).into()
+    }
+
+    /// Stable's resolved values (docs/gpui-next-parity/inventory.md, 2.5 and
+    /// Appendix A) where Next's own palette differed or had no colour.
+    #[test]
+    fn workspace_colours_are_stables_in_both_modes() {
+        let (light, dark) = (Theme::new(false), Theme::new(true));
+        assert_eq!(light.canvas, hex(0xf3f2efff));
+        assert_eq!(dark.canvas, hex(0x191a19ff));
+        assert_eq!(light.selected, hex(0xe7e8e9ff));
+        assert_eq!(dark.selected, hex(0x363b3cff));
+        assert_eq!(light.hover, hex(0xeeede8ff));
+        assert_eq!(dark.hover, hex(0x343533ff));
+        assert_eq!(light.muted, hex(0x64625dff));
+        assert_eq!(light.tab_bar, hex(0xeeede8ff));
+        assert_eq!(dark.tab_bar, hex(0x171816ff));
+        assert_eq!(light.elevated, hex(0xf5f4f0ff));
+        assert_eq!(dark.elevated, hex(0x302f2dff));
+        assert_eq!(
+            (light.error, dark.error),
+            (hex(0xe7000bff), hex(0xff6467ff))
+        );
+        assert_eq!((light.info, dark.info), (hex(0x2b7fffff), hex(0x51a2ffff)));
+        assert_eq!(
+            (light.success, dark.success),
+            (hex(0x086724ff), hex(0x54bf66ff))
+        );
+        assert_eq!(light.accent_soft, hex(0xe7e8e9ff));
+    }
+
+    #[test]
+    fn the_modal_scrim_follows_the_mode() {
+        assert_eq!(Theme::new(false).scrim, hex(0x1f201e3d));
+        assert_eq!(Theme::new(true).scrim, hex(0x0000007a));
+    }
+
+    #[test]
+    fn document_paper_stays_white_in_dark_mode() {
+        let white = hex(0xffffffff);
+        assert_eq!(Theme::new(false).page, white);
+        assert_eq!(Theme::new(true).page, white);
     }
 }

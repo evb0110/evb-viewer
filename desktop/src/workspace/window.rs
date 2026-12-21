@@ -209,7 +209,7 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
             eprintln!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    crate::application::shutdown::quit(cx);
                 } else {
                     session::show_error("errors.file.open", None, cx);
                 }
@@ -469,7 +469,11 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.notices.extend(notices);
+        for notice in notices {
+            if !self.notices.contains(&notice) {
+                self.notices.push(notice);
+            }
+        }
         cx.notify();
     }
 
@@ -1209,7 +1213,8 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
+    /// Writes the checkpoint at once, unless it is unchanged since the last write.
+    pub(super) fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
         self.checkpoint_due = true;
         self.write_tagged(None, cx);
     }
@@ -1345,7 +1350,7 @@ impl WorkspaceWindow {
             .px_1()
             .h(px((TAB_STRIP * scale).round()))
             .overflow_x_scroll()
-            .bg(theme.canvas)
+            .bg(theme.tab_bar)
             .border_b_1()
             .border_color(theme.border);
         for tab in &pane.tabs {
@@ -1405,7 +1410,7 @@ impl WorkspaceWindow {
                     .when(shown, |tab| tab.bg(theme.chrome).text_color(theme.text))
                     .when(!shown, |tab| {
                         tab.text_color(theme.muted)
-                            .hover(move |s| s.bg(theme.selected))
+                            .hover(move |s| s.bg(theme.hover))
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1443,7 +1448,7 @@ impl WorkspaceWindow {
                         tab.child(div().text_color(theme.primary).child("…"))
                     })
                     .when(unsaved, |tab| {
-                        tab.child(div().text_color(theme.warning).child("●"))
+                        tab.child(div().text_color(theme.muted).child("●"))
                     })
                     .child(
                         div()
@@ -1453,7 +1458,7 @@ impl WorkspaceWindow {
                             .aria_label(strings.text("tabs.closeTab").to_owned())
                             .px_1()
                             .rounded_sm()
-                            .hover(move |s| s.bg(theme.selected))
+                            .hover(move |s| s.bg(theme.hover))
                             .child("×")
                             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
@@ -1476,7 +1481,7 @@ impl WorkspaceWindow {
                 .rounded_md()
                 .cursor_pointer()
                 .text_color(theme.primary)
-                .hover(move |s| s.bg(theme.selected))
+                .hover(move |s| s.bg(theme.hover))
                 .child("+")
                 .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                     workspace.model.activate_pane(&pane_id);
@@ -1648,7 +1653,7 @@ impl Render for WorkspaceWindow {
                     .py_1()
                     .bg(theme.overlay)
                     .text_sm()
-                    .text_color(theme.warning)
+                    .text_color(theme.error)
                     .child(div().flex_1().whitespace_normal().child(text.clone()))
                     .child(
                         div()

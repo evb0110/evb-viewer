@@ -50,10 +50,93 @@ impl Tool {
     }
 }
 
-/// A freehand stroke being drawn, in marker space of its page.
+/// A freehand stroke being drawn, in marker space of its page. As in the predecessor
+/// (`extendInkStrokes`, after Chromium's PDF ink), samples off the page draw nothing: leaving the
+/// page ends the current path at the edge crossing and coming back starts a new one, all in one
+/// ink annotation.
 pub(super) struct Stroke {
     pub page_index: u32,
-    pub points: Vec<[f64; 2]>,
+    pub paths: Vec<Vec<[f64; 2]>>,
+    /// The pointer's last position, unclamped; none while the page is not laid out, so no crossing
+    /// is known and nothing joins the samples on either side.
+    last: Option<[f64; 2]>,
+}
+
+impl Stroke {
+    fn new(page_index: u32, point: [f64; 2]) -> Self {
+        Self {
+            page_index,
+            paths: vec![vec![point]],
+            last: Some(point),
+        }
+    }
+
+    /// The pointer at `point`, or nowhere on the page while the page is not laid out.
+    pub(super) fn extend(&mut self, point: Option<[f64; 2]>) {
+        let previous = std::mem::replace(&mut self.last, point);
+        let Some(current) = point else {
+            return;
+        };
+        let was_inside = previous.is_some_and(inside);
+        match (was_inside, inside(current)) {
+            (true, true) => {
+                let path = self.paths.last_mut().expect("a stroke has a path");
+                let last = *path.last().expect("a path has a point");
+                if (current[0] - last[0]).hypot(current[1] - last[1]) >= 0.0015 {
+                    path.push(current);
+                }
+            }
+            (true, false) => {
+                let crossing = edge_crossing(previous.unwrap(), current);
+                let path = self.paths.last_mut().expect("a stroke has a path");
+                if path.last() != Some(&crossing) {
+                    path.push(crossing);
+                }
+            }
+            (false, true) => {
+                let mut path = Vec::new();
+                if let Some(outside) = previous {
+                    path.push(edge_crossing(current, outside));
+                }
+                if path.last() != Some(&current) {
+                    path.push(current);
+                }
+                self.paths.push(path);
+            }
+            (false, false) => {}
+        }
+    }
+
+    /// The paths that draw something; a page exit can leave a single point.
+    pub(super) fn finish(self) -> Vec<Vec<[f64; 2]>> {
+        self.paths
+            .into_iter()
+            .filter(|path| path.len() >= 2)
+            .collect()
+    }
+}
+
+fn inside([x, y]: [f64; 2]) -> bool {
+    (0. ..=1.).contains(&x) && (0. ..=1.).contains(&y)
+}
+
+/// Where the segment from a point on the page to one off it crosses the page edge. Marker space
+/// is an affine image of the page, so the crossing lies on the segment the pointer drew.
+fn edge_crossing(inside: [f64; 2], outside: [f64; 2]) -> [f64; 2] {
+    let t = |from: f64, to: f64| {
+        let d = to - from;
+        if d > 0. {
+            (1. - from) / d
+        } else if d < 0. {
+            -from / d
+        } else {
+            f64::INFINITY
+        }
+    };
+    let t = t(inside[0], outside[0])
+        .min(t(inside[1], outside[1]))
+        .min(1.);
+    [0, 1].map(|i| (inside[i] + t * (outside[i] - inside[i])).clamp(0., 1.))
 }
 
 /// The predecessor's default style of each tool (`annotationDefaults.ts`): colour and opacity.
@@ -453,15 +536,15 @@ impl Viewer {
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let page = doc.pages[number - 1];
-            self.editor.stroke = Some(Stroke {
-                page_index: number as u32 - 1,
-                points: vec![crate::pilot_edit::geometry::marker_point(page, pdf)],
-            });
+            self.editor.stroke = Some(Stroke::new(
+                number as u32 - 1,
+                crate::pilot_edit::geometry::marker_point(page, pdf),
+            ));
         }
         true
     }
 
-    /// The pointer extends the stroke, on its own page, a point at a time once it moved far enough.
+    /// The pointer extends the stroke on its own page, a point at a time once it moved far enough.
     pub(super) fn stroke_to(&mut self, position: Point<Pixels>) -> bool {
         let Some(doc) = &self.document else {
             return false;
@@ -470,17 +553,11 @@ impl Viewer {
             return false;
         };
         let page = doc.pages[stroke.page_index as usize];
-        if let Some(pdf) = doc
-            .text
-            .pdf_point_on(stroke.page_index as usize + 1, position)
-        {
-            let [x, y] = crate::pilot_edit::geometry::marker_point(page, pdf);
-            let point = [x.clamp(0., 1.), y.clamp(0., 1.)];
-            let last = *stroke.points.last().unwrap();
-            if (point[0] - last[0]).hypot(point[1] - last[1]) >= 0.0015 {
-                stroke.points.push(point);
-            }
-        }
+        stroke.extend(
+            doc.text
+                .pdf_point_on(stroke.page_index as usize + 1, position)
+                .map(|pdf| crate::pilot_edit::geometry::marker_point(page, pdf)),
+        );
         true
     }
 
@@ -495,11 +572,13 @@ impl Viewer {
         let (color, _) = self.tool_style(Action::Draw);
         let width = self.setting(Setting::InkThickness);
         let opacity = self.setting(Setting::InkOpacity);
-        match edits.ink(stroke.page_index, &stroke.points, color, width, opacity) {
+        let page_index = stroke.page_index;
+        let paths = stroke.finish();
+        match edits.ink(page_index, &paths, color, width, opacity) {
             Ok(_) => {
                 self.commit_edits(edits, cx);
-                self.record(json!({"event":"ink-added","page":stroke.page_index + 1,
-                    "points":stroke.points.len()}));
+                self.record(json!({"event":"ink-added","page":page_index + 1,
+                    "points":paths.iter().map(Vec::len).sum::<usize>(),"paths":paths.len()}));
             }
             Err(error) => self.editor.feedback(error.message),
         }
@@ -565,6 +644,28 @@ impl Viewer {
         if let Some(shared) = self.shared() {
             let note = self.editor.note_draft(cx);
             shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
+        }
+    }
+
+    /// Escape closes the note editor and keeps what was typed, as the predecessor's note window
+    /// (`PdfAnnotationNoteWindow.vue`) closes on Escape with its text kept: a changed draft is added
+    /// as Ctrl+Enter adds it, and one with nothing new in it closes as Cancel does.
+    pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.editor.draft else {
+            return;
+        };
+        let saved = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref()?.get(draft.note.id()))
+            .and_then(NoteDraft::editing)
+            .map(|note| note.text)
+            .unwrap_or_default();
+        let text = draft.field.read(cx).text();
+        if text.trim().is_empty() || text == saved {
+            self.cancel_note(window, cx)
+        } else {
+            self.commit_note(window, cx)
         }
     }
 

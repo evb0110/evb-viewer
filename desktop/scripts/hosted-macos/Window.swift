@@ -18,20 +18,25 @@ final class Viewer {
   let app: AXUIElement
   let log: URL?
   let output: URL
+  let home: URL
   var pid: pid_t { child.processIdentifier }
 
   init(
-    _ driver: Milestone, _ file: URL, log name: String?, options: [String] = [],
-    workspace: Bool = false
+    _ driver: Milestone, _ file: URL?, log name: String?, options: [String] = [],
+    workspace: Bool = false, home reused: URL? = nil
   ) throws {
     output = driver.output
     log = name.map { driver.output.appendingPathComponent($0 + ".jsonl") }
     child.executableURL = driver.executable
     child.currentDirectoryURL = driver.inputs
-    // Termination between first-frame trials simulates an unclean exit. A fresh
-    // home keeps an unlogged launch from restoring the preceding trial's tabs.
-    let home = driver.inputs.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+    // Termination between first-frame trials ends the process. A fresh home
+    // keeps an unlogged launch from restoring the preceding trial's tabs.
+    if let reused {
+      home = reused
+    } else {
+      home = driver.inputs.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+    }
     var environment = ProcessInfo.processInfo.environment
     environment["HOME"] = home.path
     environment["EVB_NEXT_STORE_DIR"] = home.appendingPathComponent("document-store").path
@@ -40,7 +45,7 @@ final class Viewer {
     environment["EVB_NEXT_WORKSPACE_LOG"] = workspace ? log?.path : nil
     child.environment = environment
     let flags = workspace ? [] : log.map { ["--log", $0.path] } ?? []
-    child.arguments = flags + options + [file.path]
+    child.arguments = flags + options + (file.map { [$0.path] } ?? [])
     child.standardOutput = FileHandle.nullDevice
     child.standardError = FileHandle.standardError
     try child.run()

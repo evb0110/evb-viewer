@@ -13,6 +13,7 @@ on:
           - gpui-probe
           - gpui-m10
           - gpui-m24
+          - gpui-w42
       paired:
         description: Include the five paired Electron runs at the performance checkpoints (D27)
         type: boolean
@@ -85,7 +86,7 @@ jobs:
 
   gpui-macos:
     name: Hosted macOS native acceptance (${{ inputs.acceptance }})
-    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-m24' }}
+    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-m24' || inputs.acceptance == 'gpui-w42' }}
     runs-on: macos-15
     timeout-minutes: 180
     defaults:
@@ -179,8 +180,8 @@ jobs:
           "$RUNNER_TEMP/probe" | tee "$PILOT_OUT/capability.txt"
           test -s "$PILOT_OUT/probe.png"
 
-      - name: Prepare the native menu check
-        if: ${{ inputs.acceptance == 'gpui-m24' }}
+      - name: Prepare the native menu or termination check
+        if: ${{ inputs.acceptance == 'gpui-m24' || inputs.acceptance == 'gpui-w42' }}
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -204,6 +205,24 @@ jobs:
         timeout-minutes: 5
         run: |
           "$RUNNER_TEMP/probe" --menus 2>&1 | tee "$PILOT_OUT/menus.log"
+
+      - name: Stage a reader, engine and PDF for the termination check
+        if: ${{ inputs.acceptance == 'gpui-w42' }}
+        run: |
+          node scripts/build-native-tool.mjs evb-engine
+          mkdir -m 700 "$RUNNER_TEMP/bin" "$RUNNER_TEMP/fixtures"
+          cp "$PILOT_BIN" .tmp/evb-engine/darwin-arm64/bin/evb-engine "$RUNNER_TEMP/bin/"
+          cp desktop/tests/fixtures/print/marked-two-page.pdf "$RUNNER_TEMP/fixtures/"
+          shasum -a 256 "$RUNNER_TEMP"/bin/* "$RUNNER_TEMP"/fixtures/* > "$PILOT_OUT/inputs.txt"
+          printf 'PILOT_BIN=%s/bin/evb-viewer-next\nPILOT_INPUTS=%s/fixtures\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # W42: the quit Apple event of Dock-menu Quit and logout, Cancel, and SIGTERM.
+      - name: Exercise AppKit termination requests and SIGTERM with an unsaved note
+        if: ${{ inputs.acceptance == 'gpui-w42' }}
+        timeout-minutes: 5
+        run: |
+          "$RUNNER_TEMP/probe" --terminate 2>&1 | tee "$PILOT_OUT/terminate.log"
 
       - name: Prepare the engine, Electron and WASM
         if: ${{ inputs.acceptance == 'gpui-m10' }}

@@ -450,7 +450,10 @@ impl Viewer {
             stop.stop();
         }
         if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |document, _| document.scan.forget_history());
+            shared.update(cx, |document, cx| {
+                document.scan.forget_history();
+                drop(document.flush_scan_preferences(cx));
+            });
         }
         let focus = self.scan.focus.take();
         self.scan = Workspace {

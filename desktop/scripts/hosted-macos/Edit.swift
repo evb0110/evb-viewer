@@ -26,7 +26,7 @@ private func annotations(_ document: URL, expected: Set<String>) throws -> [Stri
 }
 
 extension Viewer {
-  private func key(_ key: Int, shift: Bool = false) async throws {
+  func key(_ key: Int, shift: Bool = false) async throws {
     try require(child.isRunning, "key target exited")
     for down in [true, false] {
       guard let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down)
@@ -39,7 +39,7 @@ extension Viewer {
     try await pause(100)
   }
 
-  private func pointer(_ type: CGEventType, _ point: CGPoint) async throws {
+  func pointer(_ type: CGEventType, _ point: CGPoint) async throws {
     // postToPid does not route a mouse event through the window under the
     // pointer. Use WindowServer hit testing on this disposable runner only.
     let target = try await window()
@@ -60,7 +60,7 @@ extension Viewer {
     try await pause(80)
   }
 
-  private func paste(_ value: String) async throws {
+  func paste(_ value: String) async throws {
     NSPasteboard.general.clearContents()
     try require(NSPasteboard.general.setString(value, forType: .string), "pasteboard")
     try await key(kVK_ANSI_V)
@@ -102,7 +102,7 @@ extension Viewer {
     return point
   }
 
-  private func pagePoint(_ x: Double, _ y: Double, in rest: Record) async throws -> CGPoint {
+  func pagePoint(_ x: Double, _ y: Double, in rest: Record) async throws -> CGPoint {
     guard let pages = rest["pages"] as? [Record], let first = pages.first,
       let device = first["device"] as? [Double], device.count == 4,
       let m = first["matrix"] as? [Double], m.count == 6,
