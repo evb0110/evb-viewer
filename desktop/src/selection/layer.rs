@@ -9,7 +9,11 @@
 //! with their destination action, figures by their alternate text and text
 //! runs. Untagged pages use the selection geometry in logical reading order.
 //! Pages without text say so without inventing structure.
+mod link;
 mod reading;
+
+pub(crate) use link::LinkTarget;
+use link::Target;
 
 use super::{Inventory, Selection, Stop, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -35,6 +39,7 @@ pub(crate) enum PageData {
     Annotations(Annotations),
     Structure(Option<Element>),
     PageIndex(Option<usize>),
+    Destination(Value),
     /// A DjVu `page-text` reply: the page's text zones (M16).
     DjvuText(Value),
 }
@@ -50,6 +55,7 @@ impl PageData {
             "structure" => Some(Self::Structure(
                 serde_json::from_value(data.get("tree")?.clone()).ok(),
             )),
+            "destination" => Some(Self::Destination(data.get_mut("destination")?.take())),
             "pageIndex" => Some(Self::PageIndex(
                 data.get("pageIndex")?.as_u64().map(|i| i as usize),
             )),
@@ -78,6 +84,8 @@ enum Annotation {
         id: String,
         rect: [f64; 4],
         dest: Option<Value>,
+        url: Option<String>,
+        action: Option<String>,
     },
     #[serde(other)]
     Other,
@@ -106,15 +114,6 @@ pub(crate) enum Element {
     },
 }
 
-/// Where a link goes.
-#[derive(Clone, Debug, PartialEq)]
-enum Target {
-    /// A page reference, until its index is read.
-    Reference(Value),
-    Page(usize),
-    None,
-}
-
 #[derive(Clone, Debug)]
 struct Link {
     id: String,
@@ -132,7 +131,7 @@ enum Read {
         start: usize,
         notes: bool,
     },
-    PageIndex(usize),
+    Resolve(usize),
 }
 
 impl Inventory {
@@ -287,8 +286,8 @@ impl Layer {
         }
         page.links
             .iter()
-            .position(|link| matches!(link.target, Target::Reference(_)))
-            .map(|link| (Read::PageIndex(link), 1))
+            .position(|link| matches!(link.target, Target::Reference(..) | Target::Named(_)))
+            .map(|link| (Read::Resolve(link), 1))
     }
 
     pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
@@ -309,12 +308,7 @@ impl Layer {
             Read::Annotations { start, .. } => json!({
                 "kind":"annotations", "pageNumber":number, "intent":"display", "startIndex":start
             }),
-            Read::PageIndex(link) => {
-                let Target::Reference(reference) = &self.pages[&number].links[link].target else {
-                    return None;
-                };
-                json!({"kind": "pageIndex", "ref": reference})
-            }
+            Read::Resolve(link) => self.pages[&number].links[link].target.query()?,
         };
         self.pending = Some((generation, number, read));
         Some(query)
@@ -336,7 +330,7 @@ impl Layer {
             Read::Structure => page.structure = Some(None),
             Read::Annotations { notes: true, .. } => page.next_index = None,
             Read::Annotations { notes: false, .. } => page.link_index = None,
-            Read::PageIndex(link) => Arc::make_mut(&mut page.links)[link].target = Target::None,
+            Read::Resolve(link) => Arc::make_mut(&mut page.links)[link].target = Target::None,
         }
     }
 
@@ -391,18 +385,14 @@ impl Layer {
                             bytes_left = bytes_left.checked_sub(note_bytes(&note))?;
                             notes.push(note);
                         }
-                        Annotation::Link { id, rect, dest }
-                            if for_links && links.len() < MAX_LINKS =>
-                        {
-                            let target = match dest.as_ref().and_then(|d| d.get(0)) {
-                                Some(reference) if reference.get("num").is_some() => {
-                                    Target::Reference(reference.clone())
-                                }
-                                Some(Value::Number(index)) => {
-                                    Target::Page(index.as_u64().map_or(0, |i| i as usize) + 1)
-                                }
-                                _ => Target::None,
-                            };
+                        Annotation::Link {
+                            id,
+                            rect,
+                            dest,
+                            url,
+                            action,
+                        } if for_links && links.len() < MAX_LINKS => {
+                            let target = Target::annotation(dest, url, action);
                             links.push(Link { id, rect, target });
                         }
                         _ => {}
@@ -420,9 +410,8 @@ impl Layer {
                 page.structure = Some(tree.map(Arc::new));
                 None
             }
-            (Read::PageIndex(link), Some(PageData::PageIndex(index))) => {
-                Arc::make_mut(&mut page.links)[link].target =
-                    index.map_or(Target::None, |index| Target::Page(index + 1));
+            (Read::Resolve(link), data) => {
+                Arc::make_mut(&mut page.links)[link].target.resolve(data);
                 None
             }
             (Read::Text, data) => {
@@ -516,11 +505,15 @@ impl Layer {
             .find_map(|(index, link)| {
                 let [l, b, r, t] = link.rect;
                 let inside = x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t);
-                (inside && matches!(link.target, Target::Page(_))).then_some(LinkKey {
+                (inside && matches!(link.target, Target::Ready(_))).then_some(LinkKey {
                     page: number,
                     index,
                 })
             })
+    }
+
+    pub fn target_at(&self, position: Point<Pixels>) -> Option<LinkTarget> {
+        self.target(self.link_key(position)?)
     }
 
     pub fn cursor(&self, position: Point<Pixels>) -> gpui::CursorStyle {
@@ -536,6 +529,22 @@ impl Layer {
         gpui::CursorStyle::Arrow
     }
 
+    pub fn selected_at(&self, position: Point<Pixels>) -> bool {
+        let Some((page, pdf)) = self.pdf_point(position) else {
+            return false;
+        };
+        let State::Ready(text) = &self.pages[&page].state else {
+            return false;
+        };
+        let Some((byte, end)) = text.runs.iter().find_map(|run| run.hit(pdf)) else {
+            return false;
+        };
+        let byte = if end { byte.saturating_sub(1) } else { byte };
+        self.selected()
+            .iter()
+            .any(|(number, range)| *number == page && range.bytes.contains(&byte))
+    }
+
     fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
         let page = self.pages.get(&key.page)?;
         let [l, b, r, t] = page.links.get(key.index)?.rect;
@@ -548,8 +557,15 @@ impl Layer {
     }
 
     pub fn link_target(&self, key: LinkKey) -> Option<usize> {
-        match self.pages.get(&key.page)?.links.get(key.index)?.target {
-            Target::Page(target) => Some(target),
+        match self.target(key)? {
+            LinkTarget::Page(page, _) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub fn target(&self, key: LinkKey) -> Option<LinkTarget> {
+        match &self.pages.get(&key.page)?.links.get(key.index)?.target {
+            Target::Ready(target) => Some(target.clone()),
             _ => None,
         }
     }
@@ -584,7 +600,7 @@ impl Layer {
         for (&page, data) in &self.pages {
             for (index, link) in data.links.iter().enumerate() {
                 let key = LinkKey { page, index };
-                if !matches!(link.target, Target::Page(_))
+                if !matches!(link.target, Target::Ready(_))
                     || !self
                         .link_bounds(key)
                         .is_some_and(|rect| !rect.is_empty() && rect.intersects(&viewport))
@@ -959,14 +975,14 @@ impl Layer {
                     if let Some((
                         index,
                         Link {
-                            target: Target::Page(target),
+                            target: Target::Ready(target),
                             ..
                         },
                     )) = link
                     {
                         node.add_action(accesskit::Action::Click);
                         node.add_action(accesskit::Action::Focus);
-                        node.set_description(format!("Page {target}"));
+                        node.set_description(target.label());
                         actions.push((
                             id,
                             LinkKey {
@@ -1017,12 +1033,12 @@ impl Layer {
             }
             // Untagged links still open their page.
             for (index, link) in page.links.iter().enumerate() {
-                let Target::Page(target) = link.target else {
+                let Target::Ready(target) = &link.target else {
                     continue;
                 };
                 let id = builder.synthetic_node_id((document, number, "link", index));
                 let mut node = accesskit::Node::new(Role::Link);
-                node.set_label(format!("Page {target}"));
+                node.set_label(target.label());
                 node.add_action(accesskit::Action::Click);
                 node.add_action(accesskit::Action::Focus);
                 let [l, bt, r, t] = link.rect;

@@ -21,6 +21,13 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// The external-link policy for PDF links and bookmarks, matching Stable's
+/// `inspectAllowedExternalUrl`. Hand only the parsed URL to the platform.
+pub(crate) fn external_url(raw: &str) -> Option<url::Url> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https" | "mailto").then_some(url)
+}
+
 /// Matches the selectable text layer. In particular, keep presentation
 /// ligatures and omit annotation appearances from the underlying page text.
 pub fn text_query(page: u32) -> Value {
