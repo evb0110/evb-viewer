@@ -7,7 +7,10 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
-use crate::ui::tokens::{OPACITY_DISABLED, SPACE_LG};
+use crate::{
+    shell::theme::Theme as Colors,
+    ui::tokens::{CONTROL_HEIGHT_MD, OPACITY_DISABLED},
+};
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Entity, EventEmitter,
     FocusHandle, Focusable as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
@@ -24,6 +27,20 @@ const MENU_PRIORITY: usize = 100;
 
 /// Stable's menu icon (`--app-control-icon-sm`).
 const ICON_SIZE: f32 = crate::ui::tokens::CONTROL_ICON_SM;
+
+/// Stable's menu row height (`--app-control-height-md` = 36 px).
+pub(crate) const ROW_HEIGHT: f32 = CONTROL_HEIGHT_MD;
+
+/// Stable's menu icon colour: the dimmed token (`--app-text-dimmed`), or the
+/// error token on enabled destructive rows (`pdf-context-menu.css`).
+fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
+    let colors = Colors::new(dark);
+    if danger && !disabled {
+        colors.error
+    } else {
+        colors.dimmed
+    }
+}
 
 /// Stable's gap between a dropdown and its trigger (reka's `sideOffset`).
 const SIDE_OFFSET: f32 = 4.;
@@ -275,8 +292,12 @@ fn fill<T: Clone + 'static>(
         MenuEntry::Submenu { icon, .. } => icon.is_some(),
         MenuEntry::Separator | MenuEntry::Label(_) => false,
     });
-    let icon = move |name: Option<&'static str>| {
-        let icon = Icon::empty().with_size(Size::Size(px(ICON_SIZE)));
+    let dark = cx.theme().mode.is_dark();
+    let icon = move |name: Option<&'static str>, danger: bool, disabled: bool| {
+        let icon = Icon::empty()
+            .with_size(Size::Size(px(ICON_SIZE)))
+            .text_color(menu_icon_color(dark, danger, disabled))
+            .when(disabled, |icon| icon.opacity(OPACITY_DISABLED));
         match name {
             Some(name) => Some(icon.path(name)),
             None => iconic.then_some(icon),
@@ -305,16 +326,20 @@ fn fill<T: Clone + 'static>(
                 menu.item(
                     PopupMenuItem::submenu(label, sub)
                         .disabled(disabled)
-                        .when_some(icon(name), PopupMenuItem::icon),
+                        .when_some(icon(name, false, disabled), PopupMenuItem::icon),
                 )
             }
             MenuEntry::Item(item) => {
                 // A checked row shows the check in its icon's place.
-                let leading = icon(if item.checked == Some(true) {
-                    Some("ph:check")
-                } else {
-                    item.icon
-                });
+                let leading = icon(
+                    if item.checked == Some(true) {
+                        Some("ph:check")
+                    } else {
+                        item.icon
+                    },
+                    item.danger,
+                    item.disabled,
+                );
                 menu.item(row(item, owner.clone()).when_some(leading, PopupMenuItem::icon))
             }
         };
@@ -341,9 +366,9 @@ fn row<T: Clone + 'static>(item: MenuItem<T>, owner: gpui::WeakEntity<Menu<T>>) 
             .flex()
             .flex_1()
             .min_w_0()
+            .h(px(ROW_HEIGHT))
             .items_center()
             .gap_3()
-            .py(px(SPACE_LG))
             .text_color(if danger && !disabled { error } else { text })
             .when(disabled, |row| row.opacity(OPACITY_DISABLED))
             .child(
@@ -592,5 +617,19 @@ mod tests {
         cx.run_until_parked();
         press(cx, "down down right enter");
         assert_eq!(*seen.borrow(), ["chosen zoom", "closed"]);
+    }
+
+    #[test]
+    fn menu_row_height_matches_stable_36px_and_icons_use_dimmed_token() {
+        assert_eq!(ROW_HEIGHT, 36.0);
+        assert_eq!(ROW_HEIGHT, crate::ui::tokens::CONTROL_HEIGHT_MD);
+        for dark in [false, true] {
+            let colors = Colors::new(dark);
+            assert_eq!(menu_icon_color(dark, false, false), colors.dimmed);
+            assert_eq!(menu_icon_color(dark, false, true), colors.dimmed);
+            assert_eq!(menu_icon_color(dark, true, false), colors.error);
+            assert_eq!(menu_icon_color(dark, true, true), colors.dimmed);
+            assert_ne!(menu_icon_color(dark, false, false), colors.text);
+        }
     }
 }
