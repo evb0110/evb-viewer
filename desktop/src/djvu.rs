@@ -104,6 +104,135 @@ pub struct Opened {
     pub session: Session,
     pub document: DjvuDocument,
     pub grants: Vec<ComponentGrant>,
+    /// Normalized read-only outline entries (SB-B3).
+    pub outline: Vec<Value>,
+}
+
+const OUTLINE_MAX_DEPTH: usize = 64;
+const OUTLINE_MAX_NODES: usize = 10_000;
+const OUTLINE_MAX_TITLE_UTF16: usize = 1_000_000;
+
+/// Resolves a DjVu outline URL (`#<component-id>` or `#<1-based-page>`) to a 0-based page index,
+/// matching Stable's `resolveDjvuOutlineUrlToPageIndex`.
+pub fn resolve_outline_url(
+    url: &str,
+    page_components: Option<&serde_json::Map<String, Value>>,
+    page_count: Option<u32>,
+) -> Option<u32> {
+    let target = url.strip_prefix('#')?;
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(index) = page_components
+        .and_then(|map| map.get(target))
+        .and_then(Value::as_u64)
+        && index <= u64::from(u32::MAX)
+    {
+        let page = index as u32;
+        if page_count.is_none_or(|count| page < count) {
+            return Some(page);
+        }
+        return None;
+    }
+    if target.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(page_num) = target.parse::<u64>()
+        && page_num >= 1
+        && page_num <= u64::from(u32::MAX)
+        && page_count.is_none_or(|count| page_num <= u64::from(count))
+    {
+        return Some((page_num - 1) as u32);
+    }
+    None
+}
+
+/// Normalizes an engine `{"op": "outline"}` reply value into bounded bookmark entries
+/// matching Stable's `normalizeDjvuOutlineTree`.
+pub fn normalize_outline(value: &Value, page_count: Option<u32>) -> Result<Vec<Value>, Error> {
+    let Some(raw) = value["raw"].as_array() else {
+        return Ok(Vec::new());
+    };
+    let page_components = value["pageComponents"].as_object();
+    let mut node_count = 0usize;
+    let mut total_utf16 = 0usize;
+
+    fn visit(
+        nodes: &[Value],
+        depth: usize,
+        page_components: Option<&serde_json::Map<String, Value>>,
+        page_count: Option<u32>,
+        node_count: &mut usize,
+        total_utf16: &mut usize,
+    ) -> Result<Vec<Value>, Error> {
+        if depth > OUTLINE_MAX_DEPTH {
+            return Err(Error::new(
+                "outline",
+                format!("DjVu outline nesting is capped at {OUTLINE_MAX_DEPTH}"),
+            ));
+        }
+        let mut out = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            *node_count += 1;
+            if *node_count > OUTLINE_MAX_NODES {
+                return Err(Error::new(
+                    "outline",
+                    "DjVu outline node count exceeds the supported limit",
+                ));
+            }
+            let title = node["title"].as_str().unwrap_or_default();
+            *total_utf16 += title.encode_utf16().count();
+            if *total_utf16 > OUTLINE_MAX_TITLE_UTF16 {
+                return Err(Error::new(
+                    "outline",
+                    "DjVu outline text exceeds the supported limit",
+                ));
+            }
+            let url = node["url"].as_str().unwrap_or_default();
+            let page_index = resolve_outline_url(url, page_components, page_count);
+            let children = match node["children"].as_array() {
+                Some(kids) if !kids.is_empty() => visit(
+                    kids,
+                    depth + 1,
+                    page_components,
+                    page_count,
+                    node_count,
+                    total_utf16,
+                )?,
+                _ => Vec::new(),
+            };
+            out.push(json!({
+                "title": title,
+                "pageIndex": page_index,
+                "namedDest": null,
+                "bold": false,
+                "italic": false,
+                "color": null,
+                "items": children,
+            }));
+        }
+        Ok(out)
+    }
+
+    visit(
+        raw,
+        1,
+        page_components,
+        page_count,
+        &mut node_count,
+        &mut total_utf16,
+    )
+}
+
+fn read_outline(session: &mut Session, page_count: u32, timeout: Duration) -> Vec<Value> {
+    if session.read_djvu(0, json!({"op": "outline"})).is_err() {
+        return Vec::new();
+    }
+    let Ok(Reply::Data {
+        data: Some(data), ..
+    }) = answer(session, timeout)
+    else {
+        return Vec::new();
+    };
+    normalize_outline(&data["value"], Some(page_count)).unwrap_or_default()
 }
 
 /// Opens a DjVu document. An indirect one is opened again with grants for
@@ -112,10 +241,12 @@ pub fn open(path: PathBuf, revision: String, timeout: Duration) -> Result<Opened
     let mut session = Session::open(path.clone(), revision)?;
     let document = opened(&mut session, timeout)?;
     if document.doc_type != "indirect" {
+        let outline = read_outline(&mut session, document.page_count, timeout);
         return Ok(Opened {
             session,
             document,
             grants: Vec::new(),
+            outline,
         });
     }
     session.read_djvu(0, json!({"op": "doc-info"}))?;
@@ -128,10 +259,12 @@ pub fn open(path: PathBuf, revision: String, timeout: Duration) -> Result<Opened
     let grants = grants(&path, component_names(&data)?)?;
     session.grant(grants.clone())?;
     let document = opened(&mut session, timeout)?;
+    let outline = read_outline(&mut session, document.page_count, timeout);
     Ok(Opened {
         session,
         document,
         grants,
+        outline,
     })
 }
 
@@ -238,5 +371,45 @@ mod tests {
         assert!(!is_djvu(Path::new("book.djvu .pdf")));
         assert!(!is_djvu(Path::new("c.pdf")));
         assert!(!is_djvu(Path::new("djvu")));
+    }
+
+    #[test]
+    fn normalizes_djvu_outline_component_ids_decimals_and_caps() {
+        let value = json!({
+            "raw": [
+                {"title": "Глава café 📖", "url": "#p0002.djvu", "children": [
+                    {"title": "Sub", "url": "#1", "children": []}
+                ]},
+                {"title": "Out of range", "url": "#99", "children": []},
+                {"title": "Malformed", "url": "#+1", "children": []},
+                {"title": "Past end component", "url": "#past.djvu", "children": []}
+            ],
+            "pageComponents": {
+                "p0002.djvu": 1,
+                "past.djvu": 3
+            }
+        });
+        let normalized = normalize_outline(&value, Some(3)).unwrap();
+        assert_eq!(normalized.len(), 4);
+        assert_eq!(normalized[0]["title"], "Глава café 📖");
+        assert_eq!(normalized[0]["pageIndex"], 1);
+        assert_eq!(normalized[0]["items"][0]["pageIndex"], 0);
+        assert!(normalized[1]["pageIndex"].is_null());
+        assert!(normalized[2]["pageIndex"].is_null());
+        assert!(normalized[3]["pageIndex"].is_null());
+
+        for bad in ["#+1", "#12tail", "#0", "#", "x2"] {
+            assert_eq!(resolve_outline_url(bad, None, Some(10)), None, "{bad}");
+        }
+        assert_eq!(resolve_outline_url("#10", None, Some(10)), Some(9));
+
+        // Depth 64 succeeds, depth 65 fails.
+        let mut node = json!({"title": "Leaf", "url": "#1", "children": []});
+        for depth in 1..OUTLINE_MAX_DEPTH {
+            node = json!({"title": format!("L{depth}"), "url": "#1", "children": [node]});
+        }
+        assert!(normalize_outline(&json!({"raw": [node]}), Some(2)).is_ok());
+        let too_deep = json!({"title": "Root", "url": "#1", "children": [node]});
+        assert!(normalize_outline(&json!({"raw": [too_deep]}), Some(2)).is_err());
     }
 }

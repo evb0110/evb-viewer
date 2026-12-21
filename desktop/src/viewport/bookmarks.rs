@@ -1,55 +1,341 @@
-//! The Bookmarks tab of the sidebar (M18, section 9.2 "Bookmarks"), after `PdfOutline.vue`: the
-//! document's outline as the history holds it, one row per visible entry. A row takes the view to its
-//! page; the panel creates, renames, removes, moves and nests entries, each one undoable metadata edit
-//! of the shared document, so a linked view shows it at once (ED09).
+//! The Bookmarks tab of the sidebar (M18, section 9.2 "Bookmarks", C7), after `PdfOutline.vue`:
+//! the document's outline as the history holds it (or a DjVu document's read-only outline), one row
+//! per visible entry in a virtualized `uniform_list`. A row takes the view to its page and saved
+//! `pageYRatio`; the panel creates, renames, removes, moves and nests PDF entries as undoable
+//! metadata edits of the shared document, so a linked view shows them at once (ED09).
 //!
-//! Keyboard reach: Up and Down walk the rows, Enter goes to the page, Right and Left expand and collapse,
-//! F2 renames, Delete removes, Insert adds an entry for the current page after the selected one, Alt+Up
-//! and Alt+Down move it among its siblings, Alt+Right nests it under the one before, Alt+Left takes it
-//! out a level. An entry is the catalog's own record, so its destination, action and name stay as they
-//! were unless the reader changes them; a selected thumbnail never retargets one.
+//! Keyboard reach: Up, Down, Home and End walk the rows (scrolling the selected row into view),
+//! Enter goes to the destination, Right and Left expand and collapse, F2 renames, Delete removes,
+//! Insert adds an entry for the current page after the selected one (or at the root), Alt+Up and
+//! Alt+Down move it among its siblings, Alt+Right nests it under the one before, Alt+Left takes it
+//! out a level. The "Add top-level bookmark" button always appends to the root regardless of
+//! selection. An entry keeps its catalog destination, action and style unless the reader changes
+//! them; a selected thumbnail never retargets one.
 //!
 //! D28: no drag and drop, no bold, italic or colour controls (an entry keeps its own), no multiple
 //! selection; the same moves are on the keyboard and the buttons.
-use super::Viewer;
+use super::{Source, Viewer};
 use crate::{
     field::{self, Field},
-    shell::{settings::Settings, theme::Theme},
+    shell::{icons, settings::Settings, theme::Theme},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px,
+    ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*, px, svg,
+    uniform_list,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// A path of child indexes from the top level to one entry.
 pub(super) type Path = Vec<usize>;
 
-/// The panel's own state, kept with the tab's sidebar.
-#[derive(Default)]
-pub(super) struct Outline {
-    pub selected: Option<Path>,
-    pub collapsed: BTreeSet<Path>,
-    pub rename: Option<(Path, gpui::Entity<Field>)>,
+/// A bookmark's identity snapshot while an inline rename is open, so an external outline edit
+/// (linked view, undo/redo, agent) moves the pending rename with its target bookmark.
+#[derive(Clone, Debug, PartialEq)]
+struct BookmarkIdentity {
+    title: String,
+    page: Option<u64>,
+    /// Quantized `pageYRatio` bits (if finite) so floating-point comparison is exact.
+    page_y_ratio_bits: Option<u64>,
+    named_dest: Option<String>,
+    /// 0-based ordinal among entries with the same fingerprint in tree order.
+    occurrence: usize,
+    old_path: Path,
 }
 
-/// One visible row.
+#[derive(Clone)]
+pub(super) struct RenameState {
+    pub path: Path,
+    pub field: gpui::Entity<Field>,
+    target: BookmarkIdentity,
+}
+
+/// External PDF bookmark action parsed from preserved `originalAction`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ExternalAction {
+    Uri(String),
+    GoToR(Option<String>),
+    Launch(Option<String>),
+}
+
+/// One visible row in the virtualized outline list.
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     path: Path,
     depth: usize,
     title: String,
     page: Option<u64>,
+    page_y_ratio: Option<f64>,
+    external_action: Option<ExternalAction>,
     children: bool,
 }
 
-fn children(items: &[Value], path: &[usize]) -> Option<Vec<Value>> {
-    let mut level = items.to_vec();
-    for &index in path {
-        level = level.get(index)?["items"].as_array()?.clone();
+/// Cached page-to-bookmark lookup matching Stable's `createBookmarkPageIndex`.
+#[derive(Clone, Debug, Default)]
+struct PageIndex {
+    /// Every path's page index in the full tree (including collapsed descendants).
+    pages_by_path: BTreeMap<Path, Option<u64>>,
+    /// Sorted unique page indices present in the outline.
+    sorted_pages: Vec<u64>,
+    /// Winning bookmark path per page index (shallowest, or latest at equal depth).
+    winner_by_page: BTreeMap<u64, Path>,
+}
+
+impl PageIndex {
+    fn build(items: &[Value]) -> Self {
+        fn walk(
+            items: &[Value],
+            prefix: &mut Path,
+            pages_by_path: &mut BTreeMap<Path, Option<u64>>,
+            winners: &mut BTreeMap<u64, (Path, usize)>,
+        ) {
+            let depth = prefix.len();
+            for (index, item) in items.iter().enumerate() {
+                prefix.push(index);
+                let page = item["pageIndex"].as_u64();
+                pages_by_path.insert(prefix.clone(), page);
+                if let Some(page) = page {
+                    // Nearest preceding page wins; later equal-page candidates win unless
+                    // a child inherits the page of the parent that names the section.
+                    let replace = match winners.get(&page) {
+                        None => true,
+                        Some((_, existing_depth)) => depth <= *existing_depth,
+                    };
+                    if replace {
+                        winners.insert(page, (prefix.clone(), depth));
+                    }
+                }
+                if let Some(kids) = item["items"].as_array()
+                    && !kids.is_empty()
+                {
+                    walk(kids, prefix, pages_by_path, winners);
+                }
+                prefix.pop();
+            }
+        }
+        let mut pages_by_path = BTreeMap::new();
+        let mut winners = BTreeMap::new();
+        walk(items, &mut Vec::new(), &mut pages_by_path, &mut winners);
+        let sorted_pages: Vec<u64> = winners.keys().copied().collect();
+        let winner_by_page = winners
+            .into_iter()
+            .map(|(page, (path, _))| (page, path))
+            .collect();
+        Self {
+            pages_by_path,
+            sorted_pages,
+            winner_by_page,
+        }
     }
-    Some(level)
+
+    fn resolve_active(&self, current_page_one_based: usize, sticky: Option<&Path>) -> Option<Path> {
+        let page_index = current_page_one_based.saturating_sub(1) as u64;
+        if let Some(active) = sticky
+            && self.pages_by_path.get(active).copied().flatten() == Some(page_index)
+        {
+            return Some(active.clone());
+        }
+        let pos = match self.sorted_pages.binary_search(&page_index) {
+            Ok(i) => i,
+            Err(0) => return None,
+            Err(i) => i - 1,
+        };
+        let page = self.sorted_pages[pos];
+        self.winner_by_page.get(&page).cloned()
+    }
+
+    fn active_path_set(
+        &self,
+        current_page_one_based: usize,
+        sticky: Option<&Path>,
+    ) -> BTreeSet<Path> {
+        let mut set = BTreeSet::new();
+        if let Some(active) = self.resolve_active(current_page_one_based, sticky) {
+            for len in 1..=active.len() {
+                set.insert(active[..len].to_vec());
+            }
+        }
+        set
+    }
+}
+
+/// Cached flattened rows and tree fingerprint for one `(document_id, revision)` snapshot.
+struct OutlineCache {
+    source_key: (u64, u64),
+    tree: Vec<Value>,
+    collapsed_snapshot: BTreeSet<Path>,
+    rows: Arc<Vec<Row>>,
+    page_index: PageIndex,
+}
+
+/// The panel's own state, kept with the tab's sidebar.
+pub(super) struct Outline {
+    pub selected: Option<Path>,
+    pub collapsed: BTreeSet<Path>,
+    pub rename: Option<RenameState>,
+    pub scroll: UniformListScrollHandle,
+    /// Last explicitly activated bookmark path on the current page (for equal-page tie breaking).
+    active: Option<Path>,
+    /// The `(document_id, edits_generation)` produced by this panel's own `edit_outline`, so
+    /// external edits (Undo/Redo, linked view, agent) can be distinguished from local ones.
+    local_source_key: Option<(u64, u64)>,
+    cache: Option<OutlineCache>,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            collapsed: BTreeSet::new(),
+            rename: None,
+            scroll: UniformListScrollHandle::new(),
+            active: None,
+            local_source_key: None,
+            cache: None,
+        }
+    }
+}
+
+/// A structural edit applied by this panel, used to remap `collapsed` paths (SB-B4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum EditOp {
+    Add { inserted: Path },
+    Rename,
+    Remove { removed: Path },
+    Shift { path: Path, down: bool },
+    Indent { from: Path, to: Path },
+    Outdent { from: Path, to: Path },
+}
+
+/// Remaps collapsed paths through one local edit so the user's open/collapsed branches survive
+/// edits (SB-B4).
+pub(super) fn remap_collapsed(collapsed: &BTreeSet<Path>, op: &EditOp) -> BTreeSet<Path> {
+    let mut out = BTreeSet::new();
+    match op {
+        EditOp::Rename => return collapsed.clone(),
+        EditOp::Add { inserted } => {
+            let Some((&inserted_idx, parent)) = inserted.split_last() else {
+                return collapsed.clone();
+            };
+            for path in collapsed {
+                let mut next = path.clone();
+                if next.len() > parent.len()
+                    && next[..parent.len()] == *parent
+                    && next[parent.len()] >= inserted_idx
+                {
+                    next[parent.len()] += 1;
+                }
+                out.insert(next);
+            }
+        }
+        EditOp::Remove { removed } => {
+            let Some((&removed_idx, parent)) = removed.split_last() else {
+                return collapsed.clone();
+            };
+            for path in collapsed {
+                if path.starts_with(removed) {
+                    continue;
+                }
+                let mut next = path.clone();
+                if next.len() > parent.len()
+                    && next[..parent.len()] == *parent
+                    && next[parent.len()] > removed_idx
+                {
+                    next[parent.len()] -= 1;
+                }
+                out.insert(next);
+            }
+        }
+        EditOp::Shift { path, down } => {
+            let Some((&a, parent)) = path.split_last() else {
+                return collapsed.clone();
+            };
+            let b = if *down {
+                a + 1
+            } else {
+                match a.checked_sub(1) {
+                    Some(prev) => prev,
+                    None => return collapsed.clone(),
+                }
+            };
+            for p in collapsed {
+                let mut next = p.clone();
+                if next.len() > parent.len() && next[..parent.len()] == *parent {
+                    if next[parent.len()] == a {
+                        next[parent.len()] = b;
+                    } else if next[parent.len()] == b {
+                        next[parent.len()] = a;
+                    }
+                }
+                out.insert(next);
+            }
+        }
+        EditOp::Indent { from, to } => {
+            let Some((&from_idx, parent)) = from.split_last() else {
+                return collapsed.clone();
+            };
+            for p in collapsed {
+                if p.starts_with(from) {
+                    let mut next = to.clone();
+                    next.extend_from_slice(&p[from.len()..]);
+                    out.insert(next);
+                } else {
+                    let mut next = p.clone();
+                    if next.len() > parent.len()
+                        && next[..parent.len()] == *parent
+                        && next[parent.len()] > from_idx
+                    {
+                        next[parent.len()] -= 1;
+                    }
+                    out.insert(next);
+                }
+            }
+        }
+        EditOp::Outdent { from, to } => {
+            if from.len() < 2 {
+                return collapsed.clone();
+            }
+            let parent = &from[..from.len() - 1];
+            let grandparent = &from[..from.len() - 2];
+            let p_idx = parent[parent.len() - 1];
+            let c_idx = from[from.len() - 1];
+            for p in collapsed {
+                if p.starts_with(from) {
+                    let mut next = to.clone();
+                    next.extend_from_slice(&p[from.len()..]);
+                    out.insert(next);
+                } else {
+                    let mut next = p.clone();
+                    if next.len() > parent.len()
+                        && next[..parent.len()] == *parent
+                        && next[parent.len()] > c_idx
+                    {
+                        next[parent.len()] -= 1;
+                    } else if next.len() > grandparent.len()
+                        && next[..grandparent.len()] == *grandparent
+                        && next[grandparent.len()] > p_idx
+                    {
+                        next[grandparent.len()] += 1;
+                    }
+                    out.insert(next);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn entry_at<'a>(items: &'a [Value], path: &[usize]) -> Option<&'a Value> {
+    let (&first, rest) = path.split_first()?;
+    let mut entry = items.get(first)?;
+    for &index in rest {
+        entry = entry["items"].as_array()?.get(index)?;
+    }
+    Some(entry)
 }
 
 fn entry_mut<'a>(items: &'a mut [Value], path: &[usize]) -> Option<&'a mut Value> {
@@ -69,17 +355,262 @@ fn siblings_mut<'a>(items: &'a mut Vec<Value>, path: &[usize]) -> Option<&'a mut
     }
 }
 
+fn page_y_ratio(item: &Value) -> Option<f64> {
+    item["pageYRatio"]
+        .as_f64()
+        .filter(|r| r.is_finite())
+        .map(|r| r.clamp(0.0, 1.0))
+}
+
+fn read_action_dict_entry<'a>(dict: &'a [Value], key: &str) -> Option<&'a Value> {
+    dict.iter().find_map(|entry| {
+        let pair = entry.as_array()?;
+        (pair.len() == 2 && pair[0].as_str() == Some(key)).then_some(&pair[1])
+    })
+}
+
+fn read_action_name(value: &Value) -> Option<&str> {
+    value.as_object()?.get("name")?.as_str()
+}
+
+fn read_action_string(value: &Value) -> Option<String> {
+    let obj = value.as_object()?;
+    let raw_bytes = obj
+        .get("literal")
+        .or_else(|| obj.get("hex"))
+        .and_then(Value::as_array)?;
+    let mut bytes = Vec::with_capacity(raw_bytes.len());
+    for byte in raw_bytes {
+        let n = byte.as_u64()?;
+        if n > 255 {
+            return None;
+        }
+        bytes.push(n as u8);
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => Some(s),
+        Err(err) => Some(err.into_bytes().into_iter().map(char::from).collect()),
+    }
+}
+
+fn read_file_spec_target(value: &Value) -> Option<String> {
+    if let Some(direct) = read_action_string(value) {
+        let trimmed = direct.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let dict = value.as_object()?.get("dict")?.as_array()?;
+    for key in ["UF", "F", "Unix", "DOS", "Mac"] {
+        if let Some(entry) = read_action_dict_entry(dict, key)
+            && let Some(candidate) = read_action_string(entry)
+        {
+            let trimmed = candidate.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn read_launch_target(dict: &[Value]) -> Option<String> {
+    if let Some(f) = read_action_dict_entry(dict, "F")
+        && let Some(target) = read_file_spec_target(f)
+    {
+        return Some(target);
+    }
+    for key in ["Win", "Unix", "Mac"] {
+        if let Some(entry) = read_action_dict_entry(dict, key)
+            && let Some(target) = read_file_spec_target(entry)
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// Classifies a preserved PDF bookmark `originalAction` dictionary, matching Stable's
+/// `resolveBookmarkExternalAction`. `GoToR` and `Launch` stay inert; `URI` stays inert until
+/// Track A's `selection::external_url` helper lands on `main` (handoff 8).
+pub(super) fn resolve_external_action(action: Option<&Value>) -> Option<ExternalAction> {
+    let dict = action?.as_object()?.get("dict")?.as_array()?;
+    let kind = read_action_name(read_action_dict_entry(dict, "S")?)?;
+    match kind {
+        "URI" => {
+            let raw = read_action_string(read_action_dict_entry(dict, "URI")?)?;
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| ExternalAction::Uri(trimmed.to_owned()))
+        }
+        "GoToR" => Some(ExternalAction::GoToR(
+            read_action_dict_entry(dict, "F").and_then(read_file_spec_target),
+        )),
+        "Launch" => Some(ExternalAction::Launch(read_launch_target(dict))),
+        _ => None,
+    }
+}
+
+fn fingerprint_of(item: &Value) -> (String, Option<u64>, Option<u64>, Option<String>) {
+    (
+        item["title"].as_str().unwrap_or_default().to_owned(),
+        item["pageIndex"].as_u64(),
+        page_y_ratio(item).map(f64::to_bits),
+        item["namedDest"].as_str().map(str::to_owned),
+    )
+}
+
+fn capture_identity(items: &[Value], target_path: &[usize]) -> Option<BookmarkIdentity> {
+    let entry = entry_at(items, target_path)?;
+    let (title, page, page_y_ratio_bits, named_dest) = fingerprint_of(entry);
+    let mut occurrence = 0usize;
+    let mut found = false;
+    fn count(
+        items: &[Value],
+        prefix: &mut Path,
+        target_path: &[usize],
+        fp: &(String, Option<u64>, Option<u64>, Option<String>),
+        occurrence: &mut usize,
+        found: &mut bool,
+    ) {
+        for (index, item) in items.iter().enumerate() {
+            if *found {
+                return;
+            }
+            prefix.push(index);
+            if prefix.as_slice() == target_path {
+                *found = true;
+                return;
+            }
+            if fingerprint_of(item) == *fp {
+                *occurrence += 1;
+            }
+            if let Some(kids) = item["items"].as_array() {
+                count(kids, prefix, target_path, fp, occurrence, found);
+            }
+            prefix.pop();
+        }
+    }
+    let fp = (title, page, page_y_ratio_bits, named_dest);
+    count(
+        items,
+        &mut Vec::new(),
+        target_path,
+        &fp,
+        &mut occurrence,
+        &mut found,
+    );
+    found.then(|| BookmarkIdentity {
+        title: fp.0,
+        page: fp.1,
+        page_y_ratio_bits: fp.2,
+        named_dest: fp.3,
+        occurrence,
+        old_path: target_path.to_vec(),
+    })
+}
+
+/// Locates a pending rename's target bookmark in an updated outline tree (§7 C7 Second review).
+fn relocate_identity(items: &[Value], id: &BookmarkIdentity) -> Option<Path> {
+    let mut matches: Vec<Path> = Vec::new();
+    fn collect(items: &[Value], prefix: &mut Path, id: &BookmarkIdentity, matches: &mut Vec<Path>) {
+        for (index, item) in items.iter().enumerate() {
+            prefix.push(index);
+            let fp = fingerprint_of(item);
+            if fp.0 == id.title
+                && fp.1 == id.page
+                && fp.2 == id.page_y_ratio_bits
+                && fp.3 == id.named_dest
+            {
+                matches.push(prefix.clone());
+            }
+            if let Some(kids) = item["items"].as_array() {
+                collect(kids, prefix, id, matches);
+            }
+            prefix.pop();
+        }
+    }
+    collect(items, &mut Vec::new(), id, &mut matches);
+    if matches.is_empty() {
+        return None;
+    }
+    if matches.len() == 1 {
+        return Some(matches.remove(0));
+    }
+    if let Some(exact_occ) = matches.get(id.occurrence) {
+        return Some(exact_occ.clone());
+    }
+    // Fall back to the match closest to the previous path.
+    matches.into_iter().min_by_key(|candidate| {
+        let common = candidate
+            .iter()
+            .zip(&id.old_path)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let depth_diff = candidate.len().abs_diff(id.old_path.len());
+        let tail_diff = candidate
+            .last()
+            .zip(id.old_path.last())
+            .map_or(0, |(a, b)| a.abs_diff(*b));
+        (usize::MAX - common, depth_diff, tail_diff)
+    })
+}
+
+/// Collects every path in `items` that has at least one child.
+fn all_parent_paths(items: &[Value]) -> BTreeSet<Path> {
+    fn walk(items: &[Value], prefix: &mut Path, out: &mut BTreeSet<Path>) {
+        for (index, item) in items.iter().enumerate() {
+            prefix.push(index);
+            if let Some(kids) = item["items"].as_array()
+                && !kids.is_empty()
+            {
+                out.insert(prefix.clone());
+                walk(kids, prefix, out);
+            }
+            prefix.pop();
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
+}
+
 /// The visible rows of `items`: an entry's children show unless it is collapsed.
 fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
     fn walk(items: &[Value], prefix: &mut Path, collapsed: &BTreeSet<Path>, out: &mut Vec<Row>) {
         for (index, item) in items.iter().enumerate() {
             prefix.push(index);
             let kids = item["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let page = item["pageIndex"].as_u64();
+            let external_action = if page.is_none() && item["namedDest"].is_null() {
+                resolve_external_action(item.get("originalAction"))
+            } else {
+                None
+            };
             out.push(Row {
                 path: prefix.clone(),
                 depth: prefix.len() - 1,
                 title: item["title"].as_str().unwrap_or_default().to_owned(),
-                page: item["pageIndex"].as_u64(),
+                page,
+                page_y_ratio: page.and_then(|_| page_y_ratio(item)),
+                external_action,
                 children: !kids.is_empty(),
             });
             if !collapsed.contains(prefix) {
@@ -93,35 +624,59 @@ fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
     out
 }
 
-/// A new entry for zero-based `page`, as the predecessor's outline adds one.
+/// A new entry for zero-based `page` at the page top, matching Stable (`pageYRatio: 0`).
 fn new_entry(title: &str, page: u32) -> Value {
-    json!({"title": title, "pageIndex": page, "namedDest": null, "bold": false, "italic": false,
-        "color": null, "items": []})
+    json!({
+        "title": title,
+        "pageIndex": page,
+        "pageYRatio": 0.0,
+        "namedDest": null,
+        "bold": false,
+        "italic": false,
+        "color": null,
+        "items": []
+    })
 }
 
-/// The outline edits. Each returns the path of the entry it leaves selected, or `None` when it cannot
-/// apply (the tree is unchanged then).
+/// Result of an outline edit: the new selection (`None` when the last root is removed) and the
+/// structural `EditOp` for remapping collapse state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EditOutcome {
+    pub selected: Option<Path>,
+    pub op: EditOp,
+}
+
+/// The outline edits. Each returns `Some(EditOutcome)` when it applied, or `None` when the tree
+/// is unchanged.
 pub(super) mod edit {
     use super::*;
 
-    /// Adds `entry` after `after`, or at the end of the top level.
-    pub fn add(items: &mut Vec<Value>, after: Option<&[usize]>, entry: Value) -> Option<Path> {
-        match after {
+    /// Adds `entry` after `after`, or at the end of the top level when `after` is `None` or empty.
+    pub fn add(
+        items: &mut Vec<Value>,
+        after: Option<&[usize]>,
+        entry: Value,
+    ) -> Option<EditOutcome> {
+        let added = match after.filter(|p| !p.is_empty()) {
             Some(path) => {
                 let index = *path.last()? + 1;
                 siblings_mut(items, path)?.insert(index, entry);
                 let mut added = path.to_vec();
                 *added.last_mut()? = index;
-                Some(added)
+                added
             }
             None => {
                 items.push(entry);
-                Some(vec![items.len() - 1])
+                vec![items.len() - 1]
             }
-        }
+        };
+        Some(EditOutcome {
+            selected: Some(added.clone()),
+            op: EditOp::Add { inserted: added },
+        })
     }
 
-    pub fn rename(items: &mut [Value], path: &[usize], title: &str) -> Option<Path> {
+    pub fn rename(items: &mut [Value], path: &[usize], title: &str) -> Option<EditOutcome> {
         let entry = entry_mut(items, path)?;
         if entry["title"] == title {
             return None;
@@ -131,11 +686,15 @@ pub(super) mod edit {
         if let Value::Object(entry) = entry {
             entry.remove("originalNamedDest");
         }
-        Some(path.to_vec())
+        Some(EditOutcome {
+            selected: Some(path.to_vec()),
+            op: EditOp::Rename,
+        })
     }
 
-    /// Removes the entry and its children; the selection goes to the entry after it, else before.
-    pub fn remove(items: &mut Vec<Value>, path: &[usize]) -> Option<Path> {
+    /// Removes the entry and its children; selection goes to the next sibling, else previous, else
+    /// the parent, or `None` when the last top-level entry is deleted.
+    pub fn remove(items: &mut Vec<Value>, path: &[usize]) -> Option<EditOutcome> {
         let index = *path.last()?;
         let siblings = siblings_mut(items, path)?;
         if index >= siblings.len() {
@@ -143,16 +702,23 @@ pub(super) mod edit {
         }
         siblings.remove(index);
         let mut next = path.to_vec();
-        if siblings.is_empty() {
+        let selected = if siblings.is_empty() {
             next.pop();
-            return Some(next);
-        }
-        *next.last_mut()? = index.min(siblings.len() - 1);
-        Some(next)
+            (!next.is_empty()).then_some(next)
+        } else {
+            *next.last_mut()? = index.min(siblings.len() - 1);
+            Some(next)
+        };
+        Some(EditOutcome {
+            selected,
+            op: EditOp::Remove {
+                removed: path.to_vec(),
+            },
+        })
     }
 
     /// Moves the entry one place among its siblings.
-    pub fn shift(items: &mut Vec<Value>, path: &[usize], down: bool) -> Option<Path> {
+    pub fn shift(items: &mut Vec<Value>, path: &[usize], down: bool) -> Option<EditOutcome> {
         let index = *path.last()?;
         let siblings = siblings_mut(items, path)?;
         let other = if down {
@@ -166,11 +732,17 @@ pub(super) mod edit {
         siblings.swap(index, other);
         let mut moved = path.to_vec();
         *moved.last_mut()? = other;
-        Some(moved)
+        Some(EditOutcome {
+            selected: Some(moved),
+            op: EditOp::Shift {
+                path: path.to_vec(),
+                down,
+            },
+        })
     }
 
     /// Nests the entry as the last child of the sibling before it.
-    pub fn indent(items: &mut Vec<Value>, path: &[usize]) -> Option<Path> {
+    pub fn indent(items: &mut Vec<Value>, path: &[usize]) -> Option<EditOutcome> {
         let index = *path.last()?;
         let before = index.checked_sub(1)?;
         let siblings = siblings_mut(items, path)?;
@@ -184,11 +756,17 @@ pub(super) mod edit {
         let mut nested = path.to_vec();
         *nested.last_mut()? = before;
         nested.push(target.len() - 1);
-        Some(nested)
+        Some(EditOutcome {
+            selected: Some(nested.clone()),
+            op: EditOp::Indent {
+                from: path.to_vec(),
+                to: nested,
+            },
+        })
     }
 
     /// Takes the entry out of its parent, right after it.
-    pub fn outdent(items: &mut Vec<Value>, path: &[usize]) -> Option<Path> {
+    pub fn outdent(items: &mut Vec<Value>, path: &[usize]) -> Option<EditOutcome> {
         if path.len() < 2 {
             return None;
         }
@@ -198,7 +776,13 @@ pub(super) mod edit {
         siblings_mut(items, parent)?.insert(parent_index + 1, entry);
         let mut out = parent.to_vec();
         *out.last_mut()? = parent_index + 1;
-        Some(out)
+        Some(EditOutcome {
+            selected: Some(out.clone()),
+            op: EditOp::Outdent {
+                from: path.to_vec(),
+                to: out,
+            },
+        })
     }
 }
 
@@ -206,15 +790,46 @@ fn text(cx: &gpui::App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+enum OutlineSource<'a> {
+    /// Editable PDF outline (when `items` is `Some`).
+    Pdf {
+        key: (u64, u64),
+        items: Option<&'a [Value]>,
+        ready: bool,
+    },
+    /// Read-only DjVu outline (SB-B3).
+    Djvu {
+        key: (u64, u64),
+        items: &'a [Value],
+    },
+    None,
+}
+
 impl Viewer {
-    fn outline_items(&self) -> Option<Vec<Value>> {
-        self.document
-            .as_ref()?
-            .edits
-            .as_ref()?
-            .metadata()
-            .bookmarks
-            .clone()
+    fn outline_source(&self) -> OutlineSource<'_> {
+        let Some(document) = self.document.as_ref() else {
+            return OutlineSource::None;
+        };
+        match &document.source {
+            Source::Djvu(view) => OutlineSource::Djvu {
+                key: (document.id, 0),
+                items: view.outline.as_slice(),
+            },
+            Source::Pdf(_) => {
+                let Some(edits) = document.edits.as_ref() else {
+                    return OutlineSource::Pdf {
+                        key: (document.id, 0),
+                        items: None,
+                        ready: false,
+                    };
+                };
+                OutlineSource::Pdf {
+                    key: (document.id, edits.generation()),
+                    items: edits.metadata().bookmarks.as_deref(),
+                    ready: edits.ready(),
+                }
+            }
+        }
     }
 
     fn outline(&mut self) -> Option<&mut Outline> {
@@ -224,36 +839,162 @@ impl Viewer {
             .map(|sidebar| &mut sidebar.outline)
     }
 
+    /// Reconciles the outline cache and state against the current document revision.
+    /// Returns `(visible_rows, active_path_set, is_djvu)` when the outline is available.
+    fn sync_outline(&mut self) -> Option<(Arc<Vec<Row>>, BTreeSet<Path>, bool)> {
+        let (source_key, is_djvu, owned_items) =
+            match self.outline_source() {
+                OutlineSource::Djvu { key, items } => {
+                    let needs_rebuild = self.tab.sidebar.as_ref().is_none_or(|s| {
+                        s.outline.cache.as_ref().is_none_or(|c| c.source_key != key)
+                    });
+                    (key, true, needs_rebuild.then(|| items.to_vec()))
+                }
+                OutlineSource::Pdf {
+                    key,
+                    items: Some(items),
+                    ..
+                } => {
+                    let needs_rebuild = self.tab.sidebar.as_ref().is_none_or(|s| {
+                        s.outline.cache.as_ref().is_none_or(|c| c.source_key != key)
+                    });
+                    (key, false, needs_rebuild.then(|| items.to_vec()))
+                }
+                OutlineSource::Pdf { items: None, .. } | OutlineSource::None => {
+                    if let Some(outline) = self.outline() {
+                        outline.cache = None;
+                    }
+                    return None;
+                }
+            };
+
+        let page = self.page;
+        let outline = self.outline()?;
+        if let Some(items) = owned_items {
+            let previous_tree = outline.cache.as_ref().map(|c| &c.tree);
+            let tree_changed = previous_tree.is_some_and(|prev| prev != &items);
+            let doc_changed = outline
+                .cache
+                .as_ref()
+                .is_some_and(|c| c.source_key.0 != source_key.0);
+            let was_local = outline.local_source_key == Some(source_key);
+            if was_local {
+                outline.local_source_key = None;
+            }
+
+            if doc_changed {
+                outline.selected = None;
+                outline.rename = None;
+                outline.active = None;
+                outline.collapsed.clear();
+            } else if tree_changed && !was_local {
+                // External outline edit (Undo/Redo, linked view, or agent MCP):
+                // keep a pending rename attached to its moved bookmark (§7 C7), otherwise
+                // drop a stale positional selection (SB-B6).
+                if let Some(rename) = outline.rename.as_mut() {
+                    if let Some(new_path) = relocate_identity(&items, &rename.target) {
+                        rename.path = new_path.clone();
+                        rename.target.old_path = new_path.clone();
+                        outline.selected = Some(new_path);
+                    } else {
+                        outline.rename = None;
+                        outline.selected = None;
+                    }
+                } else {
+                    outline.selected = None;
+                }
+                // Keep only collapsed paths that still name a parent node in the new tree.
+                let valid_parents = all_parent_paths(&items);
+                outline
+                    .collapsed
+                    .retain(|path| valid_parents.contains(path));
+                if outline
+                    .active
+                    .as_ref()
+                    .is_some_and(|p| entry_at(&items, p).is_none())
+                {
+                    outline.active = None;
+                }
+            }
+
+            if tree_changed || outline.cache.is_none() || doc_changed {
+                let page_index = PageIndex::build(&items);
+                let shown = Arc::new(rows(&items, &outline.collapsed));
+                outline.cache = Some(OutlineCache {
+                    source_key,
+                    tree: items,
+                    collapsed_snapshot: outline.collapsed.clone(),
+                    rows: shown,
+                    page_index,
+                });
+            } else if let Some(cache) = outline.cache.as_mut() {
+                // Only non-bookmark edits (e.g. annotations) bumped the generation: keep state.
+                cache.source_key = source_key;
+            }
+        }
+
+        let cache = outline.cache.as_mut()?;
+        if cache.collapsed_snapshot != outline.collapsed {
+            cache.rows = Arc::new(rows(&cache.tree, &outline.collapsed));
+            cache.collapsed_snapshot = outline.collapsed.clone();
+        }
+        let active_paths = cache
+            .page_index
+            .active_path_set(page, outline.active.as_ref());
+        Some((cache.rows.clone(), active_paths, is_djvu))
+    }
+
+    /// Scrolls the virtualized bookmark list so `selected` is visible (SB-B5).
+    fn scroll_selected_bookmark_into_view(&mut self) {
+        let Some((shown, _, _)) = self.sync_outline() else {
+            return;
+        };
+        let Some(selected) = self.selected_bookmark() else {
+            return;
+        };
+        if let Some(index) = shown.iter().position(|row| row.path == selected)
+            && let Some(outline) = self.outline()
+        {
+            outline
+                .scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
     /// Applies one outline edit as an undoable metadata change of the shared document.
     fn edit_outline(
         &mut self,
         name: &'static str,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Vec<Value>) -> Option<Path>,
+        change: impl FnOnce(&mut Vec<Value>) -> Option<EditOutcome>,
     ) {
         if self.editor.blocked() {
             return;
         }
-        let Some((_, mut edits)) = self.edit_snapshot() else {
+        let Some((doc, mut edits)) = self.edit_snapshot() else {
             return;
         };
+        let doc_id = doc.id;
         let mut next = edits.metadata().clone();
         let Some(items) = next.bookmarks.as_mut() else {
             self.editor.feedback_key("bookmarks.unavailable");
             cx.notify();
             return;
         };
-        let Some(selected) = change(items) else {
+        let Some(outcome) = change(items) else {
             return;
         };
         match edits.set_metadata(next) {
             Ok(true) => {
+                let new_gen = edits.generation();
                 self.commit_edits(edits, cx);
                 if let Some(outline) = self.outline() {
-                    outline.selected = Some(selected);
-                    // Paths shift with an edit: what was collapsed opens again.
-                    outline.collapsed.clear();
+                    outline.selected = outcome.selected.clone();
+                    // Remap collapsed paths through the edit instead of expanding everything (SB-B4).
+                    outline.collapsed = remap_collapsed(&outline.collapsed, &outcome.op);
+                    outline.local_source_key = Some((doc_id, new_gen));
                 }
+                self.scroll_selected_bookmark_into_view();
                 self.record(json!({"event": "bookmarks-edited", "edit": name}));
             }
             Ok(false) => {}
@@ -263,7 +1004,13 @@ impl Viewer {
     }
 
     fn selected_bookmark(&self) -> Option<Path> {
-        self.tab.sidebar.as_ref()?.outline.selected.clone()
+        self.tab
+            .sidebar
+            .as_ref()?
+            .outline
+            .selected
+            .clone()
+            .filter(|p| !p.is_empty())
     }
 
     /// Makes zero-based `page` the one the document opens on (`None`: the default, page 1).
@@ -285,6 +1032,17 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Appends a new bookmark for the current page at the top level regardless of selection
+    /// (§7 C7 Second review).
+    pub(super) fn add_top_level_bookmark(&mut self, cx: &mut Context<Self>) {
+        let page = self.page.saturating_sub(1) as u32;
+        let title = text(cx, "bookmarks.newBookmark");
+        self.edit_outline("add", cx, |items| {
+            edit::add(items, None, new_entry(&title, page))
+        });
+    }
+
+    /// Inserts a new bookmark for the current page after the selected entry, or at the top level.
     pub(super) fn add_bookmark(&mut self, cx: &mut Context<Self>) {
         let page = self.page.saturating_sub(1) as u32;
         let title = text(cx, "bookmarks.newBookmark");
@@ -319,42 +1077,111 @@ impl Viewer {
     }
 
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(items)) = (self.selected_bookmark(), self.outline_items()) else {
+        if !self.editable() {
+            return;
+        }
+        let Some(path) = self.selected_bookmark() else {
             return;
         };
-        let Some(title) = children(&items, &path[..path.len() - 1]).and_then(|level| {
-            level.get(*path.last()?)?["title"]
-                .as_str()
-                .map(str::to_owned)
-        }) else {
+        let _ = self.sync_outline();
+        let Some((title, target)) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.outline.cache.as_ref())
+            .and_then(|cache| {
+                let entry = entry_at(&cache.tree, &path)?;
+                let title = entry["title"].as_str()?.to_owned();
+                let target = capture_identity(&cache.tree, &path)?;
+                Some((title, target))
+            })
+        else {
             return;
         };
         let field = cx.new(|cx| Field::sidebar(&title, cx));
         window.focus(&field.focus_handle(cx), cx);
         if let Some(outline) = self.outline() {
-            outline.rename = Some((path, field));
+            outline.rename = Some(RenameState {
+                path,
+                field,
+                target,
+            });
         }
         cx.notify();
     }
 
     fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, field)) = self.outline().and_then(|outline| outline.rename.take()) else {
+        // Reconcile before taking the rename so a linked-view change moves `rename.path` first.
+        let _ = self.sync_outline();
+        let Some(rename) = self.outline().and_then(|outline| outline.rename.take()) else {
             return;
         };
-        let title = field.read(cx).text().trim().to_owned();
+        let title = rename.field.read(cx).text().trim().to_owned();
         if let Some(sidebar) = &self.tab.sidebar {
             window.focus(&sidebar.focuses.outline, cx);
         }
         if commit && !title.is_empty() {
+            let path = rename.path;
             self.edit_outline("rename", cx, |items| edit::rename(items, &path, &title));
+        }
+        cx.notify();
+    }
+
+    fn toggle_collapsed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(outline) = self.outline()
+            && !outline.collapsed.remove(path)
+        {
+            outline.collapsed.insert(path.clone());
+        }
+        cx.notify();
+    }
+
+    fn set_display_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
+        let Some((_, active_paths, _)) = self.sync_outline() else {
+            return;
+        };
+        let Some(outline) = self.outline() else {
+            return;
+        };
+        let Some(cache) = outline.cache.as_ref() else {
+            return;
+        };
+        let parents = all_parent_paths(&cache.tree);
+        match mode {
+            DisplayMode::TopLevelOnly => {
+                outline.collapsed = parents;
+            }
+            DisplayMode::ExpandAll => {
+                outline.collapsed.clear();
+            }
+            DisplayMode::ExpandCurrentPath => {
+                outline.collapsed = parents
+                    .into_iter()
+                    .filter(|path| !active_paths.contains(path))
+                    .collect();
+            }
         }
         cx.notify();
     }
 
     fn go_to_bookmark(&mut self, row: &Row, cx: &mut Context<Self>) {
         if let Some(page) = row.page {
-            self.sidebar_jump(page as usize + 1, cx);
-            self.record(json!({"event": "bookmark-followed", "page": page + 1}));
+            if let Some(outline) = self.outline() {
+                outline.active = Some(row.path.clone());
+            }
+            match row.page_y_ratio {
+                Some(ratio) if ratio > 0.0 => self.reveal_at(page as usize + 1, ratio, cx),
+                _ => self.sidebar_jump(page as usize + 1, cx),
+            }
+            self.record(json!({
+                "event": "bookmark-followed",
+                "page": page + 1,
+                "pageYRatio": row.page_y_ratio,
+            }));
+        } else if let Some(action) = &row.external_action {
+            // SB-B2: GoToR and Launch stay inert. URI bookmarks stay inert until Track A's A2
+            // `selection::external_url(&str) -> Option<url::Url>` lands on `main` (handoff 8).
+            let _ = action;
         }
     }
 
@@ -367,16 +1194,9 @@ impl Viewer {
         {
             return;
         }
-        let Some(items) = self.outline_items() else {
+        let Some((shown, _, is_djvu)) = self.sync_outline() else {
             return;
         };
-        let collapsed = self
-            .tab
-            .sidebar
-            .as_ref()
-            .map(|s| s.outline.collapsed.clone())
-            .unwrap_or_default();
-        let shown = rows(&items, &collapsed);
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let current = self
@@ -385,20 +1205,41 @@ impl Viewer {
         let select = |viewer: &mut Self, index: usize| {
             if let Some(outline) = viewer.outline() {
                 outline.selected = shown.get(index).map(|row| row.path.clone());
+                if index < shown.len() {
+                    outline
+                        .scroll
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                }
             }
             viewer.rested = false;
         };
         match key {
-            "up" | "down" | "left" | "right" if m.alt && !m.control && !m.platform => {
+            "up" | "down" | "left" | "right" if !is_djvu && m.alt && !m.control && !m.platform => {
                 self.move_bookmark(key, cx)
             }
-            "down" if !m.modified() => select(
-                self,
-                current.map_or(0, |i| (i + 1).min(shown.len().saturating_sub(1))),
-            ),
-            "up" if !m.modified() => select(self, current.map_or(0, |i| i.saturating_sub(1))),
-            "home" if !m.modified() => select(self, 0),
-            "end" if !m.modified() => select(self, shown.len().saturating_sub(1)),
+            "down" if !m.modified() => {
+                if !shown.is_empty() {
+                    select(
+                        self,
+                        current.map_or(0, |i| (i + 1).min(shown.len().saturating_sub(1))),
+                    );
+                }
+            }
+            "up" if !m.modified() => {
+                if !shown.is_empty() {
+                    select(self, current.map_or(0, |i| i.saturating_sub(1)));
+                }
+            }
+            "home" if !m.modified() => {
+                if !shown.is_empty() {
+                    select(self, 0);
+                }
+            }
+            "end" if !m.modified() => {
+                if !shown.is_empty() {
+                    select(self, shown.len().saturating_sub(1));
+                }
+            }
             "right" | "left" if !m.modified() => {
                 if let Some(row) = current
                     .and_then(|i| shown.get(i))
@@ -417,9 +1258,9 @@ impl Viewer {
                     self.go_to_bookmark(&row, cx);
                 }
             }
-            "f2" if !m.modified() => self.start_rename(window, cx),
-            "delete" if !m.modified() => self.remove_bookmark(cx),
-            "insert" if !m.modified() => self.add_bookmark(cx),
+            "f2" if !is_djvu && !m.modified() => self.start_rename(window, cx),
+            "delete" if !is_djvu && !m.modified() => self.remove_bookmark(cx),
+            "insert" if !is_djvu && !m.modified() => self.add_bookmark(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -430,16 +1271,63 @@ impl Viewer {
     pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let scale = active.scale();
         let strings = active.strings.clone();
-        let editable = self.editable();
+        let synced = self.sync_outline();
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
         let focus = sidebar.focuses.outline.clone();
-        let selected = sidebar.outline.selected.clone();
+        let scroll = sidebar.outline.scroll.clone();
+        let selected = sidebar.outline.selected.clone().filter(|p| !p.is_empty());
         let rename = sidebar.outline.rename.clone();
         let collapsed = sidebar.outline.collapsed.clone();
-        let button = |id: &'static str, key: &'static str, enabled: bool| {
+
+        let Some((shown, active_paths, is_djvu)) = synced else {
+            let message = match self.outline_source() {
+                OutlineSource::Pdf { ready: true, .. } => "bookmarks.unavailable",
+                _ => "bookmarks.loading",
+            };
+            return div()
+                .id("bookmarks-empty")
+                .role(Role::Status)
+                .text_sm()
+                .text_color(theme.muted)
+                .child(strings.text(message).to_owned())
+                .into_any_element();
+        };
+
+        let editable = !is_djvu && self.editable();
+        let icon_button =
+            |id: &'static str, key: &'static str, icon_name: &'static str, enabled: bool| {
+                let glyph = match icons::svg(icon_name) {
+                    Some(data) => svg()
+                        .data(data)
+                        .size(px(15. * scale))
+                        .text_color(theme.text)
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                };
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(strings.text(key).to_owned())
+                    .w(px(26. * scale))
+                    .h(px(26. * scale))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .when(!enabled, |b| b.opacity(0.45))
+                    .when(enabled, |b| {
+                        b.cursor_pointer().hover(move |s| s.bg(theme.selected))
+                    })
+                    .child(glyph)
+            };
+        let text_button = |id: &'static str, key: &'static str, enabled: bool| {
             div()
                 .id(id)
                 .role(Role::Button)
@@ -457,58 +1345,96 @@ impl Viewer {
                 .child(strings.text(key).to_owned())
         };
         let has_selection = selected.is_some();
-        let controls = div()
+        let display_group = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                icon_button(
+                    "bookmark-top-level",
+                    "bookmarks.topLevelOnly",
+                    "ph:list",
+                    !shown.is_empty(),
+                )
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "bookmark-expand-all",
+                    "bookmarks.expandAll",
+                    "ph:corners-out",
+                    !shown.is_empty(),
+                )
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.set_display_mode(DisplayMode::ExpandAll, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "bookmark-expand-current",
+                    "bookmarks.expandCurrentPath",
+                    "ph:book-open",
+                    !shown.is_empty(),
+                )
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
+                })),
+            );
+        let mut controls = div()
             .id("bookmark-controls")
             .role(Role::Toolbar)
             .aria_label(strings.text("bookmarks.controls").to_owned())
+            .w_full()
             .flex()
             .flex_wrap()
+            .items_center()
+            .justify_between()
             .gap_1()
-            .child(
-                button("bookmark-add", "bookmarks.addTopLevel", editable)
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.add_bookmark(cx))),
-            )
-            .child(
-                button(
-                    "bookmark-rename",
-                    "bookmarks.editBookmark",
-                    editable && has_selection,
-                )
-                .on_click(
-                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.start_rename(window, cx)
-                    }),
-                ),
-            )
-            .child(
-                button(
-                    "bookmark-remove",
-                    "bookmarks.removeBookmark",
-                    editable && has_selection,
-                )
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.remove_bookmark(cx))),
+            .pb_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(display_group);
+        if !is_djvu {
+            controls = controls.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        icon_button("bookmark-add", "bookmarks.addTopLevel", "ph:plus", editable)
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.add_top_level_bookmark(cx)
+                            })),
+                    )
+                    .child(
+                        icon_button(
+                            "bookmark-rename",
+                            "bookmarks.editBookmark",
+                            "ph:pencil-simple",
+                            editable && has_selection,
+                        )
+                        .on_click(cx.listener(
+                            |viewer, _: &ClickEvent, window, cx| viewer.start_rename(window, cx),
+                        )),
+                    )
+                    .child(
+                        icon_button(
+                            "bookmark-remove",
+                            "bookmarks.removeBookmark",
+                            "ph:trash",
+                            editable && has_selection,
+                        )
+                        .on_click(
+                            cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.remove_bookmark(cx)),
+                        ),
+                    ),
             );
-        let Some(items) = self.outline_items() else {
-            let message = if self
-                .document
-                .as_ref()
-                .and_then(|d| d.edits.as_ref())
-                .is_some_and(|e| e.ready())
-            {
-                "bookmarks.unavailable"
-            } else {
-                "bookmarks.loading"
-            };
-            return div()
-                .id("bookmarks-empty")
-                .role(Role::Status)
-                .text_sm()
-                .text_color(theme.muted)
-                .child(strings.text(message).to_owned())
-                .into_any_element();
-        };
-        let shown = rows(&items, &collapsed);
-        let mut list = div()
+        }
+
+        let count = shown.len();
+        let container = div()
             .id("bookmarks")
             .role(Role::Tree)
             .aria_label(strings.text("sidebar.bookmarks").to_owned())
@@ -539,88 +1465,187 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        if shown.is_empty() {
-            list = list.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child(strings.text("bookmarks.noBookmarks").to_owned()),
-            );
-        }
-        for (index, row) in shown.into_iter().enumerate() {
-            let on = selected.as_ref() == Some(&row.path);
-            let renaming = rename
-                .as_ref()
-                .filter(|(path, _)| *path == row.path)
-                .map(|(_, field)| field.clone());
-            let label = match row.page {
-                Some(page) => format!("{} · {}", row.title, page + 1),
-                None => row.title.clone(),
-            };
-            let clicked = row.clone();
-            let entry = div()
-                .id(("bookmark", index))
-                .role(Role::TreeItem)
-                .aria_label(SharedString::from(label.clone()))
-                .aria_selected(on)
-                .when(row.children, |d| {
-                    d.aria_expanded(!collapsed.contains(&row.path))
-                })
-                .when(on, |d| d.bg(theme.selected).aria_active_descendant())
+            .min_h_0();
+
+        let body = if count == 0 {
+            let mut empty = div()
+                .id("bookmarks-empty")
                 .flex()
-                .items_center()
-                .gap_1()
-                .pl(px(4. + 14. * row.depth as f32))
-                .pr_1()
-                .py_1()
-                .rounded_md()
+                .flex_col()
+                .gap_2()
+                .p_2()
                 .text_sm()
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.selected))
-                .on_mouse_down(MouseButton::Left, {
-                    let focus = focus.clone();
-                    move |_: &MouseDownEvent, window, cx| window.focus(&focus, cx)
-                })
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                    if let Some(outline) = viewer.outline() {
-                        outline.selected = Some(clicked.path.clone());
-                    }
-                    viewer.go_to_bookmark(&clicked, cx);
-                    cx.notify();
-                }))
-                .child(if row.children {
-                    if collapsed.contains(&row.path) {
-                        "▸"
-                    } else {
-                        "▾"
-                    }
-                } else {
-                    " "
-                });
-            list = list.child(match renaming {
-                Some(field) => entry.child(field).into_any_element(),
-                None => entry
-                    .child(div().flex_1().min_w_0().truncate().child(row.title))
-                    .child(
-                        div()
-                            .text_color(theme.muted)
-                            .child(row.page.map(|p| (p + 1).to_string()).unwrap_or_default()),
-                    )
-                    .into_any_element(),
-            });
-        }
+                .text_color(theme.muted)
+                .child(strings.text("bookmarks.noBookmarks").to_owned());
+            if editable {
+                empty = empty.child(
+                    text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
+                        cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.add_top_level_bookmark(cx)
+                        }),
+                    ),
+                );
+            }
+            container.child(empty)
+        } else {
+            let entity = cx.entity();
+            let row_height = px(28. * scale);
+            let list = uniform_list("bookmarks-rows", count, {
+                let shown = shown.clone();
+                let focus = focus.clone();
+                let selected = selected.clone();
+                let rename = rename.clone();
+                let collapsed = collapsed.clone();
+                let active_paths = active_paths.clone();
+                let strings = strings.clone();
+                move |range, _window, _cx| {
+                    range
+                        .filter_map(|index| {
+                            let row = shown.get(index)?;
+                            let on = selected.as_ref() == Some(&row.path);
+                            let in_active_path = active_paths.contains(&row.path);
+                            let is_collapsed = collapsed.contains(&row.path);
+                            let renaming = rename
+                                .as_ref()
+                                .filter(|r| r.path == row.path)
+                                .map(|r| r.field.clone());
+                            let label = match row.page {
+                                Some(page) => format!("{} · {}", row.title, page + 1),
+                                None => match &row.external_action {
+                                    Some(ExternalAction::GoToR(Some(target))) => format!(
+                                        "{} · {}",
+                                        row.title,
+                                        strings
+                                            .text("bookmarks.remoteDocumentTarget")
+                                            .replace("{target}", target)
+                                    ),
+                                    Some(ExternalAction::Launch(Some(target))) => format!(
+                                        "{} · {}",
+                                        row.title,
+                                        strings
+                                            .text("bookmarks.launchTarget")
+                                            .replace("{target}", target)
+                                    ),
+                                    _ => row.title.clone(),
+                                },
+                            };
+                            let clicked = row.clone();
+                            let toggle_path = row.path.clone();
+                            let entity_click = entity.clone();
+                            let entity_toggle = entity.clone();
+                            let focus_down = focus.clone();
+                            let chevron = if row.children {
+                                let glyph = if is_collapsed { "▸" } else { "▾" };
+                                let chevron_label = strings.text(if is_collapsed {
+                                    "bookmarks.expand"
+                                } else {
+                                    "bookmarks.collapse"
+                                });
+                                div()
+                                    .id(("bookmark-toggle", index))
+                                    .role(Role::Button)
+                                    .aria_label(chevron_label.to_owned())
+                                    .w(px(16. * scale))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        entity_toggle.update(cx, |viewer, cx| {
+                                            viewer.toggle_collapsed(&toggle_path, cx);
+                                        });
+                                    })
+                                    .child(glyph)
+                                    .into_any_element()
+                            } else {
+                                div().w(px(16. * scale)).flex_none().into_any_element()
+                            };
+                            let entry = div()
+                                .id(("bookmark", index))
+                                .role(Role::TreeItem)
+                                .aria_label(SharedString::from(label))
+                                .aria_selected(on)
+                                .when(row.children, |d| d.aria_expanded(!is_collapsed))
+                                .when(on, |d| d.bg(theme.selected).aria_active_descendant())
+                                .w_full()
+                                .overflow_hidden()
+                                .h(row_height)
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .pl(px(4. + 14. * row.depth as f32))
+                                .pr_1()
+                                .rounded_md()
+                                .text_sm()
+                                .when(in_active_path, |d| {
+                                    d.text_color(theme.primary)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.selected))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_: &MouseDownEvent, window, cx| {
+                                        window.focus(&focus_down, cx);
+                                    },
+                                )
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    let clicked = clicked.clone();
+                                    entity_click.update(cx, |viewer, cx| {
+                                        if let Some(outline) = viewer.outline() {
+                                            outline.selected = Some(clicked.path.clone());
+                                        }
+                                        viewer.go_to_bookmark(&clicked, cx);
+                                        cx.notify();
+                                    });
+                                })
+                                .child(chevron);
+                            Some(match renaming {
+                                Some(field) => entry.child(field).into_any_element(),
+                                None => entry
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(row.title.clone()),
+                                    )
+                                    .child(div().flex_none().text_color(theme.muted).child(
+                                        row.page.map(|p| (p + 1).to_string()).unwrap_or_default(),
+                                    ))
+                                    .into_any_element(),
+                            })
+                        })
+                        .collect()
+                }
+            })
+            .track_scroll(&scroll)
+            .flex_1()
+            .min_h_0();
+            container.child(list)
+        };
+
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
             .flex_1()
             .min_h_0()
             .child(controls)
-            .child(list)
+            .child(body)
             .into_any_element()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayMode {
+    TopLevelOnly,
+    ExpandAll,
+    ExpandCurrentPath,
 }
 
 #[cfg(test)]
@@ -657,25 +1682,27 @@ mod tests {
     fn edits_add_rename_move_nest_and_remove() {
         let mut items = tree();
         assert_eq!(
-            edit::add(&mut items, Some(&[0, 0]), new_entry("New", 4)),
+            edit::add(&mut items, Some(&[0, 0]), new_entry("New", 4))
+                .unwrap()
+                .selected,
             Some(vec![0, 1])
         );
         assert_eq!(
-            edit::rename(&mut items, &[0, 1], "Renamed"),
+            edit::rename(&mut items, &[0, 1], "Renamed")
+                .unwrap()
+                .selected,
             Some(vec![0, 1])
         );
+        assert!(edit::rename(&mut items, &[0, 1], "Renamed").is_none());
         assert_eq!(
-            edit::rename(&mut items, &[0, 1], "Renamed"),
-            None,
-            "no change"
+            edit::shift(&mut items, &[0, 1], false).unwrap().selected,
+            Some(vec![0, 0])
         );
-        assert_eq!(edit::shift(&mut items, &[0, 1], false), Some(vec![0, 0]));
+        assert!(edit::shift(&mut items, &[0, 0], false).is_none());
         assert_eq!(
-            edit::shift(&mut items, &[0, 0], false),
-            None,
-            "already first"
+            edit::outdent(&mut items, &[0, 0]).unwrap().selected,
+            Some(vec![1])
         );
-        assert_eq!(edit::outdent(&mut items, &[0, 0]), Some(vec![1]));
         assert_eq!(
             titles(&items),
             [
@@ -685,9 +1712,15 @@ mod tests {
                 (0, "Two".into())
             ]
         );
-        assert_eq!(edit::indent(&mut items, &[2]), Some(vec![1, 0]));
-        assert_eq!(edit::indent(&mut items, &[0]), None, "nothing before it");
-        assert_eq!(edit::remove(&mut items, &[1, 0]), Some(vec![1]));
+        assert_eq!(
+            edit::indent(&mut items, &[2]).unwrap().selected,
+            Some(vec![1, 0])
+        );
+        assert!(edit::indent(&mut items, &[0]).is_none());
+        assert_eq!(
+            edit::remove(&mut items, &[1, 0]).unwrap().selected,
+            Some(vec![1])
+        );
         assert_eq!(
             titles(&items),
             [
@@ -697,8 +1730,187 @@ mod tests {
             ]
         );
         assert_eq!(
-            edit::add(&mut items, None, new_entry("Last", 0)),
+            edit::add(&mut items, None, new_entry("Last", 0))
+                .unwrap()
+                .selected,
             Some(vec![2])
         );
+    }
+
+    #[test]
+    fn add_top_level_appends_to_root_even_after_deleting_last_root() {
+        let mut items = vec![new_entry("Only", 0)];
+        let removed = edit::remove(&mut items, &[0]).unwrap();
+        // Deleting the last root leaves no selection (never `Some(vec![])`).
+        assert_eq!(removed.selected, None);
+        assert!(items.is_empty());
+
+        // Appending after deleting the last root succeeds and selects `[0]`.
+        let added = edit::add(&mut items, None, new_entry("First Again", 2)).unwrap();
+        assert_eq!(added.selected, Some(vec![0]));
+        assert_eq!(items[0]["pageYRatio"], 0.0);
+
+        // Passing an empty slice also appends cleanly to the root.
+        let second = edit::add(&mut items, Some(&[]), new_entry("Second", 3)).unwrap();
+        assert_eq!(second.selected, Some(vec![1]));
+    }
+
+    #[test]
+    fn collapse_state_remaps_through_every_edit() {
+        let mut items = vec![
+            json!({"title": "A", "pageIndex": 0, "items": [
+                {"title": "A.1", "pageIndex": 0, "items": []}
+            ]}),
+            json!({"title": "B", "pageIndex": 1, "items": [
+                {"title": "B.1", "pageIndex": 1, "items": []}
+            ]}),
+            json!({"title": "C", "pageIndex": 2, "items": [
+                {"title": "C.1", "pageIndex": 2, "items": []}
+            ]}),
+        ];
+        // Collapse B ([1]) and C ([2]).
+        let mut collapsed = BTreeSet::from([vec![1], vec![2]]);
+
+        // Insert after A ([0]) -> shifts B to [2] and C to [3].
+        let out = edit::add(&mut items, Some(&[0]), new_entry("Inserted", 0)).unwrap();
+        collapsed = remap_collapsed(&collapsed, &out.op);
+        assert_eq!(collapsed, BTreeSet::from([vec![2], vec![3]]));
+
+        // Move B ([2]) up to [1] -> swaps [2] with [1].
+        let out = edit::shift(&mut items, &[2], false).unwrap();
+        collapsed = remap_collapsed(&collapsed, &out.op);
+        assert_eq!(collapsed, BTreeSet::from([vec![1], vec![3]]));
+
+        // Indent B ([1]) under A ([0]) -> B becomes [0, 1], C shifts from [3] to [2].
+        let out = edit::indent(&mut items, &[1]).unwrap();
+        collapsed = remap_collapsed(&collapsed, &out.op);
+        assert_eq!(collapsed, BTreeSet::from([vec![0, 1], vec![2]]));
+
+        // Outdent B ([0, 1]) -> B becomes [1], C shifts from [2] to [3].
+        let out = edit::outdent(&mut items, &[0, 1]).unwrap();
+        collapsed = remap_collapsed(&collapsed, &out.op);
+        assert_eq!(collapsed, BTreeSet::from([vec![1], vec![3]]));
+
+        // Remove Inserted ([2]) -> B stays [1], C shifts back to [2].
+        let out = edit::remove(&mut items, &[2]).unwrap();
+        collapsed = remap_collapsed(&collapsed, &out.op);
+        assert_eq!(collapsed, BTreeSet::from([vec![1], vec![2]]));
+    }
+
+    #[test]
+    fn active_bookmark_path_tracks_current_page_and_ancestors() {
+        let items = vec![
+            json!({"title": "Part 1", "pageIndex": 0, "items": [
+                {"title": "Ch 1", "pageIndex": 0, "items": []},
+                {"title": "Ch 2", "pageIndex": 3, "items": [
+                    {"title": "Sec 2.1", "pageIndex": 5, "items": []}
+                ]}
+            ]}),
+            json!({"title": "Part 2", "pageIndex": 10, "items": []}),
+        ];
+        let index = PageIndex::build(&items);
+        // Page 1 (0-based 0): parent Part 1 wins over child Ch 1 on the same page.
+        assert_eq!(index.active_path_set(1, None), BTreeSet::from([vec![0]]));
+        // Page 7 (0-based 6): nearest preceding is Sec 2.1 (page 5), path is [0], [0,1], [0,1,0].
+        assert_eq!(
+            index.active_path_set(7, None),
+            BTreeSet::from([vec![0], vec![0, 1], vec![0, 1, 0]])
+        );
+        // Sticky active bookmark on the same page keeps Ch 1 highlighted.
+        assert_eq!(
+            index.active_path_set(1, Some(&vec![0, 0])),
+            BTreeSet::from([vec![0], vec![0, 0]])
+        );
+    }
+
+    #[test]
+    fn pending_rename_follows_bookmark_across_external_outline_edits() {
+        let before = vec![
+            json!({"title": "Intro", "pageIndex": 0, "items": []}),
+            json!({"title": "Methods", "pageIndex": 2, "pageYRatio": 0.4, "items": []}),
+            json!({"title": "Results", "pageIndex": 5, "items": []}),
+        ];
+        let target = capture_identity(&before, &[1]).unwrap();
+
+        // Another view inserts a new bookmark before Methods and nests Methods under Intro.
+        let after = vec![
+            json!({"title": "Cover", "pageIndex": 0, "items": []}),
+            json!({"title": "Intro", "pageIndex": 0, "items": [
+                {"title": "Methods", "pageIndex": 2, "pageYRatio": 0.4, "items": []}
+            ]}),
+            json!({"title": "Results", "pageIndex": 5, "items": []}),
+        ];
+        assert_eq!(relocate_identity(&after, &target), Some(vec![1, 0]));
+
+        // If the external view deletes Methods, relocation returns None.
+        let deleted = vec![
+            json!({"title": "Cover", "pageIndex": 0, "items": []}),
+            json!({"title": "Results", "pageIndex": 5, "items": []}),
+        ];
+        assert_eq!(relocate_identity(&deleted, &target), None);
+    }
+
+    #[test]
+    fn resolves_saved_page_y_ratio_and_external_actions() {
+        let items = vec![
+            json!({"title": "Mid-page", "pageIndex": 2, "pageYRatio": 0.65, "items": []}),
+            json!({
+                "title": "Website",
+                "pageIndex": null,
+                "namedDest": null,
+                "originalAction": {"dict": [
+                    ["S", {"name": "URI"}],
+                    ["URI", {"literal": "https://example.org".as_bytes().to_vec()}]
+                ]},
+                "items": []
+            }),
+            json!({
+                "title": "Other PDF",
+                "pageIndex": null,
+                "namedDest": null,
+                "originalAction": {"dict": [
+                    ["S", {"name": "GoToR"}],
+                    ["F", {"literal": "appendix.pdf".as_bytes().to_vec()}]
+                ]},
+                "items": []
+            }),
+            json!({
+                "title": "Launch App",
+                "pageIndex": null,
+                "namedDest": null,
+                "originalAction": {"dict": [
+                    ["S", {"name": "Launch"}],
+                    ["F", {"literal": "tool.exe".as_bytes().to_vec()}]
+                ]},
+                "items": []
+            }),
+        ];
+        let shown = rows(&items, &BTreeSet::new());
+        assert_eq!(shown[0].page, Some(2));
+        assert_eq!(shown[0].page_y_ratio, Some(0.65));
+        assert_eq!(
+            shown[1].external_action,
+            Some(ExternalAction::Uri("https://example.org".into()))
+        );
+        assert_eq!(
+            shown[2].external_action,
+            Some(ExternalAction::GoToR(Some("appendix.pdf".into())))
+        );
+        assert_eq!(
+            shown[3].external_action,
+            Some(ExternalAction::Launch(Some("tool.exe".into())))
+        );
+    }
+
+    #[test]
+    fn large_outline_flattens_and_indexes_cleanly() {
+        let items: Vec<Value> = (0..5_000)
+            .map(|i| json!({"title": format!("Entry {i}"), "pageIndex": i % 500, "items": []}))
+            .collect();
+        let shown = rows(&items, &BTreeSet::new());
+        assert_eq!(shown.len(), 5_000);
+        let index = PageIndex::build(&items);
+        assert_eq!(index.sorted_pages.len(), 500);
+        assert!(index.resolve_active(250, None).is_some());
     }
 }
