@@ -13,7 +13,6 @@ import { assertNever } from '@contracts/assertNever';
 import type { TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 
 const exec = promisify(execFile);
-const TITLE = 'EVB Viewer Next';
 
 export interface IClientCrop {
     left: number;
@@ -69,8 +68,8 @@ function kwinCapture() {
             await runKwinScript(
                 `m07-place-${pid}`,
                 `for (const w of workspace.windowList()) {
-    // Xwayland windows may carry no _NET_WM_PID; the caption is unique under the desktop lock.
-    if ((w.pid === ${pid} || !(w.pid > 0)) && w.caption === ${JSON.stringify(TITLE)}) {
+    // GPUI sets _NET_WM_PID on X11. The caption names the open document.
+    if (w.pid === ${pid} && w.normalWindow) {
         w.noBorder = true;
         w.frameGeometry = { x: ${KWIN_ORIGIN.x}, y: ${KWIN_ORIGIN.y}, width: w.clientGeometry.width, height: w.clientGeometry.height };
     }
@@ -113,7 +112,7 @@ public static class M07Capture {
 [void][M07Capture]::SetProcessDPIAware()
 $process = Get-Process -Id $TargetPid
 $hwnd = $process.MainWindowHandle
-if ($hwnd -eq [IntPtr]::Zero -or $process.MainWindowTitle -ne '${TITLE}' -or [M07Capture]::IsIconic($hwnd)) { throw 'No visible pilot window' }
+if ($hwnd -eq [IntPtr]::Zero -or [M07Capture]::IsIconic($hwnd)) { throw 'No visible pilot window' }
 $rect = New-Object M07Capture+RECT
 if (-not [M07Capture]::GetClientRect($hwnd, [ref]$rect)) { throw 'GetClientRect failed' }
 $origin = New-Object M07Capture+POINT
@@ -159,7 +158,7 @@ func capture() async throws {
           CGDisplayIsActive(CGMainDisplayID()) != 0, !NSScreen.screens.isEmpty
     else { print("No active WindowServer session"); exit(5) }
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.title == "${TITLE}" }
+    let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 }
     guard owned.count == 1 else { print("windows=\(owned.count)"); exit(3) }
     let window = owned[0]
     let config = SCStreamConfiguration()
