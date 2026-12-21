@@ -281,7 +281,7 @@ impl Pilot {
         origin: (f32, f32),
         viewport: (f64, f64),
     ) {
-        let delta = event.delta.pixel_delta(px(super::LINE));
+        let delta = super::wheel::pixel_delta(event.delta);
         self.wheel = Some(json!({
             "dx": -f32::from(delta.x), "dy": -f32::from(delta.y),
             "x": (f32::from(event.position.x) - origin.0) / viewport.0 as f32,

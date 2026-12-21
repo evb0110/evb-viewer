@@ -70,6 +70,17 @@ impl Slider {
             state.set_value(value, window, cx);
         });
     }
+
+    #[cfg(test)]
+    pub(super) fn step_for_test(
+        &mut self,
+        delta: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state
+            .update(cx, |state, cx| state.step_thumb(false, delta, window, cx));
+    }
 }
 
 /// The slider element. `label` is its localized accessible name.
@@ -87,6 +98,21 @@ pub fn slider(
         .accessibility_label(label)
         .bg(theme.text)
         .text_color(theme.text)
+}
+
+/// Renders a slider with a transparent fill over a custom track (e.g. HSL
+/// gradient bars inside [`super::color_picker`]).
+pub(super) fn slider_over_track(
+    slider: &Entity<Slider>,
+    label: impl Into<SharedString>,
+    thumb: gpui::Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    Base::new(&slider.read(cx).state)
+        .accessibility_label(label)
+        .flex_1()
+        .bg(gpui::transparent_black())
+        .text_color(thumb)
 }
 
 #[cfg(test)]
