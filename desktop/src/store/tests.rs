@@ -1173,3 +1173,43 @@ fn reads_copies_the_old_reader_saved() {
         }
     }
 }
+
+/// ED-24: settling an interrupted publish whose displaced original was modified by another program
+/// exposes the `(destination, kept_path)` pair on `DocumentDirectory::take_kept_originals()`.
+#[test]
+fn interrupted_publish_recovery_returns_kept_original_path() {
+    let fixture = Fixture::new("ed24-interrupted-publish");
+    let pdf = fixture.file("book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&pdf);
+    append(&mut doc, EDIT_A);
+    // Simulate a crash after the publish moved an externally modified file to `.evb-replaced`
+    // and recorded `pending_publish` in the manifest.
+    let displaced = super::publication::displaced_path(&pdf);
+    fs::write(&displaced, b"%PDF-1.4 externally modified before crash\n").unwrap();
+    let manifest_path = fixture.doc_dir().join(super::manifest::MANIFEST_NAME);
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["pendingPublish"] = serde_json::json!({
+        "destination": resolved(&pdf),
+        "witness": "size:999",
+    });
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    drop(doc);
+
+    let mut reopened = fixture.reopen();
+    let kept = reopened.take_kept_originals();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].0, PathBuf::from(resolved(&pdf)));
+    assert!(
+        kept[0].1.exists(),
+        "kept original file must exist at {:?}",
+        kept[0].1
+    );
+    assert_eq!(
+        fs::read(&kept[0].1).unwrap(),
+        b"%PDF-1.4 externally modified before crash\n"
+    );
+}

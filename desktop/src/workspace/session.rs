@@ -630,6 +630,18 @@ pub fn add_notice(notice: String, cx: &mut App) {
     }
 }
 
+/// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
+pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_kept_notice(original, &kept, cx)
+        });
+    }
+}
+
 /// Obtain every answer before releasing any window. While a prompt is
 /// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
@@ -699,6 +711,8 @@ struct Recovered {
 struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, String>>,
+    /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
+    kept_originals: Vec<(PathBuf, PathBuf)>,
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
@@ -707,6 +721,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     checkpoints.remove_unedited_prepared();
     let claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
+    let mut kept_originals = Vec::new();
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
@@ -718,7 +733,8 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
             }
             let reopened = DocumentDirectory::open(store, directory)
                 .map_err(|error| error.to_string())
-                .and_then(|document| {
+                .and_then(|mut document| {
+                    kept_originals.extend(document.take_kept_originals());
                     let state = document.state();
                     if state.damaged {
                         return Err("the working copy is missing or cut short".into());
@@ -759,7 +775,11 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
             recovered.insert(directory.clone(), reopened);
         }
     }
-    Ok(Restore { claim, recovered })
+    Ok(Restore {
+        claim,
+        recovered,
+        kept_originals,
+    })
 }
 
 /// Opens the start-up windows: the claimed session, then the first activation into the window in
@@ -782,12 +802,25 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             .map(|writer| writer.checkpoints.clone())
     });
     let mut restored = 0;
+    let mut session_restore_issue = false;
+    let mut kept_originals = Vec::new();
     if let Some(checkpoints) = checkpoints {
         let task = cx
             .background_executor()
             .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
         match task.await {
-            Ok((restore, checkpoints)) => {
+            Ok((mut restore, checkpoints)) => {
+                if !restore.claim.unreadable.is_empty() {
+                    session_restore_issue = true;
+                    let count = restore.claim.unreadable.len();
+                    cx.update(|cx| {
+                        log(
+                            json!({"event": "unreadable-checkpoints", "count": count}),
+                            cx,
+                        )
+                    });
+                }
+                kept_originals = std::mem::take(&mut restore.kept_originals);
                 let windows = cx.update(|cx| restore_windows(restore, &checkpoints, &options, cx));
                 let expected = windows.len();
                 for mapped in windows {
@@ -805,6 +838,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
                 });
             }
             Err(error) => {
+                session_restore_issue = true;
                 eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
                 cx.update(|cx| {
                     log(
@@ -860,6 +894,18 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         cx.update(|cx| log(json!({"event": "settings-startup-notice"}), cx));
         startup_notices.push(notice);
     }
+    if session_restore_issue {
+        cx.update(|cx| {
+            let text = cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("errors.workspace.sessionRestoreDescription")
+                .to_owned();
+            log(json!({"event": "session-restore-notice"}), cx);
+            startup_notices.push(text);
+        });
+    }
     if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
         cx.update(|cx| {
             let strings = &cx
@@ -876,11 +922,28 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             }
         });
     }
-    if !startup_notices.is_empty() {
+    if !startup_notices.is_empty() || !kept_originals.is_empty() {
         cx.update(|cx| {
+            let profile = profile(cx);
+            for (original, kept) in &kept_originals {
+                if let Some(profile) = &profile
+                    && let Err(error) =
+                        crate::store::kept_notices::remember(profile, original, kept)
+                {
+                    eprintln!(
+                        "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                        original.display()
+                    );
+                }
+            }
             if let Some(handle) = front(cx) {
                 let _ = handle.update(cx, |workspace, _, cx| {
-                    workspace.add_notices(startup_notices, cx);
+                    if !startup_notices.is_empty() {
+                        workspace.add_notices(startup_notices, cx);
+                    }
+                    for (original, kept) in kept_originals {
+                        workspace.add_kept_notice(original, &kept, cx);
+                    }
                 });
             }
         });
@@ -893,7 +956,11 @@ fn restore_windows(
     options: &Options,
     cx: &mut App,
 ) -> Vec<oneshot::Receiver<()>> {
-    let Restore { claim, recovered } = restore;
+    let Restore {
+        claim,
+        recovered,
+        kept_originals: _,
+    } = restore;
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
     let mut lost = BTreeSet::new();
     for (directory, result) in recovered {

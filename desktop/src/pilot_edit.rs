@@ -220,6 +220,9 @@ pub struct SaveDone {
     pending: PendingSave,
     outcome: Outcome,
     result: Result<Saved, Error>,
+    /// Pairs of `(destination, kept_path)` produced by this save or by settling a prior interrupted
+    /// publish, so the UI can persist and display kept-original notices (ED-24).
+    pub kept_originals: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1360,22 +1363,24 @@ impl SaveTicket {
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
-        let (outcome, result) = match ensure_directory(&mut slot, &document, &source, &revision) {
-            Ok(document) => publish(
-                document,
-                save_as.as_deref(),
-                &deletes,
-                &written,
-                &metadata,
-                &pages,
-                repair,
-            ),
-            Err(error) => (Outcome::Unwritten, Err(error)),
-        };
+        let (outcome, result, kept_originals) =
+            match ensure_directory(&mut slot, &document, &source, &revision) {
+                Ok(document) => publish(
+                    document,
+                    save_as.as_deref(),
+                    &deletes,
+                    &written,
+                    &metadata,
+                    &pages,
+                    repair,
+                ),
+                Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
+            };
         SaveDone {
             pending,
             outcome,
             result,
+            kept_originals,
         }
     }
 }
@@ -1388,7 +1393,7 @@ fn publish(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     repair: bool,
-) -> (Outcome, Result<Saved, Error>) {
+) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let lease = document.lease_current();
@@ -1399,6 +1404,7 @@ fn publish(
             return (
                 Outcome::Unwritten,
                 Err(Error::new("save", "The document has no bytes to edit")),
+                Vec::new(),
             );
         }
     };
@@ -1417,7 +1423,7 @@ fn publish(
                     if let Some(destination) = &state.destination
                         && let Err(error) = document.protect_signed_original(Path::new(destination))
                     {
-                        return (Outcome::Unwritten, Err(store_error(error)));
+                        return (Outcome::Unwritten, Err(store_error(error)), Vec::new());
                     }
                     return (
                         Outcome::Unwritten,
@@ -1425,20 +1431,21 @@ fn publish(
                             "save-as",
                             "Choose a new file name to save a copy.",
                         )),
+                        Vec::new(),
                     );
                 }
                 let repaired = match protected::repaired_copy(&input, Some(pages.len())) {
                     Ok(repaired) => repaired,
-                    Err(error) => return (Outcome::Unwritten, Err(error)),
+                    Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
                 let written = write(&repaired.1, deletes, written, metadata, pages, None);
                 rebuilt = Some(repaired);
                 match written {
                     Ok(output) => Some(output),
-                    Err(error) => return (Outcome::Unwritten, Err(error)),
+                    Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 }
             }
-            Err(error) => return (Outcome::Unwritten, Err(error)),
+            Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     };
     let (scratch, output, bindings) = match output {
@@ -1450,12 +1457,15 @@ fn publish(
     let (repaired, output) = if repair && rebuilt.is_none() {
         match protected::repaired_copy(output.as_deref().unwrap_or(&input), Some(pages.len())) {
             Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
-            Err(error) => return (Outcome::Unwritten, Err(error)),
+            Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     } else {
         (None, output)
     };
     drop(lease);
+    let target_destination = save_as
+        .map(Path::to_path_buf)
+        .or_else(|| state.destination.as_ref().map(PathBuf::from));
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
@@ -1470,6 +1480,7 @@ fn publish(
         save_as,
     });
     drop((scratch, repaired, rebuilt));
+    let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;
     let unsaved = |bindings: Vec<Binding>| {
@@ -1484,33 +1495,46 @@ fn publish(
             kept_original,
             acknowledgment_error,
             ..
-        }) => (
-            Outcome::Published(bindings),
-            Ok(match (kept_original, acknowledgment_error) {
-                (Some(kept), _) => Saved::KeptOriginal(kept),
-                (None, Some(_)) => Saved::Unacknowledged,
-                (None, None) => Saved::Done,
-            }),
-        ),
-        Ok(SaveResult::Conflict { kept_original, .. }) => (
-            unsaved(bindings),
-            Err(Error::new(
-                "conflict",
-                match kept_original {
-                    Some(kept) => format!(
-                        "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
-                        kept.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
-                },
-            )),
-        ),
+        }) => {
+            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
+                kept_originals.push((dest.clone(), kept.clone()));
+            }
+            (
+                Outcome::Published(bindings),
+                Ok(match (kept_original, acknowledgment_error) {
+                    (Some(kept), _) => Saved::KeptOriginal(kept),
+                    (None, Some(_)) => Saved::Unacknowledged,
+                    (None, None) => Saved::Done,
+                }),
+                kept_originals,
+            )
+        }
+        Ok(SaveResult::Conflict { kept_original, .. }) => {
+            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
+                kept_originals.push((dest.clone(), kept.clone()));
+            }
+            (
+                unsaved(bindings),
+                Err(Error::new(
+                    "conflict",
+                    match kept_original {
+                        Some(kept) => format!(
+                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
+                            kept.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
+                    },
+                )),
+                kept_originals,
+            )
+        }
         Ok(SaveResult::Stale { .. }) => (
             unsaved(bindings),
             Err(Error::new(
                 "revision",
                 "The document changed. Your edits are still open.",
             )),
+            kept_originals,
         ),
         Ok(SaveResult::NeedsSaveAs) => (
             unsaved(bindings),
@@ -1518,11 +1542,16 @@ fn publish(
                 "save-as",
                 "Choose a new file name to save a copy.",
             )),
+            kept_originals,
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
-            (Outcome::Published(bindings), Ok(Saved::Unacknowledged))
+            (
+                Outcome::Published(bindings),
+                Ok(Saved::Unacknowledged),
+                kept_originals,
+            )
         }
-        Err(error) => (unsaved(bindings), Err(store_error(error))),
+        Err(error) => (unsaved(bindings), Err(store_error(error)), kept_originals),
     }
 }
 

@@ -280,3 +280,187 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     assert_eq!(recovered, ["Unsaved at shutdown"]);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// W08: unreadable recovery data (a corrupt workspace checkpoint) is reported at startup instead
+/// of opening a silent empty window.
+#[gpui::test]
+fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w08-unreadable");
+    let store_dir = root.join("document-store");
+    let workspaces_dir = store_dir.join(checkpoint::WORKSPACES_DIR);
+    std::fs::create_dir_all(&workspaces_dir).unwrap();
+    std::fs::write(workspaces_dir.join("window-corrupt.json"), b"{ not json").unwrap();
+
+    let store = Store::open(&store_dir).unwrap();
+    let options = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            Some(store),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let expected = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("errors.workspace.sessionRestoreDescription")
+            .to_owned()
+    });
+    let notices = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .flat_map(|handle| handle.read(cx).unwrap().notice_texts())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        notices.contains(&expected),
+        "expected session restore notice in {notices:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// W08: a failed session claim (e.g., unreadable workspaces path) is reported at startup instead
+/// of silently opening an empty window.
+#[gpui::test]
+fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w08-claim-fail");
+    let store_dir = root.join("document-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    // A regular file where the `workspaces` directory belongs causes `plan_claim` to fail.
+    std::fs::write(store_dir.join(checkpoint::WORKSPACES_DIR), b"not a dir").unwrap();
+
+    let store = Store::open(&store_dir).unwrap();
+    let options = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            Some(store),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let expected = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("errors.workspace.sessionRestoreDescription")
+            .to_owned()
+    });
+    let notices = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .flat_map(|handle| handle.read(cx).unwrap().notice_texts())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        notices.contains(&expected),
+        "expected session restore notice in {notices:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// ED-24: a persisted kept-original notice reappears when the document opens and is forgotten on
+/// dismissal.
+#[gpui::test]
+fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("ed24-open-notice");
+    let pdf = root.join("book.pdf");
+    let kept = root.join("book (original).pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&kept, b"%PDF-1.4 earlier\n").unwrap();
+    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            None,
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    let expected = cx.read(|cx| {
+        crate::store::kept_notices::format_notice(&kept, &cx.global::<Settings>().active.strings)
+    });
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert!(
+        notices.contains(&expected),
+        "expected kept-original notice in {notices:?}"
+    );
+    // Dismissing the notice forgets it from kept-original-notices.json.
+    let index = notices.iter().position(|n| n == &expected).unwrap();
+    cx.update(|cx| {
+        let handle = workspaces(cx)[0];
+        handle
+            .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+            .unwrap();
+    });
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
