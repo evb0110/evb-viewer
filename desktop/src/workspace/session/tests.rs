@@ -1384,13 +1384,13 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| viewer.update(cx, |v, _| v.set_editor_busy_for_test(false)));
     assert!(cx.read(can_restart));
 
-    // 4. Open non-Updates dialog (Go to Page) refuses.
-    let go_to_page = if cfg!(target_os = "macos") {
-        "cmd-g"
+    // 4. Open non-Updates modal dialog (Print) refuses.
+    let print = if cfg!(target_os = "macos") {
+        "cmd-p"
     } else {
-        "ctrl-g"
+        "ctrl-p"
     };
-    cx.simulate_keystrokes(handle.window(), go_to_page);
+    cx.simulate_keystrokes(handle.window(), print);
     cx.run_until_parked();
     assert_refused("open dialog", cx);
     cx.simulate_keystrokes(handle.window(), "escape");
@@ -2125,6 +2125,414 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn tab_middle_click_closes_inactive_tab_without_activating_and_ignores_drags_or_off_tab_release(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("tab-middle-click");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, beta, gamma) = (&tabs[0], &tabs[1], &tabs[2]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    let bounds = |view: &mut gpui::VisualTestContext, selector: String| {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.debug_bounds(Box::leak(selector.into_boxed_str()))
+            .unwrap_or_else(|| panic!("drawn"))
+    };
+
+    // Three tabs start with the last opened tab (`gamma`) active.
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+
+    // 1. Middle-press on alpha, release on beta -> must do nothing, keep gamma active.
+    let alpha_pt = bounds(&mut view, format!("tab-{alpha}")).center();
+    let beta_pt = bounds(&mut view, format!("tab-{beta}")).center();
+    view.simulate_mouse_down(
+        alpha_pt,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.simulate_mouse_move(
+        beta_pt,
+        Some(gpui::MouseButton::Middle),
+        gpui::Modifiers::default(),
+    );
+    view.simulate_mouse_up(
+        beta_pt,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(
+        panes(handle, &mut view),
+        [vec![alpha.clone(), beta.clone(), gamma.clone()]]
+    );
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+    assert!(!view.read(|cx| cx.has_active_drag()));
+
+    // 2. Middle-press on alpha, drag horizontally > 12 px within alpha, release -> must do nothing.
+    let alpha_rect = bounds(&mut view, format!("tab-{alpha}"));
+    let drag_start = gpui::point(alpha_rect.left() + gpui::px(8.), alpha_rect.center().y);
+    let drag_end = gpui::point(alpha_rect.left() + gpui::px(28.), alpha_rect.center().y);
+    view.simulate_mouse_down(
+        drag_start,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.simulate_mouse_move(
+        drag_end,
+        Some(gpui::MouseButton::Middle),
+        gpui::Modifiers::default(),
+    );
+    view.simulate_mouse_up(
+        drag_end,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(
+        panes(handle, &mut view),
+        [vec![alpha.clone(), beta.clone(), gamma.clone()]]
+    );
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+
+    // 3. Clean middle-click on inactive tab `beta` -> closes `beta` without activating it (`gamma` stays active).
+    let beta_pt = bounds(&mut view, format!("tab-{beta}")).center();
+    view.simulate_mouse_down(
+        beta_pt,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.simulate_mouse_up(
+        beta_pt,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(
+        panes(handle, &mut view),
+        [vec![alpha.clone(), gamma.clone()]]
+    );
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn tab_middle_click_on_dirty_tab_prompts_before_closing(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-middle-dirty");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let dirty_path = root.join("Dirty.pdf");
+    let clean_path = root.join("Clean.pdf");
+    std::fs::write(&dirty_path, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&clean_path, b"%PDF-1.4\n").unwrap();
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened_dirty = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(dirty_path.clone(), page);
+        let opened_clean = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(clean_path.clone(), page);
+        let revision = crate::engine::file_revision(&dirty_path).unwrap();
+        let mut edits = PilotEdit::new(dirty_path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        draft.text = "Unsaved edit".into();
+        edits.accept_sticky(draft).unwrap();
+        let shared =
+            cx.new(|cx| SharedDocument::new(dirty_path.clone(), revision, Some(edits), cx));
+        let mut seed_dirty = Seed::opened(Ok(opened_dirty));
+        seed_dirty.tab.shared = Some(shared);
+        let seed_clean = Seed::opened(Ok(opened_clean));
+        window::open(options, vec![seed_dirty, seed_clean], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let tabs: Vec<String> = handle
+        .update(cx, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .map(|(id, ..)| id.clone())
+                .collect()
+        })
+        .unwrap();
+    let (dirty_tab, clean_tab) = (&tabs[0], &tabs[1]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(clean_tab));
+
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let dirty_pt = view
+        .debug_bounds(Box::leak(format!("tab-{dirty_tab}").into_boxed_str()))
+        .unwrap()
+        .center();
+    view.simulate_mouse_down(
+        dirty_pt,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.simulate_mouse_up(
+        dirty_pt,
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    view.run_until_parked();
+
+    assert_eq!(
+        panes(handle, &mut view),
+        [vec![dirty_tab.clone(), clean_tab.clone()]],
+        "dirty tab must stay open while confirm-close dialog is active"
+    );
+    assert_eq!(
+        shown(handle, &mut view).0.as_ref(),
+        Some(dirty_tab),
+        "dirty tab activates to show confirm-close dialog"
+    );
+    let dialog_kind = handle
+        .update(&mut view, |w, _, cx| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(id, ..)| *id == dirty_tab)
+                .unwrap()
+                .3
+                .read(cx)
+                .dialog_kind()
+        })
+        .unwrap();
+    assert_eq!(dialog_kind, Some("confirm-close"));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn tab_double_click_maximizes_and_restores_in_split_view_only(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-double-click");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, beta) = (&tabs[0], &tabs[1]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    let double_click = |view: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+        for click_count in [1, 2] {
+            view.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            view.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+            });
+            view.run_until_parked();
+        }
+    };
+
+    // Single pane: double-clicking a tab activates it and does not maximize.
+    let is_maximized = |view: &gpui::VisualTestContext| {
+        view.read(|cx| {
+            handle
+                .read(cx)
+                .unwrap()
+                .menu_snapshot()
+                .focus
+                .pane_maximized
+        })
+    };
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let alpha_pt = view
+        .debug_bounds(Box::leak(format!("tab-{alpha}").into_boxed_str()))
+        .unwrap()
+        .center();
+    double_click(&mut view, alpha_pt);
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(alpha));
+    assert!(!is_maximized(&view));
+
+    // Split into two panes by moving `beta` right.
+    handle
+        .update(&mut view, |w, window, cx| {
+            let pane_id = w.agent_tabs().1[0].1.clone();
+            w.open_split_menu(&pane_id, window, cx);
+            w.choose_split_move_tab_for_test(beta, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 2);
+
+    // Split view: double-clicking `beta` activates it and maximizes its pane.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let beta_pt = view
+        .debug_bounds(Box::leak(format!("tab-{beta}").into_boxed_str()))
+        .unwrap()
+        .center();
+    double_click(&mut view, beta_pt);
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(beta));
+    assert!(
+        is_maximized(&view),
+        "double-clicking a tab in split view must maximize its pane"
+    );
+
+    // Double-clicking again restores the split.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let beta_pt = view
+        .debug_bounds(Box::leak(format!("tab-{beta}").into_boxed_str()))
+        .unwrap()
+        .center();
+    double_click(&mut view, beta_pt);
+    assert!(
+        !is_maximized(&view),
+        "double-clicking a tab in a maximized split must restore it"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn tab_strip_keyboard_navigation_moves_focus_and_enter_activates(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-keyboard-nav");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, beta, gamma) = (&tabs[0], &tabs[1], &tabs[2]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+
+    // Focus tab `gamma` via keyboard focus handle, press Home -> focuses `alpha` without activating; Enter activates `alpha`.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.focus_tab_for_test(gamma, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+
+    view.simulate_keystrokes("home");
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(alpha));
+
+    // Re-focus `alpha` in the strip; ArrowRight moves focus to `beta`, Space activates `beta`.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.focus_tab_for_test(alpha, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(alpha));
+    view.simulate_keystrokes("space");
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(beta));
+
+    // Re-focus `beta`; End moves focus to `gamma`, ArrowRight wraps to `alpha`, Enter activates `alpha`.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.focus_tab_for_test(beta, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.simulate_keystrokes("end");
+    view.simulate_keystrokes("right");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(alpha));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("tab-strip-empty-dblclick");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    let double_click = |view: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+        for click_count in [1, 2] {
+            view.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            view.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+            });
+            view.run_until_parked();
+        }
+    };
+
+    let pane_id = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
+        .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let strip = view
+        .debug_bounds(Box::leak(format!("tabs-{pane_id}").into_boxed_str()))
+        .unwrap();
+    // Free space to the right of the tabs and `+` button, left of the split button.
+    let empty_pt = gpui::point(strip.right() - gpui::px(110.), strip.center().y);
+
+    // 1. Drawn title row (with Client decorations so Linux Frame::drawn() is true):
+    //    OS uses empty-strip double-click for window zoom -> must NOT open a new tab.
+    view.simulate_window_decorations_change(
+        handle.window(),
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
+    );
+    handle
+        .update(&mut view, |w, _, cx| {
+            w.set_frame_for_test(crate::ui::chrome::Frame::Drawn, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    double_click(&mut view, empty_pt);
+    assert_eq!(
+        panes(handle, &mut view)[0].len(),
+        tabs.len(),
+        "drawn title row must reserve empty-strip double-click for OS window zoom"
+    );
+
+    // 2. System title bar: empty-strip double-click opens a new tab.
+    view.simulate_window_decorations_change(handle.window(), gpui::Decorations::Server);
+    handle
+        .update(&mut view, |w, _, cx| {
+            w.set_frame_for_test(crate::ui::chrome::Frame::System, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    double_click(&mut view, empty_pt);
+    assert_eq!(
+        panes(handle, &mut view)[0].len(),
+        tabs.len() + 1,
+        "system title bar empty strip double-click must open a new tab"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("tab-strip-into-view");
@@ -2194,20 +2602,29 @@ fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpu
         assert_shown_in_view(&mut view, &format!("ctrl-tab {step}"));
     }
 
-    // Choosing the shown tab again brings it back after the strip was scrolled away. The last step
-    // left the strip at its end.
+    // A wheel over the strip stays where the user put it, fractions of a pixel included, and
+    // choosing the shown tab again brings it back.
     let (shown, pane) = handle
-        .update(&mut view, |w, _, cx| {
+        .update(&mut view, |w, _, _| {
             let (active, tabs) = w.agent_tabs();
-            let (shown, pane) = (active.unwrap().clone(), tabs[0].1.clone());
-            w.scroll_tabs_for_test(&pane, gpui::px(0.), cx);
-            (shown, pane)
+            (active.unwrap().clone(), tabs[0].1.clone())
         })
         .unwrap();
-    settle(&mut view);
-    let tab = view
-        .debug_bounds(Box::leak(format!("tab-{shown}").into_boxed_str()))
-        .unwrap();
+    let shown_name: &'static str = Box::leak(format!("tab-{shown}").into_boxed_str());
+    let position = view.debug_bounds(shown_name).unwrap().center();
+    for delta in [2000., -0.3, -0.3, -0.3] {
+        view.simulate_event(gpui::ScrollEvent {
+            position: if delta > 0. {
+                position
+            } else {
+                gpui::point(gpui::px(100.), position.y)
+            },
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(delta), gpui::px(0.))),
+            ..Default::default()
+        });
+        settle(&mut view);
+    }
+    let tab = view.debug_bounds(shown_name).unwrap();
     let list = view
         .debug_bounds(Box::leak(format!("tab-list-{pane}").into_boxed_str()))
         .unwrap();
@@ -2222,6 +2639,77 @@ fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpu
         .unwrap();
     settle(&mut view);
     assert_shown_in_view(&mut view, "chosen again");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-strip-wheel");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds: Vec<_> = (1..=16)
+            .map(|i| {
+                let path = root.join(format!("Document-{i:02}.pdf"));
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            })
+            .collect();
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    // The shown tab is the last one, so the strip opens scrolled to its end.
+    let (pane_id, shown_tab) = handle
+        .update(&mut view, |w, _, _| {
+            let last = &w.agent_tabs().1[15];
+            (last.1.clone(), last.0.clone())
+        })
+        .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (before_x, max_x) = view.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .tab_scroll_offset_for_test(&pane_id)
+            .unwrap()
+    });
+    assert!(
+        max_x > gpui::px(0.),
+        "16 tabs must overflow a 900 px strip (max_x={max_x:?})"
+    );
+    let tab_pt = view
+        .debug_bounds(Box::leak(format!("tab-{shown_tab}").into_boxed_str()))
+        .unwrap()
+        .center();
+    view.simulate_event(gpui::ScrollEvent {
+        position: tab_pt,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(120.))),
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::default(),
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (after_x, _) = view.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .tab_scroll_offset_for_test(&pane_id)
+            .unwrap()
+    });
+    assert!(
+        after_x > before_x,
+        "vertical wheel over overflowing tab must scroll the strip back (before={before_x:?}, after={after_x:?})"
+    );
 
     std::fs::remove_dir_all(root).unwrap();
 }

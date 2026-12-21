@@ -10,8 +10,9 @@ use crate::shell::{
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
+    MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    svg,
 };
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
@@ -463,11 +464,15 @@ impl Viewer {
             String::new()
         };
         let value = format!("{page}{ordinal} / {count}");
-        let field_width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
-            124.0
+        let digits = count.to_string().len() as f32;
+        let field_width = if !show_edges {
+            (22.0 + 10.0 * digits).max(40.0)
+        } else if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+            128.0
         } else {
-            (34.0 + 14.0 * count.to_string().len() as f32).max(62.0)
+            (38.0 + 18.0 * digits).max(66.0)
         };
+        let total_w = (digits * 8.5 * scale).max(14.0 * scale);
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
         let tip = if shortcut.is_empty() {
@@ -475,54 +480,131 @@ impl Viewer {
         } else {
             format!("{label}  {shortcut}\n{value}")
         };
-        let mut display = div()
-            .id("page-navigation")
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_keyshortcuts(shortcut.clone())
-            .aria_description(value.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(control_h))
-            .w(px(field_width * scale))
-            .px(px(6.0 * scale))
-            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .font_family(tokens::FONT_MONO[0])
-            .text_color(theme.text)
-            .when(!page_state.enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(div().text_color(theme.text).child(page))
-                    .when(!ordinal.is_empty(), |row| {
-                        row.child(div().text_color(theme.dimmed).child(ordinal))
-                    })
-                    .child(div().text_color(theme.dimmed).child(format!(" / {count}"))),
-            );
-        if page_state.enabled {
-            display = display
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
-                }));
-        }
-        let display = track_button(
-            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-            "page-navigation",
-            cx,
-        );
+        let display = if let Some(field) = self.controls.page_editor_field().cloned() {
+            let focus_field = field.clone();
+            let editor = div()
+                .id("page-navigation")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(control_h))
+                .w(px(field_width * scale))
+                .px(px(6.0 * scale))
+                .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+                .border_1()
+                .border_color(theme.primary)
+                .font_family(tokens::FONT_MONO[0])
+                .text_color(theme.text)
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.focus(&focus_field.focus_handle(cx), cx);
+                })
+                .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
+                    viewer.blur_page_editor(window, cx);
+                }))
+                .child(div().flex_1().min_w_0().flex().items_center().child(field))
+                .when(show_edges && count > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .px(px(3.0 * scale))
+                            .text_color(theme.dimmed)
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(total_w))
+                            .text_color(theme.dimmed)
+                            .child(count.to_string()),
+                    )
+                });
+            track_button(editor, "page-navigation", cx)
+        } else {
+            let mut display = div()
+                .id("page-navigation")
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_keyshortcuts(shortcut.clone())
+                .aria_description(value.clone())
+                .track_focus(&self.controls.page_button_focus)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(control_h))
+                .w(px(field_width * scale))
+                .px(px(6.0 * scale))
+                .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .font_family(tokens::FONT_MONO[0])
+                .text_color(theme.text)
+                .when(!page_state.enabled, |item| {
+                    item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .when(show_edges, |btn| {
+                    btn.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_baseline()
+                            .justify_end()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(div().text_color(theme.text).child(page.clone()))
+                            .when(!ordinal.is_empty(), |row| {
+                                row.child(div().text_color(theme.dimmed).child(ordinal.clone()))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(3.0 * scale))
+                            .text_color(theme.dimmed)
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(total_w))
+                            .text_color(theme.dimmed)
+                            .child(count.to_string()),
+                    )
+                })
+                .when(!show_edges, |btn| {
+                    btn.child(
+                        div()
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .child(self.page.to_string()),
+                    )
+                });
+            if page_state.enabled {
+                display = display
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.dispatch(
+                            page_action,
+                            Origin::Toolbar,
+                            page_state.target,
+                            window,
+                            cx,
+                        );
+                    }));
+            }
+            track_button(
+                display.tooltip(crate::ui::tooltip(tip.clone(), "")),
+                "page-navigation",
+                cx,
+            )
+        };
 
         div()
             .flex_none()
@@ -561,6 +643,7 @@ impl Viewer {
             .id("zoom-label")
             .role(Role::Button)
             .aria_label(label)
+            .track_focus(&self.controls.zoom_button_focus)
             .flex_none()
             .flex()
             .items_center()
@@ -569,6 +652,7 @@ impl Viewer {
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .font_family(tokens::FONT_MONO[0])
             .text_color(ink)
             .child(self.zoom_label())
             .when(!enabled, |item| {
@@ -582,25 +666,7 @@ impl Viewer {
                 .hover(move |s| s.bg(theme.hover))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(
-                        &[
-                            Action::Reader(Command::ActualSize),
-                            Action::Reader(Command::FitWidth),
-                            Action::Reader(Command::FitHeight),
-                            Action::EqualizePageWidths,
-                            Action::ZoomToArea,
-                            Action::Reader(Command::ContinuousScroll),
-                            Action::ViewModeSingle,
-                            Action::ViewModeFacing,
-                            Action::ViewModeFacingFirstSingle,
-                            Action::RotateLeft,
-                            Action::RotateRight,
-                        ],
-                        "actual-size",
-                        "zoom.actualSize",
-                        window,
-                        cx,
-                    );
+                    viewer.toggle_zoom_popover(window, cx);
                 }));
         }
         let display = track_button(
@@ -628,6 +694,357 @@ impl Viewer {
                 ))
             })
             .into_any_element()
+    }
+
+    /// Stable's `PdfZoomDropdown.vue` popover: 7 preset chips + inline custom
+    /// zoom `%` input, fit modes, Zoom to Area, Equalize Page Widths, and view modes.
+    pub(crate) fn zoom_popover_layer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let field = self.controls.zoom_popover_field()?.clone();
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let effective = self.scale(self.viewport);
+        let trigger_bounds = self
+            .buttons
+            .iter()
+            .find(|(id, _)| *id == "actual-size")
+            .map(|(_, bounds)| *bounds);
+        let popover_w = (tokens::PDF_ZOOM_MENU_WIDTH * scale)
+            .min((f32::from(window.viewport_size().width) - 16.0).max(240.0));
+        let anchor_pos = match trigger_bounds {
+            Some(bounds) => point(
+                (bounds.center().x - px(popover_w / 2.0)).max(px(8.0)),
+                bounds.bottom() + px(4.0),
+            ),
+            None => point(px(120.0), px(tokens::TOOLBAR_ROW_HEIGHT + 8.0)),
+        };
+
+        let chip_h = (tokens::ZOOM_CONTROL_MIN_HEIGHT * scale).round();
+        let icon_sz = tokens::ZOOM_ICON_SIZE * scale;
+        let text_sm = tokens::TEXT_SIZE_BODY_SM * scale;
+
+        let make_preset = |preset: f64, label: &'static str, cx: &mut Context<Self>| {
+            let is_active = (effective - preset).abs() < 0.01;
+            div()
+                .id(SharedString::from(format!("zoom-preset-{label}")))
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(chip_h))
+                .rounded(px(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(if is_active {
+                    theme.border
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(if is_active {
+                    theme.hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_size(px(text_sm))
+                .text_color(if is_active { theme.text } else { theme.muted })
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(theme.hover)
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.apply_zoom_preset(preset, window, cx);
+                }))
+                .child(label)
+        };
+
+        let field_focused = field.focus_handle(cx).is_focused(window);
+        let focus_field = field.clone();
+        let custom_cell = div()
+            .id("zoom-custom-chip")
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(chip_h))
+            .pl(px(4.0 * scale))
+            .pr(px(18.0 * scale))
+            .rounded(px(tokens::RADIUS_MD))
+            .border_1()
+            .border_color(if field_focused {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .bg(theme.hover)
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus_field.focus_handle(cx), cx);
+            })
+            .child(field)
+            .child(
+                div()
+                    .absolute()
+                    .right(px(6.0 * scale))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .text_size(px(tokens::TEXT_SIZE_MICRO * scale))
+                    .text_color(theme.dimmed)
+                    .child("%"),
+            );
+
+        let toggle_button = |id: &'static str,
+                             icon_name: &'static str,
+                             badge: Option<&'static str>,
+                             label: String,
+                             aria_name: String,
+                             is_active: bool,
+                             action: Action,
+                             cx: &mut Context<Self>| {
+            let icon_el = icons::svg(icon_name).map(|data| {
+                let glyph = svg()
+                    .data(data)
+                    .size(px(icon_sz))
+                    .flex_none()
+                    .text_color(if is_active { theme.text } else { theme.muted });
+                if let Some(badge) = badge {
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(icon_sz))
+                        .flex_none()
+                        .child(glyph)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-2.0))
+                                .right(px(-5.0))
+                                .px(px(2.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.elevated)
+                                .text_size(px(9.0))
+                                .line_height(px(10.0))
+                                .text_color(if is_active { theme.text } else { theme.muted })
+                                .child(badge),
+                        )
+                        .into_any_element()
+                } else {
+                    glyph.into_any_element()
+                }
+            });
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(aria_name)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0 * scale))
+                .h(px(chip_h))
+                .px(px(8.0 * scale))
+                .rounded(px(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(if is_active {
+                    theme.border
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(if is_active {
+                    theme.hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_size(px(text_sm))
+                .text_color(if is_active { theme.text } else { theme.muted })
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(theme.hover)
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.close_zoom_popover(false, window, cx);
+                    viewer.run_action(action, Origin::Toolbar, window, cx);
+                }))
+                .children(icon_el)
+                .child(div().whitespace_nowrap().child(label))
+        };
+
+        let fit_width = matches!(self.zoom, super::Zoom::FitWidth);
+        let fit_height = matches!(self.zoom, super::Zoom::FitHeight);
+        let single = self.view_mode == crate::layout::ViewMode::Single;
+        let facing = self.view_mode == crate::layout::ViewMode::Facing;
+        let facing_first = self.view_mode == crate::layout::ViewMode::FacingFirstSingle;
+
+        let divider = || {
+            div()
+                .w_full()
+                .h(px(tokens::ZOOM_MENU_SEPARATOR_HEIGHT))
+                .bg(theme.border)
+                .my(px(8.0 * scale))
+        };
+
+        let content = div()
+            .id("zoom-popover")
+            .role(Role::Dialog)
+            .aria_label(text(cx, "zoom.actualSize"))
+            .w(px(popover_w))
+            .p(px(8.0 * scale))
+            .rounded(px(tokens::RADIUS_LG))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.elevated)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(
+                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                    if trigger_bounds.is_some_and(|b| b.contains(&event.position)) {
+                        return;
+                    }
+                    viewer.close_zoom_popover(false, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0 * scale))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0 * scale))
+                            .child(make_preset(0.5, "50%", cx))
+                            .child(make_preset(0.75, "75%", cx))
+                            .child(make_preset(1.0, "100%", cx))
+                            .child(make_preset(1.25, "125%", cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0 * scale))
+                            .child(make_preset(1.5, "150%", cx))
+                            .child(make_preset(2.0, "200%", cx))
+                            .child(make_preset(3.0, "300%", cx))
+                            .child(custom_cell),
+                    ),
+            )
+            .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0 * scale))
+                    .child(toggle_button(
+                        "zoom-fit-width",
+                        "ph:arrows-out-line-horizontal",
+                        None,
+                        text(cx, "zoom.fitWidth"),
+                        text(cx, "zoom.fitWidth"),
+                        fit_width,
+                        Action::Reader(Command::FitWidth),
+                        cx,
+                    ))
+                    .child(toggle_button(
+                        "zoom-fit-height",
+                        "ph:arrows-out-line-vertical",
+                        None,
+                        text(cx, "zoom.fitHeight"),
+                        text(cx, "zoom.fitHeight"),
+                        fit_height,
+                        Action::Reader(Command::FitHeight),
+                        cx,
+                    )),
+            )
+            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
+                "zoom-to-area-item",
+                "ph:selection-plus",
+                None,
+                text(cx, "zoom.zoomToArea"),
+                text(cx, "zoom.zoomToArea"),
+                self.area_armed,
+                Action::ZoomToArea,
+                cx,
+            )))
+            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
+                "zoom-equalize-widths",
+                "ph:arrows-out-line-horizontal",
+                None,
+                text(cx, "zoom.equalizePageWidths"),
+                text(cx, "zoom.equalizePageWidths"),
+                self.equalize_widths,
+                Action::EqualizePageWidths,
+                cx,
+            )))
+            .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0 * scale))
+                    .child(toggle_button(
+                        "zoom-view-single",
+                        "ph:file",
+                        None,
+                        text(cx, "zoom.singleShort"),
+                        text(cx, "zoom.singlePage"),
+                        single,
+                        Action::ViewModeSingle,
+                        cx,
+                    ))
+                    .child(toggle_button(
+                        "zoom-view-facing",
+                        "ph:book-open",
+                        None,
+                        text(cx, "zoom.facingShort"),
+                        text(cx, "zoom.facingPages"),
+                        facing,
+                        Action::ViewModeFacing,
+                        cx,
+                    ))
+                    .child(toggle_button(
+                        "zoom-view-facing-first",
+                        "ph:book-open",
+                        Some("1"),
+                        text(cx, "zoom.facingFirstShort"),
+                        text(cx, "zoom.facingWithFirstSingle"),
+                        facing_first,
+                        Action::ViewModeFacingFirstSingle,
+                        cx,
+                    )),
+            );
+
+        Some(
+            deferred(
+                anchored()
+                    .position(anchor_pos)
+                    .snap_to_window_with_margin(Edges::all(px(8.0)))
+                    .child(content),
+            )
+            .with_priority(100)
+            .into_any_element(),
+        )
     }
 
     fn task_menu_trigger(
@@ -2054,7 +2471,6 @@ impl Viewer {
                     (text(cx, "tabs.discardChanges"), String::new()),
                 ],
             ),
-            Panel::Page(_) => ("annotations.page", vec![]),
             Panel::Ocr(_)
             | Panel::Crop(_)
             | Panel::Numbering(_)
@@ -2089,7 +2505,7 @@ impl Viewer {
         // deferred Undo and Redo.
         let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
             .when(
-                matches!(dialog.panel, Panel::Page(_) | Panel::PrintConfirm { .. }),
+                matches!(dialog.panel, Panel::PrintConfirm { .. }),
                 |modal| modal.panel_layout(),
             )
             .keyboard(false)
@@ -2124,46 +2540,6 @@ impl Viewer {
                     modal = modal.button(button);
                 }
                 return Some(modal.into_any_element());
-            }
-            Panel::Page(field) => {
-                let valid = self.entry_target(field.read(cx)).is_some();
-                let commit = {
-                    let entity = entity.clone();
-                    move |window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |viewer, cx| viewer.commit_page(window, cx))
-                    }
-                };
-                // The field keeps Enter and Escape; Tab reaches the button.
-                let select = {
-                    let entity = entity.clone();
-                    move |index: usize, _: &mut Window, cx: &mut App| {
-                        entity.update(cx, |viewer, cx| {
-                            if let Some(dialog) = &mut viewer.controls.dialog {
-                                dialog.selected = index;
-                            }
-                            cx.notify();
-                        })
-                    }
-                };
-                return Some(
-                    modal
-                        .keyboard(true)
-                        .width(crate::ui::tokens::MENU_MIN_WIDTH * 3.)
-                        .on_select(select)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(field.clone())
-                                .child(format!("/ {}", self.pages().len())),
-                        )
-                        .button(
-                            crate::ui::DialogButton::primary(text(cx, "annotations.page"), commit)
-                                .disabled(!valid),
-                        )
-                        .into_any_element(),
-                );
             }
             _ => {}
         }
@@ -2378,6 +2754,348 @@ mod tests {
             bottom >= 30.0,
             "Start page must leave bottom clearance for the status bar"
         );
+    }
+
+    #[gpui::test]
+    fn inline_page_editor_commits_cancels_blurs_and_returns_focus(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-page-basic", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let width_before = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "page-navigation")
+                .map(|(_, b)| f32::from(b.size.width))
+        });
+
+        // Open via PageNavigation command: inline field opens with zero modal dialog.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.run_action(
+                    Action::Reader(Command::PageNavigation),
+                    Origin::Keyboard,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (field, width_editing) = cx.update(|window, cx| {
+            let (field, width_editing) = {
+                let viewer = view.read(cx);
+                assert_eq!(
+                    viewer.controls.dialog_kind(),
+                    None,
+                    "PageNavigation must not open a modal dialog"
+                );
+                let field = viewer
+                    .controls
+                    .page_editor_field()
+                    .expect("inline page editor should be open")
+                    .clone();
+                assert_eq!(field.read(cx).text(), "1");
+                let width_editing = viewer
+                    .buttons
+                    .iter()
+                    .find(|(id, _)| *id == "page-navigation")
+                    .map(|(_, b)| f32::from(b.size.width));
+                (field, width_editing)
+            };
+            let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
+            assert_eq!(
+                selected.map(|s| s.range),
+                Some(0..1),
+                "current page text must be selected on open"
+            );
+            (field, width_editing)
+        });
+        assert_eq!(
+            width_before, width_editing,
+            "inline page editor must not shift toolbar width"
+        );
+
+        // Enter commits valid page and returns keyboard focus to the page button.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "2", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 2);
+            assert!(viewer.controls.page_editor_field().is_none());
+            assert!(
+                viewer.controls.page_button_focus.is_focused(window),
+                "Enter commit must return keyboard focus to the page button"
+            );
+        });
+
+        // Escape cancels without jumping and returns keyboard focus to the page button.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "1", window, cx));
+            window.dispatch_action(Box::new(crate::field::CancelPage), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 2, "Escape must not change page");
+            assert!(viewer.controls.page_editor_field().is_none());
+            assert!(
+                viewer.controls.page_button_focus.is_focused(window),
+                "Escape cancel must return keyboard focus to the page button"
+            );
+        });
+
+        // Blur commits valid page without stealing focus back to the page button.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "1", window, cx));
+            let reader_focus = view.read(cx).focus.clone();
+            window.focus(&reader_focus, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 1, "blur must commit valid page");
+            assert!(viewer.controls.page_editor_field().is_none());
+            assert!(
+                viewer.focus.is_focused(window),
+                "blur commit must keep focus on the newly focused target"
+            );
+        });
+
+        // Invalid values (non-numeric and out-of-range) go nowhere and close cleanly.
+        for invalid in ["abc", "999", ""] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, invalid, window, cx)
+                });
+                window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 1, "invalid {invalid:?} must not change page");
+                assert!(
+                    viewer.controls.page_editor_field().is_none(),
+                    "invalid {invalid:?} must still close the inline editor"
+                );
+                assert!(viewer.controls.page_button_focus.is_focused(window));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn inline_page_editor_supports_printed_labels_first_last_resync_and_ime(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-page-labels", cx);
+        cx.run_until_parked();
+
+        // Install printed Roman labels ("i", "ii", ...) across all pages.
+        let total_pages = cx.read(|cx| view.read(cx).pages().len());
+        assert!(total_pages >= 2);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                if let Some(doc) = &mut viewer.document {
+                    doc.labels = crate::page_labels::PageLabels::from_report(
+                        serde_json::json!([{"pageIndex": 0, "style": "r", "start": 1}]),
+                        total_pages,
+                    );
+                }
+            });
+        });
+
+        // Open on page 1 -> prefilled with "i"; typing "ii" + Enter jumps to page 2.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            assert_eq!(field.read(cx).text(), "i");
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "ii", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+
+        // First / Last close the inline editor.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_page_editor(window, cx);
+                assert!(viewer.controls.page_editor_field().is_some());
+                viewer.jump_edge(false, cx);
+                assert_eq!(viewer.page, 1);
+                assert!(
+                    viewer.controls.page_editor_field().is_none(),
+                    "First must close the inline editor"
+                );
+                viewer.open_page_editor(window, cx);
+                viewer.jump_edge(true, cx);
+                assert_eq!(viewer.page, total_pages);
+                assert!(
+                    viewer.controls.page_editor_field().is_none(),
+                    "Last must close the inline editor"
+                );
+            });
+        });
+
+        // External page change while editing resyncs the input text.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(2);
+                viewer.open_page_editor(window, cx);
+                assert_eq!(
+                    viewer.controls.page_editor_field().unwrap().read(cx).text(),
+                    "ii"
+                );
+                viewer.run_action(Action::PreviousPage, Origin::Toolbar, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| {
+                view.read(cx)
+                    .controls
+                    .page_editor_field()
+                    .unwrap()
+                    .read(cx)
+                    .text()
+                    .to_owned()
+            }),
+            "i",
+            "page change while editing must resync input value"
+        );
+
+        // Active IME composition is never broken by a blur commit.
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "あ", None, window, cx);
+            });
+            assert!(field.read(cx).is_composing());
+            view.update(cx, |viewer, cx| viewer.blur_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let field = view
+                .read(cx)
+                .controls
+                .page_editor_field()
+                .expect("blur during IME composition must not close the editor");
+            assert!(
+                field.read(cx).is_composing(),
+                "IME composition must survive blur without premature commit"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn zoom_popover_custom_input_applies_clamps_resets_and_escapes(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-popover-custom", cx);
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+
+        // Opens with current zoom % selected.
+        let field = cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let field = viewer
+                .controls
+                .zoom_popover_field()
+                .expect("zoom popover should be open")
+                .clone();
+            let expected = viewer.zoom_percent_text();
+            assert_eq!(field.read(cx).text(), expected);
+            let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
+            assert_eq!(selected.map(|s| s.range), Some(0..expected.len()));
+            field
+        });
+
+        // Valid custom percentage applies manual zoom and closes popover.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "175", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!((viewer.scale(viewer.viewport) - 1.75).abs() < 0.01);
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
+
+        // Out-of-range percentage clamps cleanly to ZOOM.MAX (1000%).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "5000", window, cx)
+            });
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 10.0).abs() < 0.01);
+
+        // Invalid custom zoom resets text to current effective zoom and stays open; Escape closes.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "abc", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let field = viewer
+                .controls
+                .zoom_popover_field()
+                .expect("invalid custom zoom keeps popover open with reset value");
+            assert_eq!(field.read(cx).text(), "1000");
+            window.dispatch_action(Box::new(crate::field::CancelZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
     }
 
     #[gpui::test]
