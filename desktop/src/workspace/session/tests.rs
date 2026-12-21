@@ -57,9 +57,34 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
 
 #[gpui::test]
 fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(test_session);
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    submit_oversized_batch(cx);
+}
+
+#[gpui::test]
+fn an_oversized_batch_after_last_window_close_reopens_once_with_the_notice(
+    cx: &mut gpui::TestAppContext,
+) {
     cx.update(|cx| {
         let options = test_session(cx);
         window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let window = cx.read(|cx| workspaces(cx)[0]);
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+    submit_oversized_batch(cx);
+}
+
+fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
         let paths = (0..69)
             .map(|i| PathBuf::from(format!("synthetic-{i}.pdf")))
             .chain([PathBuf::from("synthetic-0.pdf")])
@@ -75,10 +100,15 @@ fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui
             .strings
             .count("errors.file.openLimit", 69)
             .replace("{limit}", "64");
-        assert_eq!(
-            workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-            [expected]
-        );
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0].read(cx).unwrap();
+        assert_eq!(window.notice_texts(), [expected]);
+        let tabs = window.agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let (id, pane, _, tab) = tabs[0];
+        assert!(!tab.read(cx).checkpoint_tab(id, pane, cx).has_document());
+        assert!(recent_files(cx).is_empty());
     });
 }
 
