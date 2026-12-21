@@ -109,6 +109,21 @@ impl Editor {
         self.draft.is_some()
     }
 
+    pub(super) fn release_moved_note(
+        &mut self,
+        tab: &str,
+        shared: &crate::workspace::document::SharedDocument,
+    ) {
+        if let Some(draft) = &self.draft
+            && let Some(owner) = shared.note_owner(draft.note.id())
+            && owner != tab
+        {
+            self.draft = None;
+            self.busy = false;
+            self.feedback_key("");
+        }
+    }
+
     pub(super) fn show(&mut self) {
         self.tools = true;
     }
@@ -413,12 +428,15 @@ impl Viewer {
         else {
             return false;
         };
+        let note = match self.shared() {
+            Some(shared) => shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, note, cx)),
+            None => note,
+        };
         let page = note.page();
         let draft = Draft::new(note, cx);
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
         self.editor.carry = None;
-        self.sync_note(cx);
         self.editor.feedback("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -624,6 +642,11 @@ impl Viewer {
                 let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
                     return;
                 };
+                // A linked view can take the composition while the engine shapes
+                // its appearance. Only the field that still owns it may commit.
+                if viewer.editor.draft.as_ref().map(|draft| &draft.field) != Some(&field) {
+                    return;
+                }
                 viewer.editor.busy = false;
                 // The note joins the history the document holds now, which a linked view may have changed.
                 let result = result.and_then(|note| {

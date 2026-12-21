@@ -74,6 +74,7 @@ struct Drafts {
     permit: std::sync::Arc<()>,
     writing: bool,
     again: bool,
+    failure: Option<String>,
     /// What the directory holds: the history generation and the note.
     stored: Option<(u64, NoteDrafts)>,
 }
@@ -318,6 +319,28 @@ impl SharedDocument {
         self.notes.get(tab)
     }
 
+    pub fn note_owner(&self, id: &str) -> Option<&str> {
+        self.notes
+            .iter()
+            .find_map(|(tab, draft)| (draft.id() == id).then_some(tab.as_str()))
+    }
+
+    /// Keep the live composition when another view opens the same annotation.
+    /// The move and the next recovery snapshot must include the same text.
+    pub fn edit_note(&mut self, tab: &str, note: NoteDraft, cx: &mut Context<Self>) -> NoteDraft {
+        let owner = self.note_owner(note.id()).map(str::to_owned);
+        let note = owner
+            .and_then(|owner| self.notes.remove(&owner))
+            .unwrap_or(note);
+        self.set_note(tab, Some(note.clone()), cx);
+        cx.notify();
+        note
+    }
+
+    pub fn recovery_failure(&self) -> Option<&str> {
+        self.drafts.failure.as_deref()
+    }
+
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
         let Some(edits) = &self.edits else {
             return;
@@ -335,6 +358,9 @@ impl SharedDocument {
         }
         let wanted = (edits.generation(), self.notes.clone());
         if self.drafts.stored.as_ref() == Some(&wanted) {
+            if self.drafts.failure.take().is_some() {
+                cx.notify();
+            }
             return;
         }
         self.drafts.writing = true;
@@ -358,11 +384,15 @@ impl SharedDocument {
                     Ok(directory) => {
                         document.directory = directory;
                         document.drafts.stored = Some(wanted);
+                        document.drafts.failure = None;
                     }
-                    Err(error) => session::log(
-                        serde_json::json!({"event": "drafts-refused", "code": error.code}),
-                        cx,
-                    ),
+                    Err(error) => {
+                        document.drafts.failure = Some(error.message);
+                        session::log(
+                            serde_json::json!({"event": "drafts-refused", "code": error.code}),
+                            cx,
+                        );
+                    }
                 }
                 if std::mem::take(&mut document.drafts.again) {
                     document.persist_drafts(cx);
