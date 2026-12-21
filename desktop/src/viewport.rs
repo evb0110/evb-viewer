@@ -3018,7 +3018,7 @@ impl Render for Viewer {
         let text_status = self.text_status(cx);
         // Each rendered style group contributes its own button bounds.
         self.style_buttons.clear();
-        let style_strip = self.style_strip(cx);
+        let style_strip = self.style_strip(window, cx);
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);

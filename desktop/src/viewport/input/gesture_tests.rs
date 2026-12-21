@@ -505,6 +505,47 @@ fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn the_draw_slider_previews_until_release_and_keeps_one_percent_steps(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("ink-slider", cx);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.arm(Tool::Draw, cx)));
+    cx.run_until_parked();
+    let track = cx
+        .read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .find(|(name, _)| *name == "style-opacity-slider")
+                .map(|(_, rect)| *rect)
+        })
+        .expect("a continuous opacity control");
+    let center = track.center();
+    let end = center + point(track.size.width * 0.18, px(0.));
+    cx.simulate_mouse_down(center, Left, Modifiers::none());
+    cx.simulate_mouse_move(center + point(px(9.), px(0.)), Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().active.annotation_styles.ink_opacity,
+            0.9
+        )
+    });
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.run_until_parked();
+    let released = cx.read(|cx| cx.global::<Settings>().active.annotation_styles.ink_opacity);
+    assert!((0.63..=0.73).contains(&released), "{released}");
+    style_button(&view, cx, "style-opacity-more");
+    cx.read(|cx| {
+        let stepped = cx.global::<Settings>().active.annotation_styles.ink_opacity;
+        assert!((stepped - released - 0.01).abs() < 1e-8);
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn new_ink_inherits_the_default_colour_and_its_own_saved_style(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("ink-defaults", cx);
@@ -565,7 +606,7 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
     assert_eq!(styles.shape_fill_color.as_deref(), Some("#22c55e"));
     assert_eq!(
         (styles.shape_stroke_width, styles.shape_opacity),
-        (2.5, 0.95)
+        (2.5, 0.99)
     );
     assert_eq!(styles.highlight_color, None);
     style_button(&view, cx, "style-fill-none");
