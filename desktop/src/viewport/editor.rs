@@ -11,7 +11,7 @@ use crate::{
     pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
         catalog::Command,
-        commands::{Action, Focus, Origin},
+        commands::{Action, Focus},
         settings::{PreferenceEdit, Settings},
         status,
         theme::{KeyboardControl, Theme},
@@ -259,9 +259,12 @@ impl Editor {
     }
 
     pub(super) fn feedback(&mut self, message: impl Into<String>) {
-        self.tools = true;
         self.notice = None;
         self.message = message.into();
+    }
+
+    pub(super) fn feedback_state(&self) -> (Option<&'static str>, &str) {
+        (self.notice, self.message.as_str())
     }
 
     /// The notice shown, for the diagnostic log: its catalogue key, or that a runtime message shows.
@@ -275,7 +278,6 @@ impl Editor {
 
     /// A notice by its catalogue key, read in the user's language; `""` clears the notice.
     pub(super) fn feedback_key(&mut self, key: &'static str) {
-        self.tools = true;
         self.message.clear();
         self.notice = (!key.is_empty()).then_some(key);
     }
@@ -593,6 +595,7 @@ impl Viewer {
             self.editor.tool = None;
             self.editor.feedback("");
         } else {
+            self.editor.show();
             self.editor.tool = Some(tool);
             self.editor.select(None);
             self.editor.feedback_key(match tool {
@@ -614,9 +617,13 @@ impl Viewer {
             Some(shared) => shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, note, cx)),
             None => note,
         };
+        let sticky = note.sticky_note();
         let page = note.page();
         let draft = Draft::new(note, cx);
         window.focus(&draft.field.focus_handle(cx), cx);
+        if !sticky {
+            self.editor.show();
+        }
         self.editor.draft = Some(draft);
         self.editor.carry = None;
         self.editor.feedback("");
@@ -1018,9 +1025,7 @@ impl Viewer {
                     Ok(Some(path)) => viewer.publish(Some(path), false, cx),
                     Ok(None) => {
                         viewer.settle_close(false, cx);
-                        if shared.read(cx).dirty() {
-                            viewer.editor.feedback_key("status.unsavedChanges");
-                        }
+                        viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
                     Err(error) => viewer.save_refused(error, cx),
@@ -1057,7 +1062,7 @@ impl Viewer {
                     cx.notify();
                 });
             }
-            self.editor.feedback_key("status.allSaved");
+            self.editor.feedback_key("");
             self.settle_close(true, cx);
             cx.notify();
             return;
@@ -1079,7 +1084,7 @@ impl Viewer {
             None => {
                 // Another view's Save runs: this close does not wait on it.
                 self.settle_close(false, cx);
-                self.editor.feedback_key("status.savingChanges");
+                self.editor.feedback_key("");
                 cx.notify();
                 return;
             }
@@ -1091,7 +1096,7 @@ impl Viewer {
             Some(Ok(ticket)) => ticket,
         };
         self.editor.busy = true;
-        self.editor.feedback_key("status.savingChanges");
+        self.editor.feedback_key("");
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
@@ -1111,7 +1116,7 @@ impl Viewer {
                             // The reader will open the published file in the same tab.
                             viewer.editor.reset_tools();
                         } else if message == "Saved" {
-                            viewer.editor.feedback_key("status.saved");
+                            viewer.editor.feedback_key("");
                         } else {
                             viewer.editor.feedback(message);
                         }
@@ -1137,12 +1142,18 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let labels = active.strings.clone();
-        let message = if let Some(key) = self.editor.notice {
-            SharedString::from(labels.text(key).to_owned())
-        } else if self.editor.composing() && self.editor.message.is_empty() {
-            SharedString::from(labels.text("noteWindow.writeNote").to_owned())
-        } else {
-            SharedString::from(self.editor.message.clone())
+        let message = match self.editor.notice {
+            Some(
+                key @ ("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving"),
+            ) => SharedString::from(labels.text(key).to_owned()),
+            _ if self.editor.composing() => {
+                if self.editor.message.is_empty() {
+                    SharedString::from(labels.text("noteWindow.writeNote").to_owned())
+                } else {
+                    SharedString::from(self.editor.message.clone())
+                }
+            }
+            _ => SharedString::default(),
         };
         let base = div()
             .flex_none()
@@ -1154,81 +1165,6 @@ impl Viewer {
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border);
-        if let Some(key) = self
-            .editor
-            .notice
-            .filter(|key| key.starts_with("errors.save."))
-        {
-            let save_as = Action::Reader(Command::SaveAs);
-            let state = save_as.state(focus);
-            let offer = state.enabled
-                && matches!(
-                    key,
-                    "errors.save.originalChanged"
-                        | "errors.save.fileReadOnly"
-                        | "errors.save.permissionDenied"
-                        | "errors.save.fileBusy"
-                );
-            let view = cx.entity();
-            let row = base
-                .py_2()
-                .child(
-                    status::outcome("edit-status", message.clone(), true)
-                        .text_color(theme.warning)
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(message),
-                )
-                .on_children_prepainted(move |bounds, _, cx| {
-                    view.update(cx, |viewer, _| {
-                        viewer.edit_buttons = ["", "dismiss-save-refusal", "save-refusal-as"]
-                            .into_iter()
-                            .zip(bounds)
-                            .collect();
-                    });
-                })
-                .child(
-                    div()
-                        .id("dismiss-save-refusal")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(labels.text("common.close").to_owned())
-                        .cursor_pointer()
-                        .px_2()
-                        .child("×")
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            viewer.editor.feedback_key("");
-                            cx.notify();
-                        })),
-                );
-            return Some(
-                row.when(offer, |row| {
-                    let label = labels.text("toolbar.saveAs").to_owned();
-                    row.child(
-                        div()
-                            .id("save-refusal-as")
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .aria_label(label.clone())
-                            .child(label)
-                            .flex_none()
-                            .cursor_pointer()
-                            .rounded_md()
-                            .bg(theme.selected)
-                            .px_2()
-                            .py_1()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                                viewer.dispatch(save_as, Origin::Toolbar, state.target, window, cx);
-                            })),
-                    )
-                })
-                .into_any_element(),
-            );
-        }
         let feedback = if self.editor.composing() && !self.editor.message.is_empty() {
             status::outcome("edit-status", message.clone(), true).text_color(theme.warning)
         } else {

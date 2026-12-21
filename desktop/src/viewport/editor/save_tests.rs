@@ -1,5 +1,4 @@
 use crate::viewport::tab::tests::editable_tab;
-use gpui::Modifiers;
 use std::fs;
 
 #[gpui::test]
@@ -21,16 +20,23 @@ fn a_save_conflict_offers_save_as_and_cancel_keeps_the_edit(cx: &mut gpui::TestA
         })
     });
     cx.run_until_parked();
-    let button = cx
-        .read(|cx| {
-            view.read(cx)
-                .edit_buttons
-                .iter()
-                .find(|(id, _)| *id == "save-refusal-as")
-                .map(|(_, b)| b.center())
-        })
-        .expect("the conflict offers Save As");
-    cx.simulate_click(button, Modifiers::none());
+    cx.update(|window, cx| {
+        assert!(
+            !view.read(cx).editor.tools_shown(),
+            "save conflict must not pop open the annotation edit strip"
+        );
+        let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+        let action = toasts
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
+            .and_then(|t| {
+                t.actions
+                    .into_iter()
+                    .find(|a| a.id.as_ref() == "save-refusal-as")
+            })
+            .expect("the conflict toast offers Save As");
+        (action.on_click)(window, cx);
+    });
     cx.run_until_parked();
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
@@ -39,7 +45,8 @@ fn a_save_conflict_offers_save_as_and_cancel_keeps_the_edit(cx: &mut gpui::TestA
         let viewer = view.read(cx);
         assert!(viewer.edit_snapshot().unwrap().1.dirty());
         assert!(!viewer.editor.busy());
-        assert_eq!(viewer.editor.notice, Some("status.unsavedChanges"));
+        assert!(!viewer.editor.tools_shown());
+        assert_eq!(viewer.editor.notice, None);
     });
     let _ = fs::remove_dir_all(dir);
 }
@@ -71,5 +78,60 @@ fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
             }
         }
     }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("feedback-no-strip", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            // 1. Clean save (no-op) must not open the edit strip or leave a stuck notice.
+            viewer.publish(None, false, cx);
+            assert!(
+                !viewer.editor.tools_shown(),
+                "clean save must not open the annotation edit strip"
+            );
+            assert_eq!(
+                viewer.editor.notice, None,
+                "clean save must not leave status.allSaved stuck in editor.notice"
+            );
+
+            // 2. Save refusal routes to a toast with Save As action without opening edit strip.
+            viewer.save_refused(crate::engine::Error::new("conflict", "conflict"), cx);
+            assert!(
+                !viewer.editor.tools_shown(),
+                "save refusal must not open the annotation edit strip"
+            );
+            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            let toast = toasts
+                .iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
+                .expect("save refusal must produce a toast");
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "save-refusal-as"),
+                "save conflict toast must offer Save As action"
+            );
+
+            // 3. Page-op progress and error feedback do not open edit strip and route to toast.
+            viewer.editor.feedback_key("errors.pageOps.rotate");
+            assert!(
+                !viewer.editor.tools_shown(),
+                "page-op error feedback must not open the annotation edit strip"
+            );
+            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            assert!(
+                toasts
+                    .iter()
+                    .any(|t| t.id.as_ref() == "viewer-editor-tab-1"),
+                "page-op error must surface via ToastHost"
+            );
+        });
+    });
     let _ = fs::remove_dir_all(dir);
 }
