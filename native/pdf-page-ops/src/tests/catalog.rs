@@ -1707,7 +1707,59 @@ fn saved_resolved_named_bookmark_keeps_source_name() {
     }] {
         let outlines = saved.get_dictionary(saved.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap()).unwrap();
         let bookmark = saved.get_dictionary(outlines.get(b"First").unwrap().as_reference().unwrap()).unwrap();
-        assert_eq!(bookmark.get(b"Dest").unwrap().as_str().unwrap(), b"chapter");
+        assert_eq!(bookmark.get(b"Dest").unwrap().as_name().unwrap(), b"chapter");
+    }
+}
+
+/// A three-page document whose outline item targets page 1 directly, with
+/// `chapter-two` defined either in catalog `/Dests` or in `/Names /Dests`.
+fn create_chapter_two_outline(legacy_dests: bool) -> Document {
+    let mut document = create_opening_page_test_document(3);
+    let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+    let outlines_id = document.new_object_id();
+    let item = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Chapter"), "Parent" => outlines_id,
+        "Dest" => vec![pages[0].into(), Object::Name(b"Fit".to_vec())],
+    });
+    document.set_object(outlines_id, dictionary! {"Type" => "Outlines", "First" => item, "Last" => item, "Count" => 1});
+    let target: Object = vec![pages[2].into(), Object::Name(b"Fit".to_vec())].into();
+    let catalog = document.get_dictionary_mut(document.root_id().unwrap()).unwrap();
+    catalog.set("Outlines", outlines_id);
+    match legacy_dests {
+        true => catalog.set("Dests", dictionary! {"chapter-two" => target}),
+        false => catalog.set("Names", dictionary! {"Dests" => dictionary! {
+            "Names" => vec![Object::string_literal("chapter-two"), target],
+        }}),
+    }
+    document
+}
+
+#[test]
+fn saved_named_dest_matches_the_table_that_defines_it() {
+    for (legacy_dests, expected) in [
+        (true, Object::Name(b"chapter-two".to_vec())),
+        (false, Object::string_literal("chapter-two")),
+    ] {
+        for append in [false, true] {
+            let mut document = create_chapter_two_outline(legacy_dests);
+            let mut items = serde_json::to_value(read_pdf_outline(&document, true).unwrap()).unwrap();
+            items[0]["namedDest"] = "chapter-two".into();
+            items[0]["pageIndex"] = serde_json::Value::Null;
+            let mutations = read_native_mutations_bytes(&serde_json::to_vec(&serde_json::json!({"bookmarks": {
+                "totalPages": 3, "untitledLabel": "Untitled", "items": items,
+            }})).unwrap()).unwrap();
+            let saved = if append {
+                let mut input = Vec::new();
+                document.save_to(&mut input).unwrap();
+                Document::load_mem(&append_native_mutations_to_bytes(&input, &mutations, "D:20261012000000Z").unwrap().data).unwrap()
+            } else {
+                set_bookmarks(&mut document, mutations.bookmarks.as_ref().unwrap(), None).unwrap();
+                document
+            };
+            assert_eq!(outline_targets(&saved)[0].1, Some(expected.clone()), "legacy {legacy_dests} append {append}");
+            let reread = read_pdf_outline(&saved, true).unwrap();
+            assert_eq!((reread[0].named_dest.as_deref(), reread[0].page_index), (Some("chapter-two"), Some(2)));
+        }
     }
 }
 
@@ -1907,7 +1959,9 @@ fn saved_outline_writes_untouched_actions_and_names_back_unchanged() {
         let mut expected = source;
         expected[0].0 = "Fit renamed".to_string();
         // The renamed item keeps its target, a name stays a name, and a GoTo
-        // action is written as the destination it names.
+        // action is written as the destination it names. A name defined only
+        // in catalog /Dests is written as a name object, which resolves there.
+        expected[1].1 = Some(Object::Name(b"chapter".to_vec()));
         expected[2] = ("GoTo".to_string(), expected[2].2.as_ref().map(|action| action.as_dict().unwrap().get(b"D").unwrap().clone()), None);
         assert_eq!(outline_targets(&saved), expected, "append {append}");
     }

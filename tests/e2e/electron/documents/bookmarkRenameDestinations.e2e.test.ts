@@ -182,7 +182,8 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await copyFile(fixture, join(evidence, 'saved.pdf'));
         console.info(`Named replacement saved destination: ${entry.lookup(PDFName.of('Dest'))?.toString()}`);
         console.info(`Named replacement evidence: ${evidence}`);
-        expect(entry.lookup(PDFName.of('Dest'), PDFString).decodeText()).toBe('chapter-two');
+        // catalog /Dests resolves name objects, so a legacy-only name is saved as one.
+        expect(entry.lookup(PDFName.of('Dest'), PDFName).decodeText()).toBe('chapter-two');
         await clickAsUser(page, 'button[aria-label="Close Tab"]');
         await page.waitForSelector('.page_container', { hidden: true });
         await openPdfInApp(page, fixture);
@@ -297,6 +298,8 @@ describe('Electron E2E - bookmark destination round trip', () => {
                     evidence,
                 }),
         );
+        // The string name defined only in catalog /Dests is written as the name
+        // object that resolves there.
         expect(saved).toEqual(
             source.map((target) =>
                 target.title === 'Chapter'
@@ -304,7 +307,12 @@ describe('Electron E2E - bookmark destination round trip', () => {
                           ...target,
                           title: 'Chapter renamed',
                       }
-                    : target,
+                    : target.title === 'Named'
+                      ? {
+                            ...target,
+                            dest: '/chapter-three',
+                        }
+                      : target,
             ),
         );
         await clickAsUser(page, 'button[aria-label="Close Tab"]');
