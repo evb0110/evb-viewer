@@ -206,12 +206,11 @@ fn malformed_requests_get_the_typescript_errors() {
             .unwrap()
             .contains("use evb_run_action")
     );
+    // A view capability needs a tab to run in.
     let later = tool(&cx, "evb_run_action", json!({"id": "ocr.start"}));
-    assert!(
-        later["structuredContent"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not available in this EVB Viewer build")
+    assert_eq!(
+        later["structuredContent"]["message"],
+        "No active tab is available."
     );
 }
 
@@ -564,4 +563,227 @@ fn an_embedded_turn_is_denied_the_tools_its_cli_was_told_to_drop() {
         tool(&external, "evb_go_to_page", json!({"page": 2}))["structuredContent"]["page"],
         2
     );
+}
+
+fn applied_actions(fake: &Fake) -> Vec<(String, Value, bool)> {
+    fake.applied
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Action {
+                id, input, dry_run, ..
+            } => Some((id.clone(), input.clone(), *dry_run)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_capability_this_build_runs_is_advertised_available() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let listed = tool(&cx, "evb_list_capabilities", json!({}));
+    let capabilities = listed["structuredContent"]["capabilities"]
+        .as_array()
+        .unwrap();
+    assert_eq!(capabilities.len(), 75);
+    for capability in capabilities {
+        let id = capability["id"].as_str().unwrap();
+        assert_eq!(
+            capability["availability"]["available"] == true,
+            unavailable(id).is_none(),
+            "{id}: {}",
+            capability["availability"]
+        );
+    }
+}
+
+#[test]
+fn view_capabilities_run_in_their_tab_with_their_input_and_dry_runs_change_nothing() {
+    let fake = Fake::new(vec![
+        tab("tab-a", "a.pdf", "r1"),
+        tab("tab-b", "b.pdf", "r1"),
+    ]);
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let update = json!({"path": [0], "title": "Chapter 1", "revision": 7});
+    let done = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "toc.update", "tabId": "tab-b", "input": update}),
+    );
+    assert_eq!(done["structuredContent"]["actionId"], "bookmarks.update");
+    assert_eq!(done["structuredContent"]["tabId"], "tab-b");
+    let dry = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "history.undo", "tabId": "tab-b", "dryRun": true}),
+    );
+    assert_eq!(dry["structuredContent"]["wouldRun"], true);
+    let preview = tool(
+        &cx,
+        "evb_read_action",
+        json!({"id": "bookmarks.preview_tree", "input": {"items": [{"title": "A", "page": 1}]}}),
+    );
+    assert_eq!(
+        preview["structuredContent"]["actionId"],
+        "bookmarks.preview_tree"
+    );
+    assert_eq!(
+        applied_actions(&fake),
+        [
+            ("bookmarks.update".into(), update, false),
+            ("history.undo".into(), json!({}), true),
+            (
+                "bookmarks.preview_tree".into(),
+                json!({"items": [{"title": "A", "page": 1}]}),
+                false
+            ),
+        ]
+    );
+    let views = fake.view.lock().unwrap();
+    assert_eq!(
+        views.tab("tab-b").unwrap().revision.as_deref(),
+        Some("r1+bookmarks.update")
+    );
+    assert_eq!(views.tab("tab-a").unwrap().revision.as_deref(), Some("r1"));
+}
+
+#[test]
+fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let cancel = Cancel::default();
+    let id = identity();
+    let scopes = Scopes::default();
+    let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
+    let binding = bound(&scopes, guard);
+    let cx = Context {
+        identity: &id,
+        caller: Caller::Internal {
+            scopes: scopes.clone(),
+            session: "chat-a".into(),
+        },
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let created = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "annotation.place_note", "input": {"pageX": 0.5, "pageY": 0.5}}),
+    );
+    assert_eq!(
+        created["structuredContent"]["actionId"],
+        "annotation.create_note_at_point"
+    );
+    let live = scopes.current("chat-a").unwrap();
+    assert_eq!(
+        live.guard.revision.as_deref(),
+        Some("r1+annotation.create_note_at_point")
+    );
+    // The turn's own undo runs against the revision its note committed.
+    let undone = tool(&cx, "evb_run_action", json!({"id": "history.undo"}));
+    assert_eq!(undone["structuredContent"]["ok"], true);
+    // The user edits before the next write lands: it is refused and the tab stays as the user left it.
+    *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
+        view.tabs[0].revision = Some("user-edit".into());
+    }));
+    let before = fake.applied.lock().unwrap().len();
+    let stale = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}}),
+    );
+    assert!(
+        stale["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("document changed")
+    );
+    assert_eq!(fake.applied.lock().unwrap().len(), before);
+    assert_eq!(
+        fake.view.lock().unwrap().tabs[0].revision.as_deref(),
+        Some("user-edit")
+    );
+    assert_eq!(binding.session, "chat-a");
+}
+
+#[test]
+fn document_resources_read_through_the_view_and_inspect_text_reports_coverage() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let toc = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-a/toc"}),
+    );
+    let text: Value =
+        serde_json::from_str(toc["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text["tabId"], "tab-a");
+    assert_eq!(
+        applied_actions(&fake)[0],
+        (
+            "toc.read".into(),
+            json!({"uri": "evb://document/tab-a/toc"}),
+            false
+        )
+    );
+    let inspected = tool(&cx, "evb_inspect_document_text", json!({}))["structuredContent"].clone();
+    assert_eq!(inspected["textStatus"]["status"], "complete");
+    assert_eq!(inspected["textStatus"]["pageCount"], 4);
+    assert_eq!(inspected["recommendations"], json!([]));
+}
+
+#[test]
+fn a_text_markup_is_placed_over_the_quads_of_its_match() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let missing = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "annotation.mark_text", "input": {"text": "zebra", "page": 2}}),
+    );
+    assert_eq!(
+        missing["structuredContent"]["message"],
+        "annotation.create_text_markup could not find occurrence 1 of \"zebra\" on page 2."
+    );
+    tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "annotation.mark_text", "input": {"text": "ffi", "page": 2, "markup": "underline"}}),
+    );
+    let (action, input, _) = applied_actions(&fake).pop().unwrap();
+    assert_eq!(action, "annotation.create_text_markup");
+    assert_eq!(input["matchedText"], "ffi");
+    assert_eq!(input["page"], 2);
+    assert!(!input["quads"].as_array().unwrap().is_empty());
 }

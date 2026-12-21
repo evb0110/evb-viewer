@@ -2,6 +2,7 @@
 //! `readCatalog` reports, formatted and looked up as `pdfPageLabels.ts` and
 //! `pdfPageLabelFormatting.ts` do. A document without labels, or with only
 //! the implicit decimal 1, 2, 3, takes ordinals alone.
+pub mod plan;
 mod snapshot;
 
 use serde::Deserialize;

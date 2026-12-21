@@ -5,12 +5,16 @@
 //! engine reader.
 use super::{
     http::Cancel,
+    mcp::{DIALOG, PASSIVE, VISUAL},
     workspace::{Command, Guard, Kind, Outcome, PaneView, TabView, Workspace, WorkspaceView},
 };
-use crate::workspace::{session, window::WorkspaceWindow};
+use crate::{
+    viewport::agent::{Poll, Run, Wait},
+    workspace::{session, window::WorkspaceWindow},
+};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, WindowHandle};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use std::{
     path::PathBuf,
     sync::mpsc,
@@ -24,6 +28,27 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 /// Each tab's id and the bytes its view reads at which engine revision.
 type Reads = Vec<(String, Option<(PathBuf, String)>)>;
+
+/// Actions answered as `read_resource` is: the resource, without the action's envelope.
+const RESOURCES: &[&str] = &[
+    "toc.read",
+    "bookmarks.read",
+    "annotation.list",
+    "annotation.list_notes",
+    "document.read_opening_page",
+];
+
+/// What a command leaves to finish after its UI step.
+enum Follow {
+    Save(u64, String),
+    /// An action that runs on: polled until it answers, then enveloped against `before`.
+    Wait {
+        window: u64,
+        id: String,
+        before: Guard,
+        wait: Wait,
+    },
+}
 
 pub struct Bridge {
     jobs: UnboundedSender<Job>,
@@ -137,20 +162,61 @@ pub fn view_of(
     Ok((view, reads))
 }
 
+/// `runAgentAction`'s answer with `runCommand`'s fields, read from the view after the action.
+fn envelope(id: &str, tab: &str, value: Value, after: &WorkspaceView) -> Value {
+    let mut out = Map::new();
+    let live = after.tab(tab);
+    if !RESOURCES.contains(&id) {
+        out.insert("ok".into(), true.into());
+        out.insert("actionId".into(), id.into());
+        out.insert("tabId".into(), tab.into());
+        out.insert(
+            "currentPage".into(),
+            json!(live.and_then(|t| t.current_page)),
+        );
+        out.insert("totalPages".into(), json!(live.and_then(|t| t.total_pages)));
+    }
+    if let Value::Object(value) = value {
+        out.extend(value);
+    }
+    out.insert("activePaneId".into(), json!(after.active_pane));
+    out.insert("activeTabId".into(), json!(after.active_tab));
+    out.insert("targetTabId".into(), tab.into());
+    Value::Object(out)
+}
+
+/// The answer of an action that ended, and the revision it committed if the document changed.
+fn settle(
+    handle: WindowHandle<WorkspaceWindow>,
+    id: &str,
+    before: &Guard,
+    value: Value,
+    cx: &App,
+) -> Result<Outcome, String> {
+    let (after, _) = view_of(handle, cx)?;
+    let live = after.tab(&before.tab_id);
+    let successor = live
+        .filter(|t| t.instance != before.instance || t.revision != before.revision)
+        .map(TabView::guard);
+    Ok(Outcome {
+        result: envelope(id, &before.tab_id, value, &after),
+        successor,
+    })
+}
+
 fn run(
     window: Option<u64>,
     command: Command,
     guard: Option<Guard>,
     cx: &mut App,
-) -> Result<(Outcome, Option<(u64, String)>), String> {
+) -> Result<(Outcome, Option<Follow>), String> {
     let handle = target(window, cx)?;
     let (view, _) = view_of(handle, cx)?;
-    let id = match &command {
-        Command::ActivateTab { tab_id } => Some(tab_id.clone()),
-        Command::GoToPage { tab_id, .. } | Command::Save { tab_id } => tab_id.clone(),
-    }
-    .or_else(|| view.active_tab.clone())
-    .ok_or("No active tab is available.")?;
+    let id = command
+        .tab()
+        .map(str::to_owned)
+        .or_else(|| view.active_tab.clone())
+        .ok_or("No active tab is available.")?;
     let tab = view
         .tab(&id)
         .cloned()
@@ -170,6 +236,62 @@ fn run(
         .map(|(.., v)| v.clone())
         .ok_or_else(|| format!("Tab {id} is not open."))?;
     match command {
+        Command::Action {
+            id: action,
+            input,
+            dry_run,
+            scoped,
+            ..
+        } => {
+            let passive = dry_run || PASSIVE.contains(&action.as_str());
+            let shown = view
+                .panes
+                .iter()
+                .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
+            let active = view.active_tab.as_deref() == Some(id.as_str());
+            if scoped && !passive {
+                if DIALOG.contains(&action.as_str()) && !(active && shown) {
+                    return Err(format!(
+                        "Action \"{action}\" requires tab {id} to be the active tab so its dialog can be presented. Switch to this tab and retry."
+                    ));
+                }
+                if VISUAL.contains(&action.as_str()) && !shown {
+                    return Err(format!(
+                        "Action \"{action}\" requires tab {id} to be visible. Switch to this tab and retry."
+                    ));
+                }
+            }
+            // An external client's action brings its tab to the front first (`activateTabForAgent`).
+            if !scoped && !passive && !active {
+                handle
+                    .update(cx, |w, window, cx| w.activate_tab(&id, window, cx))
+                    .map_err(|_| "The window has closed.".to_owned())?;
+            }
+            let input = input.as_object().cloned().unwrap_or_default();
+            let ran = handle
+                .update(cx, |_, window, cx| {
+                    viewer.update(cx, |v, cx| {
+                        v.agent_action(&action, &input, dry_run, window, cx)
+                    })
+                })
+                .map_err(|_| "The window has closed.".to_owned())??;
+            let before = tab.guard();
+            match ran {
+                Run::Done(value) => Ok((settle(handle, &action, &before, value, cx)?, None)),
+                Run::Wait(wait) => Ok((
+                    Outcome {
+                        result: Value::Null,
+                        successor: None,
+                    },
+                    Some(Follow::Wait {
+                        window: workspace,
+                        id: action,
+                        before,
+                        wait,
+                    }),
+                )),
+            }
+        }
         Command::ActivateTab { .. } => {
             handle
                 .update(cx, |w, window, cx| w.activate_tab(&id, window, cx))
@@ -211,8 +333,55 @@ fn run(
                     result: json!({"ok": true, "saved": true, "tabId": id}),
                     successor: None,
                 },
-                Some((workspace, id)),
+                Some(Follow::Save(workspace, id)),
             ))
+        }
+    }
+}
+
+impl Bridge {
+    /// Polls an action that runs on, on the UI thread, until it answers, the request goes away
+    /// (its job is stopped) or its time runs out.
+    fn wait(
+        &self,
+        window: u64,
+        id: String,
+        before: Guard,
+        wait: Wait,
+        cancel: &Cancel,
+    ) -> Result<Outcome, String> {
+        let Wait {
+            mut poll,
+            abort,
+            timeout,
+        } = wait;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cancel.is_cancelled() {
+                if let Some(abort) = abort {
+                    let _ = self.jobs.unbounded_send(abort);
+                }
+                return Err("MCP HTTP request was aborted.".into());
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "{id} is still running; check the document before reporting it done."
+                ));
+            }
+            let (id_job, before_job) = (id.clone(), before.clone());
+            let (back, answer): (Poll, Option<Result<Outcome, String>>) =
+                self.call(cancel, move |cx| {
+                    let answer = poll(cx).map(|result| {
+                        let handle = target(Some(window), cx)?;
+                        settle(handle, &id_job, &before_job, result?, cx)
+                    });
+                    Ok((poll, answer))
+                })?;
+            poll = back;
+            if let Some(answer) = answer {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -245,9 +414,16 @@ impl Workspace for Bridge {
         guard: Option<Guard>,
         cancel: &Cancel,
     ) -> Result<Outcome, String> {
-        let (outcome, saving) = self.call(cancel, move |cx| run(window, command, guard, cx))?;
-        let Some((window, tab)) = saving else {
-            return Ok(outcome);
+        let (outcome, follow) = self.call(cancel, move |cx| run(window, command, guard, cx))?;
+        let (window, tab) = match follow {
+            None => return Ok(outcome),
+            Some(Follow::Save(window, tab)) => (window, tab),
+            Some(Follow::Wait {
+                window,
+                id,
+                before,
+                wait,
+            }) => return self.wait(window, id, before, wait, cancel),
         };
         // A Save runs on its own; its successor is the revision it committed.
         // Clean and idle: it landed. Still dirty once it stopped (or after a
@@ -291,6 +467,56 @@ impl Workspace for Bridge {
         max_chars: usize,
         cancel: &Cancel,
     ) -> Result<Vec<(u64, String)>, String> {
+        let mut reader = self.reader(tab, cancel)?;
+        let mut out = Vec::new();
+        for (generation, page) in pages.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err("MCP HTTP request was aborted.".into());
+            }
+            let text = page_data(&mut reader, generation as u64 + 1, *page)?
+                .map(|data| page_text(&data))
+                .unwrap_or_default();
+            out.push((*page, text.chars().take(max_chars.max(1)).collect()));
+        }
+        let _ = reader.close();
+        Ok(out)
+    }
+
+    fn read_page_data(
+        &self,
+        tab: &TabView,
+        page: u64,
+        cancel: &Cancel,
+    ) -> Result<serde_json::Value, String> {
+        let mut reader = self.reader(tab, cancel)?;
+        let data = page_data(&mut reader, 1, page)?;
+        let _ = reader.close();
+        data.ok_or_else(|| format!("Page {page} has no readable text."))
+    }
+}
+
+/// The engine's text query reply for one page; `None` when it has no text data.
+fn page_data(
+    reader: &mut crate::session::Session,
+    generation: u64,
+    page: u64,
+) -> Result<Option<serde_json::Value>, String> {
+    reader
+        .read_viewer_data(generation, crate::selection::text_query(page as u32))
+        .map_err(|e| e.to_string())?;
+    match reader.next(READ_TIMEOUT) {
+        Some(Ok(crate::engine::Reply::Data {
+            data: Some(data), ..
+        })) => Ok(Some(data)),
+        Some(Ok(crate::engine::Reply::Failed { error, .. })) => Err(error.to_string()),
+        Some(Err(error)) => Err(error.to_string()),
+        _ => Ok(None),
+    }
+}
+
+impl Bridge {
+    /// A short-lived engine reader of the bytes the tab's view shows, at the revision it was planned on.
+    fn reader(&self, tab: &TabView, cancel: &Cancel) -> Result<crate::session::Session, String> {
         let id = tab.tab_id.clone();
         let guard = tab.guard();
         let read = self.call(cancel, move |cx| {
@@ -310,31 +536,7 @@ impl Workspace for Bridge {
             Err(format!("Tab {id} is not open."))
         })?;
         let (path, revision) = read;
-        let mut reader =
-            crate::session::Session::open(path, revision).map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for (generation, page) in pages.iter().enumerate() {
-            if cancel.is_cancelled() {
-                return Err("MCP HTTP request was aborted.".into());
-            }
-            let generation = generation as u64 + 1;
-            reader
-                .read_viewer_data(generation, crate::selection::text_query(*page as u32))
-                .map_err(|e| e.to_string())?;
-            let text = match reader.next(READ_TIMEOUT) {
-                Some(Ok(crate::engine::Reply::Data {
-                    data: Some(data), ..
-                })) => page_text(&data),
-                Some(Ok(crate::engine::Reply::Failed { error, .. })) => {
-                    return Err(error.to_string());
-                }
-                Some(Err(error)) => return Err(error.to_string()),
-                _ => String::new(),
-            };
-            out.push((*page, text.chars().take(max_chars.max(1)).collect()));
-        }
-        let _ = reader.close();
-        Ok(out)
+        crate::session::Session::open(path, revision).map_err(|e| e.to_string())
     }
 }
 

@@ -1,9 +1,19 @@
 //! What EVB Assistant and external MCP clients may read and do in one tab
-//! view (M23). Kept apart from the viewport's own code: these only read its
-//! state or call its existing commands.
-use super::{PilotEdit, Status, Viewer};
-use gpui::{App, Context};
-use std::path::PathBuf;
+//! view (M23), after `useDocumentWorkspaceAgent.ts`. Kept apart from the
+//! viewport's own code: these only read its state or call its existing
+//! commands, so an effect is the same undoable, recorded edit a user's is.
+mod annotations;
+mod jobs;
+mod metadata;
+
+use super::{PilotEdit, Status, Viewer, Zoom};
+use crate::shell::{
+    catalog::Command as Reader,
+    commands::{Action, Origin},
+};
+use gpui::{App, Context, Window};
+use serde_json::{Map, Value, json};
+use std::{path::PathBuf, time::Duration};
 
 /// One tab as the agent layer sees it.
 pub struct AgentTab {
@@ -24,6 +34,96 @@ pub struct AgentTab {
     /// The bytes this view reads, and the engine revision they have.
     pub read: Option<(PathBuf, String)>,
 }
+
+/// Asked on the UI thread until it answers: the outcome of an action that runs on after its step.
+pub type Poll = Box<dyn FnMut(&mut App) -> Option<Result<Value, String>> + Send>;
+
+/// What a request that went away stops (`signal` in Electron's admission).
+pub type Abort = Box<dyn FnOnce(&mut App) + Send>;
+
+/// An action that finishes later: a job, a dialog the user answers, a page operation.
+pub struct Wait {
+    pub poll: Poll,
+    pub abort: Option<Abort>,
+    pub timeout: Duration,
+}
+
+/// An action's answer: now, or once its job ends.
+pub enum Run {
+    Done(Value),
+    Wait(Wait),
+}
+
+/// Where a job running on puts its answer, for the `Wait` that asks for it.
+#[derive(Clone, Default)]
+pub(super) struct Answer(std::sync::Arc<std::sync::Mutex<Option<Result<Value, String>>>>);
+
+impl Answer {
+    pub(super) fn send(&self, result: Result<Value, String>) {
+        *self.0.lock().unwrap() = Some(result);
+    }
+}
+
+/// A slot and the wait that polls it.
+pub(super) fn later(timeout: Duration) -> (Answer, Wait) {
+    let answer = Answer::default();
+    let slot = answer.clone();
+    let wait = Wait {
+        poll: Box::new(move |_| slot.0.lock().unwrap().take()),
+        abort: None,
+        timeout,
+    };
+    (answer, wait)
+}
+
+/// `documentBusyAgentResult`.
+fn busy() -> Value {
+    json!({"ok": false, "blocked": true, "reason": "document-busy", "retryable": true})
+}
+
+/// `policy.mutatesDocument` in `useDocumentWorkspaceAgent.ts`: these are refused while a job holds
+/// the document, as the toolbar refuses them.
+const LOCKED: &[&str] = &[
+    "ocr.start",
+    "document.set_opening_page",
+    "document.clear_opening_page",
+    "page_labels.apply_plan",
+    "page_labels.set_ranges",
+    "page_labels.apply_range",
+    "page_labels.set_labels",
+    "page_labels.clear",
+    "bookmarks.apply_plan",
+    "bookmarks.set_tree",
+    "bookmarks.add",
+    "bookmarks.add_batch",
+    "bookmarks.update",
+    "bookmarks.delete",
+    "bookmarks.delete_batch",
+    "bookmarks.set_style",
+    "annotation.update_note",
+    "annotation.update_text_markup_color",
+    "annotation.delete",
+    "annotation.create_note",
+    "annotation.create_note_at_point",
+    "annotation.create_text_markup",
+    "annotation.create_shape",
+    "file.save_as",
+    "file.repair_save",
+    "file.optimize_for_interaction",
+    "export.docx",
+    "export.images",
+    "export.multi_page_tiff",
+    "page_ops.delete_selected",
+    "page_ops.extract_selected",
+    "page_ops.rotate_cw_selected",
+    "page_ops.rotate_ccw_selected",
+    "page_ops.crop",
+    "page_ops.remove_crop",
+    "page_ops.insert_pages",
+    "page_ops.convert_to_pdf",
+    "history.undo",
+    "history.redo",
+];
 
 impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
@@ -70,5 +170,294 @@ impl Viewer {
     /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
     pub fn agent_save(&mut self, cx: &mut Context<Self>) {
         self.save(cx);
+    }
+
+    /// The tab is shown in its pane and its document is open, for the actions that need its view.
+    fn agent_ready(&self) -> Result<(), String> {
+        match self.status {
+            Status::Opening => Err(format!(
+                "Workspace for tab {} is not attached yet.",
+                self.tab.id
+            )),
+            _ if self.document.is_none() => Err(format!(
+                "Tab {} does not have an open document.",
+                self.tab.id
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// A job holds the document: OCR, a page operation, a conversion, a note being saved.
+    fn agent_locked(&self, cx: &App) -> bool {
+        self.editor.busy()
+            || self.converting()
+            || self
+                .shared()
+                .is_some_and(|s| s.read(cx).paging || s.read(cx).ocr.active())
+    }
+
+    /// Runs `action` as the command interpreter would, when it is enabled for this view.
+    fn agent_dispatch(
+        &mut self,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let focus = self.focus_state(window, cx);
+        let state = action.state(focus);
+        if !state.enabled {
+            return Err(format!(
+                "The {} command is not available for tab {} now.",
+                action.descriptor().0,
+                self.tab.id
+            ));
+        }
+        self.dispatch(action, Origin::Platform, state.target, window, cx);
+        Ok(())
+    }
+
+    fn agent_zoom(&self) -> f64 {
+        (self.scale(self.viewport) * 1e4).round() / 1e4
+    }
+
+    /// One capability of this view (`runAgentAction`): parse, refuse while a job holds the document,
+    /// stop at a dry run, then run it through the command a user would.
+    pub fn agent_action(
+        &mut self,
+        id: &str,
+        input: &Map<String, Value>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        self.agent_ready()?;
+        self.agent_parse(id, input, dry_run, cx)?;
+        if LOCKED.contains(&id) && self.agent_locked(cx) {
+            return Ok(Run::Done(busy()));
+        }
+        if dry_run {
+            return Ok(Run::Done(json!({"dryRun": true, "wouldRun": true})));
+        }
+        let done = |value: Value| Ok(Run::Done(value));
+        match id {
+            "ui.open_sidebar_tab" => done(self.agent_sidebar_tab(input, window, cx)?),
+            "ui.toggle_sidebar" => {
+                self.agent_dispatch(Action::Reader(Reader::ToggleSidebar), window, cx)?;
+                done(json!({"showSidebar": self.agent_sidebar_open()}))
+            }
+            "ui.close_popups" => {
+                self.dismiss(window, cx);
+                self.cancel_capture(cx);
+                cx.notify();
+                done(json!({}))
+            }
+            "view.zoom_in" | "view.zoom_out" | "view.actual_size" => {
+                let action = match id {
+                    "view.zoom_in" => Action::Reader(Reader::Zoom),
+                    "view.zoom_out" => Action::ZoomOut,
+                    _ => Action::Reader(Reader::ActualSize),
+                };
+                self.agent_dispatch(action, window, cx)?;
+                done(json!({"zoom": self.agent_zoom()}))
+            }
+            "view.fit_width" | "view.fit_height" => {
+                let width = id == "view.fit_width";
+                let action = Action::Reader(if width {
+                    Reader::FitWidth
+                } else {
+                    Reader::FitHeight
+                });
+                self.agent_dispatch(action, window, cx)?;
+                let mode = match self.zoom {
+                    Zoom::FitWidth => Value::from("width"),
+                    Zoom::FitHeight => Value::from("height"),
+                    Zoom::Manual(_) => Value::Null,
+                };
+                done(json!({"fitMode": mode}))
+            }
+            "view.toggle_continuous_scroll" => {
+                self.agent_dispatch(Action::Reader(Reader::ContinuousScroll), window, cx)?;
+                done(json!({"continuousScroll": self.continuous}))
+            }
+            "view.set_mode" => {
+                use crate::layout::ViewMode::*;
+                let mode = match input.get("mode").and_then(Value::as_str) {
+                    Some("facing") => Facing,
+                    Some("facing-first-single") => FacingFirstSingle,
+                    _ => Single,
+                };
+                let focus = self.focus_state(window, cx);
+                if !Action::Reader(Reader::ViewMode).state(focus).enabled {
+                    return Err(format!(
+                        "The view-mode command is not available for tab {} now.",
+                        self.tab.id
+                    ));
+                }
+                self.set_view_mode(mode);
+                cx.notify();
+                let name = match self.view_mode {
+                    Single => "single",
+                    Facing => "facing",
+                    FacingFirstSingle => "facing-first-single",
+                };
+                done(json!({"viewMode": name}))
+            }
+            "history.undo" | "history.redo" => {
+                let redo = id == "history.redo";
+                let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
+                let can = edits.is_some_and(|e| if redo { e.can_redo() } else { e.can_undo() });
+                let name = if redo { "Redo" } else { "Undo" };
+                if !can {
+                    return Err(format!("{name} is not currently available."));
+                }
+                let before = edits.map(PilotEdit::generation);
+                self.agent_dispatch(
+                    Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
+                    window,
+                    cx,
+                )?;
+                let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
+                if edits.map(PilotEdit::generation) == before {
+                    return Err(format!("{name} did not replay a history step."));
+                }
+                done(json!({
+                    "canUndo": edits.is_some_and(PilotEdit::can_undo),
+                    "canRedo": edits.is_some_and(PilotEdit::can_redo),
+                    "canSave": edits.is_some_and(PilotEdit::dirty),
+                }))
+            }
+            id if id.starts_with("bookmarks.") || id == "toc.read" => {
+                done(self.agent_bookmarks(id, input, cx)?)
+            }
+            "page_labels.read" | "page_labels.preview" => done(self.agent_labels(id, input, cx)?),
+            id if id.starts_with("page_labels.") => done(self.agent_label_write(id, input, cx)?),
+            "document.read_opening_page"
+            | "document.set_opening_page"
+            | "document.clear_opening_page" => done(self.agent_opening(id, input, cx)?),
+            id if id.starts_with("annotation.") => self.agent_annotation(id, input, window, cx),
+            _ => self.agent_job(id, input, window, cx),
+        }
+    }
+
+    /// The parse step of each handler, which runs before a dry run returns.
+    fn agent_parse(
+        &self,
+        id: &str,
+        input: &Map<String, Value>,
+        dry_run: bool,
+        cx: &App,
+    ) -> Result<(), String> {
+        let total = self.pages().len() as u32;
+        match id {
+            "ui.open_sidebar_tab" => {
+                let tab = ["tab", "sidebarTab"]
+                    .iter()
+                    .find_map(|k| input.get(*k).and_then(Value::as_str).map(str::trim));
+                if !matches!(
+                    tab,
+                    Some("annotations" | "bookmarks" | "thumbnails" | "search" | "text")
+                ) {
+                    return Err("ui.open_sidebar_tab requires input.tab: annotations, bookmarks, thumbnails, search, or text.".into());
+                }
+            }
+            "view.set_mode" => {
+                if !matches!(
+                    input.get("mode").and_then(Value::as_str).map(str::trim),
+                    Some("single" | "facing" | "facing-first-single")
+                ) {
+                    return Err("view.set_mode requires input.mode: single, facing, or facing-first-single.".into());
+                }
+            }
+            "annotation.select_tool" => {
+                const TOOLS: [&str; 14] = [
+                    "none",
+                    "select",
+                    "highlight",
+                    "underline",
+                    "strikethrough",
+                    "squiggly",
+                    "text",
+                    "note",
+                    "draw",
+                    "rectangle",
+                    "circle",
+                    "line",
+                    "arrow",
+                    "stamp",
+                ];
+                if !input
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| TOOLS.contains(&t))
+                {
+                    return Err("annotation.select_tool requires input.tool to be a supported annotation tool.".into());
+                }
+            }
+            "document.set_opening_page" => {
+                metadata::opening_input(input, id, total)?;
+            }
+            "page_labels.apply_plan" if dry_run => {
+                self.agent_labels("page_labels.preview", input, cx)?;
+            }
+            id if id.starts_with("page_labels.") => {
+                crate::page_labels::plan::parse(id, input, total)?;
+            }
+            id if id.starts_with("bookmarks.") => {
+                crate::assistant::mcp::bookmarks::parse(id, input)?;
+            }
+            id if id.starts_with("annotation.") => annotations::parse(id, input)?,
+            _ => jobs::parse(id, input, total)?,
+        }
+        Ok(())
+    }
+
+    fn agent_sidebar_open(&self) -> bool {
+        self.tab.sidebar.as_ref().is_some_and(|s| s.open)
+    }
+
+    fn agent_sidebar_name(&self) -> &'static str {
+        match self.tab.sidebar.as_ref().map(|s| s.panel) {
+            Some(super::tab::Panel::Annotations) => "annotations",
+            Some(super::tab::Panel::Bookmarks) => "bookmarks",
+            _ => "thumbnails",
+        }
+    }
+
+    fn agent_sidebar_tab(
+        &mut self,
+        input: &Map<String, Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        use super::tab::Panel;
+        let tab = ["tab", "sidebarTab"]
+            .iter()
+            .find_map(|k| input.get(*k).and_then(Value::as_str))
+            .unwrap_or_default()
+            .trim();
+        if tab == "text" {
+            if !self.review_open() {
+                self.agent_dispatch(Action::Reader(Reader::ToggleTextReview), window, cx)?;
+            }
+            return Ok(json!({"showSidebar": self.agent_sidebar_open(),
+                "sidebarTab": self.agent_sidebar_name(), "showTextReview": true}));
+        }
+        if tab == "search" {
+            self.agent_dispatch(Action::Find, window, cx)?;
+            return Ok(json!({"showSidebar": self.agent_sidebar_open(), "sidebarTab": "search"}));
+        } else {
+            if !self.agent_sidebar_open() {
+                self.agent_dispatch(Action::Reader(Reader::ToggleSidebar), window, cx)?;
+            }
+            let panel = match tab {
+                "annotations" => Panel::Annotations,
+                "bookmarks" => Panel::Bookmarks,
+                _ => Panel::Pages,
+            };
+            self.show_sidebar_panel(panel, window, cx);
+        }
+        Ok(
+            json!({"showSidebar": self.agent_sidebar_open(), "sidebarTab": self.agent_sidebar_name()}),
+        )
     }
 }

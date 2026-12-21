@@ -221,15 +221,20 @@ impl Viewer {
     /// Insert Pages Before or After: a PDF from the picker goes before the first target or after the
     /// last one.
     pub(super) fn insert_pages(&mut self, before: bool, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
-            return;
-        }
         let pages = self.page_targets();
         let after = if before {
             pages.first().copied().unwrap_or(0)
         } else {
             pages.last().map_or(0, |page| page + 1)
         };
+        self.insert_pages_at(after, before, cx);
+    }
+
+    /// A PDF from the picker goes in after the first `after` pages.
+    pub(super) fn insert_pages_at(&mut self, after: u32, before: bool, cx: &mut Context<Self>) {
+        if self.editor.blocked() {
+            return;
+        }
         let prompt = text(
             cx,
             if before {

@@ -1,0 +1,818 @@
+//! OCR, page operations, files, exports, printing and the page image (`useDocumentWorkspaceAgent.ts`,
+//! `createDocumentAgentFilePageHistoryActions.ts`, `createDocumentAgentPageImageCapture.ts`). Each runs
+//! the command the toolbar or menu runs; one that goes on after its step answers through a `Wait`.
+use super::{Run, Viewer, Wait, later};
+use crate::{
+    ocr::{
+        chooser::{PageRange, Policy, Preprocessing, Quality, Segmentation},
+        registry,
+        session::{self as ocr_session, Outcome, Status},
+    },
+    pilot_edit::Margins,
+    shell::{catalog::Command as Reader, commands::Action, settings::Settings},
+};
+use gpui::{App, Context, Window};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+
+const PAGE_OP_TIMEOUT: Duration = Duration::from_secs(600);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
+const OCR_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(90);
+/// The longer side of a captured full page, in pixels.
+const CAPTURE_EDGE: f64 = 1600.0;
+const REPLACE_ALL_UNACKNOWLEDGED: &str = "replace-all OCR requires replaceAllAcknowledged=true";
+
+fn number(input: &Map<String, Value>, key: &str) -> Option<f64> {
+    input.get(key)?.as_f64().filter(|n| n.is_finite())
+}
+
+fn pages_input(input: &Map<String, Value>, id: &str, total: u32) -> Result<Vec<u32>, String> {
+    let pages: Option<Vec<f64>> = input
+        .get("pages")
+        .and_then(Value::as_array)
+        .map(|pages| {
+            pages
+                .iter()
+                .map(|p| p.as_f64().filter(|n| n.is_finite()))
+                .collect()
+        })
+        .and_then(|pages: Option<Vec<f64>>| pages);
+    let pages = pages.filter(|p| !p.is_empty()).ok_or_else(|| {
+        format!("{id} requires input.pages with one or more one-based page numbers.")
+    })?;
+    let mut out = Vec::new();
+    for page in pages {
+        let page = crate::assistant::mcp::page_number(Some(page), u64::from(total), id)? as u32;
+        if !out.contains(&page) {
+            out.push(page);
+        }
+    }
+    Ok(out)
+}
+
+fn margins_input(input: &Map<String, Value>, id: &str) -> Result<Margins, String> {
+    let margins = input.get("margins").and_then(Value::as_object);
+    let side = |key: &str| margins.and_then(|m| number(m, key));
+    let physical = margins.and_then(|m| m.get("physical"));
+    match (side("top"), side("right"), side("bottom"), side("left")) {
+        (Some(top), Some(right), Some(bottom), Some(left))
+            if physical.is_none_or(Value::is_boolean) =>
+        {
+            let margins = Margins {
+                top,
+                bottom,
+                left,
+                right,
+            };
+            margins.valid().then_some(margins)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| {
+        format!("{id} requires non-negative numeric crop margins: top, right, bottom, and left.")
+    })
+}
+
+/// The normalized crop `capture_page_image` asks for: left, top, width, height.
+fn crop_input(input: &Map<String, Value>) -> Result<[f64; 4], String> {
+    if ["x", "y", "width", "height"]
+        .iter()
+        .any(|k| input.contains_key(*k))
+    {
+        let unit = |v: Option<f64>, fallback: f64| v.unwrap_or(fallback).clamp(0.0, 1.0);
+        let positive = |v: Option<f64>, fallback: f64| {
+            let v = unit(v, fallback);
+            if v > 0.0 { v } else { fallback }
+        };
+        let x = unit(number(input, "x"), 0.0);
+        let y = unit(number(input, "y"), 0.0);
+        let right = (x + positive(number(input, "width"), 1.0)).clamp(0.0, 1.0);
+        let bottom = (y + positive(number(input, "height"), 1.0)).clamp(0.0, 1.0);
+        if right <= x || bottom <= y {
+            return Err("document.capture_page_image crop must have a positive normalized width and height.".into());
+        }
+        return Ok([x, y, right - x, bottom - y]);
+    }
+    match input
+        .get("region")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or("full")
+    {
+        "full" => Ok([0.0, 0.0, 1.0, 1.0]),
+        "top" => Ok([0.0, 0.0, 1.0, 0.35]),
+        "bottom" => Ok([0.0, 0.65, 1.0, 0.35]),
+        "left" => Ok([0.0, 0.0, 0.5, 1.0]),
+        "right" => Ok([0.5, 0.0, 0.5, 1.0]),
+        "center" => Ok([0.2, 0.2, 0.6, 0.6]),
+        _ => Err(
+            "document.capture_page_image region must be full, top, bottom, left, right, or center."
+                .into(),
+        ),
+    }
+}
+
+/// The OCR options an agent may set (`parseAgentOcrRunOptions`), applied over the document's.
+#[derive(Debug)]
+struct OcrOptions {
+    page_range: Option<PageRange>,
+    custom: Option<String>,
+    languages: Option<Vec<&'static str>>,
+    quality: Option<Quality>,
+    preprocessing: Option<Preprocessing>,
+    segmentation: Option<Segmentation>,
+    policy: Option<Policy>,
+    acknowledged: Option<bool>,
+    open: bool,
+}
+
+fn ocr_options(input: &Map<String, Value>) -> Result<OcrOptions, String> {
+    let text = |key: &str| input.get(key).and_then(Value::as_str);
+    let languages = match input.get("languages") {
+        None => None,
+        Some(Value::Array(codes)) => {
+            let mut out: Vec<&'static str> = Vec::new();
+            for code in codes {
+                let language = code.as_str().and_then(registry::language).ok_or_else(|| {
+                    format!("languages contains an unsupported OCR language: {code}")
+                })?;
+                if out.contains(&language.code) {
+                    return Err("languages must not repeat a language".into());
+                }
+                out.push(language.code);
+            }
+            if out.is_empty() {
+                return Err("languages must name at least one OCR language".into());
+            }
+            if out.len() > registry::MAX_LANGUAGES_PER_PAGE {
+                return Err(format!(
+                    "languages allows at most {} OCR languages per run",
+                    registry::MAX_LANGUAGES_PER_PAGE
+                ));
+            }
+            Some(out)
+        }
+        Some(_) => return Err("languages must be an array of OCR language codes".into()),
+    };
+    let segmentation = match input.get("pageSegmentationMode") {
+        None => None,
+        Some(mode) => Some(match mode.as_u64() {
+            Some(6) => Segmentation::SingleBlock,
+            Some(11) => Segmentation::SparseText,
+            Some(3 | 4 | 5 | 7 | 8 | 9 | 10 | 13) => {
+                return Err(format!(
+                    "pageSegmentationMode {mode} is not available in this EVB Viewer build; use 6 or 11, or omit it for automatic layout."
+                ));
+            }
+            _ => {
+                return Err("pageSegmentationMode must be one of the output-capable Tesseract modes: 3, 4, 5, 6, 7, 8, 9, 10, 11, 13".into());
+            }
+        }),
+    };
+    let acknowledged = match input.get("replaceAllAcknowledged") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return Err("replaceAllAcknowledged must be a boolean".into()),
+    };
+    Ok(OcrOptions {
+        page_range: match text("pageRange") {
+            Some("all") => Some(PageRange::All),
+            Some("current") => Some(PageRange::Current),
+            Some("custom") => Some(PageRange::Custom),
+            _ => None,
+        },
+        custom: text("customRange").map(str::to_owned),
+        languages,
+        quality: Quality::ALL
+            .into_iter()
+            .find(|q| Some(q.id()) == text("qualityProfile")),
+        preprocessing: Preprocessing::ALL
+            .into_iter()
+            .find(|p| Some(p.id()) == text("preprocessingMode")),
+        segmentation,
+        policy: Policy::ALL
+            .into_iter()
+            .find(|p| Some(p.id()) == text("supersessionPolicy")),
+        acknowledged,
+        open: input.get("open").and_then(Value::as_bool).unwrap_or(true),
+    })
+}
+
+/// The parse steps of these handlers, which run before a dry run answers.
+pub(super) fn parse(id: &str, input: &Map<String, Value>, total: u32) -> Result<(), String> {
+    match id {
+        "document.capture_page_image" => {
+            if let Some(page) = number(input, "page").or_else(|| number(input, "pageNumber")) {
+                crate::assistant::mcp::page_number(Some(page), u64::from(total), id)?;
+            }
+            crop_input(input)?;
+        }
+        "page_ops.crop" => {
+            pages_input(input, id, total)?;
+            margins_input(input, id)?;
+        }
+        "page_ops.remove_crop" => {
+            pages_input(input, id, total)?;
+        }
+        "ocr.start" => {
+            ocr_options(input)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn strings(cx: &App) -> &crate::shell::catalog::Strings {
+    &cx.global::<Settings>().active.strings
+}
+
+impl Viewer {
+    fn agent_djvu(&self) -> bool {
+        matches!(
+            self.document.as_ref().map(|d| &d.source),
+            Some(super::super::Source::Djvu(_))
+        )
+    }
+
+    fn agent_revision(&self, cx: &App) -> Option<String> {
+        self.agent_tab(cx).revision
+    }
+
+    /// `describeSelectedPagePayload`: the one-based pages a page command acts on.
+    fn agent_selection(&self) -> Value {
+        json!({"selectedPages": self.page_targets().iter().map(|p| p + 1).collect::<Vec<_>>()})
+    }
+
+    /// Waits for the page operation this step started: done when the document took a new revision,
+    /// refused, failed or cancelled when it ended without one.
+    fn agent_page_wait(&self, answer: Value, cx: &mut Context<Self>) -> Run {
+        let viewer = cx.entity();
+        let before = self.agent_revision(cx);
+        Run::Wait(Wait {
+            poll: Box::new(move |cx| {
+                let view = viewer.read(cx);
+                let paging = view.shared().is_some_and(|s| s.read(cx).paging);
+                if paging || view.controls.picking() {
+                    return None;
+                }
+                Some(if view.agent_revision(cx) != before {
+                    Ok(answer.clone())
+                } else {
+                    Err("The page operation did not complete.".into())
+                })
+            }),
+            abort: None,
+            timeout: PAGE_OP_TIMEOUT,
+        })
+    }
+
+    fn agent_page_op(
+        &mut self,
+        action: Action,
+        answer: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        if self.agent_djvu() {
+            return Ok(Run::Done(json!({"ok": false, "blocked": true,
+                "reason": "djvu-page-operations-disabled", "requiredAction": "page_ops.convert_to_pdf"})));
+        }
+        self.agent_dispatch(action, window, cx)?;
+        Ok(self.agent_page_wait(answer, cx))
+    }
+
+    /// Waits for a Save, Save As or Repair this step started, until nothing of it runs any more.
+    fn agent_save_wait(
+        &self,
+        done: impl Fn(&Viewer, &App) -> Result<Value, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Run {
+        let viewer = cx.entity();
+        Run::Wait(Wait {
+            poll: Box::new(move |cx| {
+                let view = viewer.read(cx);
+                let saving = view.shared().is_some_and(|s| s.read(cx).saving);
+                (!saving && !view.editor.busy() && !view.controls.picking()).then(|| done(view, cx))
+            }),
+            abort: None,
+            timeout: SAVE_TIMEOUT,
+        })
+    }
+
+    fn agent_maintenance(&self, kind: &str, cx: &App) -> Value {
+        let tab = self.agent_tab(cx);
+        let path = tab.path.map(|p| p.to_string_lossy().into_owned());
+        json!({kind: true, "canSave": tab.dirty,
+            "workingCopyPath": tab.read.map(|(p, _)| p.to_string_lossy().into_owned()),
+            "originalPath": path})
+    }
+
+    /// `createAgentOcrSnapshot`, from the document's OCR session.
+    fn agent_ocr_snapshot(&self, cx: &App) -> Value {
+        let Some(shared) = self.shared() else {
+            return Value::Null;
+        };
+        let session = &shared.read(cx).ocr;
+        let settings = &session.settings;
+        let strings = strings(cx);
+        let (label, _) = ocr_session::progress(&session.status, strings);
+        let (phase, done, total) = match &session.status {
+            Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
+                ("processing", *done, *total)
+            }
+            Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
+            Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
+            Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
+            Status::Applying => ("applying", 0, 0),
+            _ => ("idle", 0, 0),
+        };
+        let (outcome, error) = match &session.status {
+            Status::Finished(Outcome::Applied { .. }) => (Value::from("applied"), Value::Null),
+            Status::Finished(Outcome::NothingToDo { .. }) => {
+                (Value::from("no-pages-to-process"), Value::Null)
+            }
+            Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
+            Status::Finished(Outcome::Changed) => (
+                Value::from("document-changed"),
+                strings.text("errors.ocr.incomplete").into(),
+            ),
+            Status::Finished(Outcome::Failed { code, .. }) => {
+                (Value::from("failed"), code.clone().into())
+            }
+            _ => (Value::Null, Value::Null),
+        };
+        let draft = json!({
+            "pageRange": match settings.page_range { PageRange::All => "all", PageRange::Current => "current", PageRange::Custom => "custom" },
+            "customRange": settings.custom, "selectedLanguages": settings.languages,
+            "qualityProfile": settings.quality.id(), "preprocessingMode": settings.preprocessing.id(),
+            "pageSegmentationMode": settings.segmentation.mode(), "supersessionPolicy": settings.policy.id(),
+        });
+        let mut out = draft.clone();
+        let extra = json!({
+            "isRunning": session.active(), "phase": phase, "phaseLabel": label,
+            "currentPage": self.page, "totalPages": self.pages().len(),
+            "processedCount": done, "progressCurrentPage": done, "progressTotalPages": total,
+            "draftSettings": draft, "activeRunSettings": if session.active() { draft.clone() } else { Value::Null },
+            "lastCompletedRunSettings": Value::Null,
+            "hasWorkingCopy": true, "error": error, "modelDownload": null, "outcome": outcome,
+            "lastRun": null, "hasResults": matches!(session.status, Status::Finished(Outcome::Applied { .. })),
+        });
+        if let (Some(out), Value::Object(extra)) = (out.as_object_mut(), extra) {
+            out.extend(extra);
+        }
+        out
+    }
+
+    fn agent_ocr_open(&self) -> bool {
+        self.dialog_json_kind() == Some("ocr")
+    }
+
+    fn dialog_json_kind(&self) -> Option<&'static str> {
+        self.controls.dialog_kind()
+    }
+
+    fn agent_ocr_status(&self, cx: &App) -> Value {
+        let mut ocr = self.agent_ocr_snapshot(cx);
+        ocr["isOpen"] = self.agent_ocr_open().into();
+        json!({"ocrPopupOpen": self.agent_ocr_open(), "ocr": ocr})
+    }
+
+    /// `runOcrForAgent`: the options over the document's settings, then the run, answered when it ends.
+    fn agent_ocr_start(
+        &mut self,
+        input: &Map<String, Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        let options = ocr_options(input)?;
+        let shared = self.shared().cloned().ok_or("No document is open.")?;
+        let refuse = |viewer: &Viewer, error: String, cx: &App| {
+            Ok(Run::Done(
+                json!({"ok": false, "error": error, "ocr": viewer.agent_ocr_snapshot(cx)}),
+            ))
+        };
+        if shared.read(cx).ocr.active() {
+            return refuse(
+                self,
+                strings(cx).text("errors.ocr.alreadyRunning").to_owned(),
+                cx,
+            );
+        }
+        let mut settings = shared.read(cx).ocr.settings.clone();
+        if let Some(quality) = options.quality {
+            settings.set_quality(quality);
+        }
+        if let Some(range) = options.page_range {
+            settings.page_range = range;
+        }
+        if let Some(custom) = options.custom {
+            settings.custom = custom;
+        }
+        if let Some(languages) = options.languages {
+            settings.languages = languages;
+        }
+        if let Some(preprocessing) = options.preprocessing {
+            settings.preprocessing = preprocessing;
+        }
+        if let Some(segmentation) = options.segmentation {
+            settings.segmentation = segmentation;
+        }
+        if let Some(policy) = options.policy {
+            settings.policy = policy;
+        }
+        if settings.policy == Policy::ReplaceAll && options.acknowledged != Some(true) {
+            return refuse(self, REPLACE_ALL_UNACKNOWLEDGED.into(), cx);
+        }
+        let total = self.pages().len() as u32;
+        if settings.page_range == PageRange::Custom
+            && crate::ocr::chooser::custom_problem(&settings.custom, total)
+        {
+            return refuse(
+                self,
+                strings(cx).text("errors.ocr.noValidPages").to_owned(),
+                cx,
+            );
+        }
+        let Some(pages) = settings.pages(self.page as u32, total) else {
+            return refuse(
+                self,
+                strings(cx).text("errors.ocr.noValidPages").to_owned(),
+                cx,
+            );
+        };
+        if options.open && !self.agent_ocr_open() {
+            let _ = self.agent_dispatch(Action::Reader(Reader::Ocr), window, cx);
+        }
+        let refusal = shared.update(cx, |document, cx| {
+            document.ocr.settings = settings;
+            document.start_ocr(pages, cx).err()
+        });
+        if let Some(key) = refusal {
+            return refuse(self, strings(cx).text(key).to_owned(), cx);
+        }
+        let viewer = cx.entity();
+        let stop = shared.clone();
+        Ok(Run::Wait(Wait {
+            poll: Box::new(move |cx| {
+                let document = stop.read(cx);
+                if document.ocr.active() {
+                    return None;
+                }
+                let view = viewer.read(cx);
+                let ocr = view.agent_ocr_snapshot(cx);
+                let strings = strings(cx);
+                Some(Ok(match &document.ocr.status {
+                    Status::Finished(Outcome::Applied { .. }) => json!({"ok": true, "ocr": ocr}),
+                    Status::Finished(Outcome::NothingToDo { .. }) => {
+                        json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
+                    }
+                    Status::Finished(Outcome::Failed { code, .. }) => {
+                        json!({"ok": false, "error": code, "ocr": ocr})
+                    }
+                    _ => {
+                        json!({"ok": false, "error": strings.text("errors.ocr.incomplete"), "ocr": ocr})
+                    }
+                }))
+            }),
+            abort: Some(Box::new(move |cx| {
+                shared.update(cx, |document, cx| document.cancel_ocr(cx))
+            })),
+            timeout: OCR_TIMEOUT,
+        }))
+    }
+
+    /// `cancelOcrForAgent`.
+    fn agent_ocr_cancel(&mut self, cx: &mut Context<Self>) -> Value {
+        let Some(shared) = self.shared().cloned() else {
+            return json!({"ok": false});
+        };
+        let running = shared.read(cx).ocr.active();
+        if running {
+            shared.update(cx, |document, cx| document.cancel_ocr(cx));
+        }
+        let cancel = if running {
+            json!({"canceled": true})
+        } else {
+            json!({"canceled": false, "reason": "not-running"})
+        };
+        let mut out = json!({"ok": running, "cancel": cancel, "ocr": self.agent_ocr_snapshot(cx)});
+        if !running {
+            out["error"] = strings(cx).text("errors.ocr.cancel").into();
+        }
+        out
+    }
+
+    /// `captureAgentPageImage`: the page, or a part of it, rendered from the tab's revision at the
+    /// view's rotation, after showing that page.
+    fn agent_capture(
+        &mut self,
+        input: &Map<String, Value>,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        use crate::output::capture::{Page, Plan};
+        if self.agent_djvu() {
+            return Err("document.capture_page_image requires a rendered PDF viewer.".into());
+        }
+        let number = self.agent_page_input(input, "document.capture_page_image")?;
+        let [left, top, width, height] = crop_input(input)?;
+        let pdf = self.pages()[number - 1];
+        let rotation = (pdf.rotation + self.rotation) % 360;
+        let (_, w, h) = crate::layout::page_transform(pdf.view_box, pdf.user_unit, 1.0, rotation);
+        let scale = (CAPTURE_EDGE / w.max(h).max(1.0)).min(4.0);
+        let (matrix, w, h) =
+            crate::layout::page_transform(pdf.view_box, pdf.user_unit, scale, rotation);
+        let (w, h) = (w.round() as i64, h.round() as i64);
+        let area = [
+            (left * w as f64).round() as i64,
+            (top * h as f64).round() as i64,
+            ((left + width) * w as f64).round() as i64,
+            ((top + height) * h as f64).round() as i64,
+        ];
+        let plan = Plan::freeze(
+            area,
+            std::iter::once(Page {
+                number: number as u32,
+                bounds: [0, 0, w, h],
+                matrix,
+            }),
+        )
+        .map_err(|e| e.message)?
+        .ok_or_else(|| format!("document.capture_page_image could not capture page {number}."))?;
+        let source = self.output_source(cx).ok_or_else(|| {
+            format!("document.capture_page_image could not capture page {number}.")
+        })?;
+        self.agent_go_to_page(number as u64, cx);
+        let tile = self.options.tile;
+        let (answer, wait) = later(CAPTURE_TIMEOUT);
+        cx.background_executor()
+            .spawn(async move {
+                let stop = crate::jobs::Stop::default();
+                let result = plan
+                    .render(&source, tile, &stop)
+                    .map_err(|e| e.message)
+                    .and_then(png)
+                    .map(|png| {
+                        use base64::Engine as _;
+                        json!({"pageNumber": number,
+                            "crop": {"x": left, "y": top, "width": width, "height": height},
+                            "image": {"mimeType": "image/png", "sizeBytes": png.len(),
+                                "data": base64::engine::general_purpose::STANDARD.encode(&png)}})
+                    });
+                answer.send(result);
+            })
+            .detach();
+        Ok(Run::Wait(wait))
+    }
+
+    pub(super) fn agent_job(
+        &mut self,
+        id: &str,
+        input: &Map<String, Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        let done = |value: Value| Ok(Run::Done(value));
+        match id {
+            "ocr.open_popup" => {
+                if !self.agent_ocr_open() {
+                    self.agent_dispatch(Action::Reader(Reader::Ocr), window, cx)?;
+                }
+                done(json!({"ocrPopupOpen": self.agent_ocr_open()}))
+            }
+            "ocr.status" => done(self.agent_ocr_status(cx)),
+            "ocr.start" => self.agent_ocr_start(input, window, cx),
+            "ocr.cancel" => done(self.agent_ocr_cancel(cx)),
+            "document.capture_page_image" => self.agent_capture(input, cx),
+            "file.save_as" => {
+                self.agent_dispatch(Action::Reader(Reader::SaveAs), window, cx)?;
+                Ok(self.agent_save_wait(
+                    |view, cx| {
+                        if view.agent_tab(cx).dirty {
+                            Err("Save As did not complete.".into())
+                        } else {
+                            Ok(json!({}))
+                        }
+                    },
+                    cx,
+                ))
+            }
+            "file.repair_save" => {
+                let before = self.agent_revision(cx);
+                self.agent_dispatch(Action::RepairAndSave, window, cx)?;
+                Ok(self.agent_save_wait(
+                    move |view, cx| {
+                        let tab = view.agent_tab(cx);
+                        if tab.dirty || tab.revision == before {
+                            Err("Repair save did not complete.".into())
+                        } else {
+                            Ok(view.agent_maintenance("repaired", cx))
+                        }
+                    },
+                    cx,
+                ))
+            }
+            "file.optimize_for_interaction" => {
+                let before = self.agent_tab(cx).path;
+                self.agent_dispatch(
+                    Action::Reader(Reader::OptimizePdfForInteraction),
+                    window,
+                    cx,
+                )?;
+                let viewer = cx.entity();
+                Ok(Run::Wait(Wait {
+                    poll: Box::new(move |cx| {
+                        let view = viewer.read(cx);
+                        if view.dialog_json_kind() == Some("optimize") {
+                            return None;
+                        }
+                        // Save Copy… shows the optimized copy in this tab; the source stays as it was.
+                        Some(if view.agent_tab(cx).path != before {
+                            Ok(view.agent_maintenance("optimized", cx))
+                        } else {
+                            Err("PDF optimization did not complete.".into())
+                        })
+                    }),
+                    abort: None,
+                    timeout: OCR_TIMEOUT,
+                }))
+            }
+            "file.print" => {
+                self.agent_dispatch(Action::Reader(Reader::Print), window, cx)?;
+                done(json!({}))
+            }
+            "file.print_current_page" => {
+                self.agent_dispatch(Action::Reader(Reader::PrintCurrentPage), window, cx)?;
+                done(json!({}))
+            }
+            "export.docx" => {
+                self.agent_dispatch(Action::Reader(Reader::ExportDocx), window, cx)?;
+                done(json!({}))
+            }
+            "export.images" => {
+                self.agent_dispatch(Action::ExportImages, window, cx)?;
+                done(json!({}))
+            }
+            "export.multi_page_tiff" => {
+                self.agent_dispatch(Action::ExportTiff, window, cx)?;
+                done(json!({}))
+            }
+            "page_ops.rotate_cw_selected" => {
+                let answer = self.agent_selection();
+                self.agent_page_op(Action::RotatePagesClockwise, answer, window, cx)
+            }
+            "page_ops.rotate_ccw_selected" => {
+                let answer = self.agent_selection();
+                self.agent_page_op(Action::RotatePagesCounterclockwise, answer, window, cx)
+            }
+            "page_ops.delete_selected" => {
+                let answer = self.agent_selection();
+                self.agent_page_op(Action::DeletePages, answer, window, cx)
+            }
+            "page_ops.extract_selected" => {
+                if self.agent_djvu() {
+                    return self.agent_page_op(Action::ExtractPages, Value::Null, window, cx);
+                }
+                let answer = self.agent_selection();
+                self.agent_dispatch(Action::ExtractPages, window, cx)?;
+                // The document does not change: the operation is done once its file is chosen.
+                let viewer = cx.entity();
+                Ok(Run::Wait(Wait {
+                    poll: Box::new(move |cx| {
+                        (!viewer.read(cx).controls.picking()).then(|| Ok(answer.clone()))
+                    }),
+                    abort: None,
+                    timeout: PAGE_OP_TIMEOUT,
+                }))
+            }
+            "page_ops.insert_pages" => {
+                if self.agent_djvu() {
+                    return self.agent_page_op(Action::InsertPagesAfter, Value::Null, window, cx);
+                }
+                let total = self.pages().len() as u32;
+                let after = number(input, "afterPage")
+                    .map_or(total, |p| p.trunc().clamp(0.0, f64::from(total)) as u32);
+                let focus = self.focus_state(window, cx);
+                if !Action::InsertPagesAfter.state(focus).enabled {
+                    return Err(format!(
+                        "The insert-pages-after command is not available for tab {} now.",
+                        self.tab.id
+                    ));
+                }
+                self.insert_pages_at(after, false, cx);
+                Ok(self.agent_page_wait(json!({}), cx))
+            }
+            "page_ops.crop" | "page_ops.remove_crop" => {
+                if self.agent_djvu() {
+                    return self.agent_page_op(
+                        Action::Reader(Reader::Crop),
+                        Value::Null,
+                        window,
+                        cx,
+                    );
+                }
+                let total = self.pages().len() as u32;
+                let pages = pages_input(input, id, total)?;
+                let focus = self.focus_state(window, cx);
+                if !Action::Reader(Reader::Crop).state(focus).enabled {
+                    return Err(format!(
+                        "The crop command is not available for tab {} now.",
+                        self.tab.id
+                    ));
+                }
+                let zero_based = pages.iter().map(|p| p - 1).collect();
+                let answer = if id == "page_ops.crop" {
+                    let margins = margins_input(input, id)?;
+                    self.crop_pages(zero_based, Some(margins), cx);
+                    json!({"pages": pages, "margins": input.get("margins"), "cropped": true})
+                } else {
+                    self.crop_pages(zero_based, None, cx);
+                    json!({"pages": pages, "cropRemoved": true})
+                };
+                Ok(self.agent_page_wait(answer, cx))
+            }
+            "page_ops.convert_to_pdf" => {
+                if self.agent_djvu() {
+                    self.agent_dispatch(Action::ConvertDjvu, window, cx)?;
+                } else {
+                    self.agent_dispatch(Action::Reader(Reader::OpenFile), window, cx)?;
+                }
+                done(
+                    json!({"showConvertDialog": self.dialog_json_kind() == Some("output") || self.converting()}),
+                )
+            }
+            _ => Err(format!("Unsupported EVB agent action: {id}")),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn png(captured: crate::output::capture::Captured) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let image = captured.image;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            &image,
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(png)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn png(captured: crate::output::capture::Captured) -> Result<Vec<u8>, String> {
+    Ok(captured.png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn inputs_are_refused_with_the_typescript_reasons() {
+        assert_eq!(
+            crop_input(&object(json!({"region": "bottom"}))).unwrap(),
+            [0.0, 0.65, 1.0, 0.35]
+        );
+        assert_eq!(
+            crop_input(&object(json!({"x": 0.5, "width": 0.9}))).unwrap(),
+            [0.5, 0.0, 0.5, 1.0]
+        );
+        assert!(crop_input(&object(json!({"region": "middle"}))).is_err());
+        assert_eq!(
+            pages_input(&object(json!({"pages": [2, 2, 3]})), "page_ops.crop", 4).unwrap(),
+            [2, 3]
+        );
+        assert_eq!(
+            pages_input(&object(json!({"pages": []})), "page_ops.crop", 4).unwrap_err(),
+            "page_ops.crop requires input.pages with one or more one-based page numbers."
+        );
+        assert!(
+            margins_input(
+                &object(json!({"margins": {"top": 1, "right": 2, "bottom": 3, "left": -1}})),
+                "page_ops.crop"
+            )
+            .is_err()
+        );
+        assert!(
+            ocr_options(&object(json!({"pageSegmentationMode": 7})))
+                .unwrap_err()
+                .contains("use 6 or 11")
+        );
+        assert!(ocr_options(&object(json!({"languages": ["xx"]}))).is_err());
+        let options = ocr_options(&object(
+            json!({"languages": ["eng", "deu"], "pageRange": "current", "open": false}),
+        ))
+        .unwrap();
+        assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
+        assert!(!options.open);
+    }
+}

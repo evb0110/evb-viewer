@@ -191,7 +191,12 @@ impl Viewer {
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
-    fn focus_note(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_note(
+        &mut self,
+        id: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entity) = self
             .document
             .as_ref()
@@ -531,7 +536,7 @@ impl Viewer {
             .into_any_element()
     }
 
-    fn show_sidebar_panel(
+    pub(super) fn show_sidebar_panel(
         &mut self,
         panel: Panel,
         window: &mut gpui::Window,
