@@ -79,16 +79,17 @@ public static class ReaderInput {
 '@
     $window = $process.MainWindowHandle
     $bindings = @{
-        settings = 0xbc; save = 0x53; close = 0x57; quit = 0x51; commit = 0x0d
-        up = 0x26; down = 0x28; enter = 0x0d; escape = 0x1b; end = 0x23
+        settings = 0xbc; 'select-all' = 0x41; save = 0x53; close = 0x57; quit = 0x51; commit = 0x0d
+        up = 0x26; down = 0x28; tab = 0x09; enter = 0x0d; escape = 0x1b; end = 0x23
         space = 0x20; '2' = 0x32; '3' = 0x33; '4' = 0x34; note = 0x4e
+        u = 0x55; p = 0x50; d = 0x44; a = 0x41; t = 0x54; e = 0x45; s = 0x53
     }
     foreach ($key in $Keys) {
         if ($process.HasExited) { throw 'Reader exited during input' }
         if ($key -eq 'place') {
             [ReaderInput]::Place($window, $process.Id)
         } elseif ($bindings.ContainsKey($key)) {
-            $control = $key -in @('settings', 'save', 'close', 'quit', 'commit', 'note')
+            $control = $key -in @('settings', 'select-all', 'save', 'close', 'quit', 'commit', 'note')
             [ReaderInput]::Key($window, $process.Id, $bindings[$key], $control, $key -eq 'note')
         } else { throw "Unknown reader key $key" }
     }

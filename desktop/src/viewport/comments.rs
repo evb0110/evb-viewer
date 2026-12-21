@@ -20,8 +20,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, Pixels, Role, StyledText, canvas, div, list,
-    prelude::*, px, rgba,
+    ListState, Pixels, Role, StyledText, canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 use std::{
@@ -68,7 +67,7 @@ struct Row {
     text: String,
     author: String,
     created_at_ms: i64,
-    time_label: String,
+    display_ms: Option<i64>,
     source_index: usize,
     replies: Vec<(String, String)>,
     deletable: bool,
@@ -83,14 +82,14 @@ impl Row {
 
     /// The card is one action. Its painted text and replies are not
     /// separate accessibility nodes, including the lines hidden by clamping.
-    fn accessible_name(&self, heading: &str) -> String {
+    fn accessible_name(&self, heading: &str, time_label: &str) -> String {
         let mut name = heading.to_owned();
-        for part in [&self.text, &self.author, &self.time_label]
+        for part in [self.text.as_str(), self.author.as_str(), time_label]
             .into_iter()
             .chain(
                 self.replies
                     .iter()
-                    .flat_map(|(author, text)| [author, text]),
+                    .flat_map(|(author, text)| [author.as_str(), text.as_str()]),
             )
             .filter(|part| !part.is_empty())
         {
@@ -102,141 +101,68 @@ impl Row {
 }
 
 /// Parses an annotation timestamp stored as epoch ms/s, ISO-8601, or PDF `D:YYYYMMDDHHmmSS`.
-pub(crate) fn parse_timestamp_ms(value: &Value) -> Option<i64> {
-    if let Some(num) = value.as_i64() {
-        if num <= 0 {
-            return None;
-        }
-        return Some(if num < 100_000_000_000 {
-            num.saturating_mul(1000)
-        } else {
-            num
+fn parse_timestamp_ms(value: &Value) -> Option<i64> {
+    if let Some(num) = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|n| n.round() as i64))
+        .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
+    {
+        return (num > 0).then(|| {
+            if num < 100_000_000_000 {
+                num * 1000
+            } else {
+                num
+            }
         });
     }
-    if let Some(num) = value.as_f64() {
-        if !num.is_finite() || num <= 0.0 {
-            return None;
-        }
-        let n = num.round() as i64;
-        return Some(if n < 100_000_000_000 {
-            n.saturating_mul(1000)
-        } else {
-            n
-        });
-    }
+    // The engine returns epoch milliseconds. Older drafts can carry ISO or PDF dates.
     let raw = value.as_str()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if let Ok(num) = raw.parse::<i64>()
-        && num > 0
-    {
-        return Some(if num < 100_000_000_000 {
-            num.saturating_mul(1000)
-        } else {
-            num
-        });
-    }
-    if let Some(pdf) = raw.strip_prefix("D:") {
-        let digits: String = pdf.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.len() >= 8 {
-            let year: i32 = digits.get(0..4)?.parse().ok()?;
-            let month: u32 = digits.get(4..6)?.parse().ok()?;
-            let day: u32 = digits.get(6..8)?.parse().ok()?;
-            let hour: u32 = digits.get(8..10).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let min: u32 = digits.get(10..12).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let sec: u32 = digits.get(12..14).and_then(|s| s.parse().ok()).unwrap_or(0);
-            return civil_to_epoch_ms(year, month, day, hour, min, sec);
+    let iso = if let Some(pdf) = raw.strip_prefix("D:") {
+        let n = pdf.bytes().take_while(u8::is_ascii_digit).count();
+        if !matches!(n, 8 | 10 | 12 | 14) {
+            return None;
         }
-    }
-    // ISO-8601: YYYY-MM-DD[T| ]HH:MM[:SS]
-    if raw.len() >= 10
-        && raw.as_bytes().get(4) == Some(&b'-')
-        && raw.as_bytes().get(7) == Some(&b'-')
-    {
-        let year: i32 = raw.get(0..4)?.parse().ok()?;
-        let month: u32 = raw.get(5..7)?.parse().ok()?;
-        let day: u32 = raw.get(8..10)?.parse().ok()?;
-        let (hour, min, sec) = if raw.len() >= 16 {
-            (
-                raw.get(11..13).and_then(|s| s.parse().ok()).unwrap_or(0),
-                raw.get(14..16).and_then(|s| s.parse().ok()).unwrap_or(0),
-                raw.get(17..19).and_then(|s| s.parse().ok()).unwrap_or(0),
-            )
-        } else {
-            (0, 0, 0)
-        };
-        return civil_to_epoch_ms(year, month, day, hour, min, sec);
-    }
-    None
-}
-
-/// Howard Hinnant's civil-to-days algorithm (UTC epoch ms, no external crate).
-fn civil_to_epoch_ms(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    min: u32,
-    sec: u32,
-) -> Option<i64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
-        return None;
-    }
-    let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let d = i64::from(day);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec);
-    Some(secs.saturating_mul(1000))
-}
-
-/// Formats UTC epoch milliseconds as `YYYY-MM-DD HH:MM` for compact display.
-pub(crate) fn format_timestamp_ms(ms: i64) -> String {
-    if ms <= 0 {
-        return String::new();
-    }
-    let secs = ms / 1000;
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    // Hinnant's civil_from_days.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+        let digits = format!("{:0<14}", &pdf[..n]);
+        let offset = pdf[n..].replace('\'', "");
+        format!(
+            "{}-{}-{}T{}:{}:{}{}",
+            &digits[..4],
+            &digits[4..6],
+            &digits[6..8],
+            &digits[8..10],
+            &digits[10..12],
+            &digits[12..],
+            offset
+        )
+    } else if raw.len() == 10 {
+        format!("{raw}T00:00:00Z")
+    } else {
+        raw.to_owned()
+    };
+    let instant = iso
+        .parse::<jiff::Timestamp>()
+        .or_else(|_| format!("{iso}Z").parse())
+        .ok()?;
+    // Early Next saves used the epoch as the writer's missing modification date.
+    (instant != jiff::Timestamp::UNIX_EPOCH).then(|| instant.as_millisecond())
 }
 
 fn created_timestamp_ms(entity: &Entity) -> Option<i64> {
-    [
-        "createdAt",
-        "creationDate",
-        "created",
-        "date",
-        "modifiedAt",
-        "M",
-    ]
-    .into_iter()
-    .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
+    ["createdAt", "creationDate", "created", "date"]
+        .into_iter()
+        .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
 }
 
-fn display_timestamp_ms(entity: &Entity) -> Option<i64> {
+pub(super) fn display_timestamp_ms(entity: &Entity) -> Option<i64> {
     ["modifiedAt", "M", "updatedAt"]
         .into_iter()
         .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
         .or_else(|| created_timestamp_ms(entity))
+}
+
+pub(super) fn time_label(ms: Option<i64>, strings: &Strings) -> Option<String> {
+    ms.and_then(crate::local_time::local_datetime)
+        .map(|time| crate::local_time::format(time, strings.language))
 }
 
 /// Case-insensitive byte ranges in `text` matching `query` (for `StyledText` highlights).
@@ -392,9 +318,6 @@ fn row(entity: &Entity, source_index: usize) -> Row {
         _ => field_text("contents"),
     };
     let created_at_ms = created_timestamp_ms(entity).unwrap_or(0);
-    let time_label = display_timestamp_ms(entity)
-        .map(format_timestamp_ms)
-        .unwrap_or_default();
     let shape_style = shape_style(entity, &text);
     Row {
         id: entity.identity.id.clone(),
@@ -409,7 +332,7 @@ fn row(entity: &Entity, source_index: usize) -> Row {
         text,
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
         created_at_ms,
-        time_label,
+        display_ms: display_timestamp_ms(entity),
         source_index,
         replies,
         deletable: entity.fields.get("readOnly") != Some(&Value::Bool(true)),
@@ -600,19 +523,23 @@ impl Viewer {
             .child(field);
         let Some(rows) = rows else {
             self.clear_note_bounds();
+            let show_loading = self.notes_loading.active(true, cx);
             return div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(header)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(strings.text("common.loading").to_owned()),
-                )
+                .when(show_loading, |panel| {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted)
+                            .child(strings.text("common.loading").to_owned()),
+                    )
+                })
                 .into_any_element();
         };
+        self.notes_loading.active(false, cx);
         if rows.is_empty() {
             self.clear_note_bounds();
             let (title, hint) = if normalized_query.is_empty() {
@@ -762,7 +689,8 @@ impl Viewer {
                     highlight_bg,
                 )));
             }
-            if !row.author.is_empty() || !row.time_label.is_empty() {
+            let time_label = time_label(row.display_ms, &strings).unwrap_or_default();
+            if !row.author.is_empty() || !time_label.is_empty() {
                 let mut meta = div()
                     .flex()
                     .items_center()
@@ -777,11 +705,11 @@ impl Viewer {
                         highlight_bg,
                     )));
                 }
-                if !row.author.is_empty() && !row.time_label.is_empty() {
+                if !row.author.is_empty() && !time_label.is_empty() {
                     meta = meta.child("·");
                 }
-                if !row.time_label.is_empty() {
-                    meta = meta.child(div().flex_none().child(row.time_label.clone()));
+                if !time_label.is_empty() {
+                    meta = meta.child(div().flex_none().child(time_label.clone()));
                 }
                 body = body.child(meta);
             }
@@ -808,27 +736,18 @@ impl Viewer {
                 );
             }
             let delete = row.deletable.then(|| {
-                div()
-                    .id(("note-delete", ix))
-                    .role(Role::Button)
-                    .aria_label(format!("{delete_label} · {heading}"))
-                    .keyboard_control(theme)
-                    .flex_none()
-                    .px_1()
-                    .cursor_pointer()
-                    .child(
-                        gpui::svg()
-                            .path("ph:trash")
-                            .size(px(14.))
-                            .text_color(theme.muted),
-                    )
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        delete_entity.update(cx, |viewer, cx| viewer.delete_note(&delete_id, cx));
-                    })
+                crate::ui::IconButton::new(
+                    ("note-delete", ix),
+                    "ph:trash",
+                    format!("{delete_label} · {heading}"),
+                )
+                .size(px(24.))
+                .icon_size(px(14.))
+                .icon_color(theme.muted)
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    delete_entity.update(cx, |viewer, cx| viewer.delete_note(&delete_id, cx));
+                })
             });
             div()
                 .pb_1()
@@ -836,7 +755,7 @@ impl Viewer {
                     div()
                         .id(("note-row", ix))
                         .role(Role::Button)
-                        .aria_label(row.accessible_name(&heading))
+                        .aria_label(row.accessible_name(&heading, &time_label))
                         .aria_selected(selected)
                         .keyboard_control(theme)
                         .relative()
@@ -938,6 +857,10 @@ impl Viewer {
                 } else {
                     theme.muted
                 }))
+                .when(compact, |d| {
+                    d.tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+                        .tooltip(crate::ui::tooltip(label.clone(), ""))
+                })
                 .when(!compact, |d| d.child(div().truncate().child(label)))
                 .when(on, |d| {
                     d.child(
@@ -1085,10 +1008,16 @@ impl Viewer {
             }
             Panel::Search => {
                 let text = sidebar.text.clone();
+                let label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("sidebar.search")
+                    .to_owned();
                 Some(
                     sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
                         .clone(),
                 )
             }
@@ -1125,6 +1054,79 @@ mod tests {
     }
 
     #[test]
+    fn annotation_time_keeps_the_instant_and_uses_the_selected_language() {
+        let instant = parse_timestamp_ms(&json!("2026-06-15T12:34:00Z")).unwrap();
+        assert_eq!(
+            parse_timestamp_ms(&json!("2026-06-15T16:34:00+04:00")),
+            Some(instant)
+        );
+        assert_eq!(
+            parse_timestamp_ms(&json!("D:20260615080400-04'30'")),
+            Some(instant)
+        );
+        assert!(
+            time_label(Some(instant), &Strings::default())
+                .unwrap()
+                .starts_with("Jun ")
+        );
+    }
+
+    #[test]
+    fn annotation_time_sorts_only_by_creation_and_displays_modification() {
+        let note = entity(
+            "only-modified",
+            0,
+            Kind::Note,
+            json!({
+                "createdAt": null, "modifiedAt": 1781526840000_i64
+            }),
+        );
+        assert_eq!(created_timestamp_ms(&note), None);
+        assert_eq!(display_timestamp_ms(&note), Some(1781526840000));
+    }
+
+    #[test]
+    fn annotation_time_ignores_the_legacy_epoch_without_rewriting_the_note() {
+        for modified in [json!(0), json!("D:19700101000000Z")] {
+            let mut note = entity("legacy", 0, Kind::Note, json!({"modifiedAt": modified}));
+            assert_eq!(display_timestamp_ms(&note), None);
+            note.fields
+                .insert("createdAt".into(), json!(1781526840000_i64));
+            assert_eq!(display_timestamp_ms(&note), Some(1781526840000));
+            assert_eq!(note.fields["modifiedAt"], modified);
+        }
+    }
+
+    #[gpui::test]
+    fn annotation_time_in_the_note_popup_matches_the_list(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("popup-time", cx);
+        cx.simulate_accessibility_activation();
+        let note = entity(
+            "dated",
+            0,
+            Kind::Note,
+            json!({
+                "contents": "Summer", "createdAt": 1781440440000_i64, "modifiedAt": 1781526840000_i64,
+                "position": {"left":0.2,"top":0.2,"width":0.05,"height":0.05}
+            }),
+        );
+        let expected = time_label(row(&note, 0).display_ms, &Strings::default()).unwrap();
+        let draft = crate::pilot_edit::NoteDraft::editing(&note).unwrap();
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.edit_draft(draft, window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("note-window"));
+            assert!(
+                !expected.is_empty() && tree.contains(&expected),
+                "missing {expected}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_row_reads_its_kind_text_and_replies_and_the_filter_matches_them() {
         let strings = Strings::default();
         let highlight = entity(
@@ -1140,11 +1142,12 @@ mod tests {
         assert_eq!(found.kind, "annotations.highlightLabel");
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
-        assert_eq!(found.time_label, "2026-04-12 09:30");
+        assert_eq!(found.display_ms, Some(1775986200000));
+        let label = time_label(found.display_ms, &strings).unwrap();
         assert_eq!(found.replies, vec![("Editor".into(), "Done".into())]);
         assert_eq!(
-            found.accessible_name("Highlight · Page 3"),
-            "Highlight · Page 3 · Check this · Reviewer · 2026-04-12 09:30 · Editor · Done"
+            found.accessible_name("Highlight · Page 3", &label),
+            format!("Highlight · Page 3 · Check this · Reviewer · {label} · Editor · Done")
         );
         assert!(found.selected(Some("a")) && found.deletable);
         for query in [
@@ -1251,13 +1254,13 @@ mod tests {
             ids,
             vec![
                 "p1-undated",
+                "p1-m-only",
                 "p1-early-1",
                 "p1-early-2",
-                "p1-m-only",
                 "p1-late",
                 "p2-early"
             ],
-            "orders by page, then creation time (falling back to M when CreationDate is absent, undated = 0), then source order"
+            "orders by page, then creation time (unknown = 0), then source order"
         );
     }
 

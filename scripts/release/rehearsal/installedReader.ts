@@ -26,9 +26,18 @@ const linuxKeys = {
     quit: 'ctrl+q',
     up: 'Up',
     down: 'Down',
+    tab: 'Tab',
     enter: 'Return',
     escape: 'Escape',
     settings: 'ctrl+comma',
+    'select-all': 'ctrl+a',
+    u: 'u',
+    p: 'p',
+    d: 'd',
+    a: 'a',
+    t: 't',
+    e: 'e',
+    s: 's',
 } as const satisfies Readonly<Record<string, string>>;
 type TKey = keyof typeof linuxKeys;
 const appName = 'EVB Viewer Next';

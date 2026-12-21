@@ -17,6 +17,6 @@
 - In Vue code, re-read objects through a `reactive()` container after insertion, prefer explicit `watch()` sources over `watchEffect()` around mutating helpers, bind composable/async waits and timers to `onScopeDispose`, and key `v-for` on stable IDs rather than translated strings.
 - Prioritize OCR quality and robustness.
 - Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
-- Run release tooling from an up-to-date `origin/main` checkout, and hold `.github/` merges until a live release finishes publishing (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).
+- Run release tooling from an up-to-date `origin/main` checkout, and follow the two-phase release freeze (`APP MERGES OK` / `FREEZE OVER` + `--assert-no-live-release-in-flight`; hold `.github/` merges until publish finishes) (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).
 - Per-push CI runs the fastest platform lanes and defers slower platforms to breakpoints, nightlies, and releases (`scripts/ci/lanes.ts`, `tests/unit/scripts/changedAreaClassifier.test.ts`, `tests/unit/scripts/waitForExactShaCi.test.ts`; details in `docs/release-channels.md`).
-- Any script run from a sparse checkout or helper archive must ship every relative module it imports (`tests/unit/scripts/releasePolicy.test.ts`; details in `docs/release-channels.md`).
+- Any script run from a sparse checkout or helper archive must ship every relative module it imports (`tests/unit/scripts/workflowSubsetClosure.test.ts`, `tests/unit/scripts/releasePolicy.test.ts`; details in `docs/release-channels.md`).

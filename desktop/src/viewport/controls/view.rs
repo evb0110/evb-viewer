@@ -15,15 +15,19 @@ use gpui::{
 };
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-    let (message, error, percent) = update::notice(cx)?;
-    let row = match percent {
-        Some(value) => status::progress(id, message.clone(), Some((value.into(), 100.))),
-        None => status::outcome(id, message.clone(), error),
+    let status = update::panel_status(cx)?;
+    let row = match status.percent {
+        Some(value) => status::progress(id, status.text.clone(), Some((value.into(), 100.))),
+        None => status::outcome(id, status.text.clone(), status.error),
     };
     Some(
-        row.text_color(if error { theme.warning } else { theme.text })
-            .whitespace_normal()
-            .child(message),
+        row.text_color(if status.error {
+            theme.warning
+        } else {
+            theme.text
+        })
+        .whitespace_normal()
+        .child(status.text),
     )
 }
 
@@ -1017,8 +1021,10 @@ impl Viewer {
         self.control(action, focus, cx)
     }
 
-    /// A queued path has no tab yet. Keep the same marker over its page
-    /// until the canvas has actually painted, without resizing the viewport.
+    /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
+    /// revealed only after `LOADING_REVEAL_DELAY` (300 ms), rendered as a plain
+    /// spinner and muted label with no card or static progress bar, and never
+    /// shown on the same frame the page paints.
     pub(in crate::viewport) fn opening_indicator(
         &self,
         cx: &mut Context<Self>,
@@ -1036,7 +1042,10 @@ impl Viewer {
                     .as_deref()
                     .and_then(|p| p.file_name())
                     .map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Presenting) && self.health.problem.is_none() {
+            } else if matches!(self.status, Status::Presenting)
+                && self.health.problem.is_none()
+                && !self.opening_page_ready()
+            {
                 let document = self.document.as_ref()?;
                 if document.source.unavailable(self.page) {
                     return None;
@@ -1051,25 +1060,39 @@ impl Viewer {
                 None => message,
             }
         };
+        if !self.opening_delay.is_shown() {
+            return None;
+        }
         let theme = Theme::new(active.dark);
-        let mut body = div()
+        let scale = active.scale();
+        let spinner = icons::svg("ph:circle-notch").map(|data| {
+            svg()
+                .data(data)
+                .size(px(16. * scale))
+                .flex_none()
+                .text_color(theme.muted)
+        });
+        let mut status = div()
+            .id("opening-document")
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .max_w_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
+            .gap_2()
             .text_sm()
-            .text_color(theme.text)
+            .text_color(theme.muted)
+            .children(spinner)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .child(label.clone()),
+                    .child(label),
             );
         if pending != 0 {
             let cancel = text(cx, "common.cancel");
-            body = body.child(
+            status = status.child(
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
@@ -1089,30 +1112,8 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .px_3()
-                .child(
-                    div()
-                        .id("opening-document")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.overlay)
-                        .child(body)
-                        .child(
-                            div()
-                                .id("opening-progress")
-                                .role(Role::ProgressIndicator)
-                                .aria_label(label)
-                                .h(px(3.))
-                                .bg(theme.primary),
-                        ),
-                )
+                .px_6()
+                .child(status)
                 .into_any_element(),
         )
     }
@@ -1219,7 +1220,7 @@ impl Viewer {
             }
             if let Some(path) = self.options.file.clone() {
                 let retry_viewer = weak.clone();
-                item = item.action(
+                let mut retry =
                     ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| {
                             if viewer.controls.error.is_none() && viewer.retained_output() {
@@ -1238,9 +1239,11 @@ impl Viewer {
                             }
                             application::submit(vec![path.clone()], cx);
                         });
-                    })
-                    .primary(),
-                );
+                    });
+                if !keep_unsaved {
+                    retry = retry.primary();
+                }
+                item = item.action(retry);
             }
             let dismiss_viewer = weak.clone();
             item = item.on_dismiss(move |_, cx| {
@@ -1428,47 +1431,109 @@ impl Viewer {
         )
     }
 
-    pub(crate) fn update_toast(
-        active_viewer: Option<gpui::Entity<Viewer>>,
-        cx: &App,
-    ) -> Option<ToastItem> {
-        let (message, error, percent) = update::notice(cx)?;
-        let tone = if error {
-            ToastTone::Error
-        } else {
-            ToastTone::Info
-        };
-        let lifetime = if percent.is_some() {
-            ToastLifetime::Persistent
-        } else if error {
-            ToastLifetime::Failure
-        } else {
-            ToastLifetime::Default
-        };
-        let mut item = ToastItem::new("app-update", tone, message.clone()).lifetime(lifetime);
-        if error {
-            item = item.details(message.clone()).copy_text(message);
+    pub(crate) fn update_toast(dialog_open: bool, cx: &App) -> Option<ToastItem> {
+        // Never sit an update toast above the Updates modal.
+        if dialog_open {
+            return None;
         }
-        if update::supported(cx)
-            && let Some(viewer) = active_viewer
-        {
-            let weak = viewer.downgrade();
-            item = item.action(
+        let toast = update::toast(cx)?;
+        let seq = toast.seq;
+        let id = format!("app-update-{seq}");
+        let strings = &cx.global::<Settings>().active.strings;
+        let mut item = match toast.kind {
+            update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
+                id,
+                ToastTone::Info,
+                strings.text("updates.availableTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.offerDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Persistent)
+            .action(
                 ToastAction::new(
-                    "show-updates",
-                    text(cx, "settings.updates"),
-                    move |window, cx| {
-                        let _ = weak.update(cx, |viewer, cx| {
-                            if viewer.controls.dialog.is_none() {
-                                viewer.show_panel(Panel::Updates, window, cx);
-                            }
-                        });
-                    },
+                    "download-update",
+                    strings.text("updates.downloadAction").to_owned(),
+                    |_, cx| update::perform(update::Command::Download, cx),
                 )
                 .primary(),
-            );
-        }
-        item = item.on_dismiss(|_, cx| update::dismiss(cx));
+            ),
+            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
+                id,
+                ToastTone::Info,
+                strings.text("updates.readyTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.readyDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Default)
+            .action(
+                ToastAction::new(
+                    "install-update",
+                    strings.text("updates.installAction").to_owned(),
+                    |_, cx| update::perform(update::Command::Install, cx),
+                )
+                .primary(),
+            ),
+            update::UpdateToastKind::UpToDate { version } => ToastItem::new(
+                id,
+                ToastTone::Success,
+                strings.text("updates.upToDateTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.upToDateDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::Applied { version } => ToastItem::new(
+                id,
+                ToastTone::Success,
+                strings
+                    .text("updates.appliedTitle")
+                    .replace("{version}", &version),
+            )
+            .description(strings.text("updates.appliedDescription").to_owned())
+            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+                id,
+                ToastTone::Warning,
+                strings.text("updates.restartHeldTitle").to_owned(),
+            )
+            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .lifetime(ToastLifetime::Persistent),
+            update::UpdateToastKind::Error {
+                key,
+                version,
+                retry_download,
+            } => {
+                let description = update::format_error_text(key, version.as_deref(), strings);
+                let mut err = ToastItem::new(
+                    id,
+                    ToastTone::Error,
+                    strings.text("updates.errorTitle").to_owned(),
+                )
+                .description(description.clone())
+                .details(description.clone())
+                .copy_text(description)
+                .lifetime(ToastLifetime::Failure);
+                if retry_download {
+                    err = err.action(ToastAction::new(
+                        "retry-update-download",
+                        strings.text("common.retry").to_owned(),
+                        |_, cx| update::perform(update::Command::Download, cx),
+                    ));
+                }
+                err
+            }
+        };
+        item = item
+            .on_dismiss(move |_, cx| update::dismiss_toast(seq, cx))
+            .on_expire(move |cx| update::expire_toast(seq, cx));
         Some(item)
     }
 
@@ -1977,11 +2042,7 @@ impl Viewer {
                 if queues.is_empty() {
                     rows.push((text(cx, "print.action"), String::new()));
                 } else {
-                    rows.extend(
-                        queues
-                            .iter()
-                            .map(|queue| (text(cx, "print.title"), queue.clone())),
-                    );
+                    rows.extend(queues.iter().map(|queue| (queue.clone(), String::new())));
                 }
                 ("print.title", rows)
             }
@@ -2109,30 +2170,7 @@ impl Viewer {
         if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
             && (prepared.omitted > 0 || !prepared.warnings.is_empty())
         {
-            let count = if prepared.omitted > 0 {
-                prepared.omitted as usize
-            } else {
-                prepared.warnings.len()
-            };
-            let title_text = text(cx, "print.omittedAnnotationsTitle");
-            let mut warning = settings
-                .active
-                .strings
-                .count("print.omittedAnnotationsDescription", count);
-            if !prepared.warnings.is_empty() {
-                let mut pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
-                pages.sort_unstable();
-                pages.dedup();
-                let list: Vec<String> = pages.iter().map(u32::to_string).collect();
-                let page_label = settings
-                    .active
-                    .strings
-                    .text("print.fileNamePages")
-                    .replace("{pages}", &list.join(", "));
-                warning.push_str(" (");
-                warning.push_str(&page_label);
-                warning.push(')');
-            }
+            let (title_text, warning) = super::super::export::print_warning_copy(prepared, cx);
             modal = modal.child(
                 div()
                     .id("print-warning")
@@ -2381,6 +2419,245 @@ mod tests {
                     "scope {scope:?} close prompt must name {expected_name:?} so multi-file quit prompts are distinguishable: {win_desc:?}"
                 );
             }
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn update_toasts_match_stable_actions_tones_and_never_overlap_modal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{
+            Command as UpdateCommand, Origin as UpdateOrigin, StateSummary, UpdateToastKind,
+            test_support,
+        };
+
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            // 1. UpToDate: Success tone, Default lifetime, ZERO actions (never "show-updates").
+            test_support::emit_toast(
+                UpdateToastKind::UpToDate {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                },
+                cx,
+            );
+            let up_to_date = Viewer::update_toast(false, cx).expect("up-to-date toast");
+            assert_eq!(up_to_date.tone, ToastTone::Success);
+            assert_eq!(up_to_date.lifetime, ToastLifetime::Default);
+            assert!(
+                up_to_date.actions.is_empty(),
+                "up-to-date toast must carry no action buttons"
+            );
+            assert!(
+                Viewer::update_toast(true, cx).is_none(),
+                "toast must never sit above an open Updates modal"
+            );
+
+            // 2. OfferAvailable: Persistent Info toast with primary Download action only.
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let offer = Viewer::update_toast(false, cx).expect("offer toast");
+            assert_eq!(offer.tone, ToastTone::Info);
+            assert_eq!(offer.lifetime, ToastLifetime::Persistent);
+            assert_eq!(offer.actions.len(), 1);
+            assert_eq!(offer.actions[0].id.as_ref(), "download-update");
+            assert!(offer.actions[0].primary);
+            assert!(Viewer::update_toast(true, cx).is_none());
+
+            // Opening Panel::Updates retires the offer toast so closing it does not revive it.
+            assert!(viewer.open_updates_dialog(window, cx));
+            assert!(viewer.updates_dialog_open());
+            assert_eq!(update::toast(cx), None);
+            viewer.close_updates_dialog(window, cx);
+            assert!(!viewer.updates_dialog_open());
+            assert!(Viewer::update_toast(false, cx).is_none());
+
+            // Clicking Download action triggers Command::Download.
+            test_support::emit_toast(
+                UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let offer = Viewer::update_toast(false, cx).expect("offer toast");
+            (offer.actions[0].on_click)(window, cx);
+            assert_eq!(test_support::performed(cx), vec![UpdateCommand::Download]);
+
+            // 3. ReadyToInstall: Info toast with primary Install action only.
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::ReadyToInstall {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let ready = Viewer::update_toast(false, cx).expect("ready toast");
+            assert_eq!(ready.tone, ToastTone::Info);
+            assert_eq!(ready.lifetime, ToastLifetime::Default);
+            assert_eq!(ready.actions.len(), 1);
+            assert_eq!(ready.actions[0].id.as_ref(), "install-update");
+            assert!(ready.actions[0].primary);
+            (ready.actions[0].on_click)(window, cx);
+            assert_eq!(
+                test_support::performed(cx),
+                vec![UpdateCommand::Download, UpdateCommand::Install]
+            );
+
+            // 4. Applied: Success toast, ZERO actions.
+            test_support::emit_toast(
+                UpdateToastKind::Applied {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                },
+                cx,
+            );
+            let applied = Viewer::update_toast(false, cx).expect("applied toast");
+            assert_eq!(applied.tone, ToastTone::Success);
+            assert!(applied.actions.is_empty());
+
+            // 5. RestartHeld: Persistent Warning toast, ZERO actions; dismiss cancels hold.
+            test_support::set_state(
+                StateSummary::Held {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::RestartHeld {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let held_toast = Viewer::update_toast(false, cx).expect("held toast");
+            assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
+            assert!(held_toast.actions.is_empty());
+            (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);
+            assert!(!update::held(cx));
+            assert_eq!(
+                test_support::summary(cx),
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                }
+            );
+
+            // 6. Errors: Failure lifetime, details + copy, Retry ONLY when retry_download is true.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    retry_download: false,
+                },
+                cx,
+            );
+            let check_err = Viewer::update_toast(false, cx).expect("check error toast");
+            assert_eq!(check_err.tone, ToastTone::Error);
+            assert_eq!(check_err.lifetime, ToastLifetime::Failure);
+            assert!(check_err.details.is_some());
+            assert!(check_err.copy_text.is_some());
+            assert!(check_err.actions.is_empty());
+
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::simulate_event(
+                evb_desktop::updates::Event::Refused(evb_updater::Refusal::Unavailable(
+                    "drop".into(),
+                )),
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                UpdateOrigin::Manual,
+                true,
+                false,
+                false,
+                cx,
+            );
+            let dl_err = Viewer::update_toast(false, cx).expect("download error toast");
+            assert_eq!(dl_err.tone, ToastTone::Error);
+            assert_eq!(dl_err.actions.len(), 1);
+            assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
+            assert!(!dl_err.actions[0].primary);
+
+            // 7. Settings Updates section renders cleanly across states with inline controls.
+            viewer.open_settings_page(window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(StateSummary::Checking, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 55,
+                },
+                cx,
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn failed_open_toast_with_retained_unsaved_output_has_only_one_primary_button(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("one-primary", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(
+                        0,
+                        doc.pages[0],
+                        &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.options.file = Some(dir.join("editable.pdf"));
+                viewer.document = None;
+                viewer.status = Status::Failed("failed to open".into());
+                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+                let toast = toasts
+                    .iter()
+                    .find(|t| t.id.as_ref() == "viewer-open-tab-1")
+                    .expect("failed open toast present");
+                let ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+                assert_eq!(ids, vec!["save-output", "retry-open"]);
+                let primaries: Vec<&str> = toast
+                    .actions
+                    .iter()
+                    .filter(|a| a.primary)
+                    .map(|a| a.id.as_ref())
+                    .collect();
+                assert_eq!(
+                    primaries,
+                    vec!["save-output"],
+                    "retained unsaved output toast must have only Save As as primary button"
+                );
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }

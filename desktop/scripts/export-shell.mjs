@@ -32,6 +32,61 @@ function flatten(messages, prefix = '') {
 }
 
 const base = flatten(LOCALE_MESSAGES[DEFAULT_LOCALE]);
+// Capture Stable's date format with a single-digit day and hour to distinguish
+// zero-padded fields. Take the month in context (including grammatical case).
+function localDateFormat(code, index) {
+    const formatter = new Intl.DateTimeFormat(code, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'UTC',
+    });
+    const parts = (month, hour) => formatter.formatToParts(Date.UTC(2026, month, 3, hour, 5));
+    const part = (fields, key) => fields.find(({ type }) => type === key).value;
+    const months = Array.from({ length: 12 }, (_, month) => part(parts(month, 4), 'month'));
+    const sample = parts(0, 4);
+    const twelveHour = sample.some(({ type }) => type === 'dayPeriod');
+    const pattern = sample
+        .map(({ type, value }) => {
+            switch (type) {
+                case 'literal':
+                    // Older Node releases return a narrow space in parts where format() uses a space.
+                    return value.replaceAll('\u202f', ' ');
+                case 'month':
+                    return '{month}';
+                case 'year':
+                    return '{year}';
+                case 'day':
+                    return value.startsWith('0') ? '{day:02}' : '{day}';
+                case 'hour':
+                    return value.startsWith('0') ? '{hour:02}' : '{hour}';
+                case 'minute':
+                    return '{minute:02}';
+                case 'dayPeriod':
+                    return '{period}';
+                default:
+                    throw new Error(`Unexpected date field ${code}.${type}`);
+            }
+        })
+        .join('');
+    const clock = twelveHour
+        ? `
+        let period = if hour < 12 { ${JSON.stringify(part(sample, 'dayPeriod'))} } else { ${JSON.stringify(part(parts(0, 16), 'dayPeriod'))} };
+        let hour = (hour + 11) % 12 + 1;`
+        : '';
+    return `${index} => {
+        let month = ${JSON.stringify(months)}[month_index];${clock}
+        format!(${JSON.stringify(pattern)})
+    },`;
+}
+
+writeFileSync(
+    join(output, 'local_time.rs'),
+    `match language {
+        ${LOCALE_DEFINITIONS.map(({ code }, index) => localDateFormat(code, index)).join('\n')}
+        _ => unreachable!("unknown catalog language"),
+    }`,
+);
+
 const chunks = [];
 const names = [];
 for (const { code, name } of LOCALE_DEFINITIONS) {

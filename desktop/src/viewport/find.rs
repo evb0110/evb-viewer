@@ -379,6 +379,172 @@ mod tests {
             assert_eq!(viewer.tab.sidebar.as_ref().unwrap().panel, Panel::Search);
         });
     }
+
+    #[gpui::test]
+    fn search_panel_disables_prev_next_tab_stops_and_escape_returns_to_query(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Focusable;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-panel-a11y", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.focus_search(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        // Without matches, Previous/Next expose disabled in the accessibility tree and
+        // are omitted from keyboard tab stops (not tracked by focus handles).
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let prev = sidebar.focuses.previous.clone();
+            let next = sidebar.focuses.next.clone();
+            assert!(!prev.is_focused(window));
+            assert!(!next.is_focused(window));
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                let mut disabled_count = 0usize;
+                fn count_disabled_step(node: &serde_json::Value, out: &mut usize) {
+                    if let Some(name) = node.get("name").and_then(|v| v.as_str())
+                        && (name == "Previous match" || name == "Next match")
+                    {
+                        assert_eq!(
+                            node.get("disabled").and_then(|v| v.as_bool()),
+                            Some(true),
+                            "empty-match search step button {name:?} must expose disabled: {node}"
+                        );
+                        *out += 1;
+                    }
+                    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+                        for child in children {
+                            count_disabled_step(child, out);
+                        }
+                    }
+                }
+                count_disabled_step(&parsed, &mut disabled_count);
+                assert_eq!(
+                    disabled_count, 2,
+                    "expected Previous and Next match buttons"
+                );
+            }
+        });
+
+        // Escape while focused in the search result list returns focus to the query field.
+        cx.update(|window, cx| {
+            let list_focus = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .focuses
+                .list
+                .clone();
+            view.update(cx, |viewer, cx| {
+                viewer.run_search("", cx);
+                if let Some(found) = viewer.found_mut() {
+                    found.results.push(super::Hit {
+                        page_number: 1,
+                        page_match_index: 0,
+                        match_index: 0,
+                        start_offset: 0,
+                        end_offset: 6,
+                        excerpt: Excerpt {
+                            prefix: false,
+                            suffix: false,
+                            before: String::new(),
+                            matched: "sample".into(),
+                            after: String::new(),
+                        },
+                    });
+                    found.current = Some(0);
+                }
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&list_focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let query = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.query.as_ref())
+                .expect("query field")
+                .clone();
+            assert!(
+                query.focus_handle(cx).is_focused(window),
+                "Escape in search results list must return keyboard focus to the query field"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn rendered_surfaces_expose_accessible_names_on_all_buttons_and_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("a11y-names-guard", cx);
+        let check_tree = |surface: &str, json: &str| {
+            let parsed: serde_json::Value = serde_json::from_str(json).expect("valid a11y json");
+            fn walk(node: &serde_json::Value, surface: &str, missing: &mut Vec<String>) {
+                let role = node.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                if matches!(role, "Button" | "Tab" | "ToggleButton" | "Switch") {
+                    let name = node
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if name.is_empty() {
+                        missing.push(format!("{surface}: unnamed {role}: {node}"));
+                    }
+                }
+                if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+                    for child in children {
+                        walk(child, surface, missing);
+                    }
+                }
+            }
+            let mut missing = Vec::new();
+            walk(&parsed, surface, &mut missing);
+            assert!(
+                missing.is_empty(),
+                "every interactive clickable must expose a non-empty accessible name:\n{}",
+                missing.join("\n")
+            );
+        };
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+            window.draw(cx).clear(cx);
+            if let Some(json) = window.debug_a11y_tree_json() {
+                check_tree("reader+pages", &json);
+            }
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+            if let Some(json) = window.debug_a11y_tree_json() {
+                check_tree("reader+search", &json);
+            }
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx)
+            });
+            window.draw(cx).clear(cx);
+            if let Some(json) = window.debug_a11y_tree_json() {
+                check_tree("reader+bookmarks", &json);
+            }
+        });
+    }
 }
 
 /// Which match of an arriving window becomes current.
@@ -403,7 +569,7 @@ pub(super) struct Found {
     current: Option<usize>,
     want: Want,
     offset: Offset,
-    searching: bool,
+    pub(super) searching: bool,
     progress: Option<(u32, u32)>,
     error: Option<String>,
     started: Instant,
@@ -983,7 +1149,12 @@ impl Viewer {
         moved
     }
 
-    fn list_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !event.keystroke.modifiers.modified() && event.keystroke.key.as_str() == "escape" {
+            self.focus_search(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let Some(found) = self.found() else {
             return;
         };
@@ -1023,12 +1194,14 @@ impl Viewer {
         let focuses = &sidebar.focuses;
         let has_matches = found.is_some_and(|f| !f.results.is_empty());
         let button =
-            |id: &'static str, label: String, glyph: &'static str, handle: &FocusHandle| {
+            |id: &'static str, label: String, glyph: &'static str, handle: Option<&FocusHandle>| {
                 div()
                     .id(id)
                     .role(Role::Button)
-                    .aria_label(label)
-                    .track_focus(handle)
+                    .aria_label(label.clone())
+                    .when_some(handle, |el, h| el.track_focus(h))
+                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+                    .tooltip(crate::ui::tooltip(label, ""))
                     .flex_none()
                     .px_2()
                     .py_1()
@@ -1050,18 +1223,26 @@ impl Viewer {
                 )
             };
             let handle = handle.clone();
-            button(id, strings.text(key).to_owned(), glyph, &handle)
-                .when(!has_matches, |b| b.opacity(0.45))
-                .when(has_matches, |b| {
-                    b.cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.focus(&handle, cx);
-                        })
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.input("search-step", json!({"forward": forward}));
-                            viewer.step_match(forward, cx)
-                        }))
-                })
+            button(
+                id,
+                strings.text(key).to_owned(),
+                glyph,
+                has_matches.then_some(&handle),
+            )
+            .when(!has_matches, |b| {
+                b.opacity(0.45)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(has_matches, |b| {
+                b.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.focus(&handle, cx);
+                    })
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        viewer.input("search-step", json!({"forward": forward}));
+                        viewer.step_match(forward, cx)
+                    }))
+            })
         };
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
@@ -1080,7 +1261,7 @@ impl Viewer {
                         id,
                         strings.text(key).to_owned(),
                         glyph,
-                        &focuses.options[index],
+                        Some(&focuses.options[index]),
                     )
                     .aria_toggled(if on {
                         accesskit::Toggled::True
@@ -1127,17 +1308,23 @@ impl Viewer {
                     f.error.as_ref().unwrap()
                 )
             }
-            Some(f) if f.searching => match f.progress {
-                Some((scanned, total)) => format!(
-                    "{} {}",
-                    strings.text("searchResults.searching"),
-                    strings
-                        .text("searchResults.pagesProgress")
-                        .replace("{processed}", &scanned.to_string())
-                        .replace("{total}", &total.to_string())
-                ),
-                None => strings.text("searchResults.searching").to_owned(),
-            },
+            Some(f) if f.searching => {
+                if !self.search_loading.is_shown() {
+                    String::new()
+                } else {
+                    match f.progress {
+                        Some((scanned, total)) => format!(
+                            "{} {}",
+                            strings.text("searchResults.searching"),
+                            strings
+                                .text("searchResults.pagesProgress")
+                                .replace("{processed}", &scanned.to_string())
+                                .replace("{total}", &total.to_string())
+                        ),
+                        None => strings.text("searchResults.searching").to_owned(),
+                    }
+                }
+            }
             Some(f) if f.results.is_empty() => strings.text("searchResults.noResults").to_owned(),
             Some(f) => {
                 let current = f.current.and_then(|i| f.results.get(i));

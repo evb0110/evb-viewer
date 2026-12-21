@@ -39,6 +39,12 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 const RAIL: f32 = 320.;
 const PAGE_LIST: f32 = 176.;
+/// Under Stable's 40rem the settings go below the preview, beside an 8rem page
+/// column, and the two keep its 16rem and 12rem heights.
+const NARROW_PANE: f32 = 640.;
+const NARROW_PAGE_LIST: f32 = 128.;
+const NARROW_PREVIEW_HEIGHT: f32 = 256.;
+const NARROW_SETTINGS_HEIGHT: f32 = 192.;
 /// Scan-cleanup thumbnail rail geometry (PR-S14, reuses B4 thumbnail lane & policies).
 const SCAN_RAIL_MARGIN: f32 = 8.0;
 const SCAN_RAIL_GAP: f32 = 12.0;
@@ -763,6 +769,8 @@ fn scan_rail_count_badge(
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
+    /// Whether the pane is under `NARROW_PANE`, as measured at the last frame.
+    narrow: bool,
     row: usize,
     page: u32,
     /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
@@ -823,6 +831,7 @@ impl Default for Workspace {
         Self {
             open: false,
             focus: None,
+            narrow: false,
             row: 0,
             page: 0,
             selected: BTreeSet::new(),
@@ -3309,6 +3318,10 @@ impl Viewer {
         }));
     }
 
+    pub(super) fn scan_preview_pending(&self) -> bool {
+        self.scan.pending.is_some()
+    }
+
     fn scan_status(&self, cx: &App) -> Option<(String, bool)> {
         let shared = self.shared()?;
         let document = shared.read(cx);
@@ -3395,7 +3408,7 @@ impl Viewer {
                 true,
             ));
         }
-        if self.scan.pending.is_some() {
+        if self.scan.pending.is_some() && self.scan_loading.is_shown() {
             return Some((
                 strings
                     .text(if self.scan.shown.is_some() {
@@ -4439,7 +4452,11 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(PAGE_LIST))
+            .w(px(if self.scan.narrow {
+                NARROW_PAGE_LIST
+            } else {
+                PAGE_LIST
+            }))
             .h_full()
             .min_h_0()
             .border_r_1()
@@ -4463,13 +4480,15 @@ impl Viewer {
             .aria_label(SharedString::from(text(cx, "scanCleanup.settings.title")))
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(RAIL))
-            .h_full()
-            .min_h_0()
+            .map(|s| {
+                if self.scan.narrow {
+                    s.flex_1().min_h(px(NARROW_SETTINGS_HEIGHT)).border_t_1()
+                } else {
+                    s.flex_none().w(px(RAIL)).h_full().min_h_0().border_r_1()
+                }
+            })
             .gap_1()
             .p_2()
-            .border_r_1()
             .border_color(theme.border)
             .overflow_y_scroll();
         for (index, row) in rows.into_iter().enumerate() {
@@ -4677,6 +4696,8 @@ impl Viewer {
             .role(Role::Toolbar)
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .flex()
+            .flex_none()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_2()
@@ -4708,6 +4729,7 @@ impl Viewer {
             let current = focused && index == selected;
             let mut button = div()
                 .id(act.id())
+                .debug_selector(move || act.id().to_string())
                 .role(Role::Button)
                 .aria_label(SharedString::from(row.label.clone()))
                 .aria_selected(current)
@@ -4739,8 +4761,11 @@ impl Viewer {
             bar = bar.child(
                 div()
                     .id("scan-status")
+                    .debug_selector(|| "scan-status".into())
                     .role(if error { Role::Alert } else { Role::Status })
                     .aria_label(SharedString::from(message.clone()))
+                    .min_w_0()
+                    .whitespace_normal()
                     .text_sm()
                     .text_color(if error { theme.warning } else { theme.muted })
                     .child(message),
@@ -5173,6 +5198,7 @@ impl Viewer {
         };
         div()
             .id("scan-preview")
+            .debug_selector(|| "scan-preview".into())
             .role(Role::Region)
             .aria_label(SharedString::from(
                 strings.text("scanCleanup.preview.title").to_owned(),
@@ -5181,7 +5207,13 @@ impl Viewer {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .min_h_0()
+            .map(|s| {
+                if self.scan.narrow {
+                    s.min_h(px(NARROW_PREVIEW_HEIGHT))
+                } else {
+                    s.min_h_0()
+                }
+            })
             .p_2()
             .gap_1()
             .children(notes.into_iter().enumerate().map(|(index, note)| {
@@ -5303,29 +5335,73 @@ impl Viewer {
         let rail = self.scan_rail(rows, focused, &theme, cx);
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, cx);
+        let body = if self.scan.narrow {
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h(px(NARROW_PREVIEW_HEIGHT + NARROW_SETTINGS_HEIGHT))
+                .child(pages)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(preview)
+                        .child(rail),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .child(rail)
+                .child(pages)
+                .child(preview)
+        };
+        let entity = cx.entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let narrow = bounds.size.width < px(NARROW_PANE);
+                if entity.read(cx).scan.narrow != narrow {
+                    let entity = entity.clone();
+                    // A notification made while the frame is drawn is dropped.
+                    cx.defer(move |cx| {
+                        entity.update(cx, |viewer, cx| {
+                            viewer.scan.narrow = narrow;
+                            cx.notify();
+                        })
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        // A pane too short for the narrow arrangement scrolls as a whole.
+        let content = div()
+            .id("scan-cleanup")
+            .role(Role::Region)
+            .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
+            .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_y_scroll()
+            .child(toolbar)
+            .child(body);
         Some(
             div()
-                .id("scan-cleanup")
-                .role(Role::Region)
-                .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
-                .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
-                .flex()
-                .flex_col()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .child(toolbar)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .child(rail)
-                        .child(pages)
-                        .child(preview),
-                )
+                .child(measure)
+                .child(content)
                 .into_any_element(),
         )
     }
@@ -5775,5 +5851,65 @@ mod tests {
         const {
             assert!(SCAN_RAIL_GAP >= 12.0);
         }
+    }
+
+    #[gpui::test]
+    fn narrow_panes_keep_the_preview_and_every_command_on_screen(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-narrow", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        for locale in ["de", "ru"] {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>().active.strings =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language(locale));
+                window.refresh();
+            });
+            for (width, height) in [(480., 320.), (600., 800.), (1024., 684.)] {
+                cx.simulate_resize(size(px(width), px(height)));
+                cx.run_until_parked();
+                for id in [
+                    "scan-zoomout",
+                    "scan-zoomreset",
+                    "scan-zoomin",
+                    "scan-cleanup",
+                    "scan-cleanuppage",
+                    "scan-status",
+                ] {
+                    let Some(bounds) = cx.debug_bounds(id) else {
+                        assert_eq!(id, "scan-status", "{id} is missing");
+                        continue;
+                    };
+                    assert!(
+                        bounds.left() >= px(0.) && bounds.right() <= px(width),
+                        "{locale} {width}: {id} {bounds:?}"
+                    );
+                }
+                let preview = cx.debug_bounds("scan-preview").unwrap();
+                assert!(
+                    preview.right() <= px(width) && preview.size.width >= px(300.),
+                    "{locale} {width}: preview {preview:?}"
+                );
+            }
+        }
+        // The shortest window scrolls down to the commands and then the preview.
+        cx.simulate_resize(size(px(480.), px(320.)));
+        cx.run_until_parked();
+        let visible = |bounds: Bounds<Pixels>| bounds.top() < px(320.) && bounds.bottom() > px(0.);
+        let mut seen_cleanup = false;
+        let mut seen_preview = false;
+        for _ in 0..8 {
+            seen_cleanup |= visible(cx.debug_bounds("scan-cleanup").unwrap());
+            seen_preview |= visible(cx.debug_bounds("scan-preview").unwrap());
+            cx.simulate_event(ScrollEvent {
+                position: point(px(300.), px(200.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                modifiers: Modifiers::none(),
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        assert!(seen_cleanup && seen_preview);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

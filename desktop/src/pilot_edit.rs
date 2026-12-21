@@ -75,6 +75,13 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 
+/// The native writer uses the Unix epoch for a missing batch date, including on sticky notes.
+fn modified_at() -> String {
+    jiff::Timestamp::now()
+        .strftime("D:%Y%m%d%H%M%SZ")
+        .to_string()
+}
+
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
     let Value::Object(mut fields) = fields else {
         unreachable!("fields are an object")
@@ -343,6 +350,10 @@ impl NoteDraft {
 
     pub(crate) fn marker(&self) -> Option<geometry::Rect> {
         kinds::bounds(&self.base)
+    }
+
+    pub(crate) fn annotation(&self) -> &Entity {
+        &self.base
     }
 
     pub fn page(&self) -> usize {
@@ -1882,8 +1893,9 @@ fn write(
 fn write_batch(
     input: &Path,
     written: &[Entity],
-    payload: Value,
+    mut payload: Value,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    payload["modifiedAt"] = modified_at().into();
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});

@@ -151,6 +151,36 @@ mod tests {
         );
     }
 
+    /// MuPDF writes `/Encrypt` directly in the trailer. User password "test",
+    /// owner password "reader".
+    #[test]
+    fn a_direct_encrypt_dictionary_accepts_only_its_passwords() {
+        let pdf = include_bytes!("../fixtures/direct-encrypt.pdf");
+        let decrypt = |password| {
+            let mut sink = Vec::new();
+            decrypt_source_to_sink(pdf.as_slice(), pdf.len() as u64, password, &mut sink)
+                .map(|report| (report.outcome, sink))
+        };
+        for password in ["test", "reader"] {
+            let (outcome, plain) = decrypt(Some(password)).unwrap();
+            assert_eq!(outcome, DecryptOutcome::Rewritten, "{password}");
+            let document = Document::load_mem(&plain).unwrap();
+            assert!(!document.trailer.has(b"Encrypt"), "{password}");
+            assert_eq!(document.get_pages().len(), 2, "{password}");
+        }
+        for password in [Some("Test"), Some(""), None] {
+            assert_eq!(
+                decrypt(password)
+                    .unwrap_err()
+                    .downcast_ref::<NativeError>()
+                    .unwrap()
+                    .code,
+                NativeErrorCode::NeedsPassword,
+                "{password:?}"
+            );
+        }
+    }
+
     #[test]
     fn decrypt_source_to_sink_opens_plaintext_with_encrypt_comment_without_reading_body_stream() {
         use std::cell::Cell;

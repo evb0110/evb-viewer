@@ -44,7 +44,6 @@ pub(super) struct Reader {
     grant: Grant,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
-    sizes_pending: std::sync::atomic::AtomicBool,
     pub catalog: Option<crate::engine::PdfCatalog>,
     pub djvu: Option<Djvu>,
     queue: Arc<Mutex<Queue>>,
@@ -94,21 +93,11 @@ impl Readers {
         grant: Grant,
         revision: String,
         pages: Vec<PageBox>,
-        sizes_pending: bool,
-        read_catalog: bool,
+        catalog: Option<crate::engine::PdfCatalog>,
         djvu: Option<Djvu>,
         session: Session,
         lease: Option<Arc<ReadLease>>,
     ) -> Result<Arc<Reader>, Error> {
-        // Resolve /OpenAction on the open worker, before the first frame and
-        // outside the registry lock. All linked views share this revision.
-        // Skip spawning `readCatalog` when `readViewerData(document)` already proved
-        // there are neither destinations nor page labels (V-R11).
-        let catalog = if djvu.is_none() && read_catalog {
-            crate::engine::read_pdf_catalog(&grant.path).ok()
-        } else {
-            None
-        };
         let mut readers = self.0.lock().unwrap();
         if let Some(reader) = readers
             .iter()
@@ -125,7 +114,6 @@ impl Readers {
             grant: grant.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
-            sizes_pending: std::sync::atomic::AtomicBool::new(sizes_pending),
             catalog,
             djvu,
             queue: queue.clone(),
@@ -157,15 +145,6 @@ impl Reader {
         self.pages.read().unwrap().len()
     }
 
-    pub(super) fn sizes_pending(&self) -> bool {
-        self.sizes_pending.load(Ordering::Acquire)
-    }
-
-    pub(super) fn set_exact_pages(&self, exact: Vec<PageBox>) {
-        *self.pages.write().unwrap() = exact;
-        self.sizes_pending.store(false, Ordering::Release);
-    }
-
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
         self.revision == revision && self.grant.same_document(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
@@ -193,7 +172,6 @@ impl Reader {
             grant,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
-            sizes_pending: std::sync::atomic::AtomicBool::new(false),
             catalog: None,
             djvu: None,
             queue: Arc::new(Mutex::new(Queue::default())),
@@ -703,6 +681,25 @@ fn run(
     let _ = session.close();
 }
 
+/// Collects serials from `in_flight` that can safely be cancelled via the
+/// engine's cumulative `Cancel { generation }` command (R04.3): only the
+/// contiguous unwanted prefix is eligible, stopping at the first still-wanted
+/// slot so an earlier wanted decode is never cancelled.
+fn pipelined_cancel_serials(in_flight: &mut VecDeque<InFlight>, queue: &Queue) -> Vec<u64> {
+    let mut serials = Vec::new();
+    for (index, item) in in_flight.iter_mut().enumerate() {
+        let unwanted = queue.active.get(index).is_none_or(|batch| !batch.wanted());
+        if !unwanted {
+            break;
+        }
+        if item.cancel_sent.is_none() {
+            serials.push(item.serial);
+            item.cancel_sent = Some(Instant::now());
+        }
+    }
+    serials
+}
+
 fn wait_pipelined(
     session: &mut Session,
     in_flight: &mut VecDeque<InFlight>,
@@ -724,15 +721,12 @@ fn wait_pipelined(
                 }
             }
         }
-        {
+        let to_cancel = {
             let guard = queue.lock().unwrap();
-            for (index, item) in in_flight.iter_mut().enumerate() {
-                let unwanted = guard.active.get(index).is_none_or(|batch| !batch.wanted());
-                if unwanted && item.cancel_sent.is_none() {
-                    let _ = session.cancel(item.serial);
-                    item.cancel_sent = Some(Instant::now());
-                }
-            }
+            pipelined_cancel_serials(in_flight, &guard)
+        };
+        for serial in to_cancel {
+            let _ = session.cancel(serial);
         }
         let front = in_flight.front().expect("non-empty pipeline");
         if front
@@ -1053,5 +1047,59 @@ mod tests {
         let error = recheck_djvu(&grant, &components).unwrap_err();
         assert_eq!(error.code, "stale-revision");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pipelined_cancel_never_cancels_past_an_earlier_still_wanted_slot() {
+        let mut queue = Queue::default();
+        let make_demand = |page: u32| {
+            let mut d = demand();
+            if let Some(k) = d.key.as_mut() {
+                k.page = page;
+            }
+            if let Work::Pdf(tile, _) = &mut d.work {
+                tile.page = page;
+            }
+            d
+        };
+        let (a, _rx_a) = interest(1);
+        let (b, _rx_b) = interest(2);
+        let (c, _rx_c) = interest(3);
+        let sender_a = a.sender.clone();
+        let sender_b = b.sender.clone();
+        queue.submit(make_demand(1), a);
+        queue.submit(make_demand(2), b);
+        queue.submit(make_demand(3), c);
+
+        let mut in_flight = VecDeque::new();
+        for serial in [2u64, 3, 4] {
+            let d = queue.next().unwrap();
+            in_flight.push_back(InFlight {
+                demand: d,
+                serial,
+                started: Instant::now(),
+                cancel_sent: None,
+            });
+        }
+        // Withdraw the middle slot (serial 3) while serial 2 is still wanted.
+        queue.withdraw(&sender_b, Some(&[]));
+        assert!(queue.active[0].wanted());
+        assert!(!queue.active[1].wanted());
+        assert!(queue.active[2].wanted());
+
+        // Engine `Cancel { generation }` is cumulative (<= N), so cancelling serial 3
+        // would also cancel the still-wanted serial 2 (R04.3).
+        let cancelled = pipelined_cancel_serials(&mut in_flight, &queue);
+        assert!(
+            cancelled.is_empty(),
+            "must not emit cumulative Cancel past an earlier still-wanted slot: got {cancelled:?}"
+        );
+
+        // Once the front slot (serial 2) also becomes unwanted, cancelling the contiguous
+        // unwanted prefix [2, 3] is safe and must stop before wanted slot 4.
+        queue.withdraw(&sender_a, Some(&[]));
+        let cancelled_prefix = pipelined_cancel_serials(&mut in_flight, &queue);
+        assert_eq!(cancelled_prefix, vec![2, 3]);
+        assert!(in_flight[2].cancel_sent.is_none());
     }
 }

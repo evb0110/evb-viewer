@@ -42,6 +42,7 @@ mod job_check;
 mod jobs;
 mod layout;
 mod ledger;
+mod local_time;
 mod ocr;
 mod output;
 mod page_labels;

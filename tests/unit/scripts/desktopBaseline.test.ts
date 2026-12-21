@@ -2,8 +2,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
-import { pairedHasFailure, runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
-import { METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
+import { pairedHasFailure, runDesktopPilot, summarize, type IRunRecord } from '@scripts/diagnostics/desktopBaseline';
+import { comparePilotPairs, METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 import {
     evaluateCycles,
     evaluateTeardown,
@@ -466,5 +466,55 @@ const timer = setInterval(() => {
         expect(() => resolveKwinCaptureOrigin(csd!, [2080, 1680], 2, { width: 2000, height: 1600 })).toThrow(
             'Placed window lies outside the screen capture',
         );
+    });
+
+    it('preserves native graphics adapter and software flag in paired and single case summaries', () => {
+        const makeRecord = (app: 'electron' | 'evb-viewer-next', run: number, adapter: string, software: boolean): IRunRecord => ({
+            app,
+            lane: 'windows-11-x64',
+            caseId: 'P02',
+            run,
+            warmup: false,
+            startedAt: '2026-12-21T00:00:00.000Z',
+            fixture: null,
+            clock: null,
+            captureWindows: [],
+            failure: null,
+            firstSignal: { name: 'first-content', epochMs: 120, msFromProcessStart: 120 },
+            memory: {
+                method: 'test',
+                firstContent: { atEpochMs: 1, bytes: 100 * 1024 * 1024, privateCommitBytes: null, pids: [1] },
+                busyPeak: { atEpochMs: 2, bytes: 140 * 1024 * 1024, privateCommitBytes: null, pids: [1] },
+                busySampleCount: 5,
+                settled45s: { atEpochMs: 3, bytes: 90 * 1024 * 1024, privateCommitBytes: null, pids: [1] },
+            },
+            firstPageMatch: { page: 1, pass: true, score: 1, neighbourScores: [] },
+            jumps: [],
+            blankOrStale: {
+                sampleCount: 10,
+                traceMs: 1000,
+                longestMs: 0,
+                longestAtMs: null,
+                longestBlankOnlyMs: 0,
+                unrecovered: false,
+                scrollRange: { top: 400, left: 0 },
+            },
+            measurementOverlap: { busySamples: 0, traceSamples: 0, jumpWindows: 0 },
+            environment:
+                app === 'evb-viewer-next'
+                    ? { displayServer: 'windows', backend: 'd3d11', adapter, software }
+                    : { displayServer: 'windows' },
+        });
+
+        const hardwarePairs = Array.from({ length: 5 }, (_, index) => ({
+            baseline: makeRecord('electron', index + 1, 'Intel UHD Graphics 630', false),
+            candidate: makeRecord('evb-viewer-next', index + 1, 'Intel UHD Graphics 630', false),
+        }));
+        const paired = comparePilotPairs(hardwarePairs, { platform: 'win32', finalBatch: true });
+        expect(paired.failures).toEqual([]);
+        expect(paired.nativeGraphics).toEqual([{ backend: 'd3d11', adapter: 'Intel UHD Graphics 630', software: false }]);
+
+        const single = summarize([makeRecord('evb-viewer-next', 1, 'Microsoft Basic Render Driver', true)]);
+        expect(single[0]?.nativeGraphics).toEqual([{ backend: 'd3d11', adapter: 'Microsoft Basic Render Driver', software: true }]);
     });
 });

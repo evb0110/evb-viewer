@@ -157,6 +157,26 @@ pub fn rotate_rect(
     }
 }
 
+/// Whether `stand_in` (mapped into `probe`'s rotation and raster dimensions)
+/// overlaps at least one requested tile rectangle in `targets` (R04.2).
+fn stand_in_overlaps_targets(probe: &TileKey, stand_in: &TileKey, targets: &[TileKey]) -> bool {
+    let delta_rot = (360 + probe.rotation - stand_in.rotation) % 360;
+    let (rect, (rw, rh)) = rotate_rect(stand_in.rect, stand_in.raster, delta_rot);
+    let sx = f64::from(probe.raster.0) / f64::from(rw.max(1));
+    let sy = f64::from(probe.raster.1) / f64::from(rh.max(1));
+    let s_left = f64::from(rect[0]) * sx;
+    let s_top = f64::from(rect[1]) * sy;
+    let s_right = s_left + f64::from(rect[2]) * sx;
+    let s_bottom = s_top + f64::from(rect[3]) * sy;
+    targets.iter().any(|target| {
+        let t_left = f64::from(target.rect[0]);
+        let t_top = f64::from(target.rect[1]);
+        let t_right = t_left + f64::from(target.rect[2]);
+        let t_bottom = t_top + f64::from(target.rect[3]);
+        s_left < t_right && s_right > t_left && s_top < t_bottom && s_bottom > t_top
+    })
+}
+
 #[derive(Debug)]
 enum State<I> {
     /// Charged, request not sent yet.
@@ -998,11 +1018,18 @@ impl<I> Tiles<I> {
         self.reveal_page_with_thumbnails(probe, page_keys, false)
     }
 
+    /// Whether at least one retained/visible viewport stand-in tile for `probe`
+    /// actually overlaps any target tile in `page_keys` (R04.2).
+    pub fn has_visible_stand_in(&self, probe: &TileKey, page_keys: &[TileKey]) -> bool {
+        self.stand_ins(probe)
+            .any(|(key, _)| stand_in_overlaps_targets(probe, key, page_keys))
+    }
+
     /// Like [`Self::reveal_page`], optionally falling back to a cached
     /// thumbnail for `(document, page)` at any bucket when no viewport
-    /// stand-in exists during fast motion (D44). A thumbnail covers the whole
-    /// page as a single complete image, preserving D33 until full-res sharp
-    /// tiles replace it.
+    /// stand-in overlaps the visible target tiles during fast motion (D44, R04.2).
+    /// A thumbnail covers the whole page as a single complete image, preserving
+    /// D33 until full-res sharp tiles replace it.
     pub fn reveal_page_with_thumbnails<'a>(
         &'a self,
         probe: &'a TileKey,
@@ -1017,10 +1044,15 @@ impl<I> Tiles<I> {
             PageReveal::Complete(sharp)
         } else {
             let stand_ins: Vec<_> = self.stand_ins(probe).collect();
-            if !stand_ins.is_empty() {
+            let covers_viewport = stand_ins
+                .iter()
+                .any(|(key, _)| stand_in_overlaps_targets(probe, key, page_keys));
+            if covers_viewport {
                 PageReveal::StandIns(stand_ins)
             } else if allow_thumbnail && let Some(thumbnail) = self.thumbnail_image(probe) {
                 PageReveal::StandIns(vec![thumbnail])
+            } else if !stand_ins.is_empty() {
+                PageReveal::StandIns(stand_ins)
             } else {
                 PageReveal::Shell
             }
@@ -1040,7 +1072,10 @@ impl<I> Tiles<I> {
         let mut best_group: Option<(Group<'a>, Rank)> = None;
         for (key, entry) in &self.entries {
             if entry.thumbnail
-                || !matches!(entry.state, State::Retained(_) | State::Visible(_))
+                || !matches!(
+                    entry.state,
+                    State::Retained(_) | State::Visible(_) | State::UploadPending(_)
+                )
                 || key.document != page.document
                 || key.page != page.page
                 || key.same_raster(page)
@@ -1076,7 +1111,8 @@ impl<I> Tiles<I> {
                 if entry.thumbnail {
                     continue;
                 }
-                if let State::Retained(image) | State::Visible(image) = &entry.state
+                if let State::Retained(image) | State::Visible(image) | State::UploadPending(image) =
+                    &entry.state
                     && key.document == page.document
                     && key.page == page.page
                     && key.revision.as_ref() == rev
@@ -1090,6 +1126,84 @@ impl<I> Tiles<I> {
             }
         }
         tiles.into_iter()
+    }
+
+    /// Snapshots painted non-thumbnail tiles covering pages currently in `plan`
+    /// plus immediate neighbours (read-ahead / retained pages within ±2 pages)
+    /// so a split or moved tab—even when narrowing exposes the next page—paints
+    /// real content on Frame 1 without waiting for a round-trip to the engine.
+    pub fn snapshot_visible_tiles(&self) -> Vec<(TileKey, &I)> {
+        let mut nearby_pages = std::collections::HashSet::new();
+        for key in &self.plan {
+            let start = key.page.saturating_sub(2).max(1);
+            let end = key.page.saturating_add(2);
+            for p in start..=end {
+                nearby_pages.insert(p);
+            }
+        }
+        let mut out = Vec::new();
+        let mut covered_pages = std::collections::HashSet::new();
+        for key in &self.plan {
+            if let Some(entry) = self.entries.get(key)
+                && !entry.thumbnail
+                && let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
+                    &entry.state
+            {
+                out.push((key.clone(), image));
+                covered_pages.insert(key.page);
+            }
+        }
+        for (key, entry) in &self.entries {
+            if entry.thumbnail
+                || !nearby_pages.contains(&key.page)
+                || covered_pages.contains(&key.page)
+            {
+                continue;
+            }
+            if let State::Visible(image) | State::UploadPending(image) | State::Retained(image) =
+                &entry.state
+            {
+                out.push((key.clone(), image));
+            }
+        }
+        out
+    }
+
+    /// Seeds cloned painted tiles from an existing pane into this fresh cache
+    /// so Frame 1 of a split or moved tab paints immediately (either as exact
+    /// tiles when the scale matches, or as scaled stand-ins while sharp tiles
+    /// decode). Each tile gets its own CPU lease and charges GPU on first paint.
+    pub fn seed_stand_ins(
+        &mut self,
+        stand_ins: Vec<(TileKey, I)>,
+        new_document: u64,
+        ledger: &mut Ledger,
+    ) -> usize {
+        self.frame = self.frame.max(1);
+        let frame = self.frame;
+        let mut seeded = 0;
+        for (mut key, image) in stand_ins {
+            key.document = new_document;
+            if self.entries.contains_key(&key) {
+                continue;
+            }
+            let Some(lease) = ledger.reserve(key.bytes()) else {
+                continue;
+            };
+            self.entries.insert(
+                key,
+                Entry {
+                    state: State::UploadPending(image),
+                    lease,
+                    wanted: false,
+                    ahead: false,
+                    thumbnail: false,
+                    painted: frame,
+                },
+            );
+            seeded += 1;
+        }
+        seeded
     }
 
     /// Adopts painted viewport tiles from a closed/reopened `previous` cache
@@ -1190,7 +1304,11 @@ impl<I> Tiles<I> {
         entry.state = match std::mem::replace(&mut entry.state, State::Reserved) {
             State::UploadPending(image) => {
                 ledger.charge_gpu(&mut entry.lease, key.bytes());
-                State::Visible(image)
+                if entry.wanted {
+                    State::Visible(image)
+                } else {
+                    State::Retained(image)
+                }
             }
             State::Retained(image) if entry.wanted => State::Visible(image),
             state => state,
@@ -2722,6 +2840,83 @@ mod tests {
             PageReveal::StandIns(vec![(&preview, &55u32)])
         );
         assert!(tiles.next_request(2, &ledger).is_some());
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn offscreen_retained_stand_in_does_not_conceal_ready_thumbnail_in_viewport() {
+        let mut ledger = Ledger::new(Policy::CONSTRAINED);
+        let mut tiles = Tiles::<u32>::default();
+
+        // 1. Insert a ready 128x128 whole-page thumbnail for page 1.
+        let thumb = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 128,
+            raster: (128, 128),
+            rect: [0, 0, 128, 128],
+        };
+        assert!(tiles.insert_cached_thumbnail(thumb.clone(), 99u32, &mut ledger));
+
+        // 2. Paint one 512x512 tile at (0, 0) of a 2048x2048 prior raster, then retire it.
+        let old_top_left = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 2048,
+            raster: (2048, 2048),
+            rect: [0, 0, 512, 512],
+        };
+        tiles.plan(vec![old_top_left.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(old_top_left.clone()));
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(old_top_left.clone())
+        );
+        tiles.uploaded(&old_top_left, 11u32);
+        tiles.painted(&old_top_left, &mut ledger);
+
+        // 3. Zoom to 4096x4096 and pan to [2048..3072, 2048..3072]: old_top_left maps to
+        // [0..1024, 0..1024], covering 0 viewport pixels! The ready 128x128 thumbnail
+        // covers the whole viewport and must NOT be concealed by the offscreen stand-in (R04.2).
+        let wanted: Vec<TileKey> = grid(4096, 4096, [2048, 2048, 3072, 3072], 512)
+            .into_iter()
+            .map(|rect| TileKey {
+                document: 1,
+                revision: Arc::from("r1"),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 4096,
+                raster: (4096, 4096),
+                rect,
+            })
+            .collect();
+        tiles.plan_with_rail(
+            wanted.clone(),
+            vec![thumb.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        let probe = TileKey {
+            rect: [0, 0, 0, 0],
+            ..wanted[0].clone()
+        };
+        assert_eq!(
+            tiles.reveal_page_with_thumbnails(&probe, &wanted, true),
+            PageReveal::StandIns(vec![(&thumb, &99u32)]),
+            "offscreen retained tile covering 0 viewport pixels must not hide ready whole-page thumbnail"
+        );
 
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
