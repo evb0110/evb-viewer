@@ -17,21 +17,31 @@ use std::{path::PathBuf, sync::Arc};
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
 
+/// The page maps from a generation to the current one are no longer all kept: where its pages went is
+/// unknown.
+#[derive(Debug, PartialEq)]
+pub struct Forgotten;
+
 impl SharedDocument {
     /// Keeps the page map of the change that made the current generation, if it moved pages.
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>) {
         if let Some(map) = map {
             self.moves.push((self.generation, map));
             if self.moves.len() > KEPT_MOVES {
-                self.moves.remove(0);
+                self.forgotten = self.moves.remove(0).0;
             }
         }
     }
 
     /// The page map from the bytes of generation `from` to the current ones, or `None` when no change
-    /// in between moved a page. A change without a map (a Save, OCR) keeps every page where it is.
-    pub fn moves_since(&self, from: u64) -> Option<PageMap> {
-        self.moves
+    /// in between moved a page. A change without a map (a Save, OCR) keeps every page where it is. A
+    /// change whose map is no longer kept makes the answer unknown, never a partial map.
+    pub fn moves_since(&self, from: u64) -> Result<Option<PageMap>, Forgotten> {
+        if from < self.forgotten {
+            return Err(Forgotten);
+        }
+        Ok(self
+            .moves
             .iter()
             .filter(|(generation, _)| *generation > from && *generation <= self.generation)
             .fold(None, |composed: Option<PageMap>, (_, map)| {
@@ -39,7 +49,7 @@ impl SharedDocument {
                     None => (**map).clone(),
                     Some(composed) => composed.then(map),
                 })
-            })
+            }))
     }
 
     /// Another view's page operation, or its Undo or Redo, committed bytes whose pages `map` gives, as

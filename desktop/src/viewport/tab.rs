@@ -627,7 +627,7 @@ impl Viewer {
         &mut self,
         path: PathBuf,
         generation: u64,
-        moved: Option<crate::history::pages::PageMap>,
+        moved: Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
         cx: &mut Context<Self>,
     ) {
         self.tab.reopening = true;
@@ -647,13 +647,13 @@ impl Viewer {
             });
         }
         // M18: then the view follows its pages through the operation that moved them.
-        let rerun = moved.as_ref().and_then(|map| {
+        if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
-            let place = |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
-            self.tab.history.follow(&place);
-            // A search answered for the old pages; it runs again on the new ones (row 4 of 3.6).
-            self.found().map(|found| found.query_text().to_owned())
-        });
+        }
+        // A search answered for the old pages; it runs again on the new ones (row 4 of 3.6).
+        let rerun = (!matches!(moved, Ok(None)))
+            .then(|| self.found().map(|found| found.query_text().to_owned()))
+            .flatten();
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         let task = cx
@@ -664,10 +664,21 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put
-                    // them (M18). A page the change removed leaves the selection.
+                    // them (M18). A page the change removed leaves the selection. When where they went
+                    // is no longer known, none stays chosen (T2).
                     let mut selection = std::mem::take(&mut viewer.rail.selection);
-                    if let Some(map) = &moved {
-                        selection.follow(map);
+                    match &moved {
+                        Ok(Some(map)) => {
+                            selection.follow(map);
+                            let place =
+                                |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
+                            viewer.tab.history.follow(&place);
+                        }
+                        Ok(None) => {}
+                        Err(document::Forgotten) => {
+                            selection = Default::default();
+                            viewer.editor.feedback_key("errors.pageOps.changed");
+                        }
                     }
                     viewer.close_session(cx);
                     viewer.next_document += 1;
@@ -1799,6 +1810,121 @@ pub(super) mod tests {
         );
         cx.run_until_parked();
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The document keeps 32 page maps. Page 1 moved to place 2 and 31 rotations after it still lead
+    /// there; one more rotation drops the move, and where page 1 went is then unknown, not place 1.
+    #[gpui::test]
+    fn moves_since_says_when_a_page_map_is_no_longer_kept(cx: &mut TestAppContext) {
+        use crate::{history::pages::PageMap, workspace::document::Forgotten};
+        let (linked, cx) = linked(cx, "moves-kept");
+        let shared = cx.update(|_, cx| linked.read(cx).shared.clone());
+        let commit = |map: PageMap, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(map, cx)))
+        };
+        commit(PageMap::move_pages(4, &[0], 2).unwrap(), cx);
+        for _ in 0..31 {
+            commit(PageMap::touch(4, &[2]).unwrap(), cx);
+        }
+        let kept = cx.update(|_, cx| shared.read(cx).moves_since(0));
+        assert_eq!(
+            kept.unwrap().unwrap().map(0),
+            Some(1),
+            "32 maps: page 1 is at place 2"
+        );
+        commit(PageMap::touch(4, &[2]).unwrap(), cx);
+        cx.update(|_, cx| {
+            let shared = shared.read(cx);
+            assert_eq!(
+                shared.moves_since(0),
+                Err(Forgotten),
+                "33 maps: the move is gone"
+            );
+            let since = shared.moves_since(1).unwrap().unwrap();
+            assert_eq!(
+                since.map(1),
+                Some(1),
+                "after the move, rotations keep every place"
+            );
+        });
+        cx.run_until_parked();
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A reopen that fails leaves the view on the bytes it shows: its commands stay refused, and the
+    /// next reopen that succeeds carries the selection. A view that missed more page maps than the
+    /// document keeps drops its selection instead of guessing.
+    #[gpui::test]
+    fn a_failed_reopen_keeps_page_commands_refused_until_the_view_reads_the_change(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        let (linked, cx) = linked(cx, "failed-reopen");
+        let (shared, b, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (
+                linked.shared.clone(),
+                linked.b.clone(),
+                linked.log.clone(),
+                linked.dir.clone(),
+            )
+        });
+        let path = dir.join("pages.pdf");
+        let away = dir.join("away.pdf");
+        cx.update(|_, cx| b.update(cx, |viewer, _| viewer.rail.selection.click(1, toggle())));
+        // The bytes cannot be read: B's reopen fails and it keeps showing page 1 first.
+        fs::rename(&path, &away).unwrap();
+        let moved = PageMap::move_pages(4, &[0], 2).unwrap();
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
+        cx.run_until_parked();
+        assert!(
+            logged(&log, "tab-b", "reopened").is_empty(),
+            "the reopen failed"
+        );
+        assert_eq!(selected(&b, cx), [1]);
+        cx.update(|_, cx| {
+            b.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                assert_eq!(targets.pages, [0]);
+                viewer.delete_pages(targets, cx);
+            })
+        });
+        assert!(!cx.update(|_, cx| shared.read(cx).paging), "nothing starts");
+        let refused = logged(&log, "tab-b", "page-operation-refused");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["code"], "stale");
+        // The bytes are back: the next change of the document reads them, and page 1 is at place 2.
+        fs::rename(&away, &path).unwrap();
+        cx.update(|_, cx| shared.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        assert_eq!(logged(&log, "tab-b", "reopened").len(), 1);
+        assert_eq!(selected(&b, cx), [2], "the selection follows page 1");
+        let (targets, generation) =
+            cx.update(|_, cx| (b.read(cx).page_targets(), shared.read(cx).generation));
+        assert_eq!((targets.pages, targets.generation), (vec![1], generation));
+        // B misses 33 page maps: where page 1 went is unknown, so nothing stays selected.
+        fs::rename(&path, &away).unwrap();
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.commit_moved(PageMap::move_pages(4, &[1], 4).unwrap(), cx);
+                for _ in 0..32 {
+                    shared.commit_moved(PageMap::touch(4, &[0]).unwrap(), cx);
+                }
+            })
+        });
+        cx.run_until_parked();
+        fs::rename(&away, &path).unwrap();
+        cx.update(|_, cx| shared.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        assert_eq!(logged(&log, "tab-b", "reopened").len(), 2);
+        assert!(
+            selected(&b, cx).is_empty(),
+            "no guess at where the page went"
+        );
+        let notice = cx.update(|_, cx| b.read(cx).editor.notice_json());
+        assert_eq!(notice, json!({"key": "errors.pageOps.changed"}));
         let _ = fs::remove_dir_all(dir);
     }
 }
