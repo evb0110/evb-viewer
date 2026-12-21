@@ -518,7 +518,7 @@ fn on_page(value: Option<&Value>) -> bool {
 }
 
 /// Checks one entity's own fields before replay reads them (`hasKindFields`, within the page).
-fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str> {
+fn validate(entity: &Entity, editor: Option<&Editor>, page: PageBox) -> Result<(), &'static str> {
     let fields = &entity.fields;
     if fields.keys().any(|key| !known(entity.kind, key))
         || ["createdAt", "modifiedAt"].iter().any(|&key| {
@@ -537,18 +537,18 @@ fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str
         Kind::TextBox => {
             // Cancel of a new editor discards the proposal; a saved label's
             // text is the baseline a reopened editor returns to.
+            let Some(rotation @ (0 | 90 | 180 | 270)) =
+                fields.get("rotation").and_then(Value::as_u64)
+            else {
+                return Err(UNSUPPORTED);
+            };
+            let fits = |marker: Rect| marker.valid_label(page, rotation as u16);
             text("text").is_some()
                 && (editor.is_none() || !fresh || fields["text"] == "")
-                && matches!(
-                    fields.get("rotation").and_then(Value::as_u64),
-                    Some(0 | 90 | 180 | 270)
-                )
                 && finite(fields.get("fontSize")).is_some_and(|n| n > 0.)
                 && hex(fields.get("color"))
-                && rect(fields.get("rect")).is_some()
-                && editor
-                    .and_then(|draft| draft.geometry)
-                    .is_none_or(|marker| marker.valid())
+                && super::kinds::bounds(entity).is_some_and(fits)
+                && editor.and_then(|draft| draft.geometry).is_none_or(fits)
         }
         Kind::Note => {
             text("contents").is_some_and(|t| t.encode_utf16().count() <= MAX_TEXT)
@@ -784,8 +784,9 @@ pub(crate) fn decode(
                 }
             }
         }
-        page(entity.page_index).ok_or("Cannot locate an annotation in the recovered document")?;
-        validate(&entity, editor.as_ref())?;
+        let page = page(entity.page_index)
+            .ok_or("Cannot locate an annotation in the recovered document")?;
+        validate(&entity, editor.as_ref(), page)?;
         if let Some(editor) = editor {
             let owner = editor.owner_tab_id.unwrap_or_else(|| tab.to_owned());
             if entity.kind != editor.kind
