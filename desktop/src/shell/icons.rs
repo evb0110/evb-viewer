@@ -115,6 +115,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:file-pdf" => include_bytes!("../../assets/phosphor/file-pdf.svg"),
         "ph:files" => include_bytes!("../../assets/phosphor/files.svg"),
         "ph:dots-six-vertical" => include_bytes!("../../assets/phosphor/dots-six-vertical.svg"),
+        "ph:download-simple" => include_bytes!("../../assets/phosphor/download-simple.svg"),
         _ => return None,
     })
 }
