@@ -1,9 +1,9 @@
 name: Save Desktop Cargo Cache
-description: Prunes leaf evb-desktop, registry/src, and orphan crates, enforces the per-family size cap, writes verified path-dep mtimes, and saves the desktop Cargo dependency cache on main.
+description: Prunes leaf evb-desktop, registry/src, and orphan crates, enforces per-family size caps, writes verified path-dep mtimes, and saves the target-only desktop cache and shared cross-OS registry tar cache on main.
 
 inputs:
   cache-key:
-    description: Exact cache key computed by setup-desktop-cargo-cache
+    description: Exact target cache key computed by setup-desktop-cargo-cache
     required: true
   target:
     description: Rust target triple (e.g. x86_64-unknown-linux-gnu)
@@ -11,11 +11,23 @@ inputs:
   profile:
     description: Cargo profile directory (debug or release)
     required: true
+  save-target:
+    description: Whether to save the target cache (true/false)
+    required: false
+    default: 'true'
+  registry-key:
+    description: Exact shared cross-OS registry cache key computed by setup-desktop-cargo-cache
+    required: false
+    default: ''
+  save-registry:
+    description: Whether to save the shared cross-OS registry cache (true/false)
+    required: false
+    default: 'false'
 
 runs:
   using: composite
   steps:
-    - name: Prune leaf artifacts and verify cache cap (Unix)
+    - name: Prune leaf artifacts, pack shared registry tar, and verify cache caps (Unix)
       id: prepare_unix
       if: ${{ runner.os != 'Windows' }}
       shell: bash
@@ -25,21 +37,22 @@ runs:
           --repo-root "${{ github.workspace }}" \
           --cache-key "${{ inputs.cache-key }}" \
           --target "${{ inputs.target }}" \
-          --profile "${{ inputs.profile }}"
+          --profile "${{ inputs.profile }}" \
+          --save-target "${{ inputs.save-target }}" \
+          --save-registry "${{ inputs.save-registry }}" \
+          --pack-registry-tar-dir .cache/desktop-cargo-registry-tar
 
-    - name: Save desktop Cargo cache (Unix)
-      if: ${{ runner.os != 'Windows' && steps.prepare_unix.outputs.within-cap == 'true' }}
+    - name: Save desktop Cargo target cache (Unix)
+      if: ${{ runner.os != 'Windows' && inputs.save-target == 'true' && steps.prepare_unix.outputs.within-cap == 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           desktop/target/${{ inputs.target }}/${{ inputs.profile }}
           desktop/target/${{ inputs.profile }}
           desktop/target/.evb-cache-mtimes.json
-          ~/.cargo/registry/cache
-          ~/.cargo/registry/index
         key: ${{ inputs.cache-key }}
 
-    - name: Prune leaf artifacts, pack Win32 tar bundle, and verify cache cap (Windows)
+    - name: Prune leaf artifacts, pack Win32 tar bundles, and verify cache caps (Windows)
       id: prepare_win
       if: ${{ runner.os == 'Windows' }}
       shell: bash
@@ -50,17 +63,27 @@ runs:
           --cache-key "${{ inputs.cache-key }}" \
           --target "${{ inputs.target }}" \
           --profile "${{ inputs.profile }}" \
-          --pack-tar-dir .cache/desktop-cargo-tar
+          --save-target "${{ inputs.save-target }}" \
+          --save-registry "${{ inputs.save-registry }}" \
+          --pack-tar-dir .cache/desktop-cargo-target-tar \
+          --pack-registry-tar-dir .cache/desktop-cargo-registry-tar
 
-    - name: Save desktop Cargo tar bundle (Windows)
-      if: ${{ runner.os == 'Windows' && steps.prepare_win.outputs.within-cap == 'true' }}
+    - name: Save desktop Cargo target tar bundle (Windows)
+      if: ${{ runner.os == 'Windows' && inputs.save-target == 'true' && steps.prepare_win.outputs.within-cap == 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: .cache/desktop-cargo-tar
+        path: .cache/desktop-cargo-target-tar
         key: ${{ inputs.cache-key }}
 
-    - name: Remove temporary Windows tar bundle
-      if: ${{ runner.os == 'Windows' && always() }}
+    - name: Save shared cross-OS desktop Cargo registry tar
+      if: ${{ inputs.save-registry == 'true' && inputs.registry-key != '' && (steps.prepare_unix.outputs.registry-within-cap == 'true' || steps.prepare_win.outputs.registry-within-cap == 'true') }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/desktop-cargo-registry-tar
+        key: ${{ inputs.registry-key }}
+
+    - name: Remove temporary tar bundles
+      if: ${{ always() }}
       shell: bash
       working-directory: ${{ github.workspace }}
-      run: rm -rf .cache/desktop-cargo-tar
+      run: rm -rf .cache/desktop-cargo-target-tar .cache/desktop-cargo-registry-tar

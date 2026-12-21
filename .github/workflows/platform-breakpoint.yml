@@ -253,10 +253,13 @@ jobs:
           node desktop/scripts/package.mjs --check-only --viewer-only --allow-debug --bin "$stage_bin" --out "$stage_out"
 
       - name: Save desktop Cargo dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: aarch64-apple-darwin
           profile: debug
 
@@ -334,11 +337,11 @@ jobs:
             echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
           fi
 
-      - name: Restore desktop Cargo dependency cache
+      - name: Restore desktop Cargo dependency cache (reuses desktop-check read-only)
         id: desktop_cache
         uses: ./.github/actions/setup-desktop-cargo-cache
         with:
-          cache-name: desktop-debug
+          cache-name: desktop-check
           target: x86_64-pc-windows-msvc
           profile: debug
 
@@ -360,11 +363,14 @@ jobs:
             cargo test --locked --offline --target "$TARGET" --workspace
           fi
 
-      - name: Save desktop Cargo dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+      - name: Save shared desktop Cargo registry cache on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.registry-hit != 'true' }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: 'false'
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: 'true'
           target: x86_64-pc-windows-msvc
           profile: debug
 
@@ -469,10 +475,13 @@ jobs:
           retention-days: 14
 
       - name: Save desktop Cargo release dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: x86_64-pc-windows-msvc
           profile: release
 

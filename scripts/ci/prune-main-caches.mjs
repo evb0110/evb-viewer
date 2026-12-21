@@ -4,17 +4,19 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { CI_POLICY_MODE } from './lanes.ts';
 
 export const CANONICAL_REPOSITORY = 'evb0110/evb-viewer';
 export const MAIN_REF = 'refs/heads/main';
 
 // Strictly anchored main caches pruned on refs/heads/main so the 10 GB repo
-// cache quota never LRU-evicts active WASM or Rust dependency caches.
+// cache quota never LRU-evicts active desktop, native Rust, or release caches.
 // Intentionally excludes lookup-only / fail-on-cache-miss keys (`wasm-v6-*`,
 // `wasm-simd-oracle-v1-*`) and multi-variant tool caches (`apt-debs-v2-*`,
-// `toolchain-v1-*`, etc.) so active PRs never suffer mid-run cache misses.
+// `toolchain-v1-Linux-X64-*`, etc.) so active PRs never suffer mid-run cache misses.
 const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
-    /^desktop-cargo-v1-(?<desktopCargo>(?:desktop-test|desktop-clippy|desktop-check|desktop-debug|desktop-win-release)-(?:x86_64-unknown-linux-gnu-Linux-X64|aarch64-apple-darwin-macOS-ARM64|x86_64-pc-windows-msvc-Windows-X64))-[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{8}$/iu,
+    /^desktop-cargo-v2-(?<desktopCargo>(?:desktop-test|desktop-clippy|desktop-check|desktop-debug|desktop-win-release)-(?:x86_64-unknown-linux-gnu-Linux-X64|aarch64-apple-darwin-macOS-ARM64|x86_64-pc-windows-msvc-Windows-X64))-[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{8}$/iu,
+    /^desktop-cargo-registry-v1-(?<desktopRegistry>[0-9a-f]{8})$/iu,
     /^v0-rust-(?<shard>native-test-fast-v3|native-ci-linux-x64|scan-cleanup-catastrophe-v2)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<shard>android-ndk-v1)-ndk-[0-9a-f]{12}-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
@@ -22,13 +24,15 @@ const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64|x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2)-.+$/u,
+    /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|electron-native-v3-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,
 ]);
 
-// Retired Rust cache families whose jobs moved to unified keys, cache-all-crates
-// v2/v3 keys, single-profile desktop-native v2 keys, or nightly no-cache builds.
+// Retired cache families whose jobs moved to newer keys or Linux-only CI stores.
 // Deleted unconditionally on main to reclaim quota immediately.
 const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
+    /^desktop-cargo-v1-.+$/u,
+    /^desktop-cargo-v2-desktop-debug-x86_64-pc-windows-msvc-.+$/iu,
+    /^desktop-cargo-registry-v1-(?:Linux-X64|macOS-ARM64|Windows-X64)-.+$/iu,
     /^v0-rust-desktop-native-(?:debug-v2|win-release-v2)-(?:x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-desktop-native-(?:x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-unknown-linux-gnu-Linux-arm64|aarch64-pc-windows-msvc-Windows_NT-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^apt-desktop-v1-.+$/u,
@@ -37,10 +41,28 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?:arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v2-rust-wasm(?:-pr)?-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^electron-native-v2-.+$/u,
-    // Release-only platform pnpm stores and macOS Electron archives ate ~989 MB
-    // of the 10 GB repo quota and evicted active CI Rust/WASM caches.
-    /^pnpm-store-v2-(?:Linux-arm64|macOS-arm64|Windows-arm64)-.+$/u,
+    // Non-Linux pnpm stores, Electron archives, and toolchains ate ~1.0 GiB of
+    // the 10 GB repo quota even though only Linux x64 runs push JS/Electron CI.
+    /^pnpm-store-v2-(?:Linux-arm64|macOS-arm64|Windows-x64|Windows-arm64)-.+$/u,
     /^electron-bin-v2-(?:macOS-ARM64|Windows-X64)-.+$/u,
+    /^toolchain-v1-(?:Linux-ARM64|macOS-ARM64|Windows-X64|Windows-ARM64)-.+$/u,
+]);
+
+// Daily/non-desktop intermediate caches paused ONLY while `CI_POLICY_MODE` in
+// `scripts/ci/lanes.ts` is `'desktop-focus'` so all active desktop families,
+// both Nightly `release-deps-v1` caches, AND the two timeout-sensitive daily
+// caches (`v0-rust-android-ndk-v1`, `v0-rust-windows-native-ci-v2`) keep
+// > 1.75 GiB headroom under 10 GiB while every paused job stays < 60% of its
+// `timeout-minutes` when cold. Flipping `CI_POLICY_MODE` back to `'full'`
+// restores all paused caches automatically in one line.
+const DESKTOP_FOCUS_PAUSED_MAIN_CACHE_PATTERNS = Object.freeze([
+    /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^wasm-pr-v1-Linux-.+$/u,
+    /^wasm-simd-oracle-pr-v1-Linux-.+$/u,
+    /^gradle-v1-Linux-X64-.+$/u,
+    /^v0-rust-native-ci-linux-x64-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
 ]);
 
 /**
@@ -48,11 +70,15 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
  * pruning, or returns `null` if the key is not an anchored main cache.
  *
  * @param {string} key
+ * @param {{ policyMode?: 'desktop-focus' | 'full' }} [options]
  * @returns {string | null}
  */
-export function classifyMainRustCacheFamily(key) {
+export function classifyMainRustCacheFamily(key, { policyMode = CI_POLICY_MODE } = {}) {
     if (RETIRED_MAIN_CACHE_PATTERNS.some((pattern) => pattern.test(key))) {
         return `retired:${key}`;
+    }
+    if (policyMode === 'desktop-focus' && DESKTOP_FOCUS_PAUSED_MAIN_CACHE_PATTERNS.some((pattern) => pattern.test(key))) {
+        return `retired:desktop-focus:${key}`;
     }
     for (const pattern of ANCHORED_MAIN_RUST_CACHE_PATTERNS) {
         const match = pattern.exec(key);
@@ -60,7 +86,10 @@ export function classifyMainRustCacheFamily(key) {
             continue;
         }
         if (match.groups?.desktopCargo) {
-            return `desktop-cargo-v1:${match.groups.desktopCargo.toLowerCase()}`;
+            return `desktop-cargo-v2:${match.groups.desktopCargo.toLowerCase()}`;
+        }
+        if (match.groups?.desktopRegistry) {
+            return 'desktop-cargo-registry-v1:shared';
         }
         if (match.groups?.shard) {
             return `native-x64:${match.groups.shard}`;
@@ -158,8 +187,9 @@ export function parsePaginatedJsonObjects(raw) {
  *   size_in_bytes: number,
  *   created_at: string,
  * }>} caches
+ * @param {{ policyMode?: 'desktop-focus' | 'full' }} [options]
  */
-export function planMainCachePrune(caches) {
+export function planMainCachePrune(caches, { policyMode = CI_POLICY_MODE } = {}) {
     /** @type {Map<string, Array<{id: number, ref: string, key: string, version: string, size_in_bytes: number, created_at: string, createdMs: number, family: string}>>} */
     const buckets = new Map();
     const skipped = [];
@@ -183,7 +213,7 @@ export function planMainCachePrune(caches) {
             skipped.push(entry.key);
             continue;
         }
-        const family = classifyMainRustCacheFamily(entry.key);
+        const family = classifyMainRustCacheFamily(entry.key, { policyMode });
         if (!family) {
             skipped.push(entry.key);
             continue;

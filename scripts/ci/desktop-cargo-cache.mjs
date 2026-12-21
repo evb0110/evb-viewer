@@ -27,25 +27,28 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-export const DESKTOP_CACHE_PREFIX = 'desktop-cargo-v1';
+export const DESKTOP_CACHE_PREFIX = 'desktop-cargo-v2';
+export const DESKTOP_REGISTRY_CACHE_PREFIX = 'desktop-cargo-registry-v1';
 export const CACHE_MTIMES_FILENAME = '.evb-cache-mtimes.json';
 
-// Uncompressed payload caps per desktop cache family, calibrated from live
-// main runs (2.8-3.3x zstd compression puts every saved cache around 380-850
-// MiB compressed so all desktop families fit inside GitHub's 10 GiB quota):
-//   desktop-clippy:      live 1,146 MiB -> 403 MiB compressed
-//   desktop-check:       live ~1,150 MiB -> ~380 MiB compressed
-//   desktop-win-release: live 1,937 MiB -> 592 MiB compressed
-//   desktop-test:        live 2,697 MiB -> ~760 MiB compressed
-//   desktop-debug:       live 2,679-2,869 MiB -> ~760-820 MiB compressed
+// Uncompressed target-only payload caps per desktop cache family, calibrated
+// from live main runs after splitting `$CARGO_HOME/registry/{cache,index}`
+// (~160 MiB) into its own shared per-OS cache (`desktop-cargo-registry-v1`).
+// 2.8-3.3x zstd compression puts target caches around 230-670 MiB compressed:
+//   desktop-clippy:      live ~980 MiB  -> ~250 MiB compressed
+//   desktop-check:       live ~985 MiB  -> ~235 MiB compressed
+//   desktop-win-release: live ~1,770 MiB -> ~445 MiB compressed
+//   desktop-test:        live ~2,530 MiB -> ~615 MiB compressed
+//   desktop-debug:       live ~2,515-2,705 MiB -> ~615-675 MiB compressed
 export const MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = Object.freeze({
-    'desktop-clippy': 1_600 * 1024 * 1024,
-    'desktop-check': 1_600 * 1024 * 1024,
-    'desktop-win-release': 2_600 * 1024 * 1024,
-    'desktop-test': 3_300 * 1024 * 1024,
-    'desktop-debug': 3_500 * 1024 * 1024,
+    'desktop-clippy': 1_450 * 1024 * 1024,
+    'desktop-check': 1_450 * 1024 * 1024,
+    'desktop-win-release': 2_400 * 1024 * 1024,
+    'desktop-test': 3_100 * 1024 * 1024,
+    'desktop-debug': 3_350 * 1024 * 1024,
+    'desktop-registry': 400 * 1024 * 1024,
 });
-export const DEFAULT_MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = 3_500 * 1024 * 1024;
+export const DEFAULT_MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = 3_350 * 1024 * 1024;
 
 const KEPT_WORKSPACE_BUILD_CRATES = new Set([
     'evb-updater',
@@ -170,7 +173,7 @@ export function computeCargoEnvFingerprint(env = process.env) {
  *   rustcVersion?: string,
  *   env?: NodeJS.ProcessEnv,
  * }} options
- * @returns {{key: string, restoreKey: string, lockHash: string, envHash: string, vendorHash: string}}
+ * @returns {{key: string, restoreKey: string, registryKey: string, registryRestoreKey: string, lockHash: string, envHash: string, vendorHash: string}}
  */
 export function computeDesktopCargoCacheKeys({
     repoRoot = process.cwd(),
@@ -214,9 +217,13 @@ export function computeDesktopCargoCacheKeys({
 
     const restoreKey = `${DESKTOP_CACHE_PREFIX}-${cacheName}-${target}-${platform}-${arch}-${toolEnvHash}-${lockHash}`;
     const key = `${restoreKey}-${vendorHash}`;
+    const registryRestoreKey = DESKTOP_REGISTRY_CACHE_PREFIX;
+    const registryKey = `${registryRestoreKey}-${lockHash}`;
     return {
         key,
         restoreKey,
+        registryKey,
+        registryRestoreKey,
         lockHash,
         envHash: toolEnvHash,
         vendorHash,
@@ -471,10 +478,10 @@ export function pruneDesktopCargoCache({
 }
 
 /**
- * Evaluates total uncompressed cache size against the per-family quota cap.
+ * Evaluates total uncompressed target cache size against the per-family quota cap.
  * @param {{
  *   targetDir: string,
- *   cargoHome: string,
+ *   cargoHome?: string | undefined,
  *   target: string,
  *   profile: 'debug' | 'release',
  *   tarDir?: string | undefined,
@@ -483,17 +490,33 @@ export function pruneDesktopCargoCache({
  * }} options
  * @returns {{totalBytes: number, maxBytes: number, withinCap: boolean}}
  */
-export function checkDesktopCacheSizeCap({ targetDir, cargoHome, target, profile, tarDir, cacheName, maxBytes }) {
+export function checkDesktopCacheSizeCap({ targetDir, target, profile, tarDir, cacheName, maxBytes }) {
     const cap = maxBytes ?? resolveMaxDesktopCacheBytes(cacheName);
     const paths = tarDir
-        ? [path.join(tarDir, 'desktop-target.tar'), path.join(tarDir, 'cargo-registry.tar')]
-        : [
-              path.join(targetDir, target, profile),
-              path.join(targetDir, profile),
-              path.join(targetDir, CACHE_MTIMES_FILENAME),
-              path.join(cargoHome, 'registry', 'cache'),
-              path.join(cargoHome, 'registry', 'index'),
-          ];
+        ? [path.join(tarDir, 'desktop-target.tar')]
+        : [path.join(targetDir, target, profile), path.join(targetDir, profile), path.join(targetDir, CACHE_MTIMES_FILENAME)];
+    const totalBytes = paths.reduce((sum, item) => sum + measurePathBytes(item), 0);
+    return {
+        totalBytes,
+        maxBytes: cap,
+        withinCap: totalBytes <= cap,
+    };
+}
+
+/**
+ * Evaluates total uncompressed shared registry cache size against its quota cap.
+ * @param {{
+ *   cargoHome: string,
+ *   registryTarDir?: string | undefined,
+ *   maxBytes?: number | undefined,
+ * }} options
+ * @returns {{totalBytes: number, maxBytes: number, withinCap: boolean}}
+ */
+export function checkDesktopRegistryCacheSizeCap({ cargoHome, registryTarDir, maxBytes }) {
+    const cap = maxBytes ?? resolveMaxDesktopCacheBytes('desktop-registry');
+    const paths = registryTarDir
+        ? [path.join(registryTarDir, 'cargo-registry.tar')]
+        : [path.join(cargoHome, 'registry', 'cache'), path.join(cargoHome, 'registry', 'index')];
     const totalBytes = paths.reduce((sum, item) => sum + measurePathBytes(item), 0);
     return {
         totalBytes,
@@ -535,47 +558,66 @@ function runTarAsync(exe, args) {
 }
 
 /**
- * Packs pruned `desktop/target` and `$CARGO_HOME/registry/{cache,index}` into
- * two single `.tar` files so `actions/cache` never unpacks 20k+ files via MSYS2 tar.
+ * Packs pruned `desktop/target` and/or `$CARGO_HOME/registry/{cache,index}` into
+ * single `.tar` files so `actions/cache` never unpacks 20k+ files via MSYS2 tar.
  * @param {{
  *   targetDir: string,
  *   cargoHome: string,
  *   target: string,
  *   profile: 'debug' | 'release',
  *   tarDir: string,
+ *   registryTarDir?: string | undefined,
+ *   packTarget?: boolean | undefined,
+ *   packRegistry?: boolean | undefined,
  * }} options
  */
-export async function packWindowsCargoTars({ targetDir, cargoHome, target, profile, tarDir }) {
+export async function packWindowsCargoTars({
+    targetDir,
+    cargoHome,
+    target,
+    profile,
+    tarDir,
+    registryTarDir = tarDir,
+    packTarget = true,
+    packRegistry = true,
+}) {
     const tarExe = resolveNativeTarExecutable();
-    mkdirSync(tarDir, { recursive: true });
-    const targetTar = path.join(tarDir, 'desktop-target.tar');
-    const registryTar = path.join(tarDir, 'cargo-registry.tar');
-    rmSync(targetTar, { force: true });
-    rmSync(registryTar, { force: true });
-
-    const targetEntries = [`${target}/${profile}`, profile, CACHE_MTIMES_FILENAME].filter((rel) => existsSync(path.join(targetDir, rel)));
-
-    const registryEntries = ['registry/cache', 'registry/index'].filter((rel) => existsSync(path.join(cargoHome, rel)));
-
     /** @type {Promise<unknown>[]} */
     const tasks = [];
-    if (targetEntries.length > 0) {
-        tasks.push(runTarAsync(tarExe, ['-cf', targetTar, '-C', targetDir, ...targetEntries]));
+
+    if (packTarget) {
+        mkdirSync(tarDir, { recursive: true });
+        const targetTar = path.join(tarDir, 'desktop-target.tar');
+        rmSync(targetTar, { force: true });
+        const targetEntries = [`${target}/${profile}`, profile, CACHE_MTIMES_FILENAME].filter((rel) =>
+            existsSync(path.join(targetDir, rel)),
+        );
+        if (targetEntries.length > 0) {
+            tasks.push(runTarAsync(tarExe, ['-cf', targetTar, '-C', targetDir, ...targetEntries]));
+        }
     }
-    if (registryEntries.length > 0) {
-        tasks.push(runTarAsync(tarExe, ['-cf', registryTar, '-C', cargoHome, ...registryEntries]));
+
+    if (packRegistry) {
+        mkdirSync(registryTarDir, { recursive: true });
+        const registryTar = path.join(registryTarDir, 'cargo-registry.tar');
+        rmSync(registryTar, { force: true });
+        const registryEntries = ['registry/cache', 'registry/index'].filter((rel) => existsSync(path.join(cargoHome, rel)));
+        if (registryEntries.length > 0) {
+            tasks.push(runTarAsync(tarExe, ['-cf', registryTar, '-C', cargoHome, ...registryEntries]));
+        }
     }
     await Promise.all(tasks);
 }
 
 /**
- * Unpacks the two Windows `.tar` archives in parallel via native Win32 bsdtar,
+ * Unpacks the Windows `.tar` archives in parallel via native Win32 bsdtar,
  * deletes the staging `.tar` files to free disk space, and restores verified mtimes.
  * @param {{
  *   repoRoot?: string,
  *   targetDir?: string,
  *   cargoHome?: string,
  *   tarDir: string,
+ *   registryTarDir?: string | undefined,
  * }} options
  */
 export async function unpackWindowsCargoTars({
@@ -583,10 +625,11 @@ export async function unpackWindowsCargoTars({
     targetDir = path.join(repoRoot, 'desktop', 'target'),
     cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo'),
     tarDir,
+    registryTarDir = tarDir,
 }) {
     const tarExe = resolveNativeTarExecutable();
     const targetTar = path.join(tarDir, 'desktop-target.tar');
-    const registryTar = path.join(tarDir, 'cargo-registry.tar');
+    const registryTar = path.join(registryTarDir, 'cargo-registry.tar');
 
     /** @type {Promise<unknown>[]} */
     const tasks = [];
@@ -628,7 +671,10 @@ async function runCli() {
         const outputFile = readFlag(rest, '--output') || process.env.GITHUB_OUTPUT || '';
         const result = computeDesktopCargoCacheKeys({ repoRoot, desktopDir, cacheName, target });
         if (outputFile) {
-            appendFileSync(outputFile, `key=${result.key}\nrestore-key=${result.restoreKey}\n`);
+            appendFileSync(
+                outputFile,
+                `key=${result.key}\nrestore-key=${result.restoreKey}\nregistry-key=${result.registryKey}\nregistry-restore-key=${result.registryRestoreKey}\n`,
+            );
         }
         process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
         return;
@@ -646,9 +692,14 @@ async function runCli() {
         const target = readFlag(rest, '--target') || '';
         const profile = /** @type {'debug' | 'release'} */ (readFlag(rest, '--profile') || 'debug');
         const tarDir = readFlag(rest, '--pack-tar-dir');
+        const registryTarDir = readFlag(rest, '--pack-registry-tar-dir');
+        const saveTargetFlag = readFlag(rest, '--save-target');
+        const saveRegistryFlag = readFlag(rest, '--save-registry');
+        const saveTarget = saveTargetFlag === undefined ? true : saveTargetFlag === 'true';
+        const saveRegistry = saveRegistryFlag === undefined ? true : saveRegistryFlag === 'true';
         const cacheNameArg = readFlag(rest, '--cache-name');
         const cacheKeyArg = readFlag(rest, '--cache-key') || '';
-        const inferredCacheName = /^desktop-cargo-v1-(desktop-[a-z-]+)-/u.exec(cacheKeyArg)?.[1];
+        const inferredCacheName = /^desktop-cargo-v[12]-(desktop-[a-z-]+)-/u.exec(cacheKeyArg)?.[1];
         const cacheName = cacheNameArg || inferredCacheName;
         const maxBytesFlag = readFlag(rest, '--max-bytes');
         const maxBytes = maxBytesFlag ? Number(maxBytesFlag) : undefined;
@@ -661,48 +712,98 @@ async function runCli() {
             `Pruned leaf evb-desktop, registry/src, ${manifest.prunedOrphanCrates} orphan .crate(s), and ${manifest.prunedDroppedBuilds} dropped build dir(s); recorded ${manifest.fileCount} path-dep mtimes.\n`,
         );
         const resolvedTarDir = tarDir ? path.resolve(repoRoot, tarDir) : undefined;
-        if (resolvedTarDir) {
+        const resolvedRegistryTarDir = registryTarDir ? path.resolve(repoRoot, registryTarDir) : resolvedTarDir;
+        if (resolvedTarDir || resolvedRegistryTarDir) {
             const startedAt = Date.now();
             await packWindowsCargoTars({
                 targetDir,
                 cargoHome,
                 target,
                 profile,
-                tarDir: resolvedTarDir,
+                tarDir: resolvedTarDir ?? /** @type {string} */ (resolvedRegistryTarDir),
+                registryTarDir: resolvedRegistryTarDir,
+                packTarget: saveTarget && Boolean(resolvedTarDir),
+                packRegistry: saveRegistry && Boolean(resolvedRegistryTarDir),
             });
             process.stdout.write(
-                `Packed Windows native tar archives into ${tarDir} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.\n`,
+                `Packed native tar archive(s) (target=${saveTarget && Boolean(resolvedTarDir)}, registry=${saveRegistry && Boolean(resolvedRegistryTarDir)}) in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.\n`,
             );
         }
-        const capResult = checkDesktopCacheSizeCap({
-            targetDir,
-            cargoHome,
-            target,
-            profile,
-            tarDir: resolvedTarDir,
-            cacheName,
-            maxBytes: Number.isFinite(maxBytes) && (maxBytes ?? 0) > 0 ? maxBytes : undefined,
-        });
+        const capResult = saveTarget
+            ? checkDesktopCacheSizeCap({
+                  targetDir,
+                  target,
+                  profile,
+                  tarDir: resolvedTarDir,
+                  cacheName,
+                  maxBytes: Number.isFinite(maxBytes) && (maxBytes ?? 0) > 0 ? maxBytes : undefined,
+              })
+            : { totalBytes: 0, maxBytes: resolveMaxDesktopCacheBytes(cacheName), withinCap: false };
+        const regCapResult = saveRegistry
+            ? checkDesktopRegistryCacheSizeCap({
+                  cargoHome,
+                  registryTarDir: resolvedRegistryTarDir,
+              })
+            : { totalBytes: 0, maxBytes: resolveMaxDesktopCacheBytes('desktop-registry'), withinCap: false };
         const sizeMib = (capResult.totalBytes / 1_048_576).toFixed(1);
         const capMib = (capResult.maxBytes / 1_048_576).toFixed(0);
+        const regSizeMib = (regCapResult.totalBytes / 1_048_576).toFixed(1);
+        const regCapMib = (regCapResult.maxBytes / 1_048_576).toFixed(0);
         if (outputFile) {
-            appendFileSync(outputFile, `within-cap=${capResult.withinCap}\nsize-mib=${sizeMib}\n`);
-        }
-        if (capResult.withinCap) {
-            process.stdout.write(`Desktop cache payload (${cacheName || 'default'}): ${sizeMib} MiB uncompressed (cap ${capMib} MiB).\n`);
-        } else {
-            if (resolvedTarDir) {
-                rmSync(resolvedTarDir, { recursive: true, force: true });
-            }
-            process.stdout.write(
-                `::warning::Skipping desktop cache save for ${cacheName || 'default'}: ${sizeMib} MiB uncompressed exceeds ${capMib} MiB quota cap.\n`,
+            appendFileSync(
+                outputFile,
+                `within-cap=${capResult.withinCap}\nsize-mib=${sizeMib}\nregistry-within-cap=${regCapResult.withinCap}\nregistry-size-mib=${regSizeMib}\n`,
             );
+        }
+        if (saveTarget) {
+            if (capResult.withinCap) {
+                process.stdout.write(
+                    `Desktop target cache (${cacheName || 'default'}): ${sizeMib} MiB uncompressed (cap ${capMib} MiB).\n`,
+                );
+            } else {
+                if (resolvedTarDir) {
+                    rmSync(path.join(resolvedTarDir, 'desktop-target.tar'), { force: true });
+                }
+                process.stdout.write(
+                    `::warning::Skipping desktop target cache save for ${cacheName || 'default'}: ${sizeMib} MiB uncompressed exceeds ${capMib} MiB quota cap.\n`,
+                );
+            }
+        }
+        if (saveRegistry) {
+            if (regCapResult.withinCap) {
+                process.stdout.write(`Desktop registry cache: ${regSizeMib} MiB uncompressed (cap ${regCapMib} MiB).\n`);
+            } else {
+                if (resolvedRegistryTarDir) {
+                    rmSync(path.join(resolvedRegistryTarDir, 'cargo-registry.tar'), { force: true });
+                }
+                process.stdout.write(
+                    `::warning::Skipping desktop registry cache save: ${regSizeMib} MiB uncompressed exceeds ${regCapMib} MiB quota cap.\n`,
+                );
+            }
+        }
+        return;
+    }
+
+    if (command === 'unpack-registry') {
+        const registryTarDir = readFlag(rest, '--registry-tar-dir');
+        if (!registryTarDir) {
+            throw new Error('unpack-registry requires --registry-tar-dir <dir>');
+        }
+        const startedAt = Date.now();
+        const tarExe = resolveNativeTarExecutable();
+        const registryTar = path.join(path.resolve(repoRoot, registryTarDir), 'cargo-registry.tar');
+        if (existsSync(registryTar)) {
+            mkdirSync(cargoHome, { recursive: true });
+            await runTarAsync(tarExe, ['-xf', registryTar, '-C', cargoHome]);
+            rmSync(registryTar, { force: true });
+            process.stdout.write(`Unpacked shared desktop Cargo registry in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.\n`);
         }
         return;
     }
 
     if (command === 'unpack-windows') {
         const tarDir = readFlag(rest, '--tar-dir');
+        const registryTarDir = readFlag(rest, '--registry-tar-dir');
         if (!tarDir) {
             throw new Error('unpack-windows requires --tar-dir <dir>');
         }
@@ -712,6 +813,7 @@ async function runCli() {
             targetDir,
             cargoHome,
             tarDir: path.resolve(repoRoot, tarDir),
+            registryTarDir: registryTarDir ? path.resolve(repoRoot, registryTarDir) : undefined,
         });
         process.stdout.write(
             `Unpacked Windows desktop cache in ${((Date.now() - startedAt) / 1000).toFixed(1)}s; restored mtimes for ${stats.restored}/${stats.total} inputs (${stats.changed} changed).\n`,
@@ -719,7 +821,7 @@ async function runCli() {
         return;
     }
 
-    throw new Error(`Unknown command "${command ?? ''}". Expected key | restore-mtimes | prepare-save | unpack-windows.`);
+    throw new Error(`Unknown command "${command ?? ''}". Expected key | restore-mtimes | prepare-save | unpack-registry | unpack-windows.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

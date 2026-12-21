@@ -82,7 +82,7 @@ jobs:
     concurrency:
       group: cache-cleanup-main
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
 
     steps:
@@ -92,7 +92,9 @@ jobs:
           ref: main
           persist-credentials: false
           filter: blob:none
-          sparse-checkout: scripts/ci/prune-main-caches.mjs
+          sparse-checkout: |
+            scripts/ci/prune-main-caches.mjs
+            scripts/ci/lanes.ts
 
       - name: Prune superseded main Rust caches
         env:
