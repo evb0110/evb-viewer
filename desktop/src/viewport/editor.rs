@@ -162,6 +162,8 @@ pub(super) struct Editor {
     pub(super) tool: Option<Tool>,
     /// The device that started the current annotation gesture.
     pub(super) pointer: evb_pointer::Source,
+    pub(super) pen_hover: Option<(Point<Pixels>, evb_pointer::Source)>,
+    pub(super) eraser: Option<super::annotations::Eraser>,
     pub(super) stroke: Option<Stroke>,
     /// A figure being dragged out with a shape tool.
     pub(super) sketch: Option<super::figures::Sketch>,
@@ -187,7 +189,8 @@ impl Editor {
         matches!(
             self.pointer,
             evb_pointer::Source::Pen | evb_pointer::Source::Eraser
-        ) && (self.stroke.is_some()
+        ) && (self.eraser.is_some()
+            || self.stroke.is_some()
             || self.sketch.is_some()
             || self.placing.is_some()
             || self.carry.is_some())

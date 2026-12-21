@@ -20,6 +20,9 @@ use crate::{
 use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px};
 use serde_json::{Value, json};
 
+mod eraser;
+pub(super) use eraser::Eraser;
+
 /// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Carry {
@@ -438,18 +441,17 @@ impl Viewer {
     }
 
     pub(super) fn delete_annotation(&mut self, cx: &mut Context<Self>) {
+        self.delete_annotations(&self.editor.selected.clone(), cx);
+    }
+
+    fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return;
         };
-        match edits.change_selection(
-            self.editor
-                .selected
-                .iter()
-                .map(|id| (id.as_str(), AnnotationEdit::Delete)),
-        ) {
+        match edits.change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete))) {
             Ok(true) => {
                 self.editor.select(None);
                 self.commit_edits(edits, cx);
@@ -511,12 +513,24 @@ impl Viewer {
             .carry
             .as_ref()
             .filter(|carry| carry.press.is_none());
+        let erasing = self
+            .editor
+            .eraser
+            .as_ref()
+            .map_or(&[][..], |s| s.ids.as_slice());
         for entity in edits.note_icons().chain(edits.overlays()) {
-            if carry.is_some() && self.editor.selected.contains(&entity.identity.id) {
+            if erasing.contains(&entity.identity.id)
+                || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
+            {
                 continue;
             }
             if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
                 paint_entity(window, doc, entity, 1.0);
+            }
+        }
+        for id in erasing {
+            if let Some(entity) = edits.get(id) {
+                paint_entity(window, doc, entity, 0.25);
             }
         }
         for entity in self
@@ -524,6 +538,7 @@ impl Viewer {
             .image
             .iter()
             .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+            .filter(|entity| !erasing.contains(&entity.identity.id))
         {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
             let Some(carry) = carry else {
@@ -596,6 +611,9 @@ impl Viewer {
                     }
                 });
             }
+        }
+        if let Some(ring) = self.pen_ring(cx) {
+            window.paint_quad(ring);
         }
     }
 }
