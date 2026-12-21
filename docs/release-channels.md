@@ -147,3 +147,22 @@ If an upload stops after creating a tag or draft, preserve it for inspection
 and plan a fresh version. To withdraw a public release, add its full
 `next-v` tag to `NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service. Verify
 the endpoint no longer selects it and deliver a higher known-good Next build.
+
+### EVB Viewer Next PR CI and Windows artifacts
+
+- Platform-neutral `desktop/` PRs (changes confined to `desktop/src/**/*.rs` or
+  `desktop/tests/**/*.rs` without platform path tokens or `target_os` /
+  `cfg(windows)` / `cfg(unix)` / OS-crate references) run full Linux
+  `fmt`/`clippy`/`test` plus a fast cached Windows `cargo check --all-targets`.
+- Platform-sensitive `desktop/` PRs (Cargo manifests, lockfiles, `desktop/vendor/**`,
+  `desktop/updater/**`, `desktop/scripts/**`, `desktop/build.rs`, embedded
+  external inputs, deleted files, or platform-gated `.rs` files) and every
+  `main` push run all three desktop OSes plus `Desktop Native Windows Exe`
+  (`evb-viewer-next-x86_64-pc-windows-msvc`). Nightly and `release.yml` keep
+  full thin-LTO release builds across all five targets.
+- To request the PR-built `evb-viewer-next-x86_64-pc-windows-msvc` artifact on
+  a platform-neutral PR (for `bgk-win11` D25 checks), either apply the
+  `windows-exe` PR label or include `[windows-exe]` in the PR body. Use the
+  `all-desktop-os` label or `[all-desktop-os]` body token for the full 3-OS
+  matrix on a neutral PR, or dispatch `pnpm run ci:offload -- --lane desktop-build --target win-x64`
+  from a pushed topic branch.

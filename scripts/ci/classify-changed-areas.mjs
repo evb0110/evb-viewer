@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { appendFileSync, statSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -465,8 +465,10 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{rustShards: IRustShard[], catastrophe: boolean}} IProvedRust */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
-/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
+/** @typedef {'none' | 'neutral' | 'full'} TDesktopScope */
+/** @typedef {{os: string, target: string, mode: 'full' | 'check', label: string}} IDesktopNativeMatrixEntry */
+/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], desktop_scope: TDesktopScope, desktop_windows_exe: boolean, docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, readFile?: (file: string) => string | null, prBody?: string, prLabels?: readonly string[], lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], selected_ci_jobs: string[], packaged_smoke: boolean, needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_native: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -594,6 +596,144 @@ const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
 ]);
 
 const CANONICAL_DESKTOP_CRATES = Object.freeze(['evb-desktop', 'evb-updater']);
+
+export const DESKTOP_PLATFORM_SENSITIVE_PATH_RE =
+    /(?:^|\/)(?:windows|win32|macos|darwin|apple|cocoa|appkit|metal|linux|unix|wayland|x11|platform|dock|keychain|shutdown|instance)(?:\/|\.|$)|[._-](?:windows|win32|macos|darwin|apple|linux|unix)\./iu;
+
+export const DESKTOP_PLATFORM_CONTENT_RE =
+    /\b(?:target_os|target_family|target_arch|objc2|windows_sys|uds_windows|zbus|arboard|raw_window_handle|gpui_platform_macos|gpui_platform_linux)\b|\b(?:cfg|cfg_attr|cfg!)\s*\([^)]*\b(?:windows|unix|macos|linux)\b|\blibc::/u;
+
+const DESKTOP_NEUTRAL_SOURCE_PATTERNS = Object.freeze(['desktop/src/**/*.rs', 'desktop/tests/**/*.rs']);
+
+const DESKTOP_NATIVE_FULL_MATRIX = Object.freeze([
+    Object.freeze({
+        os: 'ubuntu-22.04',
+        target: 'x86_64-unknown-linux-gnu',
+        mode: /** @type {'full'} */ ('full'),
+        label: 'Desktop Native (x86_64-unknown-linux-gnu)',
+    }),
+    Object.freeze({
+        os: 'macos-15',
+        target: 'aarch64-apple-darwin',
+        mode: /** @type {'full'} */ ('full'),
+        label: 'Desktop Native (aarch64-apple-darwin)',
+    }),
+    Object.freeze({
+        os: 'windows-2022',
+        target: 'x86_64-pc-windows-msvc',
+        mode: /** @type {'full'} */ ('full'),
+        label: 'Desktop Native (x86_64-pc-windows-msvc)',
+    }),
+]);
+
+const DESKTOP_NATIVE_NEUTRAL_MATRIX = Object.freeze([
+    Object.freeze({
+        os: 'ubuntu-22.04',
+        target: 'x86_64-unknown-linux-gnu',
+        mode: /** @type {'full'} */ ('full'),
+        label: 'Desktop Native (x86_64-unknown-linux-gnu)',
+    }),
+    Object.freeze({
+        os: 'windows-2022',
+        target: 'x86_64-pc-windows-msvc',
+        mode: /** @type {'check'} */ ('check'),
+        label: 'Desktop Native Check (x86_64-pc-windows-msvc)',
+    }),
+]);
+
+/**
+ * Expands the `desktop_native` runner matrix for the resolved desktop scope.
+ * Full scope (main, dispatch, platform-sensitive PRs, `[all-desktop-os]`) runs
+ * all 3 OSes with full clippy and tests; neutral PR scope runs full Linux
+ * clippy/tests plus a fast cached Windows `cargo check` with no link or exe.
+ * @param {boolean} desktopSelected
+ * @param {TDesktopScope} desktopScope
+ * @returns {IDesktopNativeMatrixEntry[]}
+ */
+export function expandDesktopNativeMatrix(desktopSelected, desktopScope) {
+    if (!desktopSelected || desktopScope === 'none') {
+        return [];
+    }
+    const source = desktopScope === 'neutral' ? DESKTOP_NATIVE_NEUTRAL_MATRIX : DESKTOP_NATIVE_FULL_MATRIX;
+    return source.map((entry) => ({ ...entry }));
+}
+
+/** @param {string} file @returns {string | null} */
+function defaultReadFile(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolves PR opt-in markers/labels for desktop CI coverage.
+ * Accepts both PR labels (`windows-exe`, `all-desktop-os`) and body tokens
+ * (`[windows-exe]`, `[all-desktop-os]`).
+ * @param {string} [prBody]
+ * @param {readonly string[]} [prLabels]
+ * @returns {{wantsWindowsExe: boolean, wantsAllDesktopOs: boolean}}
+ */
+export function parseDesktopPrFlags(prBody = '', prLabels = []) {
+    const normalizedLabels = new Set((Array.isArray(prLabels) ? prLabels : []).map((label) => String(label).trim().toLowerCase()));
+    const body = typeof prBody === 'string' ? prBody : '';
+    const wantsAllDesktopOs = normalizedLabels.has('all-desktop-os') || /\[all-desktop-os\]/iu.test(body);
+    const wantsWindowsExe = wantsAllDesktopOs || normalizedLabels.has('windows-exe') || /\[windows-exe\]/iu.test(body);
+    return { wantsWindowsExe, wantsAllDesktopOs };
+}
+
+/**
+ * Determines whether a `desktop_native` run needs the full 3-OS matrix +
+ * Windows release exe (`full`) or can use the platform-neutral PR matrix
+ * (`neutral`: Linux full + Windows `cargo check`). Always fails open to `full`
+ * on non-PR events, missing/unreadable files, non-`.rs` desktop changes,
+ * manifests/vendor/updater/scripts/external inputs, or any platform path/cfg.
+ * @param {string[] | null} files
+ * @param {{
+ *   event: string,
+ *   desktopSelected: boolean,
+ *   fellBackToAll: boolean,
+ *   readFile?: ((file: string) => string | null) | undefined,
+ *   prBody?: string | undefined,
+ *   prLabels?: readonly string[] | undefined,
+ * }} options
+ * @returns {{desktop_scope: TDesktopScope, desktop_windows_exe: boolean}}
+ */
+export function selectDesktopScope(
+    files,
+    { event, desktopSelected, fellBackToAll, readFile = defaultReadFile, prBody = '', prLabels = [] },
+) {
+    if (!desktopSelected) {
+        return { desktop_scope: 'none', desktop_windows_exe: false };
+    }
+    if (event !== 'pull_request' || fellBackToAll || !Array.isArray(files) || files.length === 0) {
+        return { desktop_scope: 'full', desktop_windows_exe: true };
+    }
+    const { wantsWindowsExe, wantsAllDesktopOs } = parseDesktopPrFlags(prBody, prLabels);
+    if (wantsAllDesktopOs) {
+        return { desktop_scope: 'full', desktop_windows_exe: true };
+    }
+    const relevant = files.filter(
+        (file) => !isDocsPath(file) && (matchesAny(file, DESKTOP_NATIVE_PATTERNS) || matchesAny(file, DESKTOP_NATIVE_INPUT_PATTERNS)),
+    );
+    if (relevant.length === 0) {
+        return { desktop_scope: 'full', desktop_windows_exe: true };
+    }
+    for (const file of relevant) {
+        if (!matchesAny(file, DESKTOP_NEUTRAL_SOURCE_PATTERNS)) {
+            return { desktop_scope: 'full', desktop_windows_exe: true };
+        }
+        if (DESKTOP_PLATFORM_SENSITIVE_PATH_RE.test(file)) {
+            return { desktop_scope: 'full', desktop_windows_exe: true };
+        }
+        const contents = readFile(file);
+        if (contents === null || DESKTOP_PLATFORM_CONTENT_RE.test(contents)) {
+            return { desktop_scope: 'full', desktop_windows_exe: true };
+        }
+    }
+    return { desktop_scope: 'neutral', desktop_windows_exe: wantsWindowsExe };
+}
 
 /**
  * Selects which desktop workspace crates need clippy and test coverage on a PR.
@@ -997,6 +1137,42 @@ export function requireWorkflowGates(needs, event) {
         }
     }
 
+    /** @type {TDesktopScope} */
+    let desktopScope = jobs.has('desktop_native') ? 'full' : 'none';
+    if (outputs.desktop_scope !== undefined) {
+        const rawScope = outputs.desktop_scope;
+        if (rawScope !== 'none' && rawScope !== 'neutral' && rawScope !== 'full') {
+            throw new Error('Invalid desktop_native scope selection');
+        }
+        if (jobs.has('desktop_native') ? rawScope === 'none' : rawScope !== 'none') {
+            throw new Error('Invalid desktop_native scope selection');
+        }
+        if (rawScope === 'neutral' && event !== 'pull_request') {
+            throw new Error('Invalid desktop_native scope selection');
+        }
+        desktopScope = rawScope;
+    }
+    let desktopWindowsExeRequired = jobs.has('desktop_native');
+    if (outputs.desktop_windows_exe !== undefined) {
+        if (outputs.desktop_windows_exe !== 'true' && outputs.desktop_windows_exe !== 'false') {
+            throw new Error('Invalid desktop_native Windows exe selection');
+        }
+        desktopWindowsExeRequired = outputs.desktop_windows_exe === 'true';
+        if (
+            (!jobs.has('desktop_native') && desktopWindowsExeRequired) ||
+            (jobs.has('desktop_native') && desktopScope === 'full' && !desktopWindowsExeRequired)
+        ) {
+            throw new Error('Invalid desktop_native Windows exe selection');
+        }
+    }
+    if (outputs.desktop_matrix !== undefined) {
+        const desktopMatrix = JSON.parse(outputs.desktop_matrix);
+        const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), desktopScope);
+        if (!isDeepStrictEqual(desktopMatrix, expectedDesktopMatrix)) {
+            throw new Error('Invalid desktop_native matrix selection');
+        }
+    }
+
     const esbuildBrowserRequired = Array.isArray(browserEsbuildShards) && browserEsbuildShards.length > 0;
     const nuxtBrowserRequired = Array.isArray(browserNuxtShards) && browserNuxtShards.length > 0;
     const nativeCacheHitRaw = outputs.native_cache_hit;
@@ -1026,7 +1202,7 @@ export function requireWorkflowGates(needs, event) {
                 failures.push(`desktop_native: ${nativeResult}`);
             }
             const winExeResult = needs.desktop_native_windows_exe?.result ?? 'missing';
-            if (!(winExeResult === 'success' || (winExeResult === 'skipped' && !jobs.has('desktop_native')))) {
+            if (!(winExeResult === 'success' || (winExeResult === 'skipped' && !desktopWindowsExeRequired))) {
                 failures.push(`desktop_native_windows_exe: ${winExeResult}`);
             }
             return failures;
@@ -1161,6 +1337,8 @@ export function classifyChangedFiles(files, options = {}) {
             rust_shards: [],
             browser_specs: [],
             desktop_crates: [],
+            desktop_scope: 'none',
+            desktop_windows_exe: false,
             docsOnly,
             fallback_reasons: [],
             lanes: [],
@@ -1184,12 +1362,21 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
+        const desktopScope = selectDesktopScope(normalizedFiles ?? null, {
+            event,
+            desktopSelected: true,
+            fellBackToAll: false,
+            readFile: options.readFile,
+            prBody: options.prBody,
+            prLabels: options.prLabels,
+        });
         return {
             ...fullRustTests,
             rust_proved_shards: [],
             rust_shards: [],
             browser_specs: [],
             desktop_crates: selectDesktopCrates(normalizedFiles ?? null, event, true, false),
+            ...desktopScope,
             docsOnly,
             desktopOnly,
             fallback_reasons: [],
@@ -1212,6 +1399,8 @@ export function classifyChangedFiles(files, options = {}) {
             rust_shards: expandRustShardMatrix(true, []),
             browser_specs: listBrowserSpecs(),
             desktop_crates: [],
+            desktop_scope: 'full',
+            desktop_windows_exe: true,
             docsOnly,
             fallback_reasons: [],
             lanes: allLaneNames,
@@ -1279,6 +1468,8 @@ export function classifyChangedFiles(files, options = {}) {
             rust_catastrophe: rustCatastrophe,
             browser_specs: [],
             desktop_crates: [],
+            desktop_scope: 'none',
+            desktop_windows_exe: false,
             docsOnly,
             fallback_reasons: [],
             lanes: [],
@@ -1325,6 +1516,8 @@ export function classifyChangedFiles(files, options = {}) {
                 rust_shards: expandRustShardMatrix(true, []),
                 browser_specs: listBrowserSpecs(),
                 desktop_crates: [],
+                desktop_scope: 'full',
+                desktop_windows_exe: true,
                 docsOnly,
                 fallback_reasons: [...fallbackReasons, { file, pattern, selected: 'all_gated_jobs' }],
                 lanes: allLaneNames,
@@ -1643,6 +1836,14 @@ export function classifyChangedFiles(files, options = {}) {
         selected.add('scan_cleanup_catastrophe');
     }
     const finalSelected = finalizeSelectedJobs(selected);
+    const desktopScope = selectDesktopScope(normalizedFiles, {
+        event,
+        desktopSelected: finalSelected.includes('desktop_native'),
+        fellBackToAll: false,
+        readFile: options.readFile,
+        prBody: options.prBody,
+        prLabels: options.prLabels,
+    });
     return applyBaselineAndWasmCache(
         {
             ...rustTests,
@@ -1653,6 +1854,7 @@ export function classifyChangedFiles(files, options = {}) {
                     ? listBrowserSpecs()
                     : [...selectedBrowserSpecs].sort(),
             desktop_crates: selectDesktopCrates(normalizedFiles, event, finalSelected.includes('desktop_native'), false),
+            ...desktopScope,
             docsOnly,
             fallback_reasons: fallbackReasons,
             lanes: [...selectedLanes].sort(),
@@ -2059,10 +2261,26 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     const wasmCacheHit = readSingleArg(argv, 'wasm-cache-hit') === 'true';
 
     const provedRust = isVerifiedTree ? parseProvedRustArg(readSingleArg(argv, 'proved-rust')) : null;
+    const prBody = readSingleArg(argv, 'pr-body') ?? process.env.PR_BODY ?? '';
+    /** @type {string[]} */
+    let prLabels = [];
+    const rawPrLabels = readSingleArg(argv, 'pr-labels') ?? process.env.PR_LABELS_JSON ?? '';
+    if (rawPrLabels) {
+        try {
+            const parsed = JSON.parse(rawPrLabels);
+            if (Array.isArray(parsed)) {
+                prLabels = parsed.filter((entry) => typeof entry === 'string');
+            }
+        } catch {
+            prLabels = [];
+        }
+    }
 
     const selection = classifyChangedFiles(files, {
         event,
         ...(process.env.GITHUB_REF ? { ref: process.env.GITHUB_REF } : {}),
+        prBody,
+        prLabels,
         provedRust,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
@@ -2070,6 +2288,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     });
     const { docsOnly, desktopOnly = false, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
+    const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.desktop_scope);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
@@ -2088,6 +2307,9 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         `rust_proved_shards=${JSON.stringify(selection.rust_proved_shards)}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
         `desktop_crates=${JSON.stringify(selection.desktop_crates)}`,
+        `desktop_scope=${selection.desktop_scope}`,
+        `desktop_matrix=${JSON.stringify(desktopMatrix)}`,
+        `desktop_windows_exe=${JSON.stringify(selection.desktop_windows_exe)}`,
         `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app')))}`,
         `reused_baseline_run_id=${reusedBaseline?.runId ?? ''}`,
         `reused_baseline_attempt=${reusedBaseline?.attempt ?? ''}`,
