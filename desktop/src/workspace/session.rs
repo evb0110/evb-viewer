@@ -415,17 +415,26 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
-/// Makes the session durable for a shutdown (W42): every document's drafts, then each window's
-/// checkpoint naming their directories. True once all of it is on disk.
+/// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
+/// pending scan preferences, pending settings writes, then each window's checkpoint naming their
+/// directories. True once all of it is on disk.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
         .collect::<Vec<_>>();
+    let scan_prefs = documents(cx)
+        .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
+        .collect::<Vec<_>>();
+    let settings = crate::shell::settings::Settings::drain(cx);
     cx.spawn(async move |cx| {
         let mut written = true;
         for draft in drafts {
             written &= draft.await.unwrap_or(false);
         }
+        for prefs in scan_prefs {
+            written &= prefs.await.unwrap_or(false);
+        }
+        written &= settings.await.unwrap_or(false);
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
@@ -606,6 +615,18 @@ fn open_shared(document: Entity<SharedDocument>, cx: &mut App) {
 pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.open_error(key, path, cx));
+    }
+}
+
+/// Adds a user-visible notice to the front workspace window, if one is open.
+pub fn add_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_notices(vec![notice], cx)
+        });
     }
 }
 
@@ -834,22 +855,32 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         }
         _ => {}
     }
+    let mut startup_notices = Vec::new();
+    if let Some(notice) = cx.update(crate::shell::settings::Settings::take_startup_notice) {
+        cx.update(|cx| log(json!({"event": "settings-startup-notice"}), cx));
+        startup_notices.push(notice);
+    }
     if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            match recovery {
+                Ok(kept) => startup_notices.extend(kept.iter().map(|file| file.notice(strings))),
+                Err(error) => {
+                    eprintln!("evb-viewer-next: export recovery: {error}");
+                    startup_notices
+                        .push(strings.text("errors.export.restoredOnNextStart").to_owned());
+                }
+            }
+        });
+    }
+    if !startup_notices.is_empty() {
         cx.update(|cx| {
             if let Some(handle) = front(cx) {
                 let _ = handle.update(cx, |workspace, _, cx| {
-                    let strings = &cx
-                        .global::<crate::shell::settings::Settings>()
-                        .active
-                        .strings;
-                    let notices = match recovery {
-                        Ok(kept) => kept.iter().map(|file| file.notice(strings)).collect(),
-                        Err(error) => {
-                            eprintln!("evb-viewer-next: export recovery: {error}");
-                            vec![strings.text("errors.export.restoredOnNextStart").to_owned()]
-                        }
-                    };
-                    workspace.add_notices(notices, cx);
+                    workspace.add_notices(startup_notices, cx);
                 });
             }
         });

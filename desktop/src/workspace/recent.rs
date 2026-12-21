@@ -109,11 +109,16 @@ pub struct Recent {
     entries: Vec<Entry>,
     /// The file's other fields, kept as they were.
     data: Value,
+    /// False when the existing file could not be read (other than missing), so a later open does
+    /// not overwrite the user's history with a fresh single-item list (W09/W10).
+    writable: bool,
 }
 
 impl Recent {
     /// Next tolerates bad entries. An installed handover cannot silently
     /// replace a newer or unreadable list on its first successful open.
+    /// Any read error other than a missing file keeps the store read-only so the next open never
+    /// overwrites the existing history (W09/W10).
     pub fn load(profile: Option<&Path>, installed: bool) -> io::Result<Self> {
         let path = profile.map(|dir| dir.join(FILE));
         let read = |path: &Path| -> io::Result<Value> {
@@ -129,10 +134,17 @@ impl Recent {
             }
             Ok(data)
         };
-        let data = match path.as_deref().map(read).transpose() {
-            Ok(Some(value)) => value,
-            Err(error) if installed && !fsio::is_missing(&error) => return Err(error),
-            _ => serde_json::json!({"version": 1, "files": []}),
+        let (data, writable) = match path.as_deref().map(read).transpose() {
+            Ok(Some(value)) => (value, true),
+            Ok(None) => (serde_json::json!({"version": 1, "files": []}), true),
+            Err(error) if fsio::is_missing(&error) => {
+                (serde_json::json!({"version": 1, "files": []}), true)
+            }
+            Err(error) if installed => return Err(error),
+            Err(error) => {
+                eprintln!("evb-viewer-next: cannot read recent files list: {error}");
+                (serde_json::json!({"version": 1, "files": []}), false)
+            }
         };
         let entries: Vec<_> = data["files"]
             .as_array()
@@ -156,6 +168,7 @@ impl Recent {
             path,
             entries,
             data,
+            writable,
         })
     }
 
@@ -170,6 +183,11 @@ impl Recent {
     }
 
     fn save(&mut self) -> io::Result<()> {
+        if !self.writable {
+            return Err(io::Error::other(
+                "recent files cannot be saved after a load error",
+            ));
+        }
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -180,10 +198,16 @@ impl Recent {
 
     /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
     pub fn opened(&mut self, path: &Path) -> io::Result<()> {
+        if !self.writable {
+            return Err(io::Error::other(
+                "recent files cannot be updated after a load error",
+            ));
+        }
         let Some((size, modified)) = version(path) else {
             return Ok(());
         };
         let original = path.to_string_lossy().into_owned();
+        let saved_entries = self.entries.clone();
         let previous = self
             .entries
             .iter()
@@ -209,7 +233,11 @@ impl Recent {
             },
         );
         self.entries.truncate(LIMIT);
-        self.save()
+        if let Err(error) = self.save() {
+            self.entries = saved_entries;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Remembers where a reader left a file already in the list; never adds one.
@@ -391,6 +419,47 @@ mod tests {
         let mut cleared = reloaded;
         cleared.clear().unwrap();
         assert!(Recent::load(Some(&dir), true).unwrap().entries().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_error_other_than_missing_never_overwrites_history() {
+        let dir = crate::store::testing::scratch("recent-read-error");
+        let list = dir.join(FILE);
+        let pdf = dir.join("book.pdf");
+        fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+
+        // Corrupt JSON is not treated as an empty writable list.
+        fs::write(&list, b"{ broken json").unwrap();
+        let mut recent = Recent::load(Some(&dir), false).unwrap();
+        assert!(!recent.writable);
+        assert!(recent.entries().is_empty());
+        assert!(recent.opened(&pdf).is_err());
+        assert!(recent.entries().is_empty());
+        assert_eq!(fs::read(&list).unwrap(), b"{ broken json");
+
+        // A non-missing OS error (permission denied) leaves the existing history intact.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::remove_file(&list).unwrap();
+            let mut initial = Recent::load(Some(&dir), false).unwrap();
+            initial.opened(&pdf).unwrap();
+            let before = fs::read(&list).unwrap();
+            fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+            let readable_as_root = fs::read(&list).is_ok();
+            if !readable_as_root {
+                let mut blocked = Recent::load(Some(&dir), false).unwrap();
+                assert!(!blocked.writable);
+                let other = dir.join("other.pdf");
+                fs::write(&other, b"%PDF-1.4\n").unwrap();
+                assert!(blocked.opened(&other).is_err());
+                fs::set_permissions(&list, fs::Permissions::from_mode(0o644)).unwrap();
+                assert_eq!(fs::read(&list).unwrap(), before);
+            } else {
+                fs::set_permissions(&list, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

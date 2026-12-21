@@ -19,6 +19,14 @@ pub fn install(cx: &mut App) {
     if update::supported(cx) {
         cx.on_action(|_: &CheckForUpdates, cx| update::perform(update::Command::Check, cx));
     }
+    // W26: drain any settings edits (including those made during the final flush) before quit.
+    cx.on_app_quit(|cx| {
+        let drained = Settings::drain(cx);
+        async move {
+            let _ = drained.await;
+        }
+    })
+    .detach();
     menus(cx);
     // A native text field handles Escape as an action before key-down
     // bubbles. In Zen mode the first Escape belongs to the window instead.
