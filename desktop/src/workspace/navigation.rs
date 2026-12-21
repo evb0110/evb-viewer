@@ -132,10 +132,17 @@ impl History {
         }
     }
 
-    /// An explicit jump (bookmark, thumbnail, annotation, search) records from any distance: the place
+    /// An explicit jump (bookmark, thumbnail, annotation) records from any distance: the place
     /// left settles now.
     pub fn explicit_jump(&mut self, key: u64, live: Anchor, total: usize) {
         self.settle(key, live, total, Distance::Any);
+    }
+
+    /// Keep the place before the first hit until the reader settles again.
+    pub fn search_jump(&mut self, key: u64, live: Anchor, total: usize) {
+        if self.key != Some(key) || self.min_distance == Distance::Far {
+            self.explicit_jump(key, live, total);
+        }
     }
 
     fn peek(&self, step: Step, here: usize, total: usize) -> Option<(bool, usize)> {
@@ -199,6 +206,24 @@ mod tests {
             page_y_fraction: 0.25,
             ..Anchor::page_start(page)
         }
+    }
+
+    #[test]
+    fn stepping_through_search_hits_remembers_one_start_but_other_jumps_keep_each_stop() {
+        let mut hits = History::default();
+        hits.initial(1, at(1));
+        let mut other = hits.clone();
+        for page in [1, 2, 4] {
+            hits.search_jump(1, at(page), 8);
+            other.explicit_jump(1, at(page), 8);
+        }
+        for history in [&mut hits, &mut other] {
+            history.settle(1, at(6), 8, Distance::Far);
+        }
+        assert_eq!(other.step(1, Step::Back, at(6), 8), Some(at(4)));
+        assert_eq!(hits.step(1, Step::Back, at(6), 8), Some(at(1)));
+        assert!(!hits.can(Some(1), Step::Back, 1, 8));
+        assert_eq!(hits.step(1, Step::Forward, at(1), 8), Some(at(6)));
     }
 
     #[test]

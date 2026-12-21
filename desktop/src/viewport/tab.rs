@@ -1225,11 +1225,19 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.jump_from_sidebar(page, History::explicit_jump, cx);
+    }
+
+    pub(super) fn jump_from_sidebar(
+        &mut self,
+        page: usize,
+        record: fn(&mut History, u64, Anchor, usize),
+        cx: &mut Context<Self>,
+    ) {
         if let Some(key) = self.history_key(cx) {
-            // A page chosen in the sidebar is an explicit jump: it records from any distance.
             let live = self.live_anchor();
             let total = self.pages().len();
-            self.tab.history.explicit_jump(key, live, total);
+            record(&mut self.tab.history, key, live, total);
         }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
