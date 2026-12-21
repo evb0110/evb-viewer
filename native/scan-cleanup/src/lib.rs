@@ -1,3 +1,4 @@
+// CI timing probe: scan-cleanup PR (1/3)
 pub mod auto_dewarp;
 pub mod background;
 pub mod bw;
