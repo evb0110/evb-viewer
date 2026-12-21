@@ -600,6 +600,7 @@ impl Viewer {
         let can_apply = selected_pages.is_some();
         let show_range_error = d.error || d.range_has_syntax_error(cx);
 
+        let max_body_height = (f32::from(window.viewport_size().height) - 160.0).max(160.0);
         let mut body = div()
             .id("output-rows")
             .role(Role::Group)
@@ -608,6 +609,7 @@ impl Viewer {
             .flex_1()
             .gap_2()
             .min_h_0()
+            .max_h(px(max_body_height))
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
             .track_focus(&dialog.focus);
