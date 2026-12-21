@@ -405,7 +405,7 @@ UI work from every track is checked against Stable with screenshot pairs. Track 
 | W13 (crash reporting with consent) | Deferred until after parity | A new module and dependency with no visible parity effect. D29's identity rule applies when it is built |
 | SB-T12, SB-T13, SB-T14 | No work | The report marks them present |
 | Physical-hardware rows (trackpad momentum, precision touchpad, pen, spoken screen-reader output) | State tests plus the owner's use of the Nightly | AS4: no such hardware on the lanes |
-| C2 nested Mutter (GNOME) frame smoke | Left for the owner | BGK has no `mutter` or `gnome-shell` installed; drawn and system frames are verified on BGK X11 and KDE Wayland |
+| C2 nested Mutter (GNOME) frame smoke | Verified on Mutter 50.1 (BGK isolated headless session); Mutter Wayland stays CSD-only | Xwayland `drawn` (`_GTK_FRAME_EXTENTS=[20,20,20,20]`, 20 px CSD shadow alpha 1–38 -> 255, move, resize, double-click max/restore, caption buttons) and `system` (40 px Adwaita SSD, move, resize, double-click max/restore) passed; native Wayland `drawn`/`system` both reached `rest` cleanly (Mutter omits `xdg-decoration`). Temporary `mutter` packages purged afterwards |
 
 ## 6. Row accounting
 
@@ -534,3 +534,4 @@ Newest last.
 - 2026-12-21 · Follow-ups · #2782 (`d04c97dd62`) C4 macOS native menu bar rebuild on window activation, load, open, restore and tab switch.
 - 2026-12-21 · N2 attempt · `0.1.637-nightly.20261221.3` from `75a0863d13` · CI green; release failed on both Windows packages because the PE import check rejected `gdiplus.dll` (pulled in by `gpui-component`'s `Input`/`native_menu` via `ColorPicker`). Nothing published, no tag or draft exists, and the version slot is used up. Fix is #2784; PR-time DLL gate is #2787.
 - 2026-12-21 · D41–D47 · Recorded decisions D41–D47 and post-programme simplification backlog.
+- 2026-12-21 · Track F follow-ups (C2/C10) · #2762 (`91724e7bf8`, split-view popover on `ui::Menu` + end-of-title-row sidebar toggle), #2786 (`e0b2820b5e`, square 28×28 title-row split/sidebar icon buttons matching Stable), #2792 (`3a0cc0ae7d`, assistant-width-aware right-end title-row reserve fixing DE/FR/RU menu-bar overlap + 480×320 logical `MIN_WINDOW_SIZE` and X11 HiDPI `WM_SIZE_HINTS` scaling in `vendor/gpui_platform_linux`). Verified: isolated GNOME Mutter 50.1 smoke on BGK (section 5) and hosted macOS `gpui-c10` light/dark Next vs Stable sweep (`50853015355`, `1024×684`, `marked-two-page.pdf`, 22 captures across title row, toolbar, status bar, sidebar, Split View menu, Print dialog, Settings, and native AX menu bar).
