@@ -1386,6 +1386,17 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.show_about(window, cx));
+        }
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()

@@ -14,6 +14,7 @@ use gpui::{
     MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
     svg,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     let status = update::panel_status(cx)?;
@@ -54,6 +55,35 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
         )
     } else {
         entry.file_name.clone()
+    }
+}
+
+/// The part of a long name that may be ellipsized, and the ending that stays
+/// visible: the last 24 characters, as `StartRecentFiles.vue` splits it.
+fn split_file_name(name: &str) -> (&str, &str) {
+    const TAIL: usize = 24;
+    let graphemes = name.graphemes(true).count();
+    if graphemes <= TAIL + 8 {
+        return (name, "");
+    }
+    let at = name
+        .grapheme_indices(true)
+        .nth(graphemes - TAIL)
+        .map_or(name.len(), |(index, _)| index);
+    name.split_at(at)
+}
+
+fn recent_icon(name: &str) -> &'static str {
+    let extension = std::path::Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "pdf" => "ph:file-pdf",
+        "djvu" | "djv" => "ph:file-text",
+        "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => "ph:image",
+        _ => "ph:file",
     }
 }
 
@@ -2052,13 +2082,31 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(move |s| s.bg(theme.selected))
                     .child(
+                        svg()
+                            .path(recent_icon(&entry.file_name))
+                            .size(px(tokens::ICON_SIZE_LG * scale))
+                            .flex_none()
+                            .text_color(theme.muted),
+                    )
+                    .child({
+                        let (head, tail) = split_file_name(&entry.file_name);
                         div()
+                            .flex()
                             .min_w_0()
                             .flex_1()
-                            .truncate()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_color(theme.text)
-                            .child(format!("\u{2068}{}\u{2069}", entry.file_name)),
-                    )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("\u{2068}{head}\u{2069}")),
+                            )
+                            .children((!tail.is_empty()).then(|| {
+                                div().flex_none().child(format!("\u{2068}{tail}\u{2069}"))
+                            }))
+                    })
                     .when(entry.unavailable, |row| {
                         row.child(
                             div()
@@ -2550,6 +2598,18 @@ fn recent_reveal_target(original_path: &str, unavailable: bool) -> Option<std::p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_recent_name_keeps_its_ending_apart() {
+        let long = format!("{}revision-A-approved.pdf", "Engineering_Review_".repeat(3));
+        let (head, tail) = split_file_name(&long);
+        assert_eq!(tail.chars().count(), 24);
+        assert!(tail.ends_with("revision-A-approved.pdf"));
+        assert_eq!(format!("{head}{tail}"), long);
+        assert_eq!(split_file_name("short.pdf"), ("short.pdf", ""));
+        assert_eq!(recent_icon("Scan.DJVU"), "ph:file-text");
+        assert_eq!(recent_icon("a.pdf"), "ph:file-pdf");
+    }
 
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {

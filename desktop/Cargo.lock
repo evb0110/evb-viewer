@@ -1676,6 +1676,7 @@ dependencies = [
  "gpui_platform_linux",
  "gpui_platform_macos",
  "gpui_platform_windows",
+ "icu_normalizer",
  "image",
  "jiff 0.2.46",
  "libc",

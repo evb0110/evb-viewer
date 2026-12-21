@@ -37,10 +37,10 @@ pub fn install(cx: &mut App) {
             gpui_platform_macos::show_about_panel();
         }
         #[cfg(not(target_os = "macos"))]
-        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx);
+        session::show_about(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
-        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx);
+        session::show_about(cx);
     });
     // Windowless app-level actions (W21 on macOS when all windows are closed):
     // open workspace windows consume these first; these global fallbacks run
