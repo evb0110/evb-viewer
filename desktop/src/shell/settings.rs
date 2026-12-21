@@ -13,6 +13,7 @@ use std::{
 
 const VERSION: u64 = 2;
 const MAX_SETTINGS: u64 = 4 << 20;
+const MAX_AUTHOR_NAME_LENGTH: usize = 256;
 pub const LABELS: &[&str] = &[
     "settings.language",
     "settings.theme",
@@ -42,6 +43,8 @@ pub struct Preferences {
     pub dark: bool,
     pub continuous: bool,
     pub zoom: usize,
+    /// `authorName`: default author stamped on new annotations, falling back to the OS user (W25).
+    pub author_name: String,
     /// `rememberDocumentView`: a normal open starts where the reader left the same bytes (M14).
     pub remember_view: bool,
     /// `assistantPanelEnabled`: the in-app assistant (M23).
@@ -51,12 +54,48 @@ pub struct Preferences {
     scale: usize,
 }
 
+fn os_username() -> String {
+    let raw = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        return trimmed.chars().take(MAX_AUTHOR_NAME_LENGTH).collect();
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `getpwuid` returns a pointer to static libc storage; copy out immediately.
+        let name = unsafe {
+            let pw = libc::getpwuid(libc::geteuid());
+            (!pw.is_null() && !(*pw).pw_name.is_null()).then(|| {
+                std::ffi::CStr::from_ptr((*pw).pw_name)
+                    .to_string_lossy()
+                    .trim()
+                    .chars()
+                    .take(MAX_AUTHOR_NAME_LENGTH)
+                    .collect::<String>()
+            })
+        };
+        if let Some(name) = name.filter(|s| !s.is_empty()) {
+            return name;
+        }
+    }
+    String::new()
+}
+
 fn next(value: usize, delta: isize, len: usize) -> usize {
     (value as isize + delta).rem_euclid(len as isize) as usize
 }
 
 impl Preferences {
     fn from_json(data: &Value) -> Self {
+        let author_name = data["authorName"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(MAX_AUTHOR_NAME_LENGTH).collect())
+            .unwrap_or_else(os_username);
         Self {
             strings: Strings::new(language(data["locale"].as_str().unwrap_or_default())),
             dark: data["theme"] == "dark",
@@ -65,6 +104,7 @@ impl Preferences {
                 .iter()
                 .position(|&id| data["defaultZoomPreset"] == id)
                 .unwrap_or(0),
+            author_name,
             remember_view: data["rememberDocumentView"] == true,
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: data["agentMcpEnabled"] == true,
@@ -351,6 +391,12 @@ impl Settings {
             store.waiters.push(tx);
         }
         rx
+    }
+
+    /// The author name stamped on new annotations (`authorName`, defaulting to the OS user; W25).
+    pub fn author_name(cx: &App) -> Option<String> {
+        let name = cx.try_global::<Self>()?.active.author_name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
     }
 
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
@@ -700,5 +746,17 @@ mod tests {
         let reloaded = Settings::load(Some(dir.path()));
         assert!(reloaded.active.dark);
         assert_eq!(reloaded.data["defaultZoomPreset"], "fit-height");
+    }
+
+    #[test]
+    fn author_name_reads_setting_and_falls_back_to_os_user() {
+        let configured = Preferences::from_json(&json!({"authorName": "  Alice Reader  "}));
+        assert_eq!(configured.author_name, "Alice Reader");
+
+        let fallback = Preferences::from_json(&json!({}));
+        assert_eq!(fallback.author_name, os_username());
+
+        let blank = Preferences::from_json(&json!({"authorName": "   "}));
+        assert_eq!(blank.author_name, os_username());
     }
 }

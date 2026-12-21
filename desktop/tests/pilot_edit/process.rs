@@ -335,6 +335,7 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
         crate::pilot_edit::recovery::pages(&source)(1).unwrap(),
     ];
     let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
+    session.set_author(Some("Alice Reader".into()));
     session
         .import(PilotEdit::read_annotations(&source).unwrap(), "0")
         .unwrap();
@@ -392,8 +393,19 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
     let saved = parsed(&first);
     for id in [&underline, &note, &square].into_iter().chain(inks.iter()) {
         assert_eq!(named(&saved, id).len(), 1, "{id} once");
+        assert_eq!(
+            named(&saved, id)[0]["author"].as_str(),
+            Some("Alice Reader"),
+            "{id} author read back from saved PDF (W25)"
+        );
     }
-    assert_eq!(saved.iter().filter(|e| e["kind"] == "text-box").count(), 1);
+    let text_boxes: Vec<&Value> = saved.iter().filter(|e| e["kind"] == "text-box").collect();
+    assert_eq!(text_boxes.len(), 1);
+    assert_eq!(
+        text_boxes[0]["author"].as_str(),
+        Some("Alice Reader"),
+        "text-box author read back from saved PDF (W25)"
+    );
     assert_eq!(split(&saved), (2, 7), "{saved:#?}");
     let object = |entries: &[Value], id: &str| named(entries, id)[0]["objectNumber"].clone();
 
@@ -474,6 +486,7 @@ fn shapes_and_a_placed_image_save_once_and_move_after_reopen() {
         crate::pilot_edit::recovery::pages(&source)(1).unwrap(),
     ];
     let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
+    session.set_author(Some("Alice Reader".into()));
     session
         .import(PilotEdit::read_annotations(&source).unwrap(), "0")
         .unwrap();
@@ -564,6 +577,7 @@ fn a_note_with_a_reply_changes_in_place_and_a_square_goes_with_its_reply() {
     let source = root.join("replies.pdf");
     let pages = [crate::pilot_edit::recovery::pages(&source)(0).unwrap()];
     let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
+    session.set_author(Some("Alice Reader".into()));
     session
         .import(PilotEdit::read_annotations(&source).unwrap(), "0")
         .unwrap();

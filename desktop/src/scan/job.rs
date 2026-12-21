@@ -391,7 +391,23 @@ pub struct Summary {
     #[serde(default)]
     pub source_text_omission: Option<Omission>,
     #[serde(default)]
+    pub accessibility_tags_removed: Option<bool>,
+    #[serde(default)]
+    pub source_layers_reconstructed: Option<bool>,
+    #[serde(default)]
     pub warnings: Vec<String>,
+}
+
+impl Summary {
+    /// Whether the cleaned output lost source content (source text, accessibility tags, or compact
+    /// layers) and therefore warrants a warning-level completion notice (PR-S15).
+    pub fn lost_source_content(&self) -> bool {
+        self.source_text_omission
+            .as_ref()
+            .is_some_and(|o| o.count > 0)
+            || self.accessibility_tags_removed == Some(true)
+            || self.source_layers_reconstructed == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -537,5 +553,33 @@ mod tests {
         assert!(read_records(&swapped, 2).is_err());
         assert!(read_records(&good, 3).is_err(), "a short table is refused");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn summary_deserializes_accessibility_tags_removed_and_flags_loss() {
+        let tagged: Summary = serde_json::from_value(json!({
+            "inputPages": 3,
+            "outputPages": 3,
+            "spreadsSplit": 0,
+            "offcutsDiscarded": 0,
+            "excludedPages": 0,
+            "blankPagesSkipped": 0,
+            "accessibilityTagsRemoved": true,
+        }))
+        .unwrap();
+        assert_eq!(tagged.accessibility_tags_removed, Some(true));
+        assert!(tagged.lost_source_content());
+
+        let clean: Summary = serde_json::from_value(json!({
+            "inputPages": 2,
+            "outputPages": 2,
+            "spreadsSplit": 0,
+            "offcutsDiscarded": 0,
+            "excludedPages": 0,
+            "blankPagesSkipped": 0,
+        }))
+        .unwrap();
+        assert_eq!(clean.accessibility_tags_removed, None);
+        assert!(!clean.lost_source_content());
     }
 }

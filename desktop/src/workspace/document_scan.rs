@@ -139,7 +139,8 @@ impl SharedDocument {
     ) {
         let outcome = match &result {
             Ok((_, summary, _)) => json!({"outcome": "opened", "input": summary.input_pages,
-                "output": summary.output_pages, "spreads": summary.spreads_split}),
+                "output": summary.output_pages, "spreads": summary.spreads_split,
+                "tagsRemoved": summary.accessibility_tags_removed == Some(true)}),
             Err(RunEnd::Stopped) => json!({"outcome": "stopped"}),
             Err(RunEnd::Failed(code)) => json!({"outcome": "failed", "code": code}),
             Err(RunEnd::Opened(_)) => json!({"outcome": "opened"}),
