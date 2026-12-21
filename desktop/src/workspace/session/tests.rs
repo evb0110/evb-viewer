@@ -2602,3 +2602,94 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// R02.3 / ED-34: Quitting with an unsaved whiteboard auto-saves it without a
+/// close prompt and finishes quitting (closing all workspace windows) once the
+/// save completes, rather than staying open.
+#[gpui::test]
+fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
+    let store = Store::open(&root).unwrap();
+    let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [
+            0.,
+            0.,
+            crate::whiteboard::A4_PORTRAIT_WIDTH as f64,
+            crate::whiteboard::A4_PORTRAIT_HEIGHT as f64,
+        ],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page]);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
+        draft.text = "Whiteboard quit note".into();
+        edits.accept_sticky(draft).unwrap();
+        assert!(edits.dirty());
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    // Start Quit while the whiteboard has unsaved edits: must auto-save without
+    // showing ConfirmClose and keep Session.quitting armed until save settles.
+    cx.update(quit);
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        None,
+        "whiteboard auto-save on quit must not show ConfirmClose"
+    );
+    assert!(
+        cx.read(is_quitting),
+        "R02.3: Session.quitting must stay armed while whiteboard save is in flight"
+    );
+
+    // 1. If the save fails, quit cancels cleanly and the window stays open.
+    cx.update(|cx| {
+        viewer.update(cx, |v, cx| v.settle_close_for_test(false, cx));
+    });
+    cx.run_until_parked();
+    assert!(
+        !cx.read(is_quitting),
+        "failed whiteboard save must cancel quit"
+    );
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "window must remain open after failed save"
+    );
+    assert!(cx.read(|cx| shared.read(cx).dirty()));
+
+    // 2. Retry Quit; when the whiteboard save succeeds, quit finishes and closes the workspace.
+    cx.update(quit);
+    assert!(
+        cx.read(is_quitting),
+        "R02.3: Session.quitting must stay armed on retry while whiteboard save runs"
+    );
+    cx.update(|cx| {
+        viewer.update(cx, |v, cx| v.settle_close_for_test(true, cx));
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "R02.3: quitting with an unsaved whiteboard must close the workspace after saving"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

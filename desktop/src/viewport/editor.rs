@@ -965,6 +965,15 @@ impl Viewer {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn settle_close_for_test(&mut self, published: bool, cx: &mut Context<Self>) {
+        self.editor.busy = false;
+        if let Some(shared) = self.shared().cloned() {
+            shared.update(cx, |shared, _| shared.saving = false);
+        }
+        self.settle_close(published, cx);
+    }
+
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
