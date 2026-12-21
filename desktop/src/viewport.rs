@@ -484,9 +484,58 @@ struct Frame {
     /// The committed page scale: the page shadow scales with it (#2516).
     zoom: f32,
     pages: Vec<Bounds<Pixels>>,
+    /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
+    /// so a page waiting on tiles is never mistaken for a blank book page.
+    shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
+}
+
+/// Visible intersection of a page shell and the canvas area, returning `None`
+/// when the visible strip is too narrow or short to hold a faint page label.
+fn visible_shell_rect(page: Bounds<Pixels>, area: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let left = page.left().max(area.left());
+    let top = page.top().max(area.top());
+    let right = page.right().min(area.right());
+    let bottom = page.bottom().min(area.bottom());
+    let width = right - left;
+    let height = bottom - top;
+    (width >= px(32.0) && height >= px(24.0))
+        .then(|| Bounds::new(point(left, top), size(width, height)))
+}
+
+fn paint_shell_page_label(
+    page: Bounds<Pixels>,
+    area: Bounds<Pixels>,
+    label: &gpui::SharedString,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let Some(visible) = visible_shell_rect(page, area) else {
+        return;
+    };
+    let font_size =
+        px((f32::from(visible.size.width.min(visible.size.height)) * 0.12).clamp(18.0, 48.0));
+    let line_height = font_size * 1.2;
+    let mut font = window.text_style().font();
+    font.weight = gpui::FontWeight::MEDIUM;
+    let run = gpui::TextRun {
+        len: label.len(),
+        font,
+        color: hsla(0.0, 0.0, 0.42, 0.24),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(label.clone(), font_size, &[run], None);
+    let origin = point(
+        visible.origin.x + (visible.size.width - shaped.width) * 0.5,
+        visible.origin.y + (visible.size.height - line_height) * 0.5,
+    );
+    let _ = shaped.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
 }
 
 /// One scripted command. The script stands in for a user where no input
@@ -2701,12 +2750,8 @@ impl Viewer {
             .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
-            frame.pages.push(to_logical(
-                x,
-                y,
-                f64::from(page.raster.0),
-                f64::from(page.raster.1),
-            ));
+            let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
+            frame.pages.push(page_bounds);
             let Some(probe) = probe else {
                 continue;
             };
@@ -2791,7 +2836,14 @@ impl Viewer {
                         ));
                     }
                 }
-                Resolved::Shell => {}
+                Resolved::Shell => {
+                    let label: gpui::SharedString = document
+                        .labels
+                        .label(page.page)
+                        .unwrap_or_else(|| page.page.to_string())
+                        .into();
+                    frame.shell_labels.push((page_bounds, label));
+                }
             }
         }
         frame
@@ -3318,6 +3370,9 @@ impl Render for Viewer {
                         for page in &frame.pages {
                             window.paint_drop_shadows(*page, Corners::default(), &shadow);
                             window.paint_quad(fill(*page, rgb(0xffffff)));
+                        }
+                        for (page, label) in &frame.shell_labels {
+                            paint_shell_page_label(*page, _area, label, window, cx);
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
@@ -4141,6 +4196,81 @@ mod tests {
                     .unwrap()
                     .thumbnail_stand_in_pages
                     .contains(&5)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn unloaded_page_shell_carries_faint_page_label_until_tiles_arrive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 10];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer.jump(7);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geometry = viewer.geometry.clone().expect("geometry");
+            let placed = viewer.place(&geometry, 1.0);
+            let page7_idx = placed
+                .iter()
+                .position(|p| p.page == 7)
+                .expect("page 7 visible");
+
+            // Cold shell: page 7 has a faint page label so it is never mistaken
+            // for a blank book page (D44).
+            let cold_frame = viewer.frame(&placed, bounds, 1.0);
+            assert!(
+                cold_frame
+                    .shell_labels
+                    .iter()
+                    .any(|(rect, label)| *rect == cold_frame.pages[page7_idx] && label == "7"),
+                "expected faint page label '7' on unloaded shell, got {:?}",
+                cold_frame.shell_labels
+            );
+
+            // At 240% zoom the page extends past the viewport; visible_shell_rect
+            // clips to the visible viewport band so the label stays on screen.
+            let clipped = visible_shell_rect(cold_frame.pages[page7_idx], bounds)
+                .expect("visible intersection");
+            assert!(clipped.top() >= bounds.top());
+            assert!(clipped.bottom() <= bounds.bottom());
+
+            // Once all sharp tiles for page 7 arrive, the shell label disappears.
+            let doc = viewer.document.as_mut().unwrap();
+            let mut req_id = 1u64;
+            while let Some(key) = doc.tiles.next_request(req_id, &viewer.ledger) {
+                assert_eq!(
+                    doc.tiles.delivered(req_id, true, &mut viewer.ledger),
+                    tiles::Delivery::Ready(key.clone())
+                );
+                let img = Arc::new(RenderImage::new([image::Frame::new(
+                    image::RgbaImage::from_pixel(
+                        key.rect[2].max(1),
+                        key.rect[3].max(1),
+                        image::Rgba([40, 40, 40, 255]),
+                    ),
+                )]));
+                doc.tiles.uploaded(&key, img);
+                req_id += 1;
+            }
+            let sharp_frame = viewer.frame(&placed, bounds, 1.0);
+            assert!(
+                sharp_frame
+                    .shell_labels
+                    .iter()
+                    .all(|(_, label)| label != "7"),
+                "loaded page 7 must not draw a shell label: {:?}",
+                sharp_frame.shell_labels
             );
         });
     }
