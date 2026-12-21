@@ -1273,21 +1273,41 @@ jobs:
           skip-install-scripts: 'true'
           electron-cache: 'false'
       - name: Install pinned engine and desktop toolchains
+        id: toolchains
         run: |
           (cd native && rustup toolchain install --profile minimal)
           (cd desktop && rustup toolchain install --profile minimal && rustup component add llvm-tools)
+          case "${EVB_NATIVE_TARGET_PLATFORM}-${EVB_NATIVE_TARGET_ARCH}" in
+            mac-arm64) triple=aarch64-apple-darwin ;;
+            win-x64) triple=x86_64-pc-windows-msvc ;;
+            win-arm64) triple=aarch64-pc-windows-msvc ;;
+            linux-x64) triple=x86_64-unknown-linux-gnu ;;
+            linux-arm64) triple=aarch64-unknown-linux-gnu ;;
+            *) echo "::error::Unknown native release target ${EVB_NATIVE_TARGET_PLATFORM}-${EVB_NATIVE_TARGET_ARCH}"; exit 1 ;;
+          esac
+          fp="$(printf 'profile=release\ntriple=%s\nnative=%s\ndesktop=%s\n' \
+            "$triple" \
+            "$(cd native && rustc -Vv)" \
+            "$(cd desktop && rustc -Vv)" \
+            | node -e 'const c=require("node:crypto"),fs=require("node:fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(0)).digest("hex").slice(0,16))')"
+          echo "triple=$triple" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$fp" >> "$GITHUB_OUTPUT"
       - name: Restore dependencies without caching native release binaries
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }}
         with:
           workspaces: |
             native -> target
             desktop -> target
           # Protected main-only third-party crate cache (`cache-all-crates: false`
           # excludes all workspace crates so evb-engine/evb-viewer-next/updater always
-          # compile fresh with full thin-LTO; PRs cannot write refs/heads/main caches).
-          shared-key: release-deps-v1-${{ matrix.platform }}-${{ matrix.arch }}
+          # compile fresh with full thin-LTO; key covers Cargo.lock, both workspaces'
+          # `rustc -Vv`, target triple, and release profile; PRs can never write it).
+          shared-key: release-deps-v1-release-${{ steps.toolchains.outputs.triple }}
+          env-vars: EVB_RELEASE_CACHE_FINGERPRINT
           cache-all-crates: 'false'
-          save-if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && (matrix.os == 'macos-15' || matrix.os == 'windows-2022') }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request' && (matrix.os == 'macos-15' || matrix.os == 'windows-2022') }}
       - name: Configure Linux packaging
         if: runner.os == 'Linux'
         run: |
