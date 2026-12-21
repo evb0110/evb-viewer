@@ -7,7 +7,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { classifyChangedFiles, getChangedFiles, isValidRustShard } from './classify-changed-areas.mjs';
+import { classifyChangedFiles, getChangedFiles, getFileDiff, isValidRustShard } from './classify-changed-areas.mjs';
+import { isDesktopFocusMode } from './lanes.ts';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
 const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
@@ -93,7 +94,7 @@ export function getReceiptArtifactName(attempt) {
  *   ghJson?: (endpoint: string) => unknown,
  *   ghBuffer?: (endpoint: string) => Buffer,
  *   gitRevParse?: (rev: string) => string,
- *   classifyMainMerge?: (headSha: string) => {selected: string[], lanes: string[], browser_specs: string[]},
+ *   classifyMainMerge?: (headSha: string) => {selected: string[], lanes: string[], browser_specs: string[], desktop_scope?: string},
  *   verifyDisjointMerge?: (params: {
  *     baseSha: string,
  *     headSha: string,
@@ -284,15 +285,23 @@ function defaultGhBuffer(endpoint) {
 }
 
 /**
- * Computes the applicable PR gates for a main merge diff, matching
- * the PR selection before any verified Rust shards are reused on main.
+ * Computes the applicable PR gates for a main merge diff, matching PR lane and
+ * browser-spec scoping while taking `desktop_scope` from the `push` policy in
+ * `scripts/ci/lanes.ts`.
  * @param {string} headSha
  */
 function defaultClassifyMainMerge(headSha) {
-    return classifyChangedFiles(getChangedFiles({ base: `${headSha}^1`, head: headSha }), {
-        event: 'pull_request',
-        desktopFocus: process.env.EVB_CI_DESKTOP_FOCUS === 'true',
-    });
+    const base = `${headSha}^1`;
+    const files = getChangedFiles({ base, head: headSha });
+    const readFileDiff = (/** @type {string} */ file) => getFileDiff({ base, head: headSha, file });
+    const desktopFocus = isDesktopFocusMode(process.env.EVB_CI_DESKTOP_FOCUS ?? null);
+    const prSelection = classifyChangedFiles(files, { event: 'pull_request', desktopFocus, readFileDiff });
+    const pushSelection = classifyChangedFiles(files, { event: 'push', desktopFocus, readFileDiff });
+    return {
+        ...prSelection,
+        desktop_scope: pushSelection.desktop_scope,
+        desktop_windows_exe: pushSelection.desktop_windows_exe,
+    };
 }
 
 /**
@@ -785,8 +794,14 @@ export function verifyMainMerge(options, deps = {}) {
         const receiptLanes = new Set(receipt.lanes);
         const receiptBrowserSpecs = new Set(receipt.browserSpecs);
         const requiredJobs = mergeSelection.selected.filter((job) => !MAIN_PUSH_RERUN_JOBS.has(job));
+        const fullDesktopRequired = mergeSelection.selected.includes('desktop_native') && mergeSelection.desktop_scope === 'full';
+        const fullDesktopProved =
+            succeededJobs.has('Desktop Native (aarch64-apple-darwin)') &&
+            succeededJobs.has('Desktop Native (x86_64-pc-windows-msvc)') &&
+            succeededJobs.has('Desktop Native Windows Exe');
         if (
             requiredJobs.some((job) => !passedJobs.has(job)) ||
+            (fullDesktopRequired && !fullDesktopProved) ||
             mergeSelection.lanes.some((lane) => !receiptLanes.has(lane)) ||
             mergeSelection.browser_specs.some((spec) => !receiptBrowserSpecs.has(spec))
         ) {

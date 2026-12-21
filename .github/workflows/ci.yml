@@ -55,14 +55,8 @@ env:
   NODE_VERSION: '26.13.0'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   EVB_E2E_PRESERVE_ARTIFACTS: '0'
-  # EVB Viewer Next (GPUI) parity programme shortcut authorized by the owner
-  # (2026-12-21): per-push PR and main gating covers what EVB Viewer Next needs
-  # (desktop_native, native/ Rust tests, publication policy, docs, and touched
-  # TS lint/typecheck) without triggering Android, web/WASM, or Electron lanes
-  # on native/** changes. Android/web/Electron still run per push when their own
-  # sources change, daily on main via `schedule` + ci-nightly.yml, and in full
-  # before any Stable/Android release. Flip to 'false' to end the shortcut.
-  DESKTOP_FOCUS: 'true'
+  # Lane tier policy (including the reversible desktop-focus mode) lives in one
+  # declarative table: scripts/ci/lanes.ts (CI_POLICY_MODE).
 
 jobs:
   publication_policy:
@@ -254,7 +248,6 @@ jobs:
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
-          EVB_CI_DESKTOP_FOCUS: ${{ env.DESKTOP_FOCUS }}
           WASM_CACHE_HIT: ${{ (((github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -303,7 +296,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --desktop-focus="$EVB_CI_DESKTOP_FOCUS" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
   build_wasm:
     name: Build Browser WASM
@@ -2489,7 +2482,6 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
-          EVB_CI_DESKTOP_FOCUS: ${{ env.DESKTOP_FOCUS }}
         run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates
 
       # Cross-run consumers (baseline reuse, promotion, nightly) verify this
@@ -2528,12 +2520,6 @@ jobs:
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {
               passed.add("browser_integration");
-            }
-            if (
-              needs.desktop_native?.result === "success" &&
-              (process.env.DESKTOP_SCOPE !== "full" || needs.desktop_native_windows_exe?.result !== "success")
-            ) {
-              passed.delete("desktop_native");
             }
             if (process.env.REUSED_BASELINE === "true") {
               for (const job of ["lint", "typecheck", "unit_app", "unit"]) passed.add(job);
@@ -2633,3 +2619,34 @@ jobs:
           else
             gh issue create --repo "$GH_REPO" --title "Daily full CI failed on main (${HEAD_SHA:0:10})" --label ci-daily-failure --body "$body"
           fi
+
+  # Main-only fail-fast yield: keeps cancel-in-progress=false for healthy main
+  # runs, but yields immediately once a required job has recorded a failure AND
+  # a newer main push run is queued behind this run. Isolated from PRs and from
+  # untrusted test jobs (least privilege: only this main-only scripts job gets
+  # actions: write).
+  yield_superseded_main:
+    name: Yield superseded failed main run
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed_areas.outputs.verified_tree != 'true' && needs.changed_areas.outputs.docs_only != 'true' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'android_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') || needs.changed_areas.outputs.desktop_scope == 'full') }}
+    needs: [changed_areas]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: Yield only if a required job failed and a newer main push is queued
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/ci/yield-superseded-main.mjs

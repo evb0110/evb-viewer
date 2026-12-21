@@ -20,6 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { getCommitParentSha, isVersionOnlyPackageCommit } from './shared.mjs';
+import { parsePolicyModeFromSource, selectReleaseGateRequirements } from '../ci/lanes.ts';
 
 /** @typedef {{conclusion?: string | null, event?: string, head_branch?: string, head_sha?: string, html_url?: string, id: number, run_number?: number, status?: string}} IWorkflowRun */
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => string} TCommandRunner */
@@ -63,15 +64,35 @@ function isMainPushRun(runInfo) {
 const DESKTOP_FOCUS_TRUE_PATTERN = /^\s*DESKTOP_FOCUS:\s*['"]?true['"]?\s*(?:#.*)?$/mu;
 
 /**
- * Reports whether `.github/workflows/ci.yml` at `targetSha` enables the
- * EVB Viewer Next `DESKTOP_FOCUS` per-push shortcut.
+ * Resolves the CI policy mode at `targetSha` from `scripts/ci/lanes.ts`,
+ * falling back to `.github/workflows/ci.yml` (`DESKTOP_FOCUS`) for historical
+ * commits predating the declarative lane table.
+ * @param {string} targetSha
+ * @param {TCommandRunner} [runCommand]
+ * @returns {'desktop-focus' | 'full'}
+ */
+export function resolvePolicyModeAtCommit(targetSha, runCommand = defaultCommandRunner) {
+    try {
+        const lanesSource = runCommand('git', ['show', `${targetSha}:scripts/ci/lanes.ts`]);
+        const parsed = parsePolicyModeFromSource(lanesSource);
+        if (parsed) {
+            return parsed;
+        }
+    } catch {
+        // Fall through to legacy ci.yml env switch on commits before scripts/ci/lanes.ts.
+    }
+    const workflowYaml = runCommand('git', ['show', `${targetSha}:.github/workflows/ci.yml`]);
+    return DESKTOP_FOCUS_TRUE_PATTERN.test(workflowYaml) ? 'desktop-focus' : 'full';
+}
+
+/**
+ * Reports whether `desktop-focus` mode is active at `targetSha`.
  * @param {string} targetSha
  * @param {TCommandRunner} [runCommand]
  * @returns {boolean}
  */
 export function isDesktopFocusEnabledAtCommit(targetSha, runCommand = defaultCommandRunner) {
-    const workflowYaml = runCommand('git', ['show', `${targetSha}:.github/workflows/ci.yml`]);
-    return DESKTOP_FOCUS_TRUE_PATTERN.test(workflowYaml);
+    return resolvePolicyModeAtCommit(targetSha, runCommand) === 'desktop-focus';
 }
 
 /**
@@ -118,15 +139,18 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
  * @returns {{required: boolean, run: IWorkflowRun | null}}
  */
 export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultCommandRunner) {
-    if (!isDesktopFocusEnabledAtCommit(targetSha, runCommand)) {
+    const mode = resolvePolicyModeAtCommit(targetSha, runCommand);
+    const requirements = selectReleaseGateRequirements('stable', mode);
+    if (!requirements.requireFullCi) {
         return { required: false, run: null };
     }
     const fullRun = findLatestFullCiRun(targetSha, runCommand);
     if (!fullRun || fullRun.status !== 'completed' || fullRun.conclusion !== 'success') {
         throw new Error(
-            `DESKTOP_FOCUS is enabled in .github/workflows/ci.yml at ${targetSha}. ` +
+            `CI policy mode '${mode}' in scripts/ci/lanes.ts at ${targetSha} defers ` +
+                `${requirements.deferredLanes.length} cross-product lane(s) off per-push. ` +
                 'Stable, Electron Nightly, and Android releases require a completed green full ci.yml run ' +
-                `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping DESKTOP_FOCUS to 'false'. ` +
+                `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping CI_POLICY_MODE to 'full'. ` +
                 'Dispatch one with: gh workflow run ci.yml --ref main',
         );
     }

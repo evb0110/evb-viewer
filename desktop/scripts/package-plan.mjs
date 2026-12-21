@@ -25,6 +25,13 @@ const buildInfo = v.strictObject({
     windowsPublisher: v.nullable(v.string()),
 });
 
+// Used solely by `package.mjs --check-only --allow-debug` on `--identity next`
+// dry-runs at CI breakpoints; all real packages enforce `debug: v.literal(false)`.
+const dryRunDebugBuildInfo = v.strictObject({
+    ...buildInfo.entries,
+    debug: v.boolean(),
+});
+
 export function reserveOutput(directory) {
     mkdirSync(path.dirname(directory), { recursive: true });
     // This also refuses links (including broken ones), a concurrent writer
@@ -125,8 +132,11 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
     };
 }
 
-export function verifyBuild(plan, binary, raw) {
-    const info = v.parse(buildInfo, raw);
+export function verifyBuild(plan, binary, raw, { allowDebug = false } = {}) {
+    if (allowDebug && plan.identity !== 'next') {
+        throw new Error('Debug binaries are never allowed for non-next packaging identities');
+    }
+    const info = v.parse(allowDebug ? dryRunDebugBuildInfo : buildInfo, raw);
     for (const [key, value] of Object.entries({ ...plan.expected, binary })) {
         if (info[key] !== value) {
             throw new Error(`${binary} has the wrong compiled ${key}`);

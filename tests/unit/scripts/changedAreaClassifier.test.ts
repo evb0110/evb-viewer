@@ -25,6 +25,8 @@ import { vitestProjects } from '../../../vitest.shared.config';
 const execFileAsync = promisify(execFile);
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
+const lanesTablePath = resolve(process.cwd(), 'scripts/ci/lanes.ts');
+const yieldSupersededPath = resolve(process.cwd(), 'scripts/ci/yield-superseded-main.mjs');
 const desktopIntegrationTestsPath = resolve(process.cwd(), 'desktop/scripts/needs-integration-tests.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs');
@@ -128,6 +130,7 @@ interface IChangedAreaClassifierModule {
             desktopFocus?: boolean;
             fileExists?: (file: string) => boolean;
             readFile?: (file: string) => string | null;
+            readFileDiff?: ((file: string) => string | null) | undefined;
             prBody?: string;
             prLabels?: readonly string[];
             lanes?: IElectronLane[];
@@ -353,6 +356,52 @@ const {
 const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
     needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
 };
+const { evaluateSupersededMainYield, watchAndYieldSupersededMain } = (await import(pathToFileURL(yieldSupersededPath).href)) as {
+    evaluateSupersededMainYield: (input: {
+        eventName: string;
+        ref: string;
+        currentRunId: number;
+        jobs: readonly { name?: string; status?: string; conclusion?: string | null }[];
+        mainPushRuns: readonly { id?: number; status?: string; event?: string; head_branch?: string }[];
+    }) => { action: string; reason: string; failedJobs?: string[]; supersededByRunId?: number };
+    watchAndYieldSupersededMain: (options: {
+        repo: string;
+        eventName: string;
+        ref: string;
+        currentRunId: number;
+        pollIntervalMs?: number;
+        maxWatchMs?: number;
+        apiJson?: (endpoint: string) => unknown;
+        cancelRun?: (repo: string, runId: number) => void;
+        nowFn?: () => number;
+        sleepFn?: (ms: number) => Promise<unknown>;
+        stderr?: { write: (chunk: string) => unknown };
+    }) => Promise<{ yielded: boolean; reason: string; failedJobs?: string[]; supersededByRunId?: number }>;
+};
+const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
+    CI_LANES: readonly {
+        id: string;
+        workflows: readonly { file: string; jobId: string }[];
+        tier: Readonly<Record<'desktop-focus' | 'full', string>>;
+        inputs: readonly string[];
+        platform: string;
+        reason: string;
+    }[];
+    CI_POLICY_MODE: 'desktop-focus' | 'full';
+    listDeclaredWorkflowJobIds: (file: 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml') => string[];
+    selectBreakpointJobs: (mode?: 'desktop-focus' | 'full') => string[];
+    selectBreakpointLanes: (mode?: 'desktop-focus' | 'full') => readonly { id: string }[];
+    selectReleaseGateRequirements: (
+        channel: 'stable' | 'nightly-electron' | 'android' | 'nightly-next',
+        mode?: 'desktop-focus' | 'full',
+    ) => {
+        mode: string;
+        requireFullCi: boolean;
+        requirePlatformBreakpoint: boolean;
+        deferredLanes: readonly string[];
+        breakpointLanes: readonly string[];
+    };
+};
 const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await import(
     pathToFileURL(lanesModulePath).href
 )) as IElectronLanesModule;
@@ -375,6 +424,7 @@ const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS];
 const NATIVE_RUNTIME_JOBS = NATIVE_AND_ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
 const RUST_PR = {
     event: 'pull_request',
+    desktopFocus: false,
     readCargoWorkspace: () => [
         {
             name: 'evb-scan-cleanup',
@@ -433,10 +483,13 @@ describe('changed-area classifier', () => {
             'publication_policy',
             'lint',
         ]);
-        expect(classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true }).selected).toEqual([
-            'publication_policy',
-            'build_wasm',
-        ]);
+        expect(
+            classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true, desktopFocus: false })
+                .selected,
+        ).toEqual(['publication_policy', 'build_wasm']);
+        expect(
+            classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true, desktopFocus: true }).selected,
+        ).toEqual(['publication_policy']);
     });
 
     it('uses only lint and policy for documentation PRs', () => {
@@ -851,11 +904,21 @@ describe('changed-area classifier', () => {
     it.each([
         'scripts/release/assert-packaged-app-contents.mjs',
         'scripts/release/verifyPackagedCorePdfSmoke.ts',
-        'scripts/release/windows-pe-dependencies.mjs',
         'scripts/release/assert-linux-glibc-baseline.mjs',
     ])('routes release packaging validator %s to strict_build + native_pdf_integration + packaged_smoke without browser/E2E', (file) => {
         expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
+            lanes: [],
+            browser_specs: [],
+            packaged_smoke: true,
+        });
+    });
+
+    it('routes scripts/release/windows-pe-dependencies.mjs to desktop_native (full) as well as strict_build + native_pdf_integration', () => {
+        expect(classifyChangedFiles(['scripts/release/windows-pe-dependencies.mjs'], { event: 'pull_request' })).toMatchObject({
+            selected: [...BASE_JOBS, 'desktop_native', 'strict_build', 'native_pdf_integration'],
+            desktop_scope: 'full',
+            desktop_windows_exe: true,
             lanes: [],
             browser_specs: [],
             packaged_smoke: true,
@@ -1296,7 +1359,13 @@ describe('changed-area classifier', () => {
             provedRust: IProvedRust | null = null,
             wasmCacheHit = false,
             nativeCacheHit = false,
-            extraOptions: { readFile?: (file: string) => string | null; prBody?: string; prLabels?: readonly string[] } = {},
+            extraOptions: {
+                readFile?: (file: string) => string | null;
+                readFileDiff?: ((file: string) => string | null) | undefined;
+                prBody?: string;
+                prLabels?: readonly string[];
+                desktopFocus?: boolean;
+            } = {},
         ): IWorkflowNeeds {
             const selection = classifyChangedFiles(files, {
                 ...RUST_PR,
@@ -1320,6 +1389,7 @@ describe('changed-area classifier', () => {
                         selected: JSON.stringify(selection.selected),
                         docs_only: JSON.stringify(selection.docsOnly),
                         desktop_only: JSON.stringify(selection.desktopOnly ?? false),
+                        desktop_focus: JSON.stringify(selection.desktopFocus ?? false),
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         wasm_cache_hit: JSON.stringify(selection.wasmCacheHit),
                         native_cache_hit: JSON.stringify(nativeCacheHit),
@@ -1915,15 +1985,149 @@ describe('changed-area classifier', () => {
                 expect(expandDesktopNativeMatrix(true, fullPr.desktop_scope)).toHaveLength(3);
             }
 
-            // Push to main and workflow_dispatch ALWAYS stay full 3-OS + Windows exe even for neutral files.
+            // Under full mode, push to main and workflow_dispatch ALWAYS stay full 3-OS + Windows exe even for neutral files.
             for (const event of ['push', 'workflow_dispatch'] as const) {
                 const nonPr = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
                     ...RUST_PR,
+                    desktopFocus: false,
                     event,
                     readFile: readFixture,
                 });
                 expect(nonPr.desktop_scope, event).toBe('full');
                 expect(nonPr.desktop_windows_exe, event).toBe(true);
+            }
+            // Under desktop-focus (D45), neutral main push uses Linux full + Windows check while workflow_dispatch/schedule stay full.
+            const neutralMainFocus = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'push',
+                readFile: readFixture,
+            });
+            expect(neutralMainFocus.desktop_scope).toBe('neutral');
+            expect(neutralMainFocus.desktop_windows_exe).toBe(false);
+            for (const fullEvent of ['workflow_dispatch', 'schedule'] as const) {
+                const fullFocus = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
+                    ...RUST_PR,
+                    desktopFocus: true,
+                    event: fullEvent,
+                    readFile: readFixture,
+                });
+                expect(fullFocus.desktop_scope, fullEvent).toBe('full');
+                expect(fullFocus.desktop_windows_exe, fullEvent).toBe(true);
+            }
+        });
+
+        it('matches runtime cfg!(...) per diff hunk while escalating compile-time #[cfg(...)] whole-file and failing open', () => {
+            const uiWithRuntimeCfg = [
+                'pub fn menu_dropdown_height(viewport_height: f32) -> f32 {',
+                '    viewport_height - 48.0',
+                '}',
+                'pub fn macos_only_helper(base: f32) -> f32 {',
+                '    base + 4.0',
+                '}',
+                "pub fn shortcut_label() -> &'static str {",
+                '    if cfg!(target_os = "macos") {',
+                '        let _ = macos_only_helper(12.0);',
+                '        "Cmd+K"',
+                '    } else {',
+                '        "Ctrl+K"',
+                '    }',
+                '}',
+            ].join('\n');
+            const compileTimeCfgFile = [
+                'pub fn shared_helper() -> i32 { 1 }',
+                '#[cfg(target_os = "macos")]',
+                'pub fn mac_titlebar() {}',
+            ].join('\n');
+            const files: Record<string, string> = {
+                'desktop/src/ui/menu_bar.rs': uiWithRuntimeCfg,
+                'desktop/src/viewport/scan.rs': uiWithRuntimeCfg,
+                'desktop/src/ui/mod.rs': compileTimeCfgFile,
+                'desktop/src/removed_cfg.rs': 'pub fn now_portable() -> i32 { 42 }\n',
+            };
+            const readFixture = (file: string) => files[file] ?? null;
+
+            // 1. #2790/#2795 shape: file contains unrelated runtime cfg!(target_os = "macos"),
+            //    diff hunk edits layout math elsewhere -> stays neutral (both cfg! branches compile on Linux + Windows check).
+            const unrelatedUiEdit = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -1,3 +1,3 @@\n pub fn menu_dropdown_height(viewport_height: f32) -> f32 {\n-    viewport_height - 40.0\n+    viewport_height - 48.0\n }\n',
+            });
+            expect(unrelatedUiEdit.desktop_scope).toBe('neutral');
+            expect(unrelatedUiEdit.desktop_windows_exe).toBe(false);
+
+            // 2. #2793 shape: diff hunk itself adds or modifies a runtime cfg!(...) branch -> escalates to full 3-OS.
+            const runtimeCfgHunk = classifyChangedFiles(['desktop/src/viewport/scan.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -10,4 +10,7 @@\n+    let expected_notch: f32 = if cfg!(target_os = "linux") {\n+        120.0\n+    } else if cfg!(windows) {\n+        120.0\n+    } else { 1.0 };\n',
+            });
+            expect(runtimeCfgHunk.desktop_scope).toBe('full');
+            expect(runtimeCfgHunk.desktop_windows_exe).toBe(true);
+
+            // 3. Compile-time #[cfg(...)] file: escalates whole-file whether the hunk edits #[cfg(...)] directly or elsewhere in the file,
+            //    and removing a #[cfg(...)] block from a previously platform-gated file also escalates via the diff hunk.
+            const compileCfgDirectHunk = classifyChangedFiles(['desktop/src/ui/mod.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -2,2 +2,2 @@\n #[cfg(target_os = "macos")]\n-pub fn mac_titlebar() {}\n+pub fn mac_titlebar() { /* updated */ }\n',
+            });
+            expect(compileCfgDirectHunk.desktop_scope).toBe('full');
+            expect(compileCfgDirectHunk.desktop_windows_exe).toBe(true);
+
+            const compileCfgOtherHunk = classifyChangedFiles(['desktop/src/ui/mod.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () => '@@ -1,1 +1,1 @@\n-pub fn shared_helper() -> i32 { 0 }\n+pub fn shared_helper() -> i32 { 1 }\n',
+            });
+            expect(compileCfgOtherHunk.desktop_scope).toBe('full');
+
+            const removedCompileCfg = classifyChangedFiles(['desktop/src/removed_cfg.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () => '@@ -1,3 +1,1 @@\n-#[cfg(windows)]\n-pub fn win_only() {}\n+pub fn now_portable() -> i32 { 42 }\n',
+            });
+            expect(removedCompileCfg.desktop_scope).toBe('full');
+
+            // 4. Edit inside a helper only called from a runtime cfg!(target_os = "macos") branch:
+            //    stays neutral on purpose (both branches still type-check on Linux clippy + Windows check;
+            //    runtime behavioral regressions on macOS are accepted D45 risk caught at the 2-hourly and pre-Nightly breakpoints).
+            const helperUnderRuntimeCfg = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
+                ...RUST_PR,
+                desktopFocus: true,
+                event: 'pull_request',
+                readFile: readFixture,
+                readFileDiff: () =>
+                    '@@ -4,3 +4,3 @@\n pub fn macos_only_helper(base: f32) -> f32 {\n-    base + 2.0\n+    base + 4.0\n }\n',
+            });
+            expect(helperUnderRuntimeCfg.desktop_scope).toBe('neutral');
+            expect(helperUnderRuntimeCfg.desktop_windows_exe).toBe(false);
+
+            // 5. Fail-open: when diff is unavailable (returns null or readFileDiff omitted), runtime cfg!(...) escalates to full.
+            for (const readFileDiff of [undefined, () => null]) {
+                const unavailableDiff = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
+                    ...RUST_PR,
+                    desktopFocus: true,
+                    event: 'pull_request',
+                    readFile: readFixture,
+                    readFileDiff,
+                });
+                expect(unavailableDiff.desktop_scope).toBe('full');
+                expect(unavailableDiff.desktop_windows_exe).toBe(true);
             }
         });
 
@@ -2352,7 +2556,7 @@ describe('changed-area classifier', () => {
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS.filter((job) => job !== 'android_build'))}`,
                 'docs_only=false',
                 'desktop_only=false',
-                'desktop_focus=false',
+                `desktop_focus=${JSON.stringify(lanesTable.CI_POLICY_MODE === 'desktop-focus')}`,
                 'verified_tree=false',
                 'wasm_cache_hit=false',
                 `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(['e2e-smoke']))}`,
@@ -2433,6 +2637,7 @@ describe('changed-area classifier', () => {
         expect(
             classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
                 event: 'push',
+                desktopFocus: false,
                 verifiedTree: true,
                 provedRust: { rustShards: scanCleanupShards, catastrophe: true },
             }),
@@ -2449,6 +2654,7 @@ describe('changed-area classifier', () => {
         expect(
             classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
                 event: 'push',
+                desktopFocus: false,
                 verifiedTree: true,
                 provedRust: { rustShards: scanCleanupShards, catastrophe: false },
             }),
@@ -2464,6 +2670,7 @@ describe('changed-area classifier', () => {
         expect(
             classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
                 event: 'push',
+                desktopFocus: false,
                 verifiedTree: true,
                 provedRust: { rustShards: scanCleanupShards.filter((s) => s.shard !== 'other'), catastrophe: true },
             }),
@@ -2479,6 +2686,7 @@ describe('changed-area classifier', () => {
         expect(
             classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], {
                 event: 'push',
+                desktopFocus: false,
                 verifiedTree: true,
                 provedRust: { rustShards: pdfPageOpsShards, catastrophe: false },
             }),
@@ -2494,6 +2702,7 @@ describe('changed-area classifier', () => {
         expect(
             classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
                 event: 'push',
+                desktopFocus: false,
                 verifiedTree: true,
                 provedRust: { rustShards: pdfSearchShards, catastrophe: false },
             }),
@@ -2509,6 +2718,7 @@ describe('changed-area classifier', () => {
         expect(
             classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
                 event: 'push',
+                desktopFocus: false,
                 verifiedTree: true,
                 provedRust: {
                     rustShards: pdfSearchShards.map((s) => (s.shard === 'other' ? { ...s, workspace_checks: false } : s)),
@@ -2534,6 +2744,7 @@ describe('changed-area classifier', () => {
             expect(
                 classifyChangedFiles(['native/scan-cleanup/src/lib.rs', workspaceFile], {
                     event: 'push',
+                    desktopFocus: false,
                     verifiedTree: true,
                     provedRust: { rustShards: fullShards, catastrophe: true },
                 }),
@@ -2564,7 +2775,7 @@ describe('changed-area classifier', () => {
                     provedRustJson: JSON.stringify({ rustShards: scanCleanupShards.filter((s) => s.shard !== 'other'), catastrophe: true }),
                 }),
             ).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust'],
+                selected: ['publication_policy', 'rust'],
                 rust_crates: [],
                 rust_shards: fullShards.filter((s) => s.shard === 'pdf-page-ops' || s.shard === 'other'),
                 rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
@@ -2578,7 +2789,7 @@ describe('changed-area classifier', () => {
                     provedRustJson: '{not-json',
                 }),
             ).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                selected: ['publication_policy', 'rust', 'scan_cleanup_catastrophe'],
                 rust_crates: [],
                 rust_shards: fullShards,
                 rust_proved_shards: [],
@@ -2601,13 +2812,13 @@ describe('changed-area classifier', () => {
             const head = await commitAllAsync(root, 'change a Rust leaf');
 
             expect(await runClassifierForRangeAsync(root, head, head, { event: 'push' })).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                selected: ['publication_policy', 'rust', 'scan_cleanup_catastrophe'],
                 verifiedTree: true,
                 rust_crates: [],
                 rust_catastrophe: true,
             });
             expect(await runClassifierForRangeAsync(root, head, head, { event: 'push', ref: 'refs/heads/main' })).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                selected: ['publication_policy', 'rust', 'scan_cleanup_catastrophe'],
                 verifiedTree: true,
                 rust_crates: [],
                 rust_catastrophe: true,
@@ -3595,7 +3806,7 @@ exit 1
                     chmodSync(ghStubPath, 0o755);
                 };
 
-                const runCheck = () =>
+                const runCheck = (extraEnv: Record<string, string> = {}) =>
                     spawnSync('bash', [pushDiffBasePath, m1, headSha, 'ci.yml'], {
                         cwd: root,
                         encoding: 'utf8',
@@ -3604,10 +3815,13 @@ exit 1
                             GITHUB_REPOSITORY: 'evb0110/evb-viewer',
                             GITHUB_REF_NAME: 'main',
                             PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                            ...extraEnv,
                         },
                     });
 
-                // Neutral PR (Linux full + Windows check only, no macOS / Windows full / Windows Exe) -> must NOT advance to headSha.
+                // Neutral PR (Linux full + Windows check only, no macOS / Windows full / Windows Exe):
+                // - In full mode (EVB_CI_DESKTOP_FOCUS=false): refused so main runs full 3-OS + Windows Exe.
+                // - In desktop-focus mode (D45): accepted because main push also runs neutral Linux + Windows check.
                 writeStub(
                     JSON.stringify({
                         jobs: [
@@ -3618,11 +3832,15 @@ exit 1
                         ],
                     }),
                 );
-                const partialRes = runCheck();
-                expect(partialRes.status, partialRes.stderr).toBe(0);
-                expect(partialRes.stdout.trim()).toBe(m1);
+                const partialFullModeRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'false' });
+                expect(partialFullModeRes.status, partialFullModeRes.stderr).toBe(0);
+                expect(partialFullModeRes.stdout.trim()).toBe(m1);
 
-                // Full 3-OS + Windows Exe PR -> accepted as proved on the exact tree!
+                const partialFocusModeRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'true' });
+                expect(partialFocusModeRes.status, partialFocusModeRes.stderr).toBe(0);
+                expect(partialFocusModeRes.stdout.trim()).toBe(headSha);
+
+                // Full 3-OS + Windows Exe PR -> accepted as proved in full mode as well!
                 writeStub(
                     JSON.stringify({
                         jobs: [
@@ -3635,7 +3853,7 @@ exit 1
                         ],
                     }),
                 );
-                const fullRes = runCheck();
+                const fullRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'false' });
                 expect(fullRes.status, fullRes.stderr).toBe(0);
                 expect(fullRes.stdout.trim()).toBe(headSha);
             } finally {
@@ -3906,7 +4124,8 @@ exit 1
                 expect(mainResult.selected, nativeFile).toEqual(['publication_policy', 'rust', 'scan_cleanup_catastrophe']);
             }
 
-            // Combined desktop/** + native/** keeps #2716 platform scoping on PRs and full 3-OS on main.
+            // Combined desktop/** + native/** keeps platform-neutral scoping on both PR and main under D45 desktop-focus,
+            // while platform-sensitive desktop files (or full mode) escalate to full 3-OS + Windows exe.
             const combinedPr = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], prFocus);
             expect(combinedPr.selected).toEqual(['publication_policy', 'rust', 'desktop_native']);
             expect(combinedPr.desktop_scope).toBe('neutral');
@@ -3914,8 +4133,15 @@ exit 1
 
             const combinedMain = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], mainFocus);
             expect(combinedMain.selected).toEqual(['publication_policy', 'rust', 'desktop_native', 'scan_cleanup_catastrophe']);
-            expect(combinedMain.desktop_scope).toBe('full');
-            expect(combinedMain.desktop_windows_exe).toBe(true);
+            expect(combinedMain.desktop_scope).toBe('neutral');
+            expect(combinedMain.desktop_windows_exe).toBe(false);
+
+            const combinedPlatformMain = classifyChangedFiles(
+                ['desktop/vendor/gpui_platform_windows/src/lib.rs', 'native/pdf-page-ops/src/incremental.rs'],
+                mainFocus,
+            );
+            expect(combinedPlatformMain.desktop_scope).toBe('full');
+            expect(combinedPlatformMain.desktop_windows_exe).toBe(true);
 
             // Mixed native/** + touched TS script runs lint/typecheck/unit + rust without dragging in Android/web/Electron.
             const mixedNativeTs = classifyChangedFiles(['native/scan-job/src/lib.rs', 'scripts/verify.mjs'], prFocus);
@@ -4050,7 +4276,8 @@ exit 1
                 ),
             ).toThrow(/Incomplete changed-area job selection/u);
 
-            // ci.yml exposes the single DESKTOP_FOCUS env switch, daily schedule trigger, and failure reporter.
+            // Declarative lane table in scripts/ci/lanes.ts is the single policy switch (no duplicated env var in ci.yml).
+            expect(lanesTable.CI_POLICY_MODE).toBe('desktop-focus');
             const ciWorkflow = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
                 on: { schedule?: Array<{ cron: string }> };
                 env: Record<string, string>;
@@ -4065,14 +4292,9 @@ exit 1
                     }
                 >;
             };
-            expect(ciWorkflow.env.DESKTOP_FOCUS).toBe('true');
+            expect(ciWorkflow.env.DESKTOP_FOCUS).toBeUndefined();
             expect(ciWorkflow.on.schedule?.length ?? 0).toBeGreaterThanOrEqual(1);
             expect(ciWorkflow.jobs.changed_areas?.outputs?.desktop_focus).toBe('${{ steps.classify.outputs.desktop_focus }}');
-            const classifyStep = ciWorkflow.jobs.changed_areas?.steps.find((step) => step.name === 'Classify changed areas');
-            expect(classifyStep?.run).toContain('--desktop-focus="$EVB_CI_DESKTOP_FOCUS"');
-            expect(classifyStep?.env?.EVB_CI_DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
-            const requireStep = ciWorkflow.jobs.gates_ok?.steps.find((step) => step.name === 'Require every applicable gate');
-            expect(requireStep?.env?.EVB_CI_DESKTOP_FOCUS).toBe('${{ env.DESKTOP_FOCUS }}');
             expect(ciWorkflow.jobs.notify_scheduled_failure?.if).toContain("github.event_name == 'schedule'");
             expect(ciWorkflow.jobs.notify_scheduled_failure?.permissions?.issues).toBe('write');
             const syncStep = ciWorkflow.jobs.notify_scheduled_failure?.steps.find(
@@ -4127,6 +4349,279 @@ exit 1
             } finally {
                 rmSync(tmpDesktop, { recursive: true, force: true });
             }
+        });
+
+        it('declares every job in ci.yml, platform-breakpoint.yml, and ci-nightly.yml in scripts/ci/lanes.ts without drift', () => {
+            const parsedWorkflows = Object.fromEntries(
+                (['ci.yml', 'platform-breakpoint.yml', 'ci-nightly.yml'] as const).map((workflowFile) => [
+                    workflowFile,
+                    parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows', workflowFile), 'utf8')) as {
+                        jobs: Record<string, { 'runs-on'?: string; env?: Record<string, string> }>;
+                    },
+                ]),
+            );
+            for (const workflowFile of ['ci.yml', 'platform-breakpoint.yml', 'ci-nightly.yml'] as const) {
+                const actualJobIds = Object.keys(parsedWorkflows[workflowFile]!.jobs).sort();
+                const declaredJobIds = lanesTable.listDeclaredWorkflowJobIds(workflowFile);
+                expect(declaredJobIds, `scripts/ci/lanes.ts must match every job in ${workflowFile}`).toEqual(actualJobIds);
+            }
+            // Verify platform-breakpoint.yml runner OS / target agrees with scripts/ci/lanes.ts platform declarations.
+            const bpJobs = parsedWorkflows['platform-breakpoint.yml']!.jobs;
+            expect(bpJobs.macos_desktop_native?.['runs-on']).toBe('macos-15');
+            expect(bpJobs.macos_desktop_native?.env?.TARGET).toBe('aarch64-apple-darwin');
+            expect(bpJobs.windows_desktop_native?.['runs-on']).toBe('windows-2025');
+            expect(bpJobs.windows_desktop_native?.env?.TARGET).toBe('x86_64-pc-windows-msvc');
+            expect(bpJobs.windows_desktop_exe?.['runs-on']).toBe('windows-2025');
+            expect(bpJobs.windows_desktop_exe?.env?.TARGET).toBe('x86_64-pc-windows-msvc');
+            expect(bpJobs.linux_package_dry_run?.['runs-on']).toBe('ubuntu-22.04');
+            expect(bpJobs.linux_package_dry_run?.env?.TARGET).toBe('x86_64-unknown-linux-gnu');
+
+            // Verify plain Node ESM loads scripts/ci/lanes.ts and its consumers directly with zero loader flags.
+            const plainNodeCheck = spawnSync(
+                process.execPath,
+                [
+                    '--input-type=module',
+                    '-e',
+                    'await import("./scripts/ci/lanes.ts"); await import("./scripts/ci/classify-changed-areas.mjs"); await import("./scripts/release/wait-for-exact-sha-ci.mjs"); await import("./scripts/release/cut-next.mjs");',
+                ],
+                { cwd: process.cwd(), encoding: 'utf8' },
+            );
+            expect(plainNodeCheck.status, plainNodeCheck.stderr).toBe(0);
+
+            expect(lanesTable.selectBreakpointJobs('desktop-focus')).toEqual([
+                'linux_package_dry_run',
+                'macos_desktop_native',
+                'windows_desktop_exe',
+                'windows_desktop_native',
+            ]);
+            expect(lanesTable.selectReleaseGateRequirements('stable', 'desktop-focus').requireFullCi).toBe(true);
+            expect(lanesTable.selectReleaseGateRequirements('stable', 'full').requireFullCi).toBe(false);
+            expect(lanesTable.selectReleaseGateRequirements('nightly-next', 'desktop-focus').requirePlatformBreakpoint).toBe(true);
+        });
+
+        it('maps fixture changed-path lists to expected lanes across PR, main push, breakpoint, daily schedule, and release triggers', () => {
+            const neutralCode = 'pub fn pure_ui() -> i32 { 42 }\n';
+            const files: Record<string, string | null> = {
+                'desktop/src/ui/panel.rs': neutralCode,
+                'desktop/src/win_only.rs': '#[cfg(windows)]\npub fn w() {}\n',
+                'desktop/src/mac_only.rs': '#[cfg(target_os = "macos")]\npub fn m() {}\n',
+            };
+            const readFixture = (file: string) => (file in files ? files[file]! : null);
+
+            // 1. Neutral desktop edit on PR and main push -> Linux full + Windows check only; macOS/Windows tests/exe deferred to breakpoint.
+            for (const event of ['pull_request', 'push'] as const) {
+                const res = classifyChangedFiles(['desktop/src/ui/panel.rs'], {
+                    event,
+                    desktopFocus: true,
+                    readFile: readFixture,
+                });
+                expect(res.selected, event).toEqual(['publication_policy', 'desktop_native']);
+                expect(res.desktop_scope, event).toBe('neutral');
+                expect(res.desktop_windows_exe, event).toBe(false);
+                expect(expandDesktopNativeMatrix(true, res.desktop_scope).map((e) => e.label)).toEqual([
+                    'Desktop Native (x86_64-unknown-linux-gnu)',
+                    'Desktop Native Check (x86_64-pc-windows-msvc)',
+                ]);
+            }
+
+            // 2. Every platform-sensitive file class escalates to full 3-OS + Windows exe per push (PR & main).
+            for (const sensitivePath of [
+                'desktop/src/win_only.rs',
+                'desktop/src/mac_only.rs',
+                'desktop/vendor/gpui_platform_windows/src/window.rs',
+                'desktop/Cargo.toml',
+                'desktop/Cargo.lock',
+                'desktop/rust-toolchain.toml',
+                'desktop/scripts/hosted-macos/Window.swift',
+                'desktop/scripts/package.mjs',
+                'desktop/scripts/package-windows.mjs',
+                'desktop/scripts/windows-dll-policy.mjs',
+                'desktop/scripts/build-report.mjs',
+            ]) {
+                for (const event of ['pull_request', 'push'] as const) {
+                    const res = classifyChangedFiles([sensitivePath], {
+                        event,
+                        desktopFocus: true,
+                        readFile: readFixture,
+                    });
+                    expect(res.desktop_scope, `${event}:${sensitivePath}`).toBe('full');
+                    expect(res.desktop_windows_exe, `${event}:${sensitivePath}`).toBe(true);
+                }
+            }
+
+            // 3. Workflow edits fail open to full CI + full 3-OS desktop.
+            const wfRes = classifyChangedFiles(['.github/workflows/platform-breakpoint.yml'], {
+                event: 'pull_request',
+                desktopFocus: true,
+                readFile: readFixture,
+            });
+            expect(wfRes.selected).toEqual(ALL_JOBS);
+            expect(wfRes.desktop_scope).toBe('full');
+            expect(wfRes.desktop_windows_exe).toBe(true);
+
+            // 4. Readable GitHub Step Summary lists running lanes and deferred tiers.
+            const tmpDir = mkdtempSync(join(tmpdir(), 'evb-lane-summary-'));
+            try {
+                const summaryFile = join(tmpDir, 'summary.md');
+                const ciRun = spawnSync(
+                    process.execPath,
+                    [classifierPath, '--event=pull_request', '--file=desktop/src/viewport/controls/view.rs'],
+                    { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summaryFile } },
+                );
+                expect(ciRun.status, ciRun.stderr).toBe(0);
+                const ciSummary = readFileSync(summaryFile, 'utf8');
+                expect(ciSummary).toContain('CI Lane Selection');
+                expect(ciSummary).toContain('Running now');
+                expect(ciSummary).toContain('Deferred to later tiers');
+                expect(ciSummary).toContain('desktop_native_linux');
+                expect(ciSummary).toContain('breakpoint');
+                expect(ciSummary).toContain('daily');
+
+                const bpSummaryFile = join(tmpDir, 'bp-summary.md');
+                const bpRun = spawnSync(process.execPath, [lanesTablePath, '--select-breakpoint'], {
+                    encoding: 'utf8',
+                    env: { ...process.env, GITHUB_STEP_SUMMARY: bpSummaryFile },
+                });
+                expect(bpRun.status, bpRun.stderr).toBe(0);
+                const bpSummary = readFileSync(bpSummaryFile, 'utf8');
+                expect(bpSummary).toContain('Platform Breakpoint Lane Selection');
+                expect(bpSummary).toContain('desktop_native_macos');
+                expect(bpSummary).toContain('package_dry_run_windows');
+            } finally {
+                rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        it('yields only doomed main push runs after a required job fails and a newer main push is queued', async () => {
+            const baseJobs = [
+                { name: 'Publication Policy', status: 'completed', conclusion: 'success' },
+                { name: 'Changed Area Detection', status: 'completed', conclusion: 'success' },
+                { name: 'Browser Integration (UI 1/4)', status: 'completed', conclusion: 'failure' },
+                { name: 'Android Build', status: 'in_progress', conclusion: null },
+                { name: 'Yield superseded failed main run', status: 'in_progress', conclusion: null },
+            ];
+            const queuedNewer = [
+                { id: 200, status: 'pending', event: 'push', head_branch: 'main' },
+                { id: 100, status: 'in_progress', event: 'push', head_branch: 'main' },
+            ];
+
+            // Never runs on pull_request, schedule, or non-main branches.
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'pull_request',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'stop', reason: 'not_main_push' });
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'schedule',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'stop', reason: 'not_main_push' });
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/feature',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'stop', reason: 'not_main_push' });
+
+            // Never yields a healthy in-progress main push even when a newer run is queued.
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs.map((j) => (j.name === 'Browser Integration (UI 1/4)' ? { ...j, conclusion: 'success' } : j)),
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({ action: 'wait', reason: 'healthy_in_progress', failedJobs: [] });
+
+            // Never yields a failed main push when nothing newer is queued (preserves full diagnostics for latest main).
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: [{ id: 100, status: 'in_progress', event: 'push', head_branch: 'main' }],
+                }),
+            ).toEqual({
+                action: 'wait',
+                reason: 'failed_but_latest_main',
+                failedJobs: ['Browser Integration (UI 1/4)'],
+            });
+
+            // Yields only after a required job has recorded failure AND a newer main push is queued.
+            expect(
+                evaluateSupersededMainYield({
+                    eventName: 'push',
+                    ref: 'refs/heads/main',
+                    currentRunId: 100,
+                    jobs: baseJobs,
+                    mainPushRuns: queuedNewer,
+                }),
+            ).toEqual({
+                action: 'yield',
+                reason: 'failed_and_superseded',
+                failedJobs: ['Browser Integration (UI 1/4)'],
+                supersededByRunId: 200,
+            });
+
+            // Watcher loop cancels exactly once after failure + queued newer run, and stays quiet on API errors.
+            let poll = 0;
+            let now = 0;
+            const cancelled: number[] = [];
+            const res = await watchAndYieldSupersededMain({
+                repo: 'evb0110/evb-viewer',
+                eventName: 'push',
+                ref: 'refs/heads/main',
+                currentRunId: 100,
+                pollIntervalMs: 1000,
+                maxWatchMs: 10_000,
+                nowFn: () => now,
+                sleepFn: async (ms) => {
+                    now += ms;
+                },
+                apiJson: (endpoint) => {
+                    if (endpoint.includes('/jobs')) {
+                        poll++;
+                        if (poll === 1) {
+                            throw new Error('transient 502');
+                        }
+                        return { jobs: baseJobs };
+                    }
+                    return { workflow_runs: poll >= 3 ? queuedNewer : [queuedNewer[1]] };
+                },
+                cancelRun: (_repo, runId) => {
+                    cancelled.push(runId);
+                },
+                stderr: { write: () => true },
+            });
+            expect(res).toEqual({
+                yielded: true,
+                reason: 'failed_and_superseded',
+                failedJobs: ['Browser Integration (UI 1/4)'],
+                supersededByRunId: 200,
+            });
+            expect(cancelled).toEqual([100]);
+
+            // Workflow invariant: yield_superseded_main runs ONLY on push to refs/heads/main and is isolated from gates_ok.
+            const ciDoc = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
+                jobs: Record<string, { if?: string; needs?: string | string[]; permissions?: Record<string, string> }>;
+            };
+            expect(ciDoc.jobs.yield_superseded_main?.if).toContain("github.event_name == 'push'");
+            expect(ciDoc.jobs.yield_superseded_main?.if).toContain("github.ref == 'refs/heads/main'");
+            expect(ciDoc.jobs.yield_superseded_main?.permissions).toEqual({ actions: 'write', contents: 'read' });
+            expect(ciDoc.jobs.gates_ok?.needs).not.toContain('yield_superseded_main');
         });
 
         it('keeps scripts/ci/classify-changed-areas.mjs free of imports outside scripts/ so sparse gates_ok checkouts resolve', () => {

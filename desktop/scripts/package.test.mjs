@@ -172,8 +172,14 @@ test('compiled identity is checked independently for viewer and helper', () => {
             }
             assert.throws(() => verifyBuild(plan, binary, { ...info, unexpected: true }));
             assert.throws(() => verifyBuild(plan, binary, {}));
+            // Real identities never allow debug binaries even if allowDebug is passed.
+            assert.throws(() => verifyBuild(plan, binary, { ...info, debug: true }, { allowDebug: true }));
         }
     }
+    const nextPlan = packagePlan({ identity: 'next', platform: 'linux', arch: 'x64', developmentVersion: '0.1.0', env });
+    const debugNextInfo = { ...nextPlan.expected, binary: 'evb-viewer-next', fixture: false, debug: true };
+    assert.throws(() => verifyBuild(nextPlan, 'evb-viewer-next', debugNextInfo));
+    assert.deepEqual(verifyBuild(nextPlan, 'evb-viewer-next', debugNextInfo, { allowDebug: true }), debugNextInfo);
 });
 
 test('staging never replaces an existing directory, file or link', (t) => {

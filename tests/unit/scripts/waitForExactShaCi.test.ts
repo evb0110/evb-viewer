@@ -296,19 +296,33 @@ describe('waitForExactShaCiGates', () => {
         );
     });
 
-    it('requires a green exact-SHA full ci.yml run for Stable/Electron/Android releases while DESKTOP_FOCUS is enabled', () => {
-        const disabledRunner = (command: string, args: string[]) => {
-            if (command === 'git' && args[0] === 'show') {
+    it('requires a green exact-SHA full ci.yml run for Stable/Electron/Android releases while desktop-focus mode is enabled', () => {
+        // Reads declarative CI_POLICY_MODE from scripts/ci/lanes.ts directly.
+        const fullModeRunner = (command: string, args: string[]) => {
+            if (command === 'git' && args[0] === 'show' && args[1]?.endsWith(':scripts/ci/lanes.ts')) {
+                return "export const CI_POLICY_MODE: TCiPolicyMode = 'full';\n";
+            }
+            throw new Error(`Unexpected call: ${command} ${args.join(' ')}`);
+        };
+        expect(isDesktopFocusEnabledAtCommit(TARGET_SHA, fullModeRunner)).toBe(false);
+        expect(requireFullCiForDesktopFocus(TARGET_SHA, fullModeRunner)).toEqual({ required: false, run: null });
+
+        // Also supports legacy commits predating scripts/ci/lanes.ts via ci.yml fallback.
+        const legacyDisabledRunner = (command: string, args: string[]) => {
+            if (command === 'git' && args[0] === 'show' && args[1]?.endsWith(':scripts/ci/lanes.ts')) {
+                throw new Error('fatal: path does not exist');
+            }
+            if (command === 'git' && args[0] === 'show' && args[1]?.endsWith(':.github/workflows/ci.yml')) {
                 return "env:\n  DESKTOP_FOCUS: 'false'\n";
             }
             throw new Error(`Unexpected call: ${command} ${args.join(' ')}`);
         };
-        expect(isDesktopFocusEnabledAtCommit(TARGET_SHA, disabledRunner)).toBe(false);
-        expect(requireFullCiForDesktopFocus(TARGET_SHA, disabledRunner)).toEqual({ required: false, run: null });
+        expect(isDesktopFocusEnabledAtCommit(TARGET_SHA, legacyDisabledRunner)).toBe(false);
+        expect(requireFullCiForDesktopFocus(TARGET_SHA, legacyDisabledRunner)).toEqual({ required: false, run: null });
 
         const pushOnlyRunner = (command: string, args: string[]) => {
-            if (command === 'git' && args[0] === 'show') {
-                return "env:\n  DESKTOP_FOCUS: 'true'\n";
+            if (command === 'git' && args[0] === 'show' && args[1]?.endsWith(':scripts/ci/lanes.ts')) {
+                return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';\n";
             }
             if (args.join(' ').includes('workflows/ci.yml/runs')) {
                 return JSON.stringify({
@@ -329,13 +343,13 @@ describe('waitForExactShaCiGates', () => {
         };
         expect(isDesktopFocusEnabledAtCommit(TARGET_SHA, pushOnlyRunner)).toBe(true);
         expect(() => requireFullCiForDesktopFocus(TARGET_SHA, pushOnlyRunner)).toThrow(
-            /DESKTOP_FOCUS is enabled.*require a completed green full ci\.yml run/u,
+            /CI policy mode 'desktop-focus'.*require a completed green full ci\.yml run/u,
         );
 
         for (const fullEvent of ['workflow_dispatch', 'schedule'] as const) {
             const fullRunRunner = (command: string, args: string[]) => {
-                if (command === 'git' && args[0] === 'show') {
-                    return "env:\n  DESKTOP_FOCUS: 'true'\n";
+                if (command === 'git' && args[0] === 'show' && args[1]?.endsWith(':scripts/ci/lanes.ts')) {
+                    return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';\n";
                 }
                 if (args.join(' ').includes('workflows/ci.yml/runs')) {
                     return JSON.stringify({

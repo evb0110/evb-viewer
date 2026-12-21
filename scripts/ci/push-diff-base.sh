@@ -156,7 +156,7 @@ step_safe_for_prefix() {
     local step_proof_file="$3"
     local selection_json=""
     selection_json="$(node "${SCRIPT_DIR}/classify-changed-areas.mjs" --event=push --base="$step_before" --head="$step_head" 2>/dev/null)" || return 1
-    if [ "${EVB_CI_DESKTOP_FOCUS:-false}" != "true" ] || jq -e '(.selected | index("build_wasm")) != null' <<<"$selection_json" >/dev/null 2>&1; then
+    if jq -e '(.desktopFocus != true) or (.selected | index("build_wasm")) != null' <<<"$selection_json" >/dev/null 2>&1; then
         if step_touches_wasm_inputs "$step_before" "$step_head"; then
             return 1
         fi
@@ -235,6 +235,12 @@ merged_tree_passed() {
         -f head_sha="$pr_head_sha" \
         -f per_page=20 \
         --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and ((.event == "push") or (.event == "pull_request" and .head_repository.id != null and .head_repository.id == .repository.id))) | "\(.event) \(.id) \(.run_attempt // 1)"' 2>/dev/null)" || return 1
+    local need_full_desktop="true"
+    local step_selection_json=""
+    step_selection_json="$(node "${SCRIPT_DIR}/classify-changed-areas.mjs" --event=push --base="${step_head}^1" --head="$step_head" 2>/dev/null || true)"
+    if [ -n "$step_selection_json" ] && jq -e '.desktop_scope == "neutral"' <<<"$step_selection_json" >/dev/null 2>&1; then
+        need_full_desktop="false"
+    fi
     expected_job="Changed Area Detection (base:${GITHUB_REF_NAME})"
     while IFS=' ' read -r run_event run_id run_attempt; do
         [ -n "$run_event" ] || continue
@@ -243,18 +249,23 @@ merged_tree_passed() {
         fi
         if [ "$run_event" = "pull_request" ] && [ -n "$run_id" ] && [ -n "$run_attempt" ]; then
             reserve_api_call || return 1
-            # A platform-neutral desktop PR runs Linux full + Windows check only.
-            # Require all 3 full OS jobs plus Desktop Native Windows Exe before
-            # accepting a desktop PR as proving main's full desktop_native gate.
+            # When main push needs full desktop_native (CI_POLICY_MODE='full' or
+            # platform-sensitive diff), require all 3 full OS jobs plus Windows Exe.
+            # When main push needs only neutral desktop_native (desktop-focus D45),
+            # accept Linux full + Windows check (or full 3-OS) as proving main.
             # shellcheck disable=SC2016
-            matched_jobs="$(EXPECTED_JOB="$expected_job" gh api --method GET \
+            matched_jobs="$(EXPECTED_JOB="$expected_job" NEED_FULL_DESKTOP="$need_full_desktop" gh api --method GET \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs" \
                 -f per_page=100 \
                 --jq '
                     ([.jobs[] | select(.conclusion == "success") | .name] | unique) as $ok |
                     if (($ok | index(env.EXPECTED_JOB)) != null and ($ok | index("gates_ok")) != null) then
                         if ($ok | index("Desktop Native (x86_64-unknown-linux-gnu)")) != null then
-                            if (($ok | index("Desktop Native (aarch64-apple-darwin)")) != null
+                            if env.NEED_FULL_DESKTOP == "false" then
+                                if (($ok | index("Desktop Native Check (x86_64-pc-windows-msvc)")) != null
+                                    or ($ok | index("Desktop Native (x86_64-pc-windows-msvc)")) != null)
+                                then 2 else 1 end
+                            elif (($ok | index("Desktop Native (aarch64-apple-darwin)")) != null
                                 and ($ok | index("Desktop Native (x86_64-pc-windows-msvc)")) != null
                                 and ($ok | index("Desktop Native Windows Exe")) != null)
                             then 2 else 1 end

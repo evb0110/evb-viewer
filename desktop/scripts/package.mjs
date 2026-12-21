@@ -25,14 +25,34 @@ const { values } = parseArgs({
         out: { type: 'string' },
         identity: { type: 'string' },
         version: { type: 'string' },
+        'check-only': { type: 'boolean', default: false },
+        'viewer-only': { type: 'boolean', default: false },
+        'allow-debug': { type: 'boolean', default: false },
     },
 });
 if (!values.bin || !values.out) {
-    throw new Error('usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|store --version V]');
+    throw new Error(
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|store --version V] [--check-only [--viewer-only] [--allow-debug]]',
+    );
+}
+const checkOnly = values['check-only'];
+const viewerOnly = values['viewer-only'];
+const allowDebug = values['allow-debug'];
+if ((viewerOnly || allowDebug) && !checkOnly) {
+    throw new Error('--viewer-only and --allow-debug require --check-only');
 }
 const bin = path.resolve(values.bin);
 const out = path.resolve(values.out);
 const plan = hostPackagePlan(values);
+if (checkOnly && plan.identity !== 'next') {
+    throw new Error('--check-only is only valid for unsigned next dry-runs');
+}
+const activePlan = viewerOnly
+    ? {
+          ...plan,
+          files: plan.files.filter(([source]) => source === 'evb-viewer-next' + plan.extension),
+      }
+    : plan;
 const { appId, productName, packageName, version, executable, prefix, identity } = plan;
 const preview = identity === 'next';
 const store = identity === 'store';
@@ -81,7 +101,7 @@ try {
     for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
         copyFileSync(path.join(artwork, icon), path.join(stage, icon));
     }
-    for (const [source, destination] of plan.files) {
+    for (const [source, destination] of activePlan.files) {
         const input = path.join(bin, source);
         const stat = lstatSync(input);
         if (!stat.isFile() || !stat.size) {
@@ -92,172 +112,190 @@ try {
     const app = path.join(payload, executable + plan.extension);
     const checkBinaries = () => {
         if (windows) {
-            checkWindowsPayload(plan, payload);
+            checkWindowsPayload(activePlan, payload);
         }
-        verifyBuild(plan, 'evb-viewer-next', report(app));
+        verifyBuild(activePlan, 'evb-viewer-next', report(app), { allowDebug });
         if (readVersion(app) !== version) {
             throw new Error('The native viewer reports a different version');
         }
-        if (plan.helper) {
-            verifyBuild(plan, plan.helper, report(path.join(payload, plan.helper + plan.extension)));
+        if (activePlan.helper) {
+            verifyBuild(activePlan, activePlan.helper, report(path.join(payload, activePlan.helper + plan.extension)), { allowDebug });
         }
     };
-    checkBinaries();
+    if (!checkOnly) {
+        checkBinaries();
+    }
 
     const notices = path.join(resources, 'THIRD-PARTY-NOTICES.txt');
     const generator = path.join(desktop, 'scripts', 'notices.mjs');
     execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
     execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
     if (mac) {
-        prepareMacBundle({ plan, stage, prepackaged, resources, payload, shipping, builder });
+        prepareMacBundle({ plan: activePlan, stage, prepackaged, resources, payload, shipping, builder });
     }
-    const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
-    checkBinaries();
+    if (checkOnly) {
+        if (mac) {
+            macDmgOptions(shipping, artwork);
+        }
+        if (process.platform === 'linux') {
+            const versions = activePlan.files
+                .map(([, name]) =>
+                    execFileSync('readelf', ['--version-info', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }),
+                )
+                .join('\n');
+            linuxFloor(versions, false);
+        }
+        checkBinaries();
+        console.log(`Package dry-run checks passed (${activePlan.platform}-${activePlan.arch}${viewerOnly ? ', viewer-only' : ''}).`);
+    } else {
+        const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
+        checkBinaries();
 
-    function debOptions() {
-        // The release engine is linked with +crt-static. On ARM64 it has no
-        // dynamic symbol table. readelf reports that as an empty set of version
-        // needs while still rejecting an invalid ELF or an unreadable file.
-        const versions = plan.files
-            .map(([, name]) =>
-                execFileSync('readelf', ['--version-info', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }),
-            )
-            .join('\n');
-        const floor = linuxFloor(versions, preview);
-        return {
-            packageName,
-            // electron-builder's defaults chmod chrome-sandbox and install a
-            // Chromium user-namespace policy. GPUI ships neither component.
-            afterInstall: path.join(desktop, 'scripts/deb/postinst.tpl'),
-            afterRemove: path.join(desktop, 'scripts/deb/postrm.tpl'),
-            fpm: ['--exclude', '*/resources/apparmor-profile'],
-            depends: [
-                'libc6 (>= ' + floor + ')',
-                'libxcb1',
-                'libxkbcommon0',
-                'libxkbcommon-x11-0',
-                'libwayland-client0',
-                'libvulkan1',
-                'libfontconfig1',
-                'libfreetype6',
-            ],
-            recommends: ['mesa-vulkan-drivers', 'xdg-desktop-portal', 'xdg-desktop-portal-backend'],
+        function debOptions() {
+            // The release engine is linked with +crt-static. On ARM64 it has no
+            // dynamic symbol table. readelf reports that as an empty set of version
+            // needs while still rejecting an invalid ELF or an unreadable file.
+            const versions = plan.files
+                .map(([, name]) =>
+                    execFileSync('readelf', ['--version-info', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }),
+                )
+                .join('\n');
+            const floor = linuxFloor(versions, preview);
+            return {
+                packageName,
+                // electron-builder's defaults chmod chrome-sandbox and install a
+                // Chromium user-namespace policy. GPUI ships neither component.
+                afterInstall: path.join(desktop, 'scripts/deb/postinst.tpl'),
+                afterRemove: path.join(desktop, 'scripts/deb/postrm.tpl'),
+                fpm: ['--exclude', '*/resources/apparmor-profile'],
+                depends: [
+                    'libc6 (>= ' + floor + ')',
+                    'libxcb1',
+                    'libxkbcommon0',
+                    'libxkbcommon-x11-0',
+                    'libwayland-client0',
+                    'libvulkan1',
+                    'libfontconfig1',
+                    'libfreetype6',
+                ],
+                recommends: ['mesa-vulkan-drivers', 'xdg-desktop-portal', 'xdg-desktop-portal-backend'],
+            };
+        }
+
+        const config = {
+            appId,
+            productName,
+            copyright: shipping.copyright,
+            // The builder requires an Electron version even with --prepackaged.
+            electronVersion: require('electron/package.json').version,
+            directories: { output: installers },
+            artifactName: prefix + '-${version}-${arch}.${ext}',
+            publish: null,
+            ...(store && { fileAssociations: shipping.fileAssociations }),
+            mac: {
+                identity: null,
+                notarize: false,
+                icon: 'icon.icns',
+                minimumSystemVersion: shipping.mac.minimumSystemVersion,
+                target: ['dmg', 'zip'],
+            },
+            dmg: macDmgOptions(shipping, artwork),
+            win: {
+                artifactName: prefix + '-${version}-${arch}-setup.${ext}',
+                executableName: executable,
+                icon: 'icon.ico',
+                signExecutable: Boolean(platformPackagerFactory),
+                forceCodeSigning: Boolean(platformPackagerFactory),
+                target: [store ? 'appx' : 'nsis'],
+                ...(plan.expected.windowsPublisher && { signtoolOptions: { publisherName: [plan.expected.windowsPublisher] } }),
+            },
+            ...(store && { appx: shipping.appx }),
+            nsis: {
+                oneClick: false,
+                allowToChangeInstallationDirectory: true,
+                perMachine: false,
+                packElevateHelper: false,
+                ...(plan.direct && { include: path.join(root, shipping.nsis.include) }),
+            },
+            linux: {
+                icon: 'icon.png',
+                category: shipping.linux.category,
+                executableName: executable,
+                maintainer: shipping.linux.maintainer,
+                vendor: shipping.linux.vendor,
+                synopsis: shipping.linux.synopsis + (preview ? ' (native preview)' : ''),
+                desktop: shipping.linux.desktop,
+                target: ['deb'],
+            },
+            deb: process.platform === 'linux' ? debOptions() : undefined,
         };
-    }
 
-    const config = {
-        appId,
-        productName,
-        copyright: shipping.copyright,
-        // The builder requires an Electron version even with --prepackaged.
-        electronVersion: require('electron/package.json').version,
-        directories: { output: installers },
-        artifactName: prefix + '-${version}-${arch}.${ext}',
-        publish: null,
-        ...(store && { fileAssociations: shipping.fileAssociations }),
-        mac: {
-            identity: null,
-            notarize: false,
-            icon: 'icon.icns',
-            minimumSystemVersion: shipping.mac.minimumSystemVersion,
-            target: ['dmg', 'zip'],
-        },
-        dmg: macDmgOptions(shipping, artwork),
-        win: {
-            artifactName: prefix + '-${version}-${arch}-setup.${ext}',
-            executableName: executable,
-            icon: 'icon.ico',
-            signExecutable: Boolean(platformPackagerFactory),
-            forceCodeSigning: Boolean(platformPackagerFactory),
-            target: [store ? 'appx' : 'nsis'],
-            ...(plan.expected.windowsPublisher && { signtoolOptions: { publisherName: [plan.expected.windowsPublisher] } }),
-        },
-        ...(store && { appx: shipping.appx }),
-        nsis: {
-            oneClick: false,
-            allowToChangeInstallationDirectory: true,
-            perMachine: false,
-            packElevateHelper: false,
-            ...(plan.direct && { include: path.join(root, shipping.nsis.include) }),
-        },
-        linux: {
-            icon: 'icon.png',
-            category: shipping.linux.category,
-            executableName: executable,
-            maintainer: shipping.linux.maintainer,
-            vendor: shipping.linux.vendor,
-            synopsis: shipping.linux.synopsis + (preview ? ' (native preview)' : ''),
-            desktop: shipping.linux.desktop,
-            target: ['deb'],
-        },
-        deb: process.platform === 'linux' ? debOptions() : undefined,
-    };
-
-    // Nsis7z silently skips PE files in BCJ2 streams. Match the shipping afterPack hook.
-    process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
-    const platform = { darwin: Platform.MAC, linux: Platform.LINUX, win32: Platform.WINDOWS }[process.platform];
-    const arch = { arm64: Arch.arm64, x64: Arch.x64 }[process.arch];
-    const artifacts = await build({
-        projectDir: stage,
-        prepackaged,
-        targets: platform.createTarget(null, arch),
-        config,
-        publish: 'never',
-        platformPackagerFactory,
-    });
-    checkBinaries();
-    if (mac && plan.direct) {
-        verifyMacPackages({ plan, installers, prepackaged, stage, root });
-    }
-    if (windows && plan.direct) {
-        verifyWindowsInstaller(plan, installers);
-    }
-    if (process.platform === 'linux') {
-        const file = path.join(installers, prefix + '-' + version + '-' + (process.arch === 'x64' ? 'amd64' : 'arm64') + '.deb');
-        for (const [field, expected] of Object.entries({
-            Package: packageName,
-            Version: version.replace('-', '~'),
-            Architecture: process.arch === 'x64' ? 'amd64' : 'arm64',
-        })) {
-            if (execFileSync('dpkg-deb', ['--field', file, field], { encoding: 'utf8' }).trim() !== expected) {
-                throw new Error('Unexpected Debian ' + field);
+        // Nsis7z silently skips PE files in BCJ2 streams. Match the shipping afterPack hook.
+        process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
+        const platform = { darwin: Platform.MAC, linux: Platform.LINUX, win32: Platform.WINDOWS }[process.platform];
+        const arch = { arm64: Arch.arm64, x64: Arch.x64 }[process.arch];
+        const artifacts = await build({
+            projectDir: stage,
+            prepackaged,
+            targets: platform.createTarget(null, arch),
+            config,
+            publish: 'never',
+            platformPackagerFactory,
+        });
+        checkBinaries();
+        if (mac && plan.direct) {
+            verifyMacPackages({ plan, installers, prepackaged, stage, root });
+        }
+        if (windows && plan.direct) {
+            verifyWindowsInstaller(plan, installers);
+        }
+        if (process.platform === 'linux') {
+            const file = path.join(installers, prefix + '-' + version + '-' + (process.arch === 'x64' ? 'amd64' : 'arm64') + '.deb');
+            for (const [field, expected] of Object.entries({
+                Package: packageName,
+                Version: version.replace('-', '~'),
+                Architecture: process.arch === 'x64' ? 'amd64' : 'arm64',
+            })) {
+                if (execFileSync('dpkg-deb', ['--field', file, field], { encoding: 'utf8' }).trim() !== expected) {
+                    throw new Error('Unexpected Debian ' + field);
+                }
+            }
+            const control = path.join(stage, 'control');
+            execFileSync('dpkg-deb', ['--control', file, control]);
+            const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
+            const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
+            if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
+                throw new Error('Unexpected Chromium sandbox integration in native Debian package');
             }
         }
-        const control = path.join(stage, 'control');
-        execFileSync('dpkg-deb', ['--control', file, control]);
-        const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
-        const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
-        if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
-            throw new Error('Unexpected Chromium sandbox integration in native Debian package');
+        // The Electron DMG notarizer can rewrite its own manifests. Generate
+        // Next's ZIP-only feed after every installer has its final signature.
+        const metadata = updateMetadata(plan, installers);
+        if (metadata) {
+            writeFileSync(path.join(installers, metadata.name), metadata.text, { flag: 'wx' });
         }
-    }
-    // The Electron DMG notarizer can rewrite its own manifests. Generate
-    // Next's ZIP-only feed after every installer has its final signature.
-    const metadata = updateMetadata(plan, installers);
-    if (metadata) {
-        writeFileSync(path.join(installers, metadata.name), metadata.text, { flag: 'wx' });
-    }
-    const files = Object.fromEntries(plan.files.map(([, name]) => [name, sha256(path.join(payload, name))]));
-    writeFileSync(
-        path.join(out, 'native-package.json'),
-        JSON.stringify(
-            {
-                schemaVersion: 1,
-                identity,
-                appId,
-                version,
-                platform: plan.platform,
-                arch: plan.arch,
-                files,
-                notices: sha256(notices),
-            },
-            null,
-            2,
-        ) + '\n',
-        { flag: 'wx' },
-    );
-    for (const artifact of artifacts.filter((file) => existsSync(file) && !file.endsWith('.blockmap'))) {
-        console.log(artifact);
+        const files = Object.fromEntries(plan.files.map(([, name]) => [name, sha256(path.join(payload, name))]));
+        writeFileSync(
+            path.join(out, 'native-package.json'),
+            JSON.stringify(
+                {
+                    schemaVersion: 1,
+                    identity,
+                    appId,
+                    version,
+                    platform: plan.platform,
+                    arch: plan.arch,
+                    files,
+                    notices: sha256(notices),
+                },
+                null,
+                2,
+            ) + '\n',
+            { flag: 'wx' },
+        );
+        for (const artifact of artifacts.filter((file) => existsSync(file) && !file.endsWith('.blockmap'))) {
+            console.log(artifact);
+        }
     }
 } catch (error) {
     recordFailureDiagnostic(error);
