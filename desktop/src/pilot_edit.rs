@@ -188,6 +188,15 @@ pub struct PreparedNote {
     bytes: Vec<u8>,
 }
 
+/// A command on the current annotation selection. Movement is in each
+/// page's own marker space, so keyboard nudges can differ across pages.
+pub(crate) enum AnnotationEdit<'a> {
+    Move(f64, f64),
+    Color(&'a str),
+    Style(&'a str, &'a Value),
+    Delete,
+}
+
 /// A Save frozen on the UI thread (S1); `run` does the writing on a worker. Edits made meanwhile, in this
 /// view or a linked one, get later revisions and stay unsaved when `finish_save` settles it.
 pub struct SaveTicket {
@@ -303,11 +312,11 @@ impl NoteDraft {
         })
     }
 
-    /// The text of a saved or pending note or label, opened again for editing.
+    /// Open a saved or pending note, markup comment or label for editing.
     pub fn editing(entity: &Entity) -> Option<Self> {
         let key = match entity.kind {
             Kind::TextBox if entity.fields.get("readOnly") != Some(&Value::Bool(true)) => "text",
-            Kind::Note => "contents",
+            Kind::Note | Kind::TextMarkup => "contents",
             _ => return None,
         };
         Some(Self {
@@ -317,9 +326,13 @@ impl NoteDraft {
         })
     }
 
-    /// Whether this draft writes a sticky note's contents rather than a FreeText label.
+    /// Sticky notes and comments on markup both write /Contents directly.
     pub fn sticky_note(&self) -> bool {
-        self.base.kind == Kind::Note
+        matches!(self.base.kind, Kind::Note | Kind::TextMarkup)
+    }
+
+    pub fn markup_comment(&self) -> bool {
+        self.base.kind == Kind::TextMarkup
     }
 
     pub fn page(&self) -> usize {
@@ -681,6 +694,11 @@ impl PilotEdit {
         patch.insert("opacity".into(), opacity.into());
         patch.insert("contents".into(), contents.into());
         patch.insert("quadPoints".into(), json!(union));
+        if connected.len() == 1 {
+            // An unchanged highlight must not register a command and drop Redo.
+            self.update(&canonical, patch)?;
+            return Ok(canonical);
+        }
         let mut edits = vec![(canonical.clone(), patch, false)];
         edits.extend(
             connected[1..]
@@ -722,6 +740,7 @@ impl PilotEdit {
     }
 
     /// Moves a live annotation by `dx`, `dy` of its page in marker space. Text markup stays with its text.
+    #[cfg(test)]
     pub fn move_by(&mut self, id: &str, dx: f64, dy: f64) -> Result<bool, Error> {
         let entity = self.editable_entity(id)?;
         match kinds::moved(entity, dx, dy) {
@@ -741,38 +760,49 @@ impl PilotEdit {
 
     /// Recolours a live annotation: a shape's stroke, every other kind's colour.
     pub fn recolor(&mut self, id: &str, color: &str) -> Result<bool, Error> {
-        let entity = self.editable_entity(id)?;
-        let key = if entity.kind == Kind::Shape {
-            "strokeColor"
-        } else {
-            "color"
-        };
-        if entity.kind == Kind::PlacedImage || entity.fields.get(key) == Some(&json!(color)) {
-            return Ok(false);
-        }
-        let mut patch = serde_json::Map::new();
-        patch.insert(key.into(), json!(color));
-        self.update(id, patch).map(|()| true)
+        self.change_selection([(id, AnnotationEdit::Color(color))])
     }
 
-    /// Sets one style field of a live annotation where its kind has it: a shape's or ink's `strokeWidth`
-    /// and `opacity`, a rectangle's or ellipse's `fill`, a markup's `opacity`, a label's `fontSize`.
+    #[cfg(test)]
     pub fn restyle(&mut self, id: &str, key: &str, value: Value) -> Result<bool, Error> {
-        let entity = self.editable_entity(id)?;
-        let tool = entity.fields.get("tool").and_then(Value::as_str);
-        let takes = match (entity.kind, key) {
-            (Kind::Shape, "strokeWidth" | "opacity")
-            | (Kind::TextMarkup, "opacity")
-            | (Kind::TextBox, "fontSize") => true,
-            (Kind::Shape, "fill") => matches!(tool, Some("rectangle" | "circle")),
-            _ => false,
-        };
-        if !takes || entity.fields.get(key) == Some(&value) {
+        self.change_selection([(id, AnnotationEdit::Style(key, &value))])
+    }
+
+    /// Check the whole selection before touching history. A mixed set
+    /// changes only the members that support the requested property.
+    pub(crate) fn change_selection<'a>(
+        &mut self,
+        edits: impl IntoIterator<Item = (&'a str, AnnotationEdit<'a>)>,
+    ) -> Result<bool, Error> {
+        use AnnotationEdit::*;
+        let mut batch = Vec::new();
+        for (id, edit) in edits {
+            let entity = self.editable_entity(id)?;
+            let patch = match edit {
+                Move(dx, dy) => kinds::translated(entity, dx, dy),
+                Color(color) => {
+                    let key = if entity.kind == Kind::Shape {
+                        "strokeColor"
+                    } else {
+                        "color"
+                    };
+                    kinds::style_patch(entity, key, &json!(color))
+                }
+                Style(key, value) => kinds::style_patch(entity, key, value),
+                Delete => Some(serde_json::Map::new()),
+            };
+            if let Some(patch) = patch {
+                batch.push((id.to_owned(), patch, matches!(edit, Delete)));
+            }
+        }
+        if batch.is_empty() {
             return Ok(false);
         }
-        let mut patch = serde_json::Map::new();
-        patch.insert(key.into(), value);
-        self.update(id, patch).map(|()| true)
+        self.history
+            .batch(batch, now())
+            .map_err(|error| Error::new("history", error))?;
+        self.generation += 1;
+        Ok(true)
     }
 
     /// Deletes a live annotation as one undoable command.
@@ -877,10 +907,10 @@ impl PilotEdit {
         Ok(())
     }
 
-    /// A sticky note's contents: a new note joins the history, an existing one changes. No engine runs.
+    /// Write a sticky note or markup comment. Its host remains when a comment is cleared.
     pub fn accept_sticky(&mut self, draft: NoteDraft) -> Result<(), Error> {
         let id = draft.base.identity.id.clone();
-        if self.get(&id).is_some() {
+        if draft.markup_comment() || self.get(&id).is_some() {
             let mut patch = serde_json::Map::new();
             patch.insert("contents".into(), draft.text.into());
             return self.update(&id, patch);
@@ -1067,13 +1097,15 @@ impl PilotEdit {
     /// The view engine resolves saved objects against this open revision.
     pub fn displays<'a>(
         &'a self,
-        hide: Option<&'a str>,
+        hide: Option<&'a [String]>,
     ) -> impl Iterator<Item = (u32, Value)> + 'a {
         self.removed()
             .map(|(page_index, _)| page_index)
             .chain(self.pending().map(|entity| entity.page_index))
             .chain(
-                hide.and_then(|id| self.get(id))
+                hide.into_iter()
+                    .flatten()
+                    .filter_map(|id| self.get(id))
                     .map(|entity| entity.page_index),
             )
             .map(|page_index| page_index + 1)
@@ -1148,7 +1180,7 @@ impl PilotEdit {
     /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
     /// A drag hides the original and its preview in this view alone.
-    fn display(&self, page: u32, hide: Option<&str>) -> Option<Value> {
+    fn display(&self, page: u32, hide: Option<&[String]>) -> Option<Value> {
         let mut entries: Vec<Value> = self
             .removed()
             .filter(|(page_index, _)| page_index + 1 == page)
@@ -1156,7 +1188,7 @@ impl PilotEdit {
             .collect();
         let mut documents: Vec<String> = Vec::new();
         for entity in self.live().filter(|entity| entity.page_index + 1 == page) {
-            let hidden = Some(entity.identity.id.as_str()) == hide;
+            let hidden = hide.is_some_and(|ids| ids.contains(&entity.identity.id));
             if !entity.is_dirty() && !hidden {
                 continue;
             }

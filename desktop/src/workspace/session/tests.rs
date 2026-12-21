@@ -568,7 +568,7 @@ fn three_tabs(
     (handle, tabs)
 }
 
-fn shown(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) -> (Option<String>, usize) {
+fn shown(handle: WorkspaceHandle, cx: &mut impl AppContext) -> (Option<String>, usize) {
     handle
         .update(cx, |w, _, _| {
             let (active, tabs) = w.agent_tabs();
@@ -829,4 +829,106 @@ fn reopen_opens_a_window_when_none_remain(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+}
+
+fn panes(handle: WorkspaceHandle, cx: &mut impl AppContext) -> Vec<Vec<String>> {
+    handle
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            let mut panes: Vec<(String, Vec<String>)> = Vec::new();
+            for (tab, pane, ..) in tabs {
+                match panes.iter_mut().find(|(id, _)| id == pane) {
+                    Some((_, list)) => list.push(tab.clone()),
+                    None => panes.push((pane.clone(), vec![tab.clone()])),
+                }
+            }
+            panes.into_iter().map(|(_, tabs)| tabs).collect()
+        })
+        .unwrap()
+}
+
+/// Presses on `from`, moves in steps to `to` and releases there, as a hand drags.
+fn drag(
+    cx: &mut gpui::VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::{Modifiers, MouseButton};
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    for step in 1..=8 {
+        let t = step as f32 / 8.;
+        let at = gpui::point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::default());
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// W16: a tab drags across panes and onto pane edges. An inactive tab dropped on its own pane's
+/// edge moves into a new pane there; a tab dropped on another pane's tab joins that pane before it;
+/// the shown PDF dropped on its own pane's edge opens a second view of itself there.
+#[gpui::test]
+fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-drag");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, beta, gamma) = (&tabs[0], &tabs[1], &tabs[2]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    let bounds = |view: &mut gpui::VisualTestContext, selector: String| {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.debug_bounds(Box::leak(selector.into_boxed_str()))
+            .unwrap_or_else(|| panic!("drawn"))
+    };
+    let pane_of = |view: &mut gpui::VisualTestContext, tab: &str| {
+        handle
+            .update(view, |w, _, _| {
+                w.agent_tabs()
+                    .1
+                    .into_iter()
+                    .find(|(id, ..)| *id == tab)
+                    .map(|(_, pane, ..)| pane.clone())
+            })
+            .unwrap()
+            .unwrap()
+    };
+
+    // Beta is not shown: on its own pane's right edge it moves into a new pane there.
+    let first = pane_of(&mut view, beta);
+    let content = bounds(&mut view, format!("content-{first}"));
+    let from = bounds(&mut view, format!("tab-{beta}")).center();
+    drag(
+        &mut view,
+        from,
+        gpui::point(content.right() - gpui::px(10.), content.center().y),
+    );
+    assert_eq!(
+        panes(handle, &mut view),
+        [vec![alpha.clone(), gamma.clone()], vec![beta.clone()]]
+    );
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(beta));
+
+    // Gamma onto Beta's tab in the other pane: it goes before Beta.
+    let from = bounds(&mut view, format!("tab-{gamma}")).center();
+    let to = bounds(&mut view, format!("tab-{beta}")).center();
+    drag(&mut view, from, to);
+    assert_eq!(
+        panes(handle, &mut view),
+        [vec![alpha.clone()], vec![gamma.clone(), beta.clone()]]
+    );
+
+    // Gamma, shown in its pane, onto that pane's bottom edge: a second view of Gamma below.
+    let second = pane_of(&mut view, gamma);
+    let content = bounds(&mut view, format!("content-{second}"));
+    let from = bounds(&mut view, format!("tab-{gamma}")).center();
+    drag(
+        &mut view,
+        from,
+        gpui::point(content.center().x, content.bottom() - gpui::px(8.)),
+    );
+    let after = panes(handle, &mut view);
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert_eq!(after[1], [gamma.clone(), beta.clone()]);
+    assert_eq!(after[2].len(), 1, "the new view is in the pane below");
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -138,7 +138,12 @@ impl Viewer {
                 } else {
                     event.modifiers.control
                 };
-                if viewer.area_armed || modifier {
+                if !viewer.area_armed
+                    && (event.modifiers.shift || modifier)
+                    && viewer.toggle_annotation(event.position, cx)
+                {
+                    viewer.input("annotation-toggle", json!({}));
+                } else if viewer.area_armed || modifier {
                     viewer.input("area-start", json!({}));
                     viewer.drag = Some(Drag::Area(event.position, event.position));
                 } else if viewer.hand {
@@ -318,6 +323,36 @@ mod pointer_tests {
                 [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
             })
         })
+    }
+
+    #[gpui::test]
+    fn a_note_on_selected_text_opens_its_markup_and_cancel_keeps_the_highlight(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{catalog::Command, commands::Action};
+        let (dir, view, cx) = editable_tab("selection-note", cx);
+        let [start, end] = mount(&view, cx, false);
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.platform(Action::Reader(Command::QuickNote), window, cx);
+                let note = viewer
+                    .editor
+                    .note_draft(cx)
+                    .expect("comment on the selection");
+                assert!(note.markup_comment());
+                viewer.cancel_note(window, cx);
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                assert_eq!(edits.live().count(), 1);
+                assert_eq!(edits.get(note.id()).unwrap().fields["subtype"], "Highlight");
+                assert!(viewer.edit_selected(window, cx));
+                assert_eq!(viewer.editor.note_draft(cx).unwrap().id(), note.id());
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

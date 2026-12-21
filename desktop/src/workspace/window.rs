@@ -31,7 +31,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui,
+    ui::{self, tokens},
     viewport::{Opened, Options, TabEvent, TabSeed, ViewState, Viewer, WorkspaceContext},
 };
 use futures::channel::oneshot;
@@ -233,6 +233,29 @@ pub enum Target {
 struct DraggedTab {
     tab: String,
     title: String,
+    /// It was its pane's shown tab and a linkable PDF, or the pane's only tab, before it was lifted:
+    /// dropped on its own pane's edge it opens a second view there (`linkOnOwnEdge`).
+    view_on_own_edge: bool,
+}
+
+/// The nearest outer quarter of a pane's content previews a split; the centre never changes the
+/// layout (`edgeAt` in `useTabDragReorder.ts`).
+fn edge_at(bounds: Bounds<Pixels>, point: gpui::Point<Pixels>) -> Option<Direction> {
+    let dx = (point.x - bounds.origin.x) / bounds.size.width;
+    let dy = (point.y - bounds.origin.y) / bounds.size.height;
+    let distance = dx.min(dy).min(1. - dx).min(1. - dy);
+    if !(0. ..=0.25).contains(&distance) {
+        return None;
+    }
+    Some(if distance == dx {
+        Direction::Left
+    } else if distance == dy {
+        Direction::Up
+    } else if distance == 1. - dx {
+        Direction::Right
+    } else {
+        Direction::Down
+    })
 }
 
 impl Render for DraggedTab {
@@ -276,6 +299,8 @@ pub struct WorkspaceWindow {
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
+    /// The pane edge a dragged tab would split now, previewed on that pane.
+    split_preview: Option<(String, Direction)>,
     dragging: Option<String>,
     /// The title the platform window shows now.
     title: String,
@@ -406,6 +431,7 @@ impl WorkspaceWindow {
             notices: Vec::new(),
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
+            split_preview: None,
             dragging: None,
             // The first frame names the window.
             title: String::new(),
@@ -1151,6 +1177,20 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let active = self.model.active_pane.clone();
+        self.split_pane(&active, direction, linked, window, cx);
+    }
+
+    /// A new pane on the `direction` side of `target`: a second view of the tab in front when
+    /// `linked`, otherwise an empty tab.
+    fn split_pane(
+        &mut self,
+        target: &str,
+        direction: Direction,
+        linked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let seed = if linked {
             let Some(seed) = self
                 .active_viewer()
@@ -1162,7 +1202,7 @@ impl WorkspaceWindow {
         } else {
             TabSeed::default()
         };
-        let Some(pane) = self.model.split(direction) else {
+        let Some(pane) = self.model.split_pane(target, direction) else {
             return;
         };
         let id = self.add(
@@ -1800,10 +1840,14 @@ impl WorkspaceWindow {
             let dragged = DraggedTab {
                 tab: tab.clone(),
                 title: title.clone(),
+                view_on_own_edge: shown && (reader.shared().is_some() || pane.tabs.len() == 1),
             };
+            let lifted = tab.clone();
+            let workspace = cx.weak_entity();
             strip = strip.child(
                 div()
                     .id(gpui::SharedString::from(format!("tab-{tab}")))
+                    .debug_selector(|| format!("tab-{tab}"))
                     .role(Role::Tab)
                     .keyboard_control(theme)
                     .aria_label(if unsaved {
@@ -1847,11 +1891,18 @@ impl WorkspaceWindow {
                     .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                         workspace.activate(&id, window, cx)
                     }))
-                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
+                    .on_drag(dragged, move |dragged, _, window, cx| {
+                        let _ = workspace
+                            .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
+                        cx.new(|_| dragged.clone())
+                    })
                     .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
-                    .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
-                        workspace.reorder(&dragged.tab, &drop_target, cx)
-                    }))
+                    .on_drop(
+                        cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
+                            workspace.drop_on_tab(&dragged.tab, &drop_target, window, cx)
+                        }),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -1902,6 +1953,12 @@ impl WorkspaceWindow {
                     workspace.run(Action::NewTab, window, cx)
                 })),
         );
+        let strip_pane = pane.id.clone();
+        strip = strip.on_drop(
+            cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
+                workspace.drop_on_strip(&dragged.tab, &strip_pane, window, cx)
+            }),
+        );
         let pane_id = pane.id.clone();
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
@@ -1948,23 +2005,164 @@ impl WorkspaceWindow {
                 }),
             )
             .child(strip)
-            .child(div().flex_1().min_h_0().children(content))
+            .child(
+                div()
+                    .debug_selector(|| format!("content-{}", pane.id))
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .children(content)
+                    .children(self.drop_zone(&pane.id, theme, cx)),
+            )
             .into_any_element()
     }
 
-    fn reorder(&mut self, moved: &str, onto: &str, cx: &mut Context<Self>) {
+    /// While a tab is dragged, a pane's content takes it: an outer quarter previews and makes a split.
+    fn drop_zone(&self, pane: &str, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let (hover, drop) = (pane.to_owned(), pane.to_owned());
+        let preview = self
+            .split_preview
+            .as_ref()
+            .filter(|(target, _)| target == pane)
+            .map(|(_, direction)| {
+                let half = div()
+                    .absolute()
+                    .bg(theme.primary.opacity(0.14))
+                    .border_2()
+                    .border_color(theme.primary)
+                    .rounded(px(tokens::RADIUS_MD));
+                match direction {
+                    Direction::Left => half.left_0().top_0().bottom_0().w(relative(0.5)),
+                    Direction::Right => half.right_0().top_0().bottom_0().w(relative(0.5)),
+                    Direction::Up => half.left_0().right_0().top_0().h(relative(0.5)),
+                    Direction::Down => half.left_0().right_0().bottom_0().h(relative(0.5)),
+                }
+            });
+        Some(
+            div()
+                .id(gpui::SharedString::from(format!("drop-{pane}")))
+                .absolute()
+                .inset_0()
+                .on_drag_move::<DraggedTab>(cx.listener(
+                    move |workspace, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
+                        let point = event.event.position;
+                        let edge = event
+                            .bounds
+                            .contains(&point)
+                            .then(|| edge_at(event.bounds, point))
+                            .flatten();
+                        let next = match (edge, &workspace.split_preview) {
+                            (Some(direction), _) => Some((hover.clone(), direction)),
+                            (None, Some((target, _))) if *target == hover => None,
+                            (None, current) => current.clone(),
+                        };
+                        if next != workspace.split_preview {
+                            workspace.split_preview = next;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(
+                    cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
+                        if let Some((target, direction)) = workspace.split_preview.take()
+                            && target == drop
+                        {
+                            workspace.drop_on_edge(dragged, &target, direction, window, cx);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .children(preview)
+                .into_any_element(),
+        )
+    }
+
+    /// A tab dropped on another tab takes its place: within its pane as a reorder, in another pane
+    /// before it (W16).
+    fn drop_on_tab(
+        &mut self,
+        moved: &str,
+        onto: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(from), Some(to)) = (self.model.pane_of(moved), self.model.pane_of(onto)) else {
             return;
         };
-        if from.id != to.id || moved == onto {
+        if moved == onto || self.moving(moved) {
             return;
         }
-        let tabs = &from.tabs;
-        let a = tabs.iter().position(|t| t == moved).unwrap() as isize;
-        let b = tabs.iter().position(|t| t == onto).unwrap() as isize;
-        self.model.move_within(moved, b - a);
-        self.schedule_checkpoint(cx);
-        cx.notify();
+        if from.id == to.id {
+            let tabs = &from.tabs;
+            let a = tabs.iter().position(|t| t == moved).unwrap() as isize;
+            let b = tabs.iter().position(|t| t == onto).unwrap() as isize;
+            self.model.move_within(moved, b - a);
+        } else {
+            let (pane, index) = (to.id.clone(), to.tabs.iter().position(|t| t == onto));
+            self.model.move_to(moved, &pane, index);
+        }
+        self.moved(moved, window, cx);
+    }
+
+    /// A tab dropped on a strip's free space goes to the end of that pane.
+    fn drop_on_strip(
+        &mut self,
+        moved: &str,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.moving(moved) || self.model.pane_of(moved).is_some_and(|p| p.id == pane) {
+            return;
+        }
+        if self.model.move_to(moved, pane, None) {
+            self.moved(moved, window, cx);
+        }
+    }
+
+    /// A tab dropped on a pane's edge splits that pane. On its own pane's edge, a shown linkable
+    /// PDF (or a pane's only tab) opens a second view there; any other tab moves into the new pane.
+    fn drop_on_edge(
+        &mut self,
+        dragged: &DraggedTab,
+        pane: &str,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.model.pane_of(&dragged.tab).map(|p| p.id.clone()) else {
+            return;
+        };
+        if self.moving(&dragged.tab) {
+            return;
+        }
+        if source == pane && dragged.view_on_own_edge {
+            self.model.activate(&dragged.tab);
+            let linked = self
+                .tabs
+                .get(&dragged.tab)
+                .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            self.split_pane(pane, direction, linked, window, cx);
+            return;
+        }
+        let Some(target) = self.model.split_pane(pane, direction) else {
+            return;
+        };
+        self.model.move_to(&dragged.tab, &target, None);
+        self.moved(&dragged.tab, window, cx);
+    }
+
+    fn moved(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        session::log(
+            json!({"event": "tab-moved", "tab": tab,
+            "panes": self.model.panes.iter().map(|p| &p.tabs).collect::<Vec<_>>()}),
+            cx,
+        );
+        self.activate(tab, window, cx);
+        self.sync_context(cx);
     }
 
     fn node_element(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2052,6 +2250,9 @@ impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
+        if !cx.has_active_drag() {
+            self.split_preview = None;
+        }
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let layout = match &self.maximized_pane {
             Some(pane) => Node::leaf(pane),

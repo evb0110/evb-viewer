@@ -5,7 +5,7 @@ mod label;
 use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
 use crate::{
     field::Field,
-    pilot_edit::NoteDraft,
+    pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
         catalog::Command,
         commands::{Action, Focus},
@@ -186,8 +186,8 @@ pub(super) struct Editor {
     message: String,
     /// A notice from the locale catalogue, shown in place of `message`.
     notice: Option<&'static str>,
-    /// The annotation the next Delete, arrow key or carry acts on.
-    selected: Option<String>,
+    /// In selection order. The last member is focused for Enter and the sidebar.
+    pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
 }
@@ -239,11 +239,20 @@ impl Editor {
         if id.is_none() {
             self.carry = None;
         }
-        self.selected = id;
+        self.selected.clear();
+        self.selected.extend(id);
     }
 
     pub(super) fn selected(&self) -> Option<&str> {
-        self.selected.as_deref()
+        self.selected.last().map(String::as_str)
+    }
+
+    pub(super) fn toggle(&mut self, id: String) {
+        if let Some(index) = self.selected.iter().position(|other| *other == id) {
+            self.selected.remove(index);
+        } else {
+            self.selected.push(id);
+        }
     }
 
     pub(super) fn feedback(&mut self, message: impl Into<String>) {
@@ -353,12 +362,17 @@ impl Viewer {
         if self.editor.blocked() {
             return;
         }
-        match self.editor.selected().map(str::to_owned) {
-            Some(id) => {
+        match self.editor.selected() {
+            Some(_) => {
                 let Some((_, mut edits)) = self.edit_snapshot() else {
                     return;
                 };
-                match edits.recolor(&id, color) {
+                match edits.change_selection(
+                    self.editor
+                        .selected
+                        .iter()
+                        .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+                ) {
                     Ok(true) => {
                         self.commit_edits(edits, cx);
                         self.record(json!({"event":"annotation-recolored","color":color}));
@@ -422,8 +436,16 @@ impl Viewer {
 
     /// A text markup of the tool `action` (Highlight, Underline, StrikeOut, Squiggly) over the selection.
     pub(super) fn markup(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.mark_selection(action, cx);
+    }
+
+    pub(super) fn mark_selection(
+        &mut self,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if self.editor.blocked() {
-            return;
+            return None;
         }
         let subtype = match action {
             Action::Underline => "Underline",
@@ -432,38 +454,35 @@ impl Viewer {
             _ => "Highlight",
         };
         let (color, opacity) = self.tool_style(action);
-        let author = Settings::author_name(cx);
-        let Some((doc, mut edits)) = self.edit_snapshot() else {
-            return;
-        };
-        edits.set_author(author);
+        let (doc, mut edits) = self.edit_snapshot()?;
+        edits.set_author(Settings::author_name(cx));
         let selection = doc.text.selected();
         let result = match selection.as_slice() {
-            [(number, selected)] => edits
-                .markup(
-                    subtype,
-                    *number as u32 - 1,
-                    doc.pages[*number - 1],
-                    &selected.quads,
-                    color,
-                    opacity,
-                )
-                .map(drop),
+            [(number, selected)] => edits.markup(
+                subtype,
+                *number as u32 - 1,
+                doc.pages[*number - 1],
+                &selected.quads,
+                color,
+                opacity,
+            ),
             _ => Err(Error::new("selection", "")),
         };
+        cx.notify();
         match result {
-            Ok(()) => {
+            Ok(id) => {
                 self.commit_edits(edits, cx);
                 self.document.as_mut().unwrap().text.clear();
                 self.editor.feedback_key("");
                 self.record(json!({"event":"highlight","subtype":subtype}));
+                return Some(id);
             }
             Err(error) if error.code == "selection" => self
                 .editor
                 .feedback_key("errors.annotation.selectionSpansPages"),
             Err(error) => self.editor.feedback(error.message),
         }
-        cx.notify();
+        None
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
@@ -484,9 +503,24 @@ impl Viewer {
         cx.notify();
     }
 
-    /// The `quick-note` command: the sticky-note tool, as Electron's note tool.
-    pub(super) fn place_note(&mut self, cx: &mut Context<Self>) {
-        self.arm(Tool::Note, cx)
+    /// Quick Note uses the text selection or a selected markup before arming a free note.
+    pub(super) fn place_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.text.has_selection())
+        {
+            self.comment_selection(window, cx);
+        } else if self
+            .editor
+            .selected()
+            .and_then(|id| self.document.as_ref()?.edits.as_ref()?.get(id))
+            .is_some_and(|entry| entry.kind == crate::history::annotations::Kind::TextMarkup)
+        {
+            self.edit_selected(window, cx);
+        } else {
+            self.arm(Tool::Note, cx);
+        }
     }
 
     /// Arms `tool` for the next press on a page, or disarms it when it is armed.
@@ -509,19 +543,12 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Opens the selected note or label for editing: its text in the field, written back on commit.
-    pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editor.blocked() {
-            return false;
-        }
-        let Some(note) = self
-            .editor
-            .selected()
-            .and_then(|id| self.document.as_ref()?.edits.as_ref()?.get(id))
-            .and_then(NoteDraft::editing)
-        else {
-            return false;
-        };
+    pub(super) fn edit_draft(
+        &mut self,
+        note: NoteDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let note = match self.shared() {
             Some(shared) => shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, note, cx)),
             None => note,
@@ -534,7 +561,6 @@ impl Viewer {
         self.editor.feedback("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
-        true
     }
 
     /// A press with the draw tool starts a stroke on the page under it.
@@ -708,6 +734,10 @@ impl Viewer {
     }
 
     pub(super) fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_note(false, window, cx);
+    }
+
+    fn finish_note(&mut self, discard_comment: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.busy {
             return;
         }
@@ -724,14 +754,19 @@ impl Viewer {
             note.set_box_rect(label.fit(draft.field.read(cx), window));
         }
         let field = draft.field.clone();
-        let Some(text) = field.update(cx, Field::begin_commit) else {
+        let submitted = if discard_comment && note.markup_comment() {
+            Some(String::new())
+        } else {
+            field.update(cx, Field::begin_commit)
+        };
+        let Some(text) = submitted else {
             self.editor.feedback_key("noteWindow.writeNote");
             self.record(json!({"event":"note-incomplete"}));
             window.focus(&field.focus_handle(cx), cx);
             cx.notify();
             return;
         };
-        // A sticky note's contents need no appearance: it joins the history now.
+        // A sticky note or markup comment needs no new FreeText appearance.
         if note.sticky_note() {
             let committed = text.clone();
             note.text = text;
@@ -1042,7 +1077,10 @@ impl Viewer {
             return Some(base.child(feedback).into_any_element());
         }
         if let Some(draft) = &self.editor.draft {
-            let button = |key: &'static str, commit: bool, cx: &mut Context<Self>| {
+            let entity = cx.entity();
+            let button = |key: &'static str,
+                          action: fn(&mut Viewer, &mut Window, &mut Context<Viewer>),
+                          cx: &mut Context<Self>| {
                 let label = SharedString::from(labels.text(key).to_owned());
                 div()
                     .id(key)
@@ -1061,11 +1099,7 @@ impl Viewer {
                         window.prevent_default()
                     })
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        if commit {
-                            viewer.commit_note(window, cx)
-                        } else {
-                            viewer.cancel_note(window, cx)
-                        }
+                        action(viewer, window, cx)
                     }))
             };
             return Some(
@@ -1089,8 +1123,26 @@ impl Viewer {
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
-                                    .child(button("annotations.createNotes", true, cx))
-                                    .child(button("common.cancel", false, cx)),
+                                    .on_children_prepainted(move |bounds, _, cx| {
+                                        entity.update(cx, |viewer, _| {
+                                            viewer.edit_buttons =
+                                                ["note-commit", "note-cancel", "note-delete"]
+                                                    .into_iter()
+                                                    .zip(bounds)
+                                                    .collect();
+                                        });
+                                    })
+                                    .child(button("annotations.createNotes", Self::commit_note, cx))
+                                    .child(button("common.cancel", Self::cancel_note, cx))
+                                    .when(draft.note.markup_comment(), |bar| {
+                                        bar.child(button(
+                                            "noteWindow.deleteNote",
+                                            |viewer, window, cx| {
+                                                viewer.finish_note(true, window, cx)
+                                            },
+                                            cx,
+                                        ))
+                                    }),
                             ),
                     )
                     .into_any_element(),

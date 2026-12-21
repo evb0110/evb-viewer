@@ -120,8 +120,16 @@ fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     assert!(edits.undo());
     let moved = edits.get(&shape).unwrap();
     assert_eq!(moved.fields["rect"]["left"], 0.1);
-    // A new edit discards the redo tail.
+    // Re-applying the same highlight leaves the edit history untouched.
+    let before = edits.generation();
     edits.highlight(0, page(), &quad).unwrap();
+    assert_eq!(edits.generation(), before);
+    assert!(edits.redo());
+    assert!(edits.undo());
+    // A new edit discards the redo tail.
+    edits
+        .highlight(0, page(), &[[30., 80., 110., 80., 30., 70., 110., 70.]])
+        .unwrap();
     assert!(!edits.redo());
 }
 
@@ -355,6 +363,39 @@ fn drafts_wait_for_the_read_of_the_bytes() {
     assert!(edits.directory_id().is_some());
     edits.retire(true).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_comment_edits_and_discards_contents_without_removing_its_host() {
+    for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
+        let mut edits = PilotEdit::new("source.pdf".into(), None);
+        let id = edits
+            .markup(
+                subtype,
+                0,
+                page(),
+                &[[30., 100., 110., 100., 30., 90., 110., 90.]],
+                "#ffdf40",
+                0.5,
+            )
+            .unwrap();
+        let host = edits.get(&id).unwrap();
+        let lines = host.fields["quadPoints"].clone();
+        let mut draft = NoteDraft::editing(host).expect("markup can host a comment");
+        assert_eq!(draft.text, "");
+        for text in ["first", "שלום", ""] {
+            draft.text = text.into();
+            edits.accept_sticky(draft).unwrap();
+            let current = edits.get(&id).unwrap();
+            assert_eq!(current.fields["quadPoints"], lines);
+            assert_eq!(current.fields["subtype"], subtype);
+            draft = NoteDraft::editing(current).unwrap();
+            assert_eq!(draft.text, text);
+            assert_eq!(edits.live().count(), 1);
+        }
+        assert!(edits.undo());
+        assert_eq!(edits.get(&id).unwrap().fields["contents"], "שלום");
+    }
 }
 
 #[test]

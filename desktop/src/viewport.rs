@@ -179,7 +179,7 @@ impl Document {
         self.refresh_slices(None);
     }
 
-    fn refresh_slices(&mut self, hide: Option<&str>) {
+    fn refresh_slices(&mut self, hide: Option<&[String]>) {
         self.changed_pages = self
             .edits
             .iter()

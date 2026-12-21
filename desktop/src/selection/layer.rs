@@ -737,6 +737,10 @@ impl Layer {
         self.retained.clear();
     }
 
+    pub fn has_selection(&self) -> bool {
+        self.range.is_some_and(|(start, end)| start != end)
+    }
+
     /// Selects the text of every page whose text is here, in order.
     pub fn select_all(&mut self) -> bool {
         let ready = || {

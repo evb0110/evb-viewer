@@ -563,6 +563,7 @@ fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str
                 text("subtype"),
                 Some("Highlight" | "Underline" | "StrikeOut" | "Squiggly")
             ) && text("contents").is_some()
+                && editor.is_none_or(|draft| draft.geometry.is_none())
                 && hex(fields.get("color"))
                 && fields.get("opacity").is_some_and(|v| {
                     v.is_null() || finite(Some(v)).is_some_and(|n| (0.0..=1.0).contains(&n))
@@ -736,7 +737,7 @@ pub(crate) fn decode(
     };
     let mut editors = BTreeMap::new();
     for draft in payload.drafts {
-        if !matches!(draft.kind, Kind::TextBox | Kind::Note)
+        if !matches!(draft.kind, Kind::TextBox | Kind::Note | Kind::TextMarkup)
             || draft.generation > MAX_SAFE
             || draft.text.encode_utf16().count() > MAX_TEXT
             || editors.insert(draft.annotation_id.clone(), draft).is_some()
@@ -796,6 +797,11 @@ pub(crate) fn decode(
             }
             if let Some(marker) = editor.geometry.filter(|_| entity.kind == Kind::TextBox) {
                 entity.fields.insert("rect".into(), json!(marker));
+            }
+            // Markup is already on the page before its comment opens.
+            // Keep it even if the recovered editor is cancelled.
+            if entity.kind == Kind::TextMarkup {
+                recovered.entities.push(entity.clone());
             }
             recovered.notes.insert(
                 owner,

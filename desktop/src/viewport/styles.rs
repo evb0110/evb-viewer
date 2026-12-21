@@ -106,7 +106,7 @@ const OPACITY: Stepper = Stepper {
 
 /// What the controls change: the selected annotation, or a tool's settings.
 enum Target {
-    Selected(String),
+    Selected,
     Tool,
 }
 
@@ -127,46 +127,62 @@ impl Viewer {
     }
 
     fn style_controls(&self) -> Option<Controls> {
-        if let Some(id) = self.editor.selected() {
-            let entity = self.document.as_ref()?.edits.as_ref()?.get(id)?;
-            if entity.fields.get("readOnly") == Some(&Value::Bool(true)) {
-                return None;
-            }
-            let value = |key: &str, fallback: f64| {
-                entity
-                    .fields
-                    .get(key)
-                    .and_then(Value::as_f64)
-                    .unwrap_or(fallback)
-            };
-            let tool = entity.fields.get("tool").and_then(Value::as_str);
-            let (steppers, fill) = match (entity.kind, tool) {
-                (Kind::Shape, Some("draw")) => (
-                    vec![
-                        (INK_WIDTH, value("strokeWidth", 1.), None),
-                        (OPACITY, value("opacity", 1.), None),
-                    ],
-                    None,
-                ),
-                (Kind::Shape, _) => (
-                    vec![
-                        (SHAPE_WIDTH, value("strokeWidth", 1.), None),
-                        (OPACITY, value("opacity", 1.), None),
-                    ],
-                    matches!(tool, Some("rectangle" | "circle")).then(|| {
-                        entity
+        if !self.editor.selected.is_empty() {
+            let edits = self.document.as_ref()?.edits.as_ref()?;
+            let mut steppers: Vec<(Stepper, f64, Option<Setting>)> = Vec::new();
+            let mut fill = None;
+            for entity in self
+                .editor
+                .selected
+                .iter()
+                .rev()
+                .filter_map(|id| edits.get(id))
+            {
+                if entity.fields.get("readOnly") == Some(&Value::Bool(true)) {
+                    continue;
+                }
+                let mut add = |control: Stepper, fallback: f64| {
+                    if !steppers
+                        .iter()
+                        .any(|(step, _, _)| step.field == control.field)
+                    {
+                        let value = entity
                             .fields
-                            .get("fill")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    }),
-                ),
-                (Kind::TextMarkup, _) => (vec![(OPACITY, value("opacity", 1.), None)], None),
-                (Kind::TextBox, _) => (vec![(TEXT_SIZE, value("fontSize", 14.), None)], None),
-                _ => return None,
-            };
-            return Some(Controls {
-                target: Target::Selected(id.to_owned()),
+                            .get(control.field)
+                            .and_then(Value::as_f64)
+                            .unwrap_or(fallback);
+                        steppers.push((control, value, None));
+                    }
+                };
+                match entity.kind {
+                    Kind::Shape => {
+                        let tool = entity.fields.get("tool").and_then(Value::as_str);
+                        add(
+                            if tool == Some("draw") {
+                                INK_WIDTH
+                            } else {
+                                SHAPE_WIDTH
+                            },
+                            1.,
+                        );
+                        add(OPACITY, 1.);
+                        if fill.is_none() && matches!(tool, Some("rectangle" | "circle")) {
+                            fill = Some(
+                                entity
+                                    .fields
+                                    .get("fill")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                            );
+                        }
+                    }
+                    Kind::TextMarkup => add(OPACITY, 1.),
+                    Kind::TextBox => add(TEXT_SIZE, 14.),
+                    _ => {}
+                }
+            }
+            return (!steppers.is_empty()).then_some(Controls {
+                target: Target::Selected,
                 steppers,
                 fill,
             });
@@ -226,7 +242,7 @@ impl Viewer {
         let next =
             ((value + sign * stepper.step).clamp(stepper.min, stepper.max) * 100.).round() / 100.;
         match (controls.target, setting) {
-            (Target::Selected(id), _) => self.restyle(&id, stepper.field, json!(next), cx),
+            (Target::Selected, _) => self.restyle(stepper.field, json!(next), cx),
             (Target::Tool, Some(setting)) => {
                 self.editor.settings.insert(setting, next);
                 self.record(json!({"event":"style","field":stepper.field,"value":next}));
@@ -242,7 +258,7 @@ impl Viewer {
             return;
         }
         match self.style_controls().map(|controls| controls.target) {
-            Some(Target::Selected(id)) => self.restyle(&id, "fill", json!(fill), cx),
+            Some(Target::Selected) => self.restyle("fill", json!(fill), cx),
             Some(Target::Tool) => {
                 self.editor.fill = fill;
                 self.record(json!({"event":"style","field":"fill","value":fill}));
@@ -252,11 +268,16 @@ impl Viewer {
         cx.notify();
     }
 
-    fn restyle(&mut self, id: &str, field: &'static str, value: Value, cx: &mut Context<Self>) {
+    fn restyle(&mut self, field: &'static str, value: Value, cx: &mut Context<Self>) {
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return;
         };
-        match edits.restyle(id, field, value.clone()) {
+        match edits.change_selection(self.editor.selected.iter().map(|id| {
+            (
+                id.as_str(),
+                crate::pilot_edit::AnnotationEdit::Style(field, &value),
+            )
+        })) {
             Ok(true) => {
                 self.commit_edits(edits, cx);
                 self.record(json!({"event":"annotation-restyled","field":field,"value":value}));

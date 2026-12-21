@@ -711,6 +711,7 @@ impl Viewer {
             SelectAll => {
                 // In the query field, Select All is the field's own.
                 if self.focus.is_focused(window)
+                    && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
                     && document.text.select_all()
                 {
@@ -731,7 +732,7 @@ impl Viewer {
             Reader(FitHeight) => self.zoom_to(super::Zoom::FitHeight, centre),
             RotateLeft => self.rotate(3),
             RotateRight => self.rotate(1),
-            Reader(QuickNote) => self.place_note(cx),
+            Reader(QuickNote) => self.place_note(window, cx),
             Highlight => self.highlight(cx),
             DeleteAnnotation => self.delete_annotation(cx),
             Underline | StrikeOut | Squiggly => self.markup(action, cx),

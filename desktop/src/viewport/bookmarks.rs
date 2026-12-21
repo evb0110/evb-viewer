@@ -1179,9 +1179,15 @@ impl Viewer {
                 "pageYRatio": row.page_y_ratio,
             }));
         } else if let Some(action) = &row.external_action {
-            // SB-B2: GoToR and Launch stay inert. URI bookmarks stay inert until Track A's A2
-            // `selection::external_url(&str) -> Option<url::Url>` lands on `main` (handoff 8).
-            let _ = action;
+            // SB-B2: URI bookmarks open only approved external URLs (handoff 8, A2);
+            // GoToR and Launch remain inert.
+            if let Some(url) = approved_external_url(action) {
+                cx.open_url(url.as_str());
+                self.record(json!({
+                    "event": "bookmark-uri-opened",
+                    "url": url.as_str(),
+                }));
+            }
         }
     }
 
@@ -1642,6 +1648,13 @@ impl Viewer {
     }
 }
 
+fn approved_external_url(action: &ExternalAction) -> Option<url::Url> {
+    match action {
+        ExternalAction::Uri(raw) => crate::selection::external_url(raw),
+        ExternalAction::GoToR(_) | ExternalAction::Launch(_) => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DisplayMode {
     TopLevelOnly,
@@ -1901,6 +1914,28 @@ mod tests {
             shown[3].external_action,
             Some(ExternalAction::Launch(Some("tool.exe".into())))
         );
+    }
+
+    #[test]
+    fn uri_bookmark_uses_approved_external_url_only() {
+        assert_eq!(
+            approved_external_url(&ExternalAction::Uri("https://example.org/docs".into()))
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("https://example.org/docs")
+        );
+        assert_eq!(
+            approved_external_url(&ExternalAction::Uri("mailto:reader@example.org".into()))
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("mailto:reader@example.org")
+        );
+        assert!(
+            approved_external_url(&ExternalAction::Uri("javascript:alert(1)".into())).is_none()
+        );
+        assert!(approved_external_url(&ExternalAction::Uri("file:///etc/passwd".into())).is_none());
+        assert!(approved_external_url(&ExternalAction::GoToR(Some("a.pdf".into()))).is_none());
+        assert!(approved_external_url(&ExternalAction::Launch(Some("x.exe".into()))).is_none());
     }
 
     #[test]
