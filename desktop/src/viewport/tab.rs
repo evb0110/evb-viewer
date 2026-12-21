@@ -23,7 +23,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Role, Styled, Subscription, Window, div, prelude::*, px,
+    ParentElement, Role, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Instant};
@@ -205,12 +205,11 @@ pub(super) struct Tab {
     pub sidebar: Option<Sidebar>,
     settled: bool,
     opened_ok: bool,
-    settle_running: bool,
     page_seen: usize,
-    /// The reading position the settle debounce last saw (page, scroll, zoom) and when it last
-    /// changed: `watchDebounced` over the viewport, the navigation and the current page.
-    settle_mark: Option<(usize, i64, i64, u64)>,
-    settle_from: Option<Instant>,
+    /// The reading position the settle debounce last saw (document, page, scroll, zoom).
+    settle_mark: Option<(u64, usize, i64, i64, u64)>,
+    /// One-shot debounce timer for the latest reading position change.
+    settle_task: Option<Task<()>>,
 }
 
 impl Viewer {
@@ -684,6 +683,8 @@ impl Viewer {
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;
+        self.tab.settle_mark = None;
+        self.tab.settle_task = None;
     }
 
     fn remember(&self, cx: &gpui::App) {
@@ -735,58 +736,33 @@ impl Viewer {
             self.last_input = Instant::now();
         }
         let mark = (
+            key,
             self.page,
             self.scroll.left.round() as i64,
             self.scroll.top.round() as i64,
             self.scale(self.viewport).to_bits(),
         );
-        if self.tab.settle_mark != Some(mark) {
-            self.tab.settle_mark = Some(mark);
-            self.tab.settle_from = Some(Instant::now());
-        }
-        if self.tab.settle_running {
+        if self.tab.settle_mark == Some(mark) {
             return;
         }
-        self.tab.settle_running = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                // Wake when a second has passed since the position last moved, not on whole seconds.
-                let remaining = this
-                    .update(cx, |viewer, _| {
-                        viewer.tab.settle_from.map_or(navigation::SETTLE, |from| {
-                            navigation::SETTLE.saturating_sub(from.elapsed())
-                        })
-                    })
-                    .unwrap_or_default();
-                cx.background_executor()
-                    .timer(remaining.max(std::time::Duration::from_millis(10)))
-                    .await;
-                let done = this.update(cx, |viewer, cx| {
-                    if viewer
-                        .tab
-                        .settle_from
-                        .is_some_and(|from| from.elapsed() < navigation::SETTLE)
-                    {
-                        return false;
-                    }
-                    viewer.tab.settle_running = false;
-                    if let Some(key) = viewer.history_key(cx)
-                        && viewer.geometry.is_some()
-                    {
-                        let live = viewer.live_anchor();
-                        let total = viewer.pages().len();
-                        viewer.tab.history.settle(key, live, total, Distance::Far);
-                        viewer.remember(cx);
-                        cx.notify();
-                    }
-                    true
-                });
-                if done.unwrap_or(true) {
-                    break;
+        self.tab.settle_mark = Some(mark);
+        // Replacing the owned Task cancels any earlier debounce wait so an idle
+        // view settles once and paints zero times afterward.
+        self.tab.settle_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(navigation::SETTLE).await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.tab.settle_task = None;
+                if let Some(key) = viewer.history_key(cx)
+                    && viewer.geometry.is_some()
+                {
+                    let live = viewer.live_anchor();
+                    let total = viewer.pages().len();
+                    viewer.tab.history.settle(key, live, total, Distance::Far);
+                    viewer.remember(cx);
+                    cx.notify();
                 }
-            }
-        })
-        .detach();
+            });
+        }));
     }
 
     pub(super) fn can_navigate(&self, step: Step, cx: &gpui::App) -> bool {
@@ -1002,5 +978,231 @@ impl Document {
                 self.refresh_slices();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        application::grant::Grant,
+        layout::PageBox,
+        page_labels::PageLabels,
+        tiles::Tiles,
+        viewport::{Layer, Options, Source, reader::Reader},
+        workspace::recent::Recent,
+    };
+    use gpui::{Render, TestAppContext};
+    use std::{
+        fs,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    fn test_options() -> Options {
+        Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        }
+    }
+
+    struct PaintCounter {
+        viewer: Entity<Viewer>,
+        paints: Arc<AtomicUsize>,
+        _observe: Subscription,
+    }
+
+    impl Render for PaintCounter {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.paints.fetch_add(1, Ordering::Relaxed);
+            div().size_full().child(self.viewer.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn idle_opened_document_does_zero_paints_after_navigation_settle(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("idle-settle-paints");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let pages = vec![
+            PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            4
+        ];
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                test_options(),
+                (900.0, 672.0),
+                cx,
+            );
+        });
+
+        let paints = Arc::new(AtomicUsize::new(0));
+        let paints_for_view = paints.clone();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), None, cx));
+            let reader = Reader::inert(grant.clone(), pages.clone());
+            let (client, _rx) = reader.subscribe();
+            let viewer = cx.new(|cx| {
+                let mut viewer = Viewer::new(test_options(), "tab-1".into(), window, cx);
+                viewer.tab.shared = Some(shared);
+                viewer.tab.attached = true;
+                viewer.status = Status::Open;
+                viewer.rested = true;
+                viewer.document = Some(Document {
+                    grant: grant.clone(),
+                    id: 1,
+                    name: "sample.pdf".into(),
+                    path: path.clone(),
+                    search: None,
+                    revision: Arc::from("rev-1"),
+                    pages: pages.clone(),
+                    session: client,
+                    text: Layer::default(),
+                    tiles: Tiles::default(),
+                    source: Source::Pdf(json!({"intent": "display"})),
+                    appearance: 0,
+                    edits: None,
+                    changed_pages: Default::default(),
+                    _pump: Task::ready(()),
+                    labels: PageLabels::default(),
+                });
+                viewer
+            });
+            let observe = cx.observe(&viewer, |_, _, cx| cx.notify());
+            PaintCounter {
+                viewer,
+                paints: paints_for_view,
+                _observe: observe,
+            }
+        });
+
+        // Initial paint arms the one-shot navigation settle debounce.
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let viewer = cx.update(|_, cx| host.read(cx).viewer.clone());
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).tab.settle_task.is_some()),
+            "initial paint should arm the navigation settle timer"
+        );
+
+        // Advance past navigation::SETTLE so the single settle notification fires.
+        cx.executor().advance_clock(navigation::SETTLE);
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).tab.settle_task.is_none()),
+            "settle timer should disarm once settled"
+        );
+
+        // Once settled, an idle document must trigger zero paints across 10 seconds.
+        let paints_at_rest = paints.load(Ordering::Relaxed);
+        for _ in 0..500 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            paints.load(Ordering::Relaxed) - paints_at_rest,
+            0,
+            "idle opened document must do zero paints after navigation settle"
+        );
+
+        // Moving to another page re-arms debounce; moving again mid-window delays
+        // settlement until SETTLE elapses after the final movement.
+        cx.update(|_, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.jump(4);
+                viewer.rested = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).tab.settle_task.is_some()),
+            "page movement should re-arm navigation settle debounce"
+        );
+        let paints_mid_debounce = paints.load(Ordering::Relaxed);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).tab.settle_task.is_some()),
+            "settle must not fire before navigation::SETTLE"
+        );
+        assert_eq!(paints.load(Ordering::Relaxed), paints_mid_debounce);
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.scroll_by(0.0, 120.0);
+                viewer.rested = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let paints_after_scroll = paints.load(Ordering::Relaxed);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).tab.settle_task.is_some()),
+            "mid-window movement must push the debounce deadline forward"
+        );
+        assert_eq!(paints.load(Ordering::Relaxed), paints_after_scroll);
+
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).tab.settle_task.is_none()),
+            "final movement should settle once navigation::SETTLE elapses"
+        );
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).can_navigate(Step::Back, cx)),
+            "settled far movement should record navigation history"
+        );
+        assert_eq!(
+            paints.load(Ordering::Relaxed) - paints_after_scroll,
+            1,
+            "settling should trigger exactly one notification paint"
+        );
+
+        // Idle again: zero paints for another 10 seconds.
+        let paints_after_move = paints.load(Ordering::Relaxed);
+        for _ in 0..500 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            paints.load(Ordering::Relaxed) - paints_after_move,
+            0,
+            "idle opened document must return to zero paints after moving and settling"
+        );
+
+        // Detaching clears debounce state and drops any pending task.
+        cx.update(|_, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.detach(true, cx);
+                assert!(viewer.tab.settle_mark.is_none());
+                assert!(viewer.tab.settle_task.is_none());
+            });
+        });
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

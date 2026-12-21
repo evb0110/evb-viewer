@@ -115,6 +115,22 @@ impl Reader {
             receiver,
         )
     }
+
+    /// Inert reader without an engine process for headless viewport tests.
+    #[cfg(test)]
+    pub(super) fn inert(grant: Grant, pages: Vec<PageBox>) -> Arc<Self> {
+        let (wake, _) = mpsc::sync_channel(1);
+        Arc::new(Self {
+            grant,
+            revision: "test".into(),
+            pages,
+            catalog: None,
+            djvu: None,
+            queue: Arc::new(Mutex::new(Queue::default())),
+            wake,
+            pid: Arc::new(AtomicU32::new(0)),
+        })
+    }
 }
 
 pub(super) struct Message {

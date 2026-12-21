@@ -154,6 +154,19 @@ struct Workspace {
 }
 impl Global for Workspace {}
 
+#[cfg(test)]
+pub(crate) fn install_test_workspace(cx: &mut App) {
+    cx.set_global(Workspace {
+        queue: Queue {
+            next: 0,
+            active: 0,
+            items: VecDeque::new(),
+        },
+        initial_frame: None,
+        presenting: true,
+    });
+}
+
 pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
 }
