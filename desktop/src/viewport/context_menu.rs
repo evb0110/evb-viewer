@@ -224,9 +224,9 @@ fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
 fn link_label(target: &LinkTarget, strings: &Strings) -> String {
     match target {
         LinkTarget::External(url) => strings
-            .text("viewer.externalLink")
+            .text("annotations.externalLink")
             .replace("{url}", url.as_str()),
-        _ => strings.text("viewer.internalLink").to_owned(),
+        _ => strings.text("annotations.internalLink").to_owned(),
     }
 }
 
@@ -776,6 +776,68 @@ mod tests {
     use crate::viewport::tab::tests::editable_tab;
     use gpui::{Keystroke, Modifiers, TestAppContext};
     use std::fs;
+
+    #[test]
+    fn all_context_menu_i18n_keys_resolve_in_catalog() {
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        let keys = [
+            "annotations.externalLink",
+            "annotations.internalLink",
+            "annotations.highlightLabel",
+            "annotations.underlineLabel",
+            "annotations.squiggleLabel",
+            "annotations.strikeOutLabel",
+            "annotations.annotationLabel",
+            "annotations.popUpNoteLabel",
+            "annotations.inlineNoteLabel",
+            "annotations.imageLabel",
+            "annotations.freehandLineLabel",
+            "annotations.lineLabel",
+            "annotations.arrowLabel",
+            "annotations.rectangleLabel",
+            "annotations.circleLabel",
+            "annotations.polygonLabel",
+            "annotationProperties.color",
+            "bookmarks.editBookmark",
+            "bookmarks.addSiblingAbove",
+            "bookmarks.addSiblingBelow",
+            "bookmarks.addChild",
+            "bookmarks.enableBold",
+            "bookmarks.disableBold",
+            "bookmarks.enableItalic",
+            "bookmarks.disableItalic",
+            "bookmarks.defaultColor",
+            "bookmarks.setColor",
+            "bookmarks.removeBookmark",
+            "contextMenu.annotationMenu",
+            "contextMenu.outlineMenu",
+            "contextMenu.pageMenu",
+            "contextMenu.addNote",
+            "contextMenu.addNoteHere",
+            "contextMenu.addNoteToSelection",
+            "contextMenu.copyTextToClipboard",
+            "contextMenu.openPopUpNote",
+            "contextMenu.insertImage",
+            "contextMenu.insertImageFromFile",
+            "contextMenu.pasteImageFromClipboard",
+            "contextMenu.deleteImage",
+            "contextMenu.deleteStickyNote",
+            "contextMenu.deleteHighlight",
+            "contextMenu.deleteUnderline",
+            "contextMenu.deleteStrikethrough",
+            "contextMenu.deleteSquiggly",
+            "contextMenu.deleteAnnotation",
+            "contextMenu.highlight",
+            "contextMenu.underline",
+            "contextMenu.strikethrough",
+            "contextMenu.squiggly",
+            "textReview.paragraphs",
+        ];
+        for key in keys {
+            let value = strings.text(key);
+            assert_ne!(value, key, "i18n key {key:?} missing from desktop catalog");
+        }
+    }
 
     #[test]
     fn context_menu_key_accepts_shift_f10_and_menu_key() {
