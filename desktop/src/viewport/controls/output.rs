@@ -7,7 +7,7 @@ use crate::{
     ocr::chooser,
     output::{Conversion, Export, Format, Orientation, Print},
     shell::{catalog::Strings, settings::Settings, theme::Theme},
-    ui::tokens::PRINT_DIALOG_MAX_WIDTH,
+    ui::{self, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
@@ -67,6 +67,7 @@ pub(super) struct OutputDialog {
     source_dpi: Option<u32>,
     error: bool,
     _range_change: gpui::Subscription,
+    _range_focus: Option<gpui::Subscription>,
 }
 
 /// Parses a typed physical page range matching Stable `parsePrintPageRangeInput`:
@@ -274,6 +275,105 @@ impl OutputDialog {
         self.scope == Row::Range && !self.range_is_empty(cx) && self.pages(cx).is_none()
     }
 
+    fn print_options(
+        options: Print,
+        active_row: Option<Row>,
+        window: &Window,
+        cx: &Context<Viewer>,
+    ) -> gpui::Div {
+        let active = &cx.global::<Settings>().active;
+        let s = &active.strings;
+        let theme = Theme::new(active.dark);
+        let pad = |value: f32| px(value * active.scale());
+        let wide = window.viewport_size().width >= px(40. * tokens::FONT_SIZE_BASE);
+        let group = |id: &'static str, key: &'static str, choices: gpui::Div| {
+            let label = s.text(key).to_owned();
+            div()
+                .id(id)
+                .role(Role::Group)
+                .aria_label(SharedString::from(label.clone()))
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(pad(tokens::SPACE_3XL))
+                .child(
+                    div()
+                        .text_size(pad(tokens::TEXT_SIZE_BODY))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.strong)
+                        .child(label),
+                )
+                .child(choices)
+        };
+        let list = || div().flex().flex_col().gap(pad(tokens::SPACE_3XS));
+        let mut layouts = list();
+        for (index, mode) in [
+            ViewMode::Single,
+            ViewMode::Facing,
+            ViewMode::FacingFirstSingle,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entity = cx.entity();
+            let selected = options.layout == mode;
+            layouts = layouts.child(
+                ui::ChoiceRow::new(
+                    ("print-layout-option", index),
+                    s.text(layout_key(mode)).to_owned(),
+                    selected,
+                    move |_, cx| entity.update(cx, |viewer, cx| viewer.set_print_layout(mode, cx)),
+                )
+                .keyboard_focus(selected && active_row == Some(Row::Layout)),
+            );
+        }
+        let mut orientations = list();
+        for (index, orientation) in [
+            Orientation::Auto,
+            Orientation::Portrait,
+            Orientation::Landscape,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entity = cx.entity();
+            let selected = options.orientation == orientation;
+            orientations = orientations.child(
+                ui::ChoiceRow::new(
+                    ("print-orientation-option", index),
+                    s.text(orientation_key(orientation)).to_owned(),
+                    selected,
+                    move |_, cx| {
+                        entity.update(cx, |viewer, cx| {
+                            viewer.set_print_orientation(orientation, cx)
+                        })
+                    },
+                )
+                .keyboard_focus(selected && active_row == Some(Row::Orientation)),
+            );
+        }
+        // PdfPrintDialog gives the longer layout names two tracks at 40rem and up.
+        div()
+            .grid()
+            .grid_cols(if wide { 3 } else { 1 })
+            .flex_none()
+            .gap(pad(tokens::SPACE_12XL))
+            .py(pad(tokens::SPACE_12XL))
+            .border_t_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                group("print-layout-group", "print.layoutLabel", layouts)
+                    .when(wide, |el| el.col_span(2)),
+            )
+            .child(group(
+                "print-orientation-group",
+                "print.orientationLabel",
+                orientations,
+            ))
+    }
+
     fn export_summary(&self, s: &Strings, cx: &App) -> String {
         match self.scope {
             Row::All => s
@@ -338,7 +438,28 @@ impl Viewer {
                 "export.scopeRange"
             })
             .to_owned();
-        let field = cx.new(|cx| Field::range(label, cx));
+        let field = cx.new(|cx| {
+            let field = Field::range(label, cx);
+            if print {
+                field.with_inline_style()
+            } else {
+                field
+            }
+        });
+        // Print exposes the input before Range is selected. Like PdfPageScopeRadioGroup,
+        // choose Range on focus, including focus received through accessibility.
+        let range_focus = print.then(|| {
+            cx.on_focus(&field.focus_handle(cx), window, |viewer, window, cx| {
+                if let Some(Dialog {
+                    panel: Panel::Output(d),
+                    ..
+                }) = &viewer.controls.dialog
+                    && d.scope != Row::Range
+                {
+                    viewer.choose_row(Row::Range, 1, window, cx);
+                }
+            })
+        });
         let range_change = cx.observe(&field, |viewer, _, cx| {
             if let Some(Dialog {
                 panel: Panel::Output(dialog),
@@ -386,6 +507,7 @@ impl Viewer {
             source_dpi,
             error: false,
             _range_change: range_change,
+            _range_focus: range_focus,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
@@ -662,257 +784,182 @@ impl Viewer {
             );
         }
 
-        // Page scope radio group (All / Current / Selected / Range).
-        let scope_label = s
-            .text(if print {
-                "print.scopeLabel"
-            } else {
-                "export.scopeLabel"
-            })
-            .to_owned();
-        let mut scope_group = div()
-            .id("output-scope-group")
-            .role(Role::Group)
-            .aria_label(SharedString::from(scope_label.clone()))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
-                    .child(scope_label),
-            );
         let rows = d.rows();
-        for row in [Row::All, Row::Current, Row::Selected, Row::Range] {
-            let Some(i) = rows.iter().position(|r| *r == row) else {
-                continue;
-            };
-            let checked = d.scope == row;
-            let label = d.caption(row, &s);
-            let button = div()
-                .id(("output-row", i))
-                .role(Role::Button)
-                .aria_label(SharedString::from(label.clone()))
-                .aria_selected(checked)
-                .when(dialog.selected == i, |el| {
-                    el.bg(theme.selected).aria_active_descendant()
-                })
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .rounded_md()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .cursor_pointer()
-                .hover(move |el| el.bg(theme.selected))
-                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.choose_row(row, 1, window, cx)
-                }))
-                .child(div().min_w_0().whitespace_normal().child(label))
-                .child(
-                    div()
-                        .text_color(theme.primary)
-                        .child(if checked { "✓" } else { "" }),
-                );
-            scope_group = scope_group.child(button);
-            if row == Row::Range && d.scope == Row::Range {
-                scope_group = scope_group
-                    .child(div().flex_none().pl_3().child(d.field.clone()))
-                    .child(
-                        div().pl_3().text_sm().text_color(theme.muted).child(
-                            s.text(if print {
-                                "print.rangePlaceholder"
-                            } else {
-                                "export.rangePlaceholder"
-                            })
-                            .to_owned(),
-                        ),
-                    );
-                if show_range_error {
-                    let error = s
-                        .text(if print {
-                            "print.invalidRange"
-                        } else {
-                            "export.invalidRange"
-                        })
-                        .to_owned();
-                    scope_group = scope_group.child(
-                        div()
-                            .id("output-error")
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(error.clone()))
-                            .pl_3()
-                            .text_sm()
-                            .text_color(theme.warning)
-                            .whitespace_normal()
-                            .child(error),
-                    );
-                }
-            }
-        }
-        body = body.child(scope_group);
-
-        // Print dialog: 2:1 Layout (2/3) vs Orientation (1/3) grid + live summary + system hint.
         if let Target::Print(options) = d.target {
-            let mut layout_col = div()
-                .id("print-layout-group")
-                .role(Role::Group)
-                .aria_label(SharedString::from(s.text("print.layoutLabel").to_owned()))
-                .flex_basis(gpui::relative(2.0 / 3.0))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted)
-                        .child(s.text("print.layoutLabel").to_owned()),
-                );
-            for (idx, mode) in [
-                ViewMode::Single,
-                ViewMode::Facing,
-                ViewMode::FacingFirstSingle,
-            ]
-            .into_iter()
-            .enumerate()
+            let scale = settings.active.scale();
+            let pad = |value: f32| px(value * scale);
+            let cursor = (dialog.selected != 0 && dialog.focus.is_focused(window))
+                .then_some(dialog.selected);
+            let mut scope = ui::RadioGroup::new(
+                "output-scope-group",
+                s.text("print.scopeLabel").to_owned(),
+                cursor,
+            );
+            for (index, row) in rows
+                .iter()
+                .copied()
+                .take_while(|row| *row != Row::Layout)
+                .enumerate()
             {
-                let selected = options.layout == mode;
-                let label = s.text(layout_key(mode)).to_owned();
-                layout_col = layout_col.child(
-                    div()
-                        .id(("print-layout-option", idx))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(label.clone()))
-                        .aria_selected(selected)
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .when(selected, |el| el.bg(theme.selected))
-                        .px_2p5()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .hover(move |el| el.bg(theme.selected))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.set_print_layout(mode, cx);
-                        }))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_color(if selected { theme.primary } else { theme.text })
-                                .child(label),
-                        ),
-                );
+                let entity = cx.entity();
+                scope = scope.option(ui::ChoiceRow::new(
+                    ("output-row", index),
+                    d.caption(row, &s),
+                    d.scope == row,
+                    move |window, cx| {
+                        entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
+                    },
+                ));
             }
 
-            let mut orient_col = div()
-                .id("print-orientation-group")
-                .role(Role::Group)
-                .aria_label(SharedString::from(
-                    s.text("print.orientationLabel").to_owned(),
-                ))
-                .flex_basis(gpui::relative(1.0 / 3.0))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted)
-                        .child(s.text("print.orientationLabel").to_owned()),
-                );
-            for (idx, orientation) in [
-                Orientation::Auto,
-                Orientation::Portrait,
-                Orientation::Landscape,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let selected = options.orientation == orientation;
-                let label = s.text(orientation_key(orientation)).to_owned();
-                orient_col = orient_col.child(
-                    div()
-                        .id(("print-orientation-option", idx))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(label.clone()))
-                        .aria_selected(selected)
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .when(selected, |el| el.bg(theme.selected))
-                        .px_2p5()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .hover(move |el| el.bg(theme.selected))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.set_print_orientation(orientation, cx);
-                        }))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_color(if selected { theme.primary } else { theme.text })
-                                .child(label),
-                        ),
-                );
-            }
-
-            let count = selected_pages.as_ref().map_or(0, Vec::len);
-            let summary = print_summary(&s, options, count);
-            let hint = s.text("print.systemDialogHint").to_owned();
-
+            // The field stays under the last radio. A validation error replaces
+            // the summary so choosing a range never moves the option groups.
+            let range = div()
+                .debug_selector(|| "print-range".into())
+                .flex_none()
+                .ml(pad(tokens::SPACE_16XL))
+                .max_w(pad(tokens::CONTENT_WIDTH_XS))
+                .child(ui::text_field(
+                    &d.field,
+                    "print-range-input",
+                    s.text("print.rangePlaceholder").to_owned(),
+                    cx,
+                ));
+            let (id, role, color, summary) = if show_range_error {
+                (
+                    "output-error",
+                    Role::Alert,
+                    theme.error,
+                    s.text("print.invalidRange").to_owned(),
+                )
+            } else {
+                (
+                    "print-summary",
+                    Role::Status,
+                    theme.text,
+                    print_summary(&s, options, selected_pages.as_ref().map_or(0, Vec::len)),
+                )
+            };
             body = body
+                .gap(pad(tokens::SPACE_12XL))
                 .child(
                     div()
                         .flex()
-                        .flex_row()
-                        .gap_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(layout_col)
-                        .child(orient_col),
+                        .flex_col()
+                        .flex_none()
+                        .gap(pad(tokens::SPACE_3XL))
+                        .child(scope)
+                        .child(range),
                 )
+                .child(OutputDialog::print_options(
+                    options,
+                    cursor.and_then(|index| rows.get(index).copied()),
+                    window,
+                    cx,
+                ))
                 .child(
                     div()
-                        .id("print-summary")
-                        .role(Role::Status)
+                        .id(id)
+                        .debug_selector(|| id.to_owned())
+                        .role(role)
                         .aria_label(SharedString::from(summary.clone()))
-                        .text_sm()
-                        .text_color(theme.text)
+                        .flex_none()
+                        .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                        .text_color(color)
                         .whitespace_normal()
                         .child(summary),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .flex_none()
+                        .text_size(pad(tokens::FONT_SIZE_XS))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                         .text_color(theme.muted)
                         .whitespace_normal()
-                        .child(hint),
+                        .child(s.text("print.systemDialogHint").to_owned()),
                 );
+        } else {
+            // Page scope radio group (All / Current / Selected / Range).
+            let scope_label = s.text("export.scopeLabel").to_owned();
+            let mut scope_group = div()
+                .id("output-scope-group")
+                .role(Role::Group)
+                .aria_label(SharedString::from(scope_label.clone()))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .child(scope_label),
+                );
+            for row in [Row::All, Row::Current, Row::Selected, Row::Range] {
+                let Some(i) = rows.iter().position(|r| *r == row) else {
+                    continue;
+                };
+                let checked = d.scope == row;
+                let label = d.caption(row, &s);
+                let button = div()
+                    .id(("output-row", i))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label.clone()))
+                    .aria_selected(checked)
+                    .when(dialog.selected == i, |el| {
+                        el.bg(theme.selected).aria_active_descendant()
+                    })
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .rounded_md()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(theme.selected))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.choose_row(row, 1, window, cx)
+                    }))
+                    .child(div().min_w_0().whitespace_normal().child(label))
+                    .child(
+                        div()
+                            .text_color(theme.primary)
+                            .child(if checked { "✓" } else { "" }),
+                    );
+                scope_group = scope_group.child(button);
+                if row == Row::Range && d.scope == Row::Range {
+                    scope_group = scope_group
+                        .child(div().flex_none().pl_3().child(d.field.clone()))
+                        .child(
+                            div()
+                                .pl_3()
+                                .text_sm()
+                                .text_color(theme.muted)
+                                .child(s.text("export.rangePlaceholder").to_owned()),
+                        );
+                    if show_range_error {
+                        let error = s.text("export.invalidRange").to_owned();
+                        scope_group = scope_group.child(
+                            div()
+                                .id("output-error")
+                                .role(Role::Alert)
+                                .aria_label(SharedString::from(error.clone()))
+                                .pl_3()
+                                .text_sm()
+                                .text_color(theme.warning)
+                                .whitespace_normal()
+                                .child(error),
+                        );
+                    }
+                }
+            }
+            body = body.child(scope_group);
         }
 
         // DjVu Convert dialog: 3 compact presets + Recommended badge, collapsible Advanced raster,
@@ -1176,7 +1223,7 @@ impl Viewer {
             );
         }
 
-        // Footer buttons via C3's ui::Dialog: Cancel (secondary) + Apply (primary).
+        // The footer cursor follows the existing output keyboard order.
         let cancel_label = d.caption(Row::Cancel, &s);
         let apply_label = d.caption(Row::Apply, &s);
         let cancel_row_idx = rows.iter().position(|r| *r == Row::Cancel);
@@ -1189,37 +1236,42 @@ impl Viewer {
             None
         };
         let target_width = if print || djvu {
-            PRINT_DIALOG_MAX_WIDTH
+            tokens::PRINT_DIALOG_MAX_WIDTH
         } else {
             440.0
         };
-        let entity = cx.entity();
-        let on_dismiss_entity = entity.clone();
-        let on_cancel_entity = entity.clone();
-        let on_apply_entity = entity;
-        crate::ui::Dialog::new(&dialog.focus, title)
+        let dismiss = cx.entity();
+        let cancel = cx.entity();
+        let apply = cx.entity();
+        let on_cancel = move |window: &mut Window, cx: &mut App| {
+            cancel.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::Cancel, 1, window, cx)
+            })
+        };
+        let apply = ui::DialogButton::primary(apply_label, move |window, cx| {
+            apply.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::Apply, 1, window, cx)
+            })
+        })
+        .disabled(!can_apply);
+        ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
             .selected(footer_selected)
+            .close_ring(!print || dialog.selected == 0)
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
-                on_dismiss_entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+                dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             })
-            .button(crate::ui::DialogButton::secondary(
-                cancel_label,
-                move |window, cx| {
-                    on_cancel_entity.update(cx, |viewer, cx| {
-                        viewer.choose_row(Row::Cancel, 1, window, cx)
-                    })
-                },
-            ))
-            .button(
-                crate::ui::DialogButton::primary(apply_label, move |window, cx| {
-                    on_apply_entity.update(cx, |viewer, cx| {
-                        viewer.choose_row(Row::Apply, 1, window, cx)
-                    })
-                })
-                .disabled(!can_apply),
-            )
+            .button(if print {
+                ui::DialogButton::ghost(cancel_label, on_cancel)
+            } else {
+                ui::DialogButton::secondary(cancel_label, on_cancel)
+            })
+            .button(if print {
+                apply.icon("ph:printer")
+            } else {
+                apply
+            })
             .child(body)
             .into_any_element()
     }
@@ -1265,6 +1317,115 @@ mod tests {
             "Printing 5 pages with Facing with first page single and Landscape orientation."
         );
         assert_eq!(facing.sheets(5), 3);
+    }
+
+    #[gpui::test]
+    fn print_range_is_present_before_selection_and_keeps_the_choices_still(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, size};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-range", cx);
+        cx.simulate_resize(size(px(1024.), px(684.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx)
+            });
+        });
+        cx.run_until_parked();
+        let field = cx
+            .debug_bounds("print-range")
+            .expect("range field below All pages");
+        let radio = cx.debug_bounds("output-row-0-indicator").unwrap();
+        let choices = cx.debug_bounds("print-layout-option-0").unwrap();
+        let orientation = cx.debug_bounds("print-orientation-option-0").unwrap();
+        assert_eq!(field.size, size(px(288.), px(32.)));
+        assert_eq!(field.left(), radio.right() + px(8.));
+        assert_eq!(orientation.left() - choices.right(), px(16.));
+        assert_eq!(choices.top(), orientation.top());
+
+        cx.simulate_click(field.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input("9");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
+        assert_eq!(cx.debug_bounds("print-layout-option-0"), Some(choices));
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("1");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("print-summary").is_some());
+        for id in ["print-layout-option-1", "print-orientation-option-2"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        }
+        let check = |cx: &App, scope| {
+            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("print")
+            };
+            assert_eq!(output.scope, scope);
+            assert!(matches!(
+                output.target,
+                Target::Print(Print {
+                    layout: ViewMode::Facing,
+                    orientation: Orientation::Landscape,
+                })
+            ));
+            if scope == Row::Range {
+                assert_eq!(output.pages(cx), Some(vec![1]));
+            }
+        };
+        cx.read(|cx| check(cx, Row::Range));
+        cx.simulate_click(radio.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| check(cx, Row::All));
+        assert_eq!(cx.debug_bounds("print-range"), Some(field));
+        assert_eq!(cx.debug_bounds("print-layout-option-0"), Some(choices));
+
+        // AccessKit can focus the input without dispatching a pointer event.
+        cx.update(|window, cx| {
+            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("print")
+            };
+            window.focus(&output.field.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| check(cx, Row::Range));
+
+        // Tab follows the dialog cursor without changing either selected option.
+        for id in ["print-layout-option-1", "print-orientation-option-2"] {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            let active = cx.debug_bounds(id).unwrap();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == active.scale(scale)
+                            && quad.border_widths
+                                == gpui::Edges::all(gpui::ScaledPixels(2. * scale))
+                    }),
+                    "missing keyboard outline on {id}"
+                );
+            });
+            cx.read(|cx| check(cx, Row::Range));
+        }
+
+        cx.simulate_resize(size(px(480.), px(800.)));
+        cx.run_until_parked();
+        let last_layout = cx.debug_bounds("print-layout-option-2").unwrap();
+        let first_orientation = cx.debug_bounds("print-orientation-option-0").unwrap();
+        assert_eq!(first_orientation.left(), last_layout.left());
+        assert!(first_orientation.top() > last_layout.bottom());
+        let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+        cx.simulate_click(cancel.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
