@@ -19,10 +19,11 @@ use crate::{
         settings::{AnnotationStyles, Settings},
         theme::{KeyboardControl, Theme},
     },
+    ui,
 };
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Role, div,
-    prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Entity, MouseButton, MouseDownEvent, Pixels, Role,
+    Subscription, Window, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -103,6 +104,22 @@ const OPACITY: Stepper = Stepper {
     step: 0.05,
     percent: true,
 };
+
+/// Stable uses a one-percent slider and nudges for tool defaults. Selected objects step by five.
+const TOOL_OPACITY: Stepper = Stepper {
+    step: 0.01,
+    ..OPACITY
+};
+
+/// A control keeps its thumb and focus across frames. The thumb itself owns the preview
+/// during a gesture. The settings writer only sees the final value.
+pub(super) struct ToolSlider {
+    tool: Tool,
+    field: &'static str,
+    entity: Entity<ui::Slider>,
+    changing: bool,
+    _subscriptions: [Subscription; 2],
+}
 
 /// What the controls change: the selected annotation, or a tool's settings.
 enum Target {
@@ -224,7 +241,7 @@ impl Viewer {
             Tool::Draw => (
                 vec![
                     with(INK_WIDTH, styles.ink_thickness, |s, v| s.ink_thickness = v),
-                    with(OPACITY, styles.ink_opacity, |s, v| s.ink_opacity = v),
+                    with(TOOL_OPACITY, styles.ink_opacity, |s, v| s.ink_opacity = v),
                 ],
                 None,
             ),
@@ -233,7 +250,9 @@ impl Viewer {
                     with(SHAPE_WIDTH, styles.shape_stroke_width, |s, v| {
                         s.shape_stroke_width = v
                     }),
-                    with(OPACITY, styles.shape_opacity, |s, v| s.shape_opacity = v),
+                    with(TOOL_OPACITY, styles.shape_opacity, |s, v| {
+                        s.shape_opacity = v
+                    }),
                 ],
                 matches!(figure, Figure::Rectangle | Figure::Circle)
                     .then(|| styles.shape_fill_color.clone()),
@@ -314,12 +333,7 @@ impl Viewer {
             ((value + sign * stepper.step).clamp(stepper.min, stepper.max) * 100.).round() / 100.;
         match (controls.target, setting) {
             (Target::Selected, _) => self.restyle(stepper.field, json!(next), cx),
-            (Target::Tool, Some(setting)) => {
-                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
-                setting(&mut styles, next);
-                Settings::set_annotation_styles(styles, cx);
-                self.record(json!({"event":"style","field":stepper.field,"value":next}));
-            }
+            (Target::Tool, Some(setting)) => self.set_tool_value(stepper.field, setting, next, cx),
             (Target::Tool, None) => {}
         }
         cx.notify();
@@ -362,8 +376,95 @@ impl Viewer {
         }
     }
 
+    fn tool_slider(
+        &mut self,
+        stepper: Stepper,
+        value: f64,
+        set: Setting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ui::Slider> {
+        let scale = if stepper.percent { 100. } else { 1. };
+        let value = (value * scale) as f32;
+        let field = stepper.field;
+        if let Some(slider) = self.editor.sliders.iter().find(|s| s.field == field) {
+            if !slider.changing && slider.entity.read(cx).value(cx) != value {
+                slider
+                    .entity
+                    .update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+            return slider.entity.clone();
+        }
+        let tool = self.editor.tool.expect("a slider has an armed tool");
+        let range = ui::SliderRange {
+            min: (stepper.min * scale) as f32,
+            max: (stepper.max * scale) as f32,
+            step: (stepper.step * scale) as f32,
+        };
+        let entity = ui::Slider::new(range, value, cx);
+        let changed = cx.subscribe(&entity, |viewer, entity, _: &ui::SliderChanged, cx| {
+            if let Some(slider) = viewer
+                .editor
+                .sliders
+                .iter_mut()
+                .find(|s| s.entity == entity)
+            {
+                slider.changing = true;
+                cx.notify();
+            }
+        });
+        let released = cx.subscribe(
+            &entity,
+            move |viewer, entity, ui::SliderReleased(value), cx| {
+                if let Some(slider) = viewer
+                    .editor
+                    .sliders
+                    .iter_mut()
+                    .find(|s| s.entity == entity)
+                {
+                    slider.changing = false;
+                    let value = f64::from(*value) / scale;
+                    viewer.set_tool_value(field, set, value, cx);
+                }
+            },
+        );
+        self.editor.sliders.push(ToolSlider {
+            tool,
+            field,
+            entity: entity.clone(),
+            changing: false,
+            _subscriptions: [changed, released],
+        });
+        entity
+    }
+
+    fn set_tool_value(
+        &mut self,
+        field: &'static str,
+        set: Setting,
+        value: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+        set(&mut styles, value);
+        Settings::set_annotation_styles(styles, cx);
+        self.record(json!({"event":"style","field":field,"value":value}));
+        cx.notify();
+    }
+
     /// The floating style controls, while edit tools are out and something takes a style.
-    pub(super) fn style_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn style_strip(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let active_tool = self
+            .editor
+            .tool
+            .filter(|_| self.editor.selected.is_empty() && self.editor.tools_shown());
+        self.editor
+            .sliders
+            .retain(|slider| Some(slider.tool) == active_tool);
         if self.editor.image.is_none() && (!self.editor.tools_shown() || self.editor.blocked()) {
             return None;
         }
@@ -461,7 +562,12 @@ impl Viewer {
                 )
                 .into_any_element()
         };
-        for (stepper, value, _) in &controls.steppers {
+        for &(stepper, value, setting) in &controls.steppers {
+            let slider = setting.map(|set| self.tool_slider(stepper, value, set, window, cx));
+            let value = slider.as_ref().map_or(value, |slider| {
+                let v = f64::from(slider.read(cx).value(cx));
+                if stepper.percent { v / 100. } else { v }
+            });
             let shown = if stepper.percent {
                 format!("{}%", (value * 100.).round())
             } else if value.fract() == 0. {
@@ -473,21 +579,40 @@ impl Viewer {
                 .text(stepper.label)
                 .trim_end_matches(", %")
                 .to_owned();
-            groups.push(group(
-                vec!["", stepper.less.0, "", stepper.more.0],
-                vec![
-                    div().text_color(theme.muted).child(name).into_any_element(),
-                    step(stepper.less, "−", cx),
+            let mut ids = vec!["", stepper.less.0];
+            let mut children = vec![
+                div()
+                    .text_color(theme.muted)
+                    .child(name.clone())
+                    .into_any_element(),
+                step(stepper.less, "−", cx),
+            ];
+            if let Some(slider) = slider {
+                ids.push(if stepper.percent {
+                    "style-opacity-slider"
+                } else {
+                    "style-width-slider"
+                });
+                children.push(
                     div()
-                        .id(stepper.field)
-                        .min_w(px(28.))
-                        .flex()
-                        .justify_center()
-                        .child(shown)
+                        .w(px(112.))
+                        .flex_none()
+                        .child(ui::slider(&slider, name, cx))
                         .into_any_element(),
-                    step(stepper.more, "+", cx),
-                ],
-            ));
+                );
+            }
+            ids.extend(["", stepper.more.0]);
+            children.push(
+                div()
+                    .id(stepper.field)
+                    .min_w(px(36.))
+                    .flex()
+                    .justify_center()
+                    .child(shown)
+                    .into_any_element(),
+            );
+            children.push(step(stepper.more, "+", cx));
+            groups.push(group(ids, children));
         }
         if let Some(turn) = &controls.turn {
             let shown = turn

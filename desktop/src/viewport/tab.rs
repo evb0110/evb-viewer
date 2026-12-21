@@ -1413,6 +1413,7 @@ pub(super) mod tests {
     ) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
             crate::application::install_test_workspace(cx);
             session::install(
                 profile,
