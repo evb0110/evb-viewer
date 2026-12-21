@@ -2392,8 +2392,8 @@ export default {
 
             openPermissionDenied: 'Das System hat den Zugriff auf „{name}“ verweigert.',
             openLimit: plural({
-                one: 'Sie können bis zu {limit} Dateien gleichzeitig öffnen. {count} Datei wurde übersprungen.',
-                other: 'Sie können bis zu {limit} Dateien gleichzeitig öffnen. {count} Dateien wurden übersprungen.',
+                one: 'Sie haben {count} Datei ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
+                other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound:
                 '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben, gelöscht oder ihr Speicher wurde geleert.',

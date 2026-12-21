@@ -2379,8 +2379,8 @@ export default {
 
             openPermissionDenied: 'O sistema recusou o acesso a «{name}».',
             openLimit: plural({
-                one: 'Pode abrir até {limit} ficheiros de cada vez. Foi ignorado {count} ficheiro.',
-                other: 'Pode abrir até {limit} ficheiros de cada vez. Foram ignorados {count} ficheiros.',
+                one: 'Selecionou {count} ficheiro, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
+                other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
             openNotFound: 'Não foi possível abrir "{name}". O ficheiro pode ter sido movido, eliminado ou o seu armazenamento foi limpo.',
             passwordPromptTitle: 'Palavra-passe necessária',
