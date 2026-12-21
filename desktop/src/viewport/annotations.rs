@@ -77,6 +77,18 @@ fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
 }
 
 impl Document {
+    /// The top right of the annotation as painted, including the view rotation.
+    pub(super) fn note_anchor(&self, draft: &NoteDraft) -> Option<Point<Pixels>> {
+        let placed = Placed {
+            placement: self.text.placement(draft.page())?,
+            page: *self.pages.get(draft.page() - 1)?,
+        };
+        placed
+            .corners(draft.marker()?)
+            .into_iter()
+            .reduce(|a, b| point(a.x.max(b.x), a.y.min(b.y)))
+    }
+
     /// Four logical pixels at the current zoom, in fractions of the page.
     pub(super) fn annotation_slop(&self, page: usize) -> f64 {
         self.text.placement(page).map_or(0., |placement| {

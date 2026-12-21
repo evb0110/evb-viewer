@@ -369,6 +369,64 @@ fn clean(view: &Entity<Viewer>, cx: &VisualTestContext) {
 }
 
 #[gpui::test]
+fn dragging_the_note_window_keeps_the_page_and_the_annotation_still(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("note-window", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Note, cx)));
+    cx.run_until_parked();
+    let page = at(&view, cx, 0.2, 0.2);
+    cx.simulate_click(page, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        at(&view, cx, 0.2, 0.2),
+        page,
+        "opening the note must not move the page"
+    );
+    cx.simulate_input("שלום ܫܠܡܐ سلام");
+    let title = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            view.read(cx)
+                .edit_buttons
+                .iter()
+                .find(|(name, _)| *name == "note-title")
+                .map(|(_, bounds)| bounds.center())
+        })
+    };
+    let before = cx.read(|cx| view.read(cx).note_draft(cx).unwrap());
+    let grip = title(cx).expect("draggable title over the page");
+    let to = grip + point(px(32.), px(44.));
+    cx.simulate_mouse_down(grip, Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Left, Modifiers::none());
+    cx.simulate_mouse_up(to, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(title(cx), Some(to));
+    assert_eq!(
+        cx.read(|cx| view.read(cx).note_draft(cx)),
+        Some(before.clone())
+    );
+    assert_eq!(at(&view, cx, 0.2, 0.2), page);
+    clean(&view, cx);
+    for target in [3, 1] {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(target);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            title(cx).is_some(),
+            target == 1,
+            "only shown over its own page"
+        );
+        assert_eq!(
+            cx.read(|cx| view.read(cx).note_draft(cx)),
+            Some(before.clone())
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("label-width", cx);
     cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));

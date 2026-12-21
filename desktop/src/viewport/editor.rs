@@ -2,6 +2,7 @@
 //! shared document every linked view shows (M14). Only the real engine decides if a FreeText appearance
 //! can be saved.
 mod label;
+mod note;
 #[cfg(test)]
 mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
@@ -29,6 +30,7 @@ struct Draft {
     _changes: gpui::Subscription,
     note: NoteDraft,
     label: Option<Label>,
+    window: note::Position,
 }
 
 /// A creation tool armed for the next press on a page.
@@ -326,6 +328,7 @@ impl Draft {
             field,
             note,
             label: None,
+            window: note::Position::default(),
             _changes: changes,
         }
     }
@@ -1163,32 +1166,13 @@ impl Viewer {
         if self.retained_output() {
             return Some(base.child(feedback).into_any_element());
         }
-        if let Some(draft) = &self.editor.draft {
-            let entity = cx.entity();
-            let button = |key: &'static str,
-                          action: fn(&mut Viewer, &mut Window, &mut Context<Viewer>),
-                          cx: &mut Context<Self>| {
-                let label = SharedString::from(labels.text(key).to_owned());
-                div()
-                    .id(key)
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(label.clone())
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.overlay)
-                    .cursor_pointer()
-                    .child(label)
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        action(viewer, window, cx)
-                    }))
-            };
+        if let Some(draft) = &self.editor.draft
+            && !draft.note.sticky_note()
+        {
+            let width = (self.viewport.0 as f32 - 244.).clamp(178., 372.);
+            draft
+                .field
+                .update(cx, |field, _| field.set_note_width(px(width)));
             return Some(
                 base.py_2()
                     .child(draft.field.clone())
@@ -1205,32 +1189,7 @@ impl Viewer {
                                 draft.note.page()
                             ))
                             .child(feedback)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .on_children_prepainted(move |bounds, _, cx| {
-                                        entity.update(cx, |viewer, _| {
-                                            viewer.edit_buttons =
-                                                ["note-commit", "note-cancel", "note-delete"]
-                                                    .into_iter()
-                                                    .zip(bounds)
-                                                    .collect();
-                                        });
-                                    })
-                                    .child(button("annotations.createNotes", Self::commit_note, cx))
-                                    .child(button("common.cancel", Self::cancel_note, cx))
-                                    .when(draft.note.markup_comment(), |bar| {
-                                        bar.child(button(
-                                            "noteWindow.deleteNote",
-                                            |viewer, window, cx| {
-                                                viewer.finish_note(true, window, cx)
-                                            },
-                                            cx,
-                                        ))
-                                    }),
-                            ),
+                            .child(Self::note_actions(draft, cx)),
                     )
                     .into_any_element(),
             );
