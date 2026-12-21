@@ -1,3 +1,4 @@
+// CI timing probe: evb-engine PR (3/3)
 use evb_engine::{run, Control, Event};
 use std::{
     env, fs,
