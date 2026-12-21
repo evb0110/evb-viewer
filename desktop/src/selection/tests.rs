@@ -605,6 +605,63 @@ fn a_refused_annotation_read_does_not_retire_valid_text() {
     assert_eq!(text.bytes(), before);
 }
 
+#[test]
+fn drifted_ocr_hits_use_the_page_ordinals_of_the_requested_window() {
+    use crate::search::{Excerpt, Hit, Query};
+    for (pattern, view, examples) in [
+        (r"M\d", "😀 M0 m1 M2 M3", [("M1", "m1"), ("M2", "M2")]),
+        (
+            "a.b",
+            "😀 axb a.b A.B a.b",
+            [("a.b", "A.B"), ("a.b", "a.b")],
+        ),
+    ] {
+        let query = Query {
+            text: pattern.into(),
+            use_regex: pattern.starts_with('M'),
+            ..Query::default()
+        };
+        let mut data = corpus()["plain"].take();
+        data["content"]["items"][0]["str"] = json!(view);
+        data["content"]["items"][0]["width"] = json!(180.);
+        data["content"]["items"][0]["spaceWidth"] = json!(10.);
+        for character in view.chars() {
+            data["content"]["styles"]["f_5_0"]["charWidths"][character.to_string()] = json!(500);
+        }
+        let mut page = Inventory::from_data(data).unwrap();
+        page.index_search([0., 0., 612., 792.]);
+        let hits: Vec<_> = examples
+            .iter()
+            .enumerate()
+            .map(|(i, &(indexed, _))| {
+                let start = (i + 1) * (indexed.len() + 1);
+                Hit {
+                    page_number: 9,
+                    page_match_index: i + 1,
+                    match_index: 500 + i,
+                    start_offset: start,
+                    end_offset: start + indexed.len(),
+                    excerpt: Excerpt {
+                        prefix: false,
+                        suffix: false,
+                        before: String::new(),
+                        matched: indexed.into(),
+                        after: String::new(),
+                    },
+                }
+            })
+            .collect();
+        let visuals = crate::search::visual::Visuals::default();
+        for (hit, (_, expected)) in hits.iter().zip(examples) {
+            let range = page.visual_hit_range(&visuals, &query, &hits, hit);
+            let (start, end) = range.unwrap_or_else(|| panic!("lost hit {hit:?} for {query:?}"));
+            let selected = page.select(start, end).unwrap();
+            assert_eq!(selected.text, expected);
+            assert!(!selected.quads.is_empty());
+        }
+    }
+}
+
 /// M16: every engine hit of the corpus maps back through the search
 /// projection's source map onto the same logical range of the inventory.
 #[test]

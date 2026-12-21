@@ -11,6 +11,7 @@
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub(crate) mod visual;
 
 use crate::{
     djvu,
