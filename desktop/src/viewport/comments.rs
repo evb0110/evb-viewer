@@ -959,8 +959,8 @@ impl Viewer {
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
                 entity.update(cx, |viewer, _| {
                     for (id, bounds) in [
-                        "sidebar-pages",
                         "sidebar-annotations",
+                        "sidebar-pages",
                         "sidebar-bookmarks",
                         "sidebar-search",
                     ]
@@ -982,16 +982,16 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .child(tab(
-                "sidebar-pages",
-                Panel::Pages,
-                "sidebar.pages",
-                "ph:file",
-            ))
-            .child(tab(
                 "sidebar-annotations",
                 Panel::Annotations,
                 "sidebar.annotations",
                 "ph:chat",
+            ))
+            .child(tab(
+                "sidebar-pages",
+                Panel::Pages,
+                "sidebar.pages",
+                "ph:file",
             ))
             .child(tab(
                 "sidebar-bookmarks",
@@ -1009,13 +1009,15 @@ impl Viewer {
     }
 
     /// The sidebar panel header (`AppSidebarShell.vue`): localized active tab
-    /// title on the left and live count summary on the right.
+    /// title in Stable's display serif font on the left and live count summary
+    /// on the right.
     pub(super) fn sidebar_header(
         &self,
         panel: Panel,
         summary: Option<String>,
         theme: Theme,
         strings: &Strings,
+        cx: &gpui::App,
     ) -> AnyElement {
         let title_key = match panel {
             Panel::Pages => "sidebar.pages",
@@ -1035,8 +1037,8 @@ impl Viewer {
             .pb_1()
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_family(crate::ui::display_font(cx))
+                    .text_lg()
                     .text_color(theme.strong)
                     .truncate()
                     .child(strings.text(title_key).to_owned()),

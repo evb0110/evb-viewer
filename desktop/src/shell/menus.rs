@@ -114,6 +114,10 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             );
         }
     }
+    file_items.push(
+        MenuItem::action(label("menu.combineFiles"), commands::CombineFiles)
+            .disabled(ctx.has_window && !enabled(Action::CombineFiles)),
+    );
     if focus.pdf {
         file_items.push(MenuItem::submenu(
             Menu::new(label("menu.pdfMaintenance")).items([
@@ -127,10 +131,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             ]),
         ));
     }
-    file_items.push(
-        MenuItem::action(label("menu.combineFiles"), commands::CombineFiles)
-            .disabled(ctx.has_window && !enabled(Action::CombineFiles)),
-    );
     file_items.extend([
         MenuItem::separator(),
         MenuItem::action(label("menu.newTab"), commands::NewTab)

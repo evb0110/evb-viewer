@@ -37,6 +37,26 @@ pub type Root = gpui_component::Root;
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
 
+/// Resolves the first installed serif family from Stable's `--app-font-display`
+/// stack (`Georgia`, `Iowan Old Style`, `Noto Serif`, `Times New Roman`, `serif`),
+/// so Linux hosts with `Noto Serif` render serif headings instead of falling
+/// back to the UI sans-serif font.
+pub fn display_font(cx: &App) -> &'static str {
+    static DISPLAY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    DISPLAY.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        for &candidate in tokens::FONT_DISPLAY {
+            if installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(candidate))
+            {
+                return candidate;
+            }
+        }
+        tokens::FONT_DISPLAY[0]
+    })
+}
+
 fn fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
         Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Regular.ttf")),
