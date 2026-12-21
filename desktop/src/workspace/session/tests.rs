@@ -55,6 +55,30 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
     });
 }
 
+#[gpui::test]
+fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+        let paths = (0..69)
+            .map(|i| PathBuf::from(format!("synthetic-{i}.pdf")))
+            .chain([PathBuf::from("synthetic-0.pdf")])
+            .collect();
+        crate::application::submit(paths, cx);
+        assert_eq!(crate::application::pending(cx), 0);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .count("errors.file.openLimit", 69)
+            .replace("{limit}", "64");
+        assert_eq!(workspaces(cx)[0].read(cx).unwrap().notice_texts(), [expected]);
+    });
+}
+
 /// Hold the destination's durable write open. During that interval the two
 /// windows refer to one tab, so neither may dispatch edits to its own view.
 #[gpui::test]

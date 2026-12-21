@@ -202,6 +202,52 @@ mod tests {
     use futures::{StreamExt, channel::mpsc, executor::block_on};
 
     #[test]
+    fn an_oversized_invocation_delivers_only_the_distinct_count_to_the_owner() {
+        let profile = crate::store::testing::scratch("oversized-activation");
+        let (tx, mut rx) = mpsc::channel(2);
+        let first = Instance::claim(&profile, &[], tx).unwrap().unwrap();
+        let count = MAX_FILES + 5;
+        let paths = (0..count)
+            .flat_map(|i| std::iter::repeat_n(profile.join(format!("{i}.pdf")), 2))
+            .collect();
+        let input = super::super::distinct(paths);
+        let (tx, _) = mpsc::channel(1);
+        let forwarded = Instance::claim(&profile, &input, tx);
+        drop(first);
+        fs::remove_dir_all(profile).unwrap();
+        assert!(forwarded.unwrap().is_none());
+        assert_eq!(input.len(), count);
+        assert!(!matches!(rx.try_recv().unwrap(), Activation::Urls(_)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn malformed_limit_markers_are_never_delivered_or_acknowledged() {
+        let profile = crate::store::testing::scratch("invalid-activation");
+        let (tx, mut rx) = mpsc::channel(2);
+        let first = Instance::claim(&profile, &[], tx).unwrap().unwrap();
+        for payload in [
+            serde_json::json!({"attempted": MAX_FILES}),
+            serde_json::json!({"attempted": -1}),
+            serde_json::json!({"attempted": "70"}),
+            serde_json::json!({"attempted": 1_u64 << 32}),
+            serde_json::json!({"attempted": 70, "urls": ["file:///extra.pdf"]}),
+            serde_json::json!(vec!["file:///file.pdf"; MAX_FILES + 1]),
+            serde_json::Value::Null,
+        ] {
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            let mut stream = UnixStream::connect(first.directory.join("open")).unwrap();
+            deadline(&stream).unwrap();
+            stream.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+            stream.write_all(&bytes).unwrap();
+            assert!(stream.read_exact(&mut [0; 2]).is_err(), "{payload}");
+            assert!(rx.try_recv().is_err(), "{payload}");
+        }
+        drop(first);
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
     fn another_invocation_transfers_one_ordered_batch_and_cannot_become_a_writer() {
         let profile = crate::store::testing::scratch("instance");
         let (tx, mut rx) = mpsc::channel(2);
