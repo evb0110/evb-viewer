@@ -2492,7 +2492,14 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
     // Free space to the right of the tabs and `+` button, left of the split button.
     let empty_pt = gpui::point(strip.right() - gpui::px(110.), strip.center().y);
 
-    // 1. Drawn title row: OS uses empty-strip double-click for window zoom -> must NOT open a new tab.
+    // 1. Drawn title row (with Client decorations so Linux Frame::drawn() is true):
+    //    OS uses empty-strip double-click for window zoom -> must NOT open a new tab.
+    view.simulate_window_decorations_change(
+        handle.window(),
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
+    );
     handle
         .update(&mut view, |w, _, cx| {
             w.set_frame_for_test(crate::ui::chrome::Frame::Drawn, cx);
@@ -2508,6 +2515,7 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
     );
 
     // 2. System title bar: empty-strip double-click opens a new tab.
+    view.simulate_window_decorations_change(handle.window(), gpui::Decorations::Server);
     handle
         .update(&mut view, |w, _, cx| {
             w.set_frame_for_test(crate::ui::chrome::Frame::System, cx);
