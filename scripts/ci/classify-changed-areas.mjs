@@ -465,7 +465,7 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{rustShards: IRustShard[], catastrophe: boolean}} IProvedRust */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
-/** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean}} IChangedAreaSelection */
+/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], selected_ci_jobs: string[], packaged_smoke: boolean, needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_native: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
@@ -584,6 +584,38 @@ function isUniqueSubset(values, allowed) {
     return Array.isArray(values) && new Set(values).size === values.length && values.every((value) => allowed.includes(value));
 }
 
+const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
+    'desktop/updater/**',
+    'desktop/Cargo.toml',
+    'desktop/Cargo.lock',
+    'desktop/.cargo/**',
+    'desktop/rust-toolchain*',
+    'desktop/vendor/**',
+]);
+
+const CANONICAL_DESKTOP_CRATES = Object.freeze(['evb-desktop', 'evb-updater']);
+
+/**
+ * Selects which desktop workspace crates need clippy and test coverage on a PR.
+ * Returns `[]` (full desktop workspace) on push/dispatch, null file lists, or
+ * any change touching `desktop/updater/**`, desktop Cargo manifests/toolchain,
+ * vendored crates, or unclassified fallback files.
+ * @param {string[] | null} files
+ * @param {string} event
+ * @param {boolean} desktopSelected
+ * @param {boolean} fellBackToAll
+ * @returns {string[]}
+ */
+function selectDesktopCrates(files, event, desktopSelected, fellBackToAll) {
+    if (!desktopSelected || event !== 'pull_request' || !Array.isArray(files) || files.length === 0 || fellBackToAll) {
+        return [];
+    }
+    if (files.some((file) => matchesAny(file, DESKTOP_FULL_WORKSPACE_PATTERNS))) {
+        return [];
+    }
+    return ['evb-desktop'];
+}
+
 const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops']);
 const RUST_SHARD_TARGETS = new Set(['all', 'lib', 'lib-bins', 'suite', 'suite-bins']);
 const VERIFIED_TREE_ALLOWED_JOBS = new Set([
@@ -686,7 +718,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
         shards.push(
             {
                 shard: 'scan-cleanup-lib',
-                cache_key: 'native-test-fast-v2',
+                cache_key: 'native-test-fast-v3',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -697,7 +729,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             },
             {
                 shard: 'scan-cleanup-suite',
-                cache_key: 'native-test-fast-v2',
+                cache_key: 'native-test-fast-v3',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -711,7 +743,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includePdfPageOps) {
         shards.push({
             shard: 'pdf-page-ops',
-            cache_key: 'native-test-fast-v2',
+            cache_key: 'native-test-fast-v3',
             save_cache: false,
             crates: ['evb-pdf-page-ops'],
             exclude: [],
@@ -724,7 +756,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includeOther) {
         shards.push({
             shard: 'other',
-            cache_key: 'native-test-fast-v2',
+            cache_key: 'native-test-fast-v3',
             save_cache: true,
             crates: otherCrates,
             exclude: fullWorkspace ? [...DEDICATED_RUST_SHARD_CRATES] : [],
@@ -892,13 +924,18 @@ export function requireWorkflowGates(needs, event) {
     if (hasAnyReuseOutput && (!hasValidReuse || event !== 'pull_request' || verifiedTree || docsOnly || desktopOnly)) {
         throw new Error('Incomplete changed-area job selection');
     }
-    if (wasmCacheHit && (event !== 'pull_request' || verifiedTree || docsOnly || desktopOnly || jobs.has('build_wasm'))) {
+    if (
+        wasmCacheHit &&
+        (docsOnly || desktopOnly || jobs.has('build_wasm') || (event !== 'pull_request' && !(event === 'push' && verifiedTree)))
+    ) {
         throw new Error('Incomplete changed-area job selection');
     }
     const reusedBaseline = hasValidReuse && event === 'pull_request' && !verifiedTree && !docsOnly && !desktopOnly;
     const wasmBypassed = wasmCacheHit || (reusedBaseline && reusedWasmAttempt !== '');
     const coreJobs = verifiedTree
-        ? ['build_wasm']
+        ? wasmCacheHit
+            ? []
+            : ['build_wasm']
         : docsOnly
           ? ['lint']
           : desktopOnly
@@ -950,6 +987,16 @@ export function requireWorkflowGates(needs, event) {
         browserNuxtShards,
     );
 
+    if (outputs.desktop_crates !== undefined) {
+        const desktopCrates = JSON.parse(outputs.desktop_crates);
+        if (
+            !isUniqueSubset(desktopCrates, CANONICAL_DESKTOP_CRATES) ||
+            (desktopCrates.length > 0 && (event !== 'pull_request' || !jobs.has('desktop_native')))
+        ) {
+            throw new Error('Invalid desktop_native crate selection');
+        }
+    }
+
     const esbuildBrowserRequired = Array.isArray(browserEsbuildShards) && browserEsbuildShards.length > 0;
     const nuxtBrowserRequired = Array.isArray(browserNuxtShards) && browserNuxtShards.length > 0;
     const nativeCacheHitRaw = outputs.native_cache_hit;
@@ -968,6 +1015,19 @@ export function requireWorkflowGates(needs, event) {
             const nuxtResult = needs.browser_integration?.result ?? 'missing';
             if (!(nuxtResult === 'success' || (nuxtResult === 'skipped' && !nuxtBrowserRequired))) {
                 failures.push(`browser_integration: ${nuxtResult}`);
+            }
+            return failures;
+        }
+        if (job === 'desktop_native') {
+            /** @type {string[]} */
+            const failures = [];
+            const nativeResult = needs.desktop_native?.result ?? 'missing';
+            if (!(nativeResult === 'success' || (nativeResult === 'skipped' && !jobs.has('desktop_native')))) {
+                failures.push(`desktop_native: ${nativeResult}`);
+            }
+            const winExeResult = needs.desktop_native_windows_exe?.result ?? 'missing';
+            if (!(winExeResult === 'success' || (winExeResult === 'skipped' && !jobs.has('desktop_native')))) {
+                failures.push(`desktop_native_windows_exe: ${winExeResult}`);
             }
             return failures;
         }
@@ -1100,6 +1160,7 @@ export function classifyChangedFiles(files, options = {}) {
             rust_proved_shards: [],
             rust_shards: [],
             browser_specs: [],
+            desktop_crates: [],
             docsOnly,
             fallback_reasons: [],
             lanes: [],
@@ -1128,6 +1189,7 @@ export function classifyChangedFiles(files, options = {}) {
             rust_proved_shards: [],
             rust_shards: [],
             browser_specs: [],
+            desktop_crates: selectDesktopCrates(normalizedFiles ?? null, event, true, false),
             docsOnly,
             desktopOnly,
             fallback_reasons: [],
@@ -1149,6 +1211,7 @@ export function classifyChangedFiles(files, options = {}) {
             rust_proved_shards: [],
             rust_shards: expandRustShardMatrix(true, []),
             browser_specs: listBrowserSpecs(),
+            desktop_crates: [],
             docsOnly,
             fallback_reasons: [],
             lanes: allLaneNames,
@@ -1161,7 +1224,8 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     if (options.verifiedTree === true) {
-        const selected = new Set(['build_wasm']);
+        const bypassVerifiedWasm = event === 'push' && options.wasmCacheHit === true;
+        const selected = new Set(bypassVerifiedWasm ? [] : ['build_wasm']);
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
@@ -1214,6 +1278,7 @@ export function classifyChangedFiles(files, options = {}) {
             rust_shards: rustShards,
             rust_catastrophe: rustCatastrophe,
             browser_specs: [],
+            desktop_crates: [],
             docsOnly,
             fallback_reasons: [],
             lanes: [],
@@ -1221,7 +1286,7 @@ export function classifyChangedFiles(files, options = {}) {
             reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
-            wasmCacheHit: false,
+            wasmCacheHit: bypassVerifiedWasm,
         };
     }
 
@@ -1259,6 +1324,7 @@ export function classifyChangedFiles(files, options = {}) {
                 rust_proved_shards: [],
                 rust_shards: expandRustShardMatrix(true, []),
                 browser_specs: listBrowserSpecs(),
+                desktop_crates: [],
                 docsOnly,
                 fallback_reasons: [...fallbackReasons, { file, pattern, selected: 'all_gated_jobs' }],
                 lanes: allLaneNames,
@@ -1586,6 +1652,7 @@ export function classifyChangedFiles(files, options = {}) {
                 allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
                     ? listBrowserSpecs()
                     : [...selectedBrowserSpecs].sort(),
+            desktop_crates: selectDesktopCrates(normalizedFiles, event, finalSelected.includes('desktop_native'), false),
             docsOnly,
             fallback_reasons: fallbackReasons,
             lanes: [...selectedLanes].sort(),
@@ -2020,6 +2087,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         `rust_shards=${JSON.stringify(selection.rust_shards)}`,
         `rust_proved_shards=${JSON.stringify(selection.rust_proved_shards)}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
+        `desktop_crates=${JSON.stringify(selection.desktop_crates)}`,
         `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app')))}`,
         `reused_baseline_run_id=${reusedBaseline?.runId ?? ''}`,
         `reused_baseline_attempt=${reusedBaseline?.attempt ?? ''}`,

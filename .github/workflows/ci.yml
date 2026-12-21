@@ -1,7 +1,7 @@
 name: CI
 
 concurrency:
-  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id) }}
+  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.event_name == 'pull_request' && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
@@ -16,14 +16,11 @@ on:
       - main
       - '*/integration'
       - 't3code/*integration*'
-    # Main push runs coalesce with cancel-in-progress: false so the active
-    # run finishes to a verdict and at most one latest pending push queues,
-    # dropping superseded intermediate pushes instead of fanning out in
-    # parallel. Integration branch pushes keep per-run concurrency and their
-    # original before-SHA range. The release cutter trusts only push runs, so a
-    # path filter would leave commits it cannot release from. The changed-area
-    # classifier diffs from the last push whose run finished, so the queued run
-    # covers any coalesced commits in between.
+    # Main push runs use per-run concurrency so rapid merges never cancel an
+    # active or queued exact-SHA main verdict. Prefix-advancing push-diff-base.sh
+    # and verified-tree WASM cache hits keep main runs short (~25s-2m) while
+    # staying within GitHub Pro job limits. The release cutter trusts only push
+    # runs, so a path filter would leave commits it cannot release from.
   workflow_dispatch:
 
 # The one required CI verdict: gates_ok. A release is cut from a commit whose
@@ -121,6 +118,7 @@ jobs:
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_proved_shards: ${{ steps.classify.outputs.rust_proved_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
+      desktop_crates: ${{ steps.classify.outputs.desktop_crates }}
       reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
       reused_baseline_attempt: ${{ steps.classify.outputs.reused_baseline_attempt }}
       reused_baseline_wasm_attempt: ${{ steps.classify.outputs.reused_baseline_wasm_attempt }}
@@ -146,7 +144,7 @@ jobs:
 
       - name: Identify browser WASM cache keys
         id: wasm_keys
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
         run: |
           node --input-type=module -e "
             import {createHash} from 'node:crypto';
@@ -158,7 +156,7 @@ jobs:
 
       - name: Check browser WASM cache
         id: wasm_cache_lookup
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -169,7 +167,7 @@ jobs:
 
       - name: Check SIMD oracle cache
         id: wasm_simd_lookup
-        if: ${{ github.event_name == 'pull_request' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -235,7 +233,7 @@ jobs:
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
-          WASM_CACHE_HIT: ${{ github.event_name == 'pull_request' && ((steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
+          WASM_CACHE_HIT: ${{ (((github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           reuse_args=()
@@ -424,7 +422,7 @@ jobs:
 
       - name: Verify Markdown links and anchors (docs-only fast path)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only == 'true' }}
-        run: pnpm exec vitest run --project unit-policy tests/unit/scripts/markdownLinkPolicy.test.ts
+        run: node scripts/ci/check-markdown-links.mjs
 
       - name: Restore lint caches
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' }}
@@ -1055,14 +1053,16 @@ jobs:
 
   # The native desktop client, EVB Viewer Next (desktop/, docs/gpui-migration.md).
   # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
-  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. Release builds for
-  # every supported target come from the one committed lockfile.
+  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. Debug checks and
+  # unit tests run across all 3 desktop OSes here while the Windows release exe
+  # builds in parallel in desktop_native_windows_exe; full thin-LTO release
+  # builds for all 5 targets run nightly in ci-nightly.yml and in release.yml.
   desktop_native:
     name: Desktop Native (${{ matrix.target }})
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
     needs: changed_areas
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -1079,12 +1079,9 @@ jobs:
         working-directory: desktop
     env:
       TARGET: ${{ matrix.target }}
-      # Match native/Cargo.toml's debug = false in CI and omit release LTO bitcode
-      # (release.yml keeps full thin LTO for shipped installers) so all 5 targets
-      # link faster and stay within the 10 GB repo Actions cache ceiling.
+      # Match native/Cargo.toml's debug = false in CI so desktop debug/test builds
+      # link faster and stay well within the 10 GB cache ceiling.
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
     steps:
       - name: Checkout
@@ -1111,60 +1108,193 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
+      - name: Restore desktop Linux build libraries
+        if: ${{ runner.os == 'Linux' }}
+        id: desktop_apt_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/apt-desktop-debs
+          key: apt-desktop-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-fontconfig-freetype-wayland-xkbcommon
+
       - name: Install Linux build libraries
         if: ${{ runner.os == 'Linux' }}
+        working-directory: .
         run: |
+          set -euo pipefail
+          pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev)
+          cache_dir="$PWD/.cache/apt-desktop-debs"
+          mkdir -p "$cache_dir"
+          empty_parts="$(mktemp -d)"
+          dl_dir=""
+          trap 'rm -rf "$empty_parts"; if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
+          if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get \
+              -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$empty_parts" \
+              -o Dpkg::Options::=--force-unsafe-io \
+              install -y --no-remove --no-install-recommends "${pkgs[@]}" "$cache_dir"/*.deb; then
+              exit 0
+            fi
+          fi
+          rm -f "$cache_dir"/*.deb "$cache_dir/checksums.sha256"
+          dl_dir="$(mktemp -d)"
+          chmod 755 "$dl_dir"
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          sudo DEBIAN_FRONTEND=noninteractive apt-get \
+            -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
+            install -y -q --download-only --no-install-recommends "${pkgs[@]}"
+          cp "$dl_dir"/*.deb "$cache_dir/"
+          (cd "$cache_dir" && LC_ALL=C sha256sum -- *.deb > checksums.sha256)
+          sudo DEBIAN_FRONTEND=noninteractive apt-get \
+            -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
+            -o Dpkg::Options::=--force-unsafe-io \
+            install -y -q --no-download --no-install-recommends "${pkgs[@]}"
+
+      - name: Save desktop Linux build libraries on main
+        if: ${{ runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.desktop_apt_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/apt-desktop-debs
+          key: ${{ steps.desktop_apt_cache.outputs.cache-primary-key }}
 
       - name: Install the desktop toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Enable lld-link on Windows
+        if: ${{ runner.os == 'Windows' }}
         run: |
-          rustup toolchain install --profile minimal
-          rustup component add llvm-tools
-          rustup target add "$TARGET"
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
 
       - name: Restore Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: desktop -> target
-          shared-key: desktop-native-${{ matrix.target }}
+          shared-key: desktop-native-debug-v2-${{ matrix.target }}
+          cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Resolve locked dependencies offline
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+
       - name: Formatting
+        if: ${{ runner.os == 'Linux' }}
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+        env:
+          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
+        run: |
+          pkg_args=()
+          while IFS= read -r crate; do
+            [ -n "$crate" ] && pkg_args+=(-p "$crate")
+          done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
+          if ((${#pkg_args[@]} == 0)); then
+            pkg_args=(--workspace)
+          fi
+          cargo clippy --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --locked --target "$TARGET"
+        env:
+          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
+        run: |
+          pkg_args=()
+          while IFS= read -r crate; do
+            [ -n "$crate" ] && pkg_args+=(-p "$crate")
+          done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
+          if ((${#pkg_args[@]} == 0)); then
+            pkg_args=(--workspace)
+          fi
+          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
+
+      - name: D09 dependency tree report
+        if: ${{ matrix.target != 'x86_64-pc-windows-msvc' }}
+        run: node scripts/build-report.mjs --target "$TARGET" --tree-only
+
+  # Runs in parallel with desktop_native so Windows D25 behaviour runs on
+  # bgk-win11 keep the CI-built exe artifact without putting a serial release
+  # compile on top of clippy and unit tests.
+  desktop_native_windows_exe:
+    name: Desktop Native Windows Exe
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: changed_areas
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /electron/features/agent/t3ModelManifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install the desktop toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add llvm-tools
+
+      - name: Enable lld-link on Windows
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore Rust release dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-win-release-v2-x86_64-pc-windows-msvc
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Resolve locked dependencies offline
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Release build
-        run: cargo build --locked --release --target "$TARGET"
+        run: cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next
 
       - name: Build report
         run: node scripts/build-report.mjs --target "$TARGET"
 
       # Windows runs use this build instead of compiling on the guest (D25).
       - name: Keep the Windows x64 executable
-        if: ${{ matrix.target == 'x86_64-pc-windows-msvc' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: evb-viewer-next-x86_64-pc-windows-msvc
           path: desktop/target/x86_64-pc-windows-msvc/release/evb-viewer-next.exe
           if-no-files-found: error
           retention-days: 14
-
-      # Linux X11/Vulkan probes on BGK can reuse this build instead of compiling locally.
-      - name: Keep the Linux x64 executable
-        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: evb-viewer-next-x86_64-unknown-linux-gnu
-          path: desktop/target/x86_64-unknown-linux-gnu/release/evb-viewer-next
-          if-no-files-found: error
-          retention-days: 2
 
   # The one desktop production build of a run: the strict build, held to the
   # warning allowlist, of the renderer the packaged app loads, the Nitro server
@@ -2124,6 +2254,7 @@ jobs:
       - unit
       - rust
       - desktop_native
+      - desktop_native_windows_exe
       - scan_cleanup_catastrophe
       - strict_build
       - native_pdf_integration
@@ -2221,11 +2352,14 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && v?.result === "success")
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {
               passed.add("browser_integration");
+            }
+            if (needs.desktop_native?.result === "success" && needs.desktop_native_windows_exe?.result !== "success") {
+              passed.delete("desktop_native");
             }
             if (process.env.REUSED_BASELINE === "true") {
               for (const job of ["lint", "typecheck", "unit_app", "unit"]) passed.add(job);

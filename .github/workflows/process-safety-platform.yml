@@ -167,7 +167,8 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: desktop -> target
-          shared-key: desktop-native-aarch64-apple-darwin
+          shared-key: desktop-native-debug-v2-aarch64-apple-darwin
+          cache-all-crates: 'true'
           save-if: 'false'
 
       - name: Build the candidate

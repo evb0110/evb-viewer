@@ -54,7 +54,9 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await activateBookmark(page, 'Named chapter');
         await waitForToolbarCurrentPage(page, 3);
         await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('chapter-1');
-        expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
+        await expect
+            .poll(() => page.$eval('.page_container[data-page="3"]', (node) => node.textContent ?? ''), { timeout: 15_000 })
+            .toContain('Metadata matrix page 3');
         await activateBookmark(page, 'First');
         await waitForToolbarCurrentPage(page, 1);
         await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('front-i');

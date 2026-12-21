@@ -3,8 +3,9 @@
 // Prints binary size, duplicate dependencies and runtime library dependencies,
 // and fails when reader, codec or OCR code reaches the UI executable (D09).
 //
-// Usage: node desktop/scripts/build-report.mjs [--target TRIPLE]
+// Usage: node desktop/scripts/build-report.mjs [--target TRIPLE] [--tree-only]
 // Without --target it reads desktop/target/release for the host.
+// With --tree-only it checks D09 dependency-tree policy without a release binary.
 // Runtime libraries need `rustup component add llvm-tools`.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
@@ -14,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const targetIndex = process.argv.indexOf('--target');
 const requestedTarget = targetIndex === -1 ? null : process.argv[targetIndex + 1];
-if (targetIndex !== -1 && !requestedTarget) {
+const treeOnly = process.argv.includes('--tree-only');
+if (targetIndex !== -1 && (!requestedTarget || requestedTarget.startsWith('-'))) {
     throw new Error('--target needs a target triple');
 }
 
@@ -28,10 +30,13 @@ const host = /^host: (.+)$/mu.exec(rustcVersion)?.[1] ?? '';
 const target = requestedTarget ?? host;
 const exe = target.includes('windows') ? 'evb-viewer-next.exe' : 'evb-viewer-next';
 const binary = path.join(desktop, 'target', ...(requestedTarget ? [requestedTarget] : []), 'release', exe);
-if (!existsSync(binary)) {
-    throw new Error(`No release build at ${binary}`);
+let size = null;
+if (!treeOnly) {
+    if (!existsSync(binary)) {
+        throw new Error(`No release build at ${binary}`);
+    }
+    size = statSync(binary).size;
 }
-const size = statSync(binary).size;
 
 // Packages linked into the UI executable on this target.
 const treeArgs = ['tree', '--locked', '--package', 'evb-desktop', '--target', target, '--edges', 'normal'];
@@ -57,7 +62,6 @@ const duplicates = [
 const FORBIDDEN_PACKAGE =
     /^(evb-(?!(?:desktop|updater) )|hayro|lopdf |pdf|djvu|jbig2|jpeg2000|openjpeg|mupdf|tesseract|leptonica|ort |ort-sys |onnx|ocr|scan-)/u;
 const forbiddenPackages = packages.filter((name) => FORBIDDEN_PACKAGE.test(name));
-const bytes = readFileSync(binary);
 const FORBIDDEN_MARKERS = [
     'lopdf',
     'hayro',
@@ -82,10 +86,18 @@ const FORBIDDEN_MARKERS = [
     'evb_ocr',
     'scan_cleanup',
 ];
-const forbiddenMarkers = FORBIDDEN_MARKERS.filter((marker) => bytes.includes(marker));
+const forbiddenMarkers = treeOnly
+    ? []
+    : (() => {
+          const bytes = readFileSync(binary);
+          return FORBIDDEN_MARKERS.filter((marker) => bytes.includes(marker));
+      })();
 
 /** @returns {string[]} */
 function runtimeLibraries() {
+    if (treeOnly) {
+        return [];
+    }
     const sysroot = run('rustc', ['--print', 'sysroot']).trim();
     const objdump = path.join(sysroot, 'lib', 'rustlib', host, 'bin', host.includes('windows') ? 'llvm-objdump.exe' : 'llvm-objdump');
     if (!existsSync(objdump)) {
@@ -106,11 +118,23 @@ function runtimeLibraries() {
 }
 const libraries = [...new Set(runtimeLibraries())].sort();
 
+const ciFastProfile =
+    process.env.CARGO_PROFILE_RELEASE_LTO === 'off' ||
+    (process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL !== undefined && process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL !== '3');
+const binaryLine =
+    size === null
+        ? []
+        : ciFastProfile
+          ? [
+                `- Binary (CI fast profile: LTO=${process.env.CARGO_PROFILE_RELEASE_LTO ?? 'default'}, opt-level=${process.env.CARGO_PROFILE_RELEASE_OPT_LEVEL ?? 'default'} — size not comparable to shipped release baselines): ${size} bytes (${(size / 1048576).toFixed(2)} MiB)`,
+            ]
+          : [`- Binary: ${size} bytes (${(size / 1048576).toFixed(2)} MiB)`];
+
 const report = [
-    `# evb-viewer-next build report: ${target}`,
+    `# evb-viewer-next build report: ${target}${treeOnly ? ' (tree-only)' : ''}`,
     '',
     `- Compiler: ${rustcVersion.split('\n')[0]}`,
-    `- Binary: ${size} bytes (${(size / 1048576).toFixed(2)} MiB)`,
+    ...binaryLine,
     `- Linked packages: ${packages.length}`,
     `- D09 reader, codec and OCR check: ${forbiddenPackages.length + forbiddenMarkers.length === 0 ? 'pass' : 'FAIL'}`,
     ...forbiddenPackages.map((name) => `  - forbidden package: ${name}`),
@@ -119,10 +143,7 @@ const report = [
     `## Duplicate dependencies (${duplicates.length})`,
     '',
     ...duplicates.map((line) => `- ${line}`),
-    '',
-    `## Runtime libraries (${libraries.length})`,
-    '',
-    ...libraries.map((name) => `- ${name}`),
+    ...(treeOnly ? [] : ['', `## Runtime libraries (${libraries.length})`, '', ...libraries.map((name) => `- ${name}`)]),
     '',
 ].join('\n');
 process.stdout.write(report);

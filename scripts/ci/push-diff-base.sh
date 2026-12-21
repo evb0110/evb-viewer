@@ -114,8 +114,8 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-MAX_CHAIN_COMMITS=10
-MAX_API_CALLS=25
+MAX_CHAIN_COMMITS=20
+MAX_API_CALLS=60
 api_calls=1
 
 reserve_api_call() {
@@ -132,18 +132,65 @@ write_proof_file() {
     fi
 }
 
-step_skips_rust() {
+step_touches_wasm_inputs() {
     local step_before="$1"
     local step_head="$2"
+    local changed=""
+    changed="$(git diff --no-renames --name-only "$step_before" "$step_head" 2>/dev/null)" || return 0
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        case "$file" in
+            native/* | public/wasm/* | resources/wasm/* | public/fonts/annotation/* | .cargo/* | rust-toolchain.toml | \
+                packages/contracts/annotationFontCoverage.json | scripts/*wasm* | scripts/lib/build-environment.mjs | \
+                scripts/native-build-id.mjs)
+                return 0
+                ;;
+        esac
+    done <<< "$changed"
+    return 1
+}
+
+step_safe_for_prefix() {
+    local step_before="$1"
+    local step_head="$2"
+    local step_proof_file="$3"
     local selection_json=""
     selection_json="$(node "${SCRIPT_DIR}/classify-changed-areas.mjs" --event=push --base="$step_before" --head="$step_head" 2>/dev/null)" || return 1
-    jq -e '(.selected | index("rust")) == null' <<<"$selection_json" >/dev/null 2>&1
+    if step_touches_wasm_inputs "$step_before" "$step_head"; then
+        return 1
+    fi
+    if jq -e '(.selected | index("rust")) == null and (.selected | index("scan_cleanup_catastrophe")) == null' <<<"$selection_json" >/dev/null 2>&1; then
+        return 0
+    fi
+    # If the intermediate merge selected Rust (for example ci.yml or package.json
+    # hitting selectAll), allow advancing past it only when its verified PR receipt
+    # proved every required Rust shard and catastrophe oracle on this exact tree.
+    [ -f "$step_proof_file" ] || return 1
+    local proof_run_id="" proof_run_attempt="" proof_pr_head_sha="" head_tree_sha="" proved_rust_json="" remaining_json=""
+    read -r proof_run_id proof_run_attempt proof_pr_head_sha < "$step_proof_file" || return 1
+    [ -n "$proof_run_id" ] && [ -n "$proof_run_attempt" ] && [ -n "$proof_pr_head_sha" ] || return 1
+    head_tree_sha="$(git rev-parse "${step_head}^{tree}" 2>/dev/null)" || return 1
+    if [ $((api_calls + 4)) -gt "$MAX_API_CALLS" ]; then
+        return 1
+    fi
+    api_calls=$((api_calls + 4))
+    proved_rust_json="$(node "${SCRIPT_DIR}/exact-head-receipt.mjs" --read-rust-proof \
+        --repo "$GITHUB_REPOSITORY" \
+        --workflow "$workflow_file" \
+        --base-ref "$GITHUB_REF_NAME" \
+        --pr-head-sha "$proof_pr_head_sha" \
+        --head-sha "$step_head" \
+        --head-tree-sha "$head_tree_sha" \
+        --run-id "$proof_run_id" \
+        --run-attempt "$proof_run_attempt" 2>/dev/null)" || return 1
+    remaining_json="$(node "${SCRIPT_DIR}/classify-changed-areas.mjs" --event=push --base="$step_head" --head="$step_head" --proved-rust="$proved_rust_json" 2>/dev/null)" || return 1
+    jq -e '(.selected | index("rust")) == null and (.selected | index("scan_cleanup_catastrophe")) == null' <<<"$remaining_json" >/dev/null 2>&1
 }
 
 merged_tree_passed() {
     local step_before="$1"
     local step_head="$2"
-    local write_proof="$3"
+    local target_proof_file="$3"
     local pr_head_sha head_tree_sha fast_forward_tree matched_pr passing_runs run_event run_id run_attempt expected_job matched_jobs
     [ "$(git rev-parse --verify --quiet "${step_head}^1" 2>/dev/null || true)" = "$step_before" ] || return 1
     head_tree_sha="$(git rev-parse "${step_head}^{tree}" 2>/dev/null)" || return 1
@@ -200,8 +247,8 @@ merged_tree_passed() {
                 --jq '[.jobs[] | select(.conclusion == "success" and (.name == env.EXPECTED_JOB or .name == "gates_ok")) | .name] | unique | length' 2>/dev/null)" || continue
             if [ "$matched_jobs" = 2 ]; then
                 if [ "$fast_forward_tree" -eq 1 ]; then
-                    if [ "$write_proof" -eq 1 ]; then
-                        write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
+                    if [ -n "$target_proof_file" ]; then
+                        printf '%s %s %s\n' "$run_id" "$run_attempt" "$pr_head_sha" > "$target_proof_file"
                     fi
                     return 0
                 fi
@@ -220,8 +267,8 @@ merged_tree_passed() {
                     --head-tree-sha "$head_tree_sha" \
                     --run-id "$run_id" \
                     --run-attempt "$run_attempt" >/dev/null 2>&1; then
-                    if [ "$write_proof" -eq 1 ]; then
-                        write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
+                    if [ -n "$target_proof_file" ]; then
+                        printf '%s %s %s\n' "$run_id" "$run_attempt" "$pr_head_sha" > "$target_proof_file"
                     fi
                     return 0
                 fi
@@ -231,7 +278,7 @@ merged_tree_passed() {
     return 1
 }
 
-chain_proved() {
+advance_proved_base() {
     local chain=()
     local commit=""
     while IFS= read -r commit; do
@@ -244,36 +291,40 @@ chain_proved() {
         return 1
     fi
 
+    local step_proof_tmp=""
+    step_proof_tmp="$(mktemp "${TMPDIR:-/tmp}/push-diff-step-proof.XXXXXX")"
+    trap 'rm -f "$step_proof_tmp"' RETURN
+
     local prev="$base_sha"
     local i=0
     local step_head=""
-    local is_last=0
     while [ "$i" -lt "$count" ]; do
         step_head="${chain[$i]}"
-        if [ "$i" -eq $((count - 1)) ]; then
-            is_last=1
-        else
-            is_last=0
-            # An intermediate coalesced merge that touched Rust may have run only
-            # scoped Rust shards on its PR; main must diff from the last green
-            # ancestor instead of skipping past it. Fail closed on classifier error.
-            if ! step_skips_rust "$prev" "$step_head"; then
-                return 1
-            fi
+        rm -f "$step_proof_tmp"
+        if ! merged_tree_passed "$prev" "$step_head" "$step_proof_tmp"; then
+            base_sha="$prev"
+            return 1
         fi
-        if ! merged_tree_passed "$prev" "$step_head" "$is_last"; then
+        if [ "$i" -eq $((count - 1)) ]; then
+            if [ -n "$proof_file" ] && [ -f "$step_proof_tmp" ]; then
+                cp "$step_proof_tmp" "$proof_file"
+            fi
+            base_sha="$head_sha"
+            return 0
+        fi
+        if ! step_safe_for_prefix "$prev" "$step_head" "$step_proof_tmp"; then
+            base_sha="$prev"
             return 1
         fi
         prev="$step_head"
         i=$((i + 1))
     done
-    return 0
+    base_sha="$prev"
+    return 1
 }
 
 if [ "$ancestor_only" -eq 0 ]; then
-    if chain_proved; then
-        base_sha="$head_sha"
-    elif [ -n "$proof_file" ]; then
+    if ! advance_proved_base && [ -n "$proof_file" ]; then
         rm -f "$proof_file"
     fi
 fi

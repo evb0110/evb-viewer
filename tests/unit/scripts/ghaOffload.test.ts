@@ -671,6 +671,10 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
                         env: v.record(v.string(), v.string()),
                         steps: v.array(jobStepSchema),
                     }),
+                    desktop_native_windows_exe: v.object({
+                        env: v.record(v.string(), v.string()),
+                        steps: v.array(jobStepSchema),
+                    }),
                 }),
             }),
             parse(ciRaw),
@@ -694,13 +698,14 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(offloadDoc.env.NODE_VERSION).toBe(ciDoc.env.NODE_VERSION);
 
         const ciEnv = ciDoc.jobs.desktop_native.env;
+        const ciWinExeEnv = ciDoc.jobs.desktop_native_windows_exe.env;
         const offloadEnv = offloadDoc.jobs.desktop_build.env;
         expect(ciEnv.CARGO_PROFILE_DEV_DEBUG).toBe('0');
-        expect(ciEnv.CARGO_PROFILE_RELEASE_LTO).toBe('off');
-        expect(ciEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBe('16');
+        expect(ciWinExeEnv.CARGO_PROFILE_RELEASE_LTO).toBe('off');
+        expect(ciWinExeEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBe('16');
         expect(offloadEnv.CARGO_PROFILE_DEV_DEBUG).toBe(ciEnv.CARGO_PROFILE_DEV_DEBUG);
-        expect(offloadEnv.CARGO_PROFILE_RELEASE_LTO).toBe(ciEnv.CARGO_PROFILE_RELEASE_LTO);
-        expect(offloadEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBe(ciEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS);
+        expect(offloadEnv.CARGO_PROFILE_RELEASE_LTO).toBe(ciWinExeEnv.CARGO_PROFILE_RELEASE_LTO);
+        expect(offloadEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBe(ciWinExeEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS);
 
         const ciCheckout = ciDoc.jobs.desktop_native.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
         const offloadCheckout = offloadDoc.jobs.desktop_build.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
@@ -720,11 +725,10 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(offloadRustCache?.uses).toBe(ciRustCache?.uses);
         expect(offloadRustCache?.with?.workspaces).toBe(ciRustCache?.with?.workspaces);
 
-        const uploadedNames = ciDoc.jobs.desktop_native.steps
+        const uploadedNames = ciDoc.jobs.desktop_native_windows_exe.steps
             .filter((step) => step.uses?.startsWith('actions/upload-artifact@'))
             .map((step) => step.with?.name);
         expect(uploadedNames).toContain('evb-viewer-next-x86_64-pc-windows-msvc');
-        expect(uploadedNames).toContain('evb-viewer-next-x86_64-unknown-linux-gnu');
 
         const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
         expect(macosRun).toContain('--project unit-policy');

@@ -5,9 +5,10 @@
 #![cfg(windows)]
 
 use std::fs;
+use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use evb_updater::windows::sys::WindowsPlatform;
@@ -43,12 +44,20 @@ fn installation() -> Installation {
 #[test]
 #[ignore = "child fixture"]
 fn hold_image_briefly() {
-    std::thread::sleep(Duration::from_secs(3));
+    // Exit immediately when the parent closes stdin, with a bounded safety
+    // ceiling so an orphaned fixture can never linger.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(10));
+        std::process::exit(0);
+    });
+    let mut byte = [0_u8; 1];
+    let _ = std::io::stdin().read(&mut byte);
 }
 
 fn start(app: &Path) -> Child {
     Command::new(app)
         .args(["--ignored", "--exact", "hold_image_briefly"])
+        .stdin(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .unwrap()
@@ -75,6 +84,7 @@ fn running_app_is_waited_for_found_and_locked_until_it_exits() {
     );
     assert!(platform.is_locked(&install.app).unwrap());
 
+    drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     assert!(matches!(
         platform
@@ -104,6 +114,7 @@ fn process_id_of_another_program_is_not_waited_for() {
         child.try_wait().unwrap().is_none(),
         "the other program is left running"
     );
+    drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
 }
 
