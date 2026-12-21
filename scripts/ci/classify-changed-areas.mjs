@@ -718,7 +718,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
         shards.push(
             {
                 shard: 'scan-cleanup-lib',
-                cache_key: 'native-test-fast-v2',
+                cache_key: 'native-test-fast-v3',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -729,7 +729,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             },
             {
                 shard: 'scan-cleanup-suite',
-                cache_key: 'native-test-fast-v2',
+                cache_key: 'native-test-fast-v3',
                 save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
@@ -743,7 +743,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includePdfPageOps) {
         shards.push({
             shard: 'pdf-page-ops',
-            cache_key: 'native-test-fast-v2',
+            cache_key: 'native-test-fast-v3',
             save_cache: false,
             crates: ['evb-pdf-page-ops'],
             exclude: [],
@@ -756,7 +756,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     if (includeOther) {
         shards.push({
             shard: 'other',
-            cache_key: 'native-test-fast-v2',
+            cache_key: 'native-test-fast-v3',
             save_cache: true,
             crates: otherCrates,
             exclude: fullWorkspace ? [...DEDICATED_RUST_SHARD_CRATES] : [],

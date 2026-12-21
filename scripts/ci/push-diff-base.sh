@@ -140,9 +140,9 @@ step_touches_wasm_inputs() {
     while IFS= read -r file; do
         [ -n "$file" ] || continue
         case "$file" in
-            native/*|public/wasm/*|resources/wasm/*|public/fonts/annotation/*|.cargo/*|rust-toolchain.toml|\
-            packages/contracts/annotationFontCoverage.json|scripts/*wasm*|scripts/lib/build-environment.mjs|\
-            scripts/lib/lower-wasm-bulk-memory.mjs|scripts/native-build-id.mjs)
+            native/* | public/wasm/* | resources/wasm/* | public/fonts/annotation/* | .cargo/* | rust-toolchain.toml | \
+                packages/contracts/annotationFontCoverage.json | scripts/*wasm* | scripts/lib/build-environment.mjs | \
+                scripts/native-build-id.mjs)
                 return 0
                 ;;
         esac

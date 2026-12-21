@@ -1,10 +1,10 @@
 name: Warm CI Caches
 
-# Asynchronously warms main's fast-profile PR WASM (`wasm-pr-v1` + `v3-rust-wasm-pr`)
-# and Linux native CI tools (`electron-native-v3` + `native-ci-linux-x64`) caches
-# whenever native or WASM inputs change on main, adding zero latency to main push
-# `CI` / `gates_ok` while keeping pull_request builds permanently warm even after
-# verified-tree merges skip `strict_build`.
+# Asynchronously warms main's fast-profile PR WASM (`wasm-pr-v1` + `v3-rust-wasm-pr`),
+# Linux native CI tools (`electron-native-v3` + `native-ci-linux-x64`), Rust test-fast
+# (`native-test-fast-v3`), and Desktop Native debug/Windows-release caches whenever
+# their inputs change on main, adding zero latency to main push `CI` / `gates_ok`
+# while keeping pull_request builds permanently warm even after verified-tree merges.
 
 on:
   push:
@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       native: ${{ steps.scope.outputs.native }}
+      rust_deps: ${{ steps.scope.outputs.rust_deps }}
       desktop: ${{ steps.scope.outputs.desktop }}
     steps:
       - name: Checkout history metadata
@@ -74,6 +75,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
             echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "rust_deps=true" >> "$GITHUB_OUTPUT"
             echo "desktop=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -82,6 +84,11 @@ jobs:
             echo "desktop=true" >> "$GITHUB_OUTPUT"
           else
             echo "desktop=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^(native/(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/|[^/]+/(Cargo\.toml|build\.rs)|jpeg-decoder-compat/|hayro-jpeg2000/|evb-djvu/vendor/)|rust-toolchain\.toml|\.cargo/)' <<<"$changed"; then
+            echo "rust_deps=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust_deps=false" >> "$GITHUB_OUTPUT"
           fi
           if grep -Evq '^(desktop/|docs/|.*\.md$)' <<<"$changed"; then
             echo "native=true" >> "$GITHUB_OUTPUT"
@@ -178,6 +185,53 @@ jobs:
             .tmp/evb-engine
           key: ${{ steps.electron_native_lookup.outputs.cache-primary-key }}
 
+  warm_rust_test_fast:
+    name: Warm Rust Test-Fast Cache
+    needs: detect
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.rust_deps == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Install Rust lint components
+        run: |
+          rustup component add rustfmt clippy
+          rustup target add wasm32-unknown-unknown
+
+      - name: Restore and save Rust test-fast dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: native-test-fast-v3
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Warm clippy and test-fast dependencies for all Rust shards
+        run: |
+          cargo clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+          RUSTFLAGS='--cfg getrandom_backend="custom" -C target-feature=+simd128' \
+            cargo clippy --manifest-path native/Cargo.toml --locked --target wasm32-unknown-unknown \
+              --workspace --exclude evb-windows-job-launcher --lib \
+              --features scan-primitives/wasm-simd-oracle,evb-ml/wasm-simd-oracle -- -D warnings
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1 \
+            cargo test --manifest-path native/Cargo.toml --locked --profile test-fast \
+              --workspace --exclude evb-scan-cleanup --exclude evb-pdf-page-ops --all-targets --no-run
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL=0 \
+            cargo test --manifest-path native/Cargo.toml --locked --profile test-fast \
+              -p evb-pdf-page-ops --all-targets --no-run
+          cargo test --manifest-path native/Cargo.toml --locked --profile test-fast \
+            -p evb-scan-cleanup --all-targets --no-run
+
   warm_desktop_debug:
     name: Warm Desktop Debug Cache (${{ matrix.target }})
     needs: detect
@@ -257,7 +311,7 @@ jobs:
         run: |
           cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
           cargo clippy --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
-          cargo test --locked --offline --target "$TARGET" --workspace --lib --bins --tests --no-run
+          cargo test --locked --offline --target "$TARGET" --workspace --all-targets --no-run
 
   warm_desktop_win_release:
     name: Warm Desktop Windows Release Cache

@@ -1079,12 +1079,9 @@ jobs:
         working-directory: desktop
     env:
       TARGET: ${{ matrix.target }}
-      # Match native/Cargo.toml's debug = false in CI and omit release LTO bitcode
-      # (release.yml and ci-nightly.yml keep full thin LTO for shipped installers)
-      # so desktop CI links faster and stays well within the 10 GB cache ceiling.
+      # Match native/Cargo.toml's debug = false in CI so desktop debug/test builds
+      # link faster and stay well within the 10 GB cache ceiling.
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
     steps:
       - name: Checkout
@@ -1211,7 +1208,7 @@ jobs:
           if ((${#pkg_args[@]} == 0)); then
             pkg_args=(--workspace)
           fi
-          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}" --lib --bins --tests
+          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets
 
       - name: D09 dependency tree report
         if: ${{ matrix.target != 'x86_64-pc-windows-msvc' }}

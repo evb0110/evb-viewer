@@ -27,8 +27,8 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-x86_64-pc-windows-msvc-Windows_NT-x64-16ca5900-17e037c5')).toMatch(
             /^retired:/u,
         );
-        expect(classifyMainRustCacheFamily('v0-rust-native-test-fast-v2-Linux-x64-0dd2f6ac-3f846d66')).toBe(
-            'native-x64:native-test-fast-v2',
+        expect(classifyMainRustCacheFamily('v0-rust-native-test-fast-v3-Linux-x64-0dd2f6ac-3f846d66')).toBe(
+            'native-x64:native-test-fast-v3',
         );
         expect(classifyMainRustCacheFamily('v0-rust-native-ci-linux-x64-Linux-x64-0dd2f6ac-3f846d66')).toBe(
             'native-x64:native-ci-linux-x64',
@@ -58,6 +58,7 @@ describe('prune-main-caches classification', () => {
         );
         expect(classifyMainRustCacheFamily('v0-rust-other-Linux-x64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('v0-rust-native-test-fast-Linux-x64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('v0-rust-native-test-fast-v2-Linux-x64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-catastrophe-Linux-x64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('v0-rust-windows-native-ci-Windows_NT-x64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('v0-rust-arm64-other-Linux-arm64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
@@ -150,7 +151,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
                             {
                                 id: 201,
                                 ref: MAIN_REF,
-                                key: 'v0-rust-native-test-fast-v2-Linux-x64-0dd2f6ac-11111111',
+                                key: 'v0-rust-native-test-fast-v3-Linux-x64-0dd2f6ac-11111111',
                                 version: 'v1',
                                 size_in_bytes: 900_000_000,
                                 created_at: '2026-12-20T01:00:00Z',
@@ -158,7 +159,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
                             {
                                 id: 202,
                                 ref: MAIN_REF,
-                                key: 'v0-rust-native-test-fast-v2-Linux-x64-0dd2f6ac-22222222',
+                                key: 'v0-rust-native-test-fast-v3-Linux-x64-0dd2f6ac-22222222',
                                 version: 'v1',
                                 size_in_bytes: 910_000_000,
                                 created_at: '2026-12-20T02:00:00Z',
@@ -166,7 +167,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
                             {
                                 id: 203,
                                 ref: MAIN_REF,
-                                key: 'v0-rust-native-test-fast-v2-Linux-x64-0dd2f6ac-33333333',
+                                key: 'v0-rust-native-test-fast-v3-Linux-x64-0dd2f6ac-33333333',
                                 version: 'v1',
                                 size_in_bytes: 920_000_000,
                                 created_at: '2026-12-20T03:00:00Z',

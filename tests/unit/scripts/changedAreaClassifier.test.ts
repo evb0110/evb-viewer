@@ -1449,7 +1449,7 @@ describe('changed-area classifier', () => {
             const fullShards = expandRustShardMatrix(true, []);
             expect(fullShards.map(({ shard }) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
             expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['other']);
-            expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast-v2')).toBe(true);
+            expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast-v3')).toBe(true);
             expect(fullShards.filter(({ save_cache }) => save_cache).map(({ shard }) => shard)).toEqual(['other']);
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-lib')).toMatchObject({
                 targets: 'lib',
