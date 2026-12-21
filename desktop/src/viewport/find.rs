@@ -12,6 +12,7 @@
 //! on screen (AT03).
 use super::{Source, Viewer};
 use crate::{
+    field::Field,
     layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
@@ -19,7 +20,7 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
     MouseButton, ParentElement, Role, ScrollStrategy, Styled, StyledText, UniformListScrollHandle,
     Window, div, prelude::*, px, uniform_list,
 };
@@ -347,6 +348,179 @@ mod tests {
             });
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_rerun_past_the_last_window_falls_back_to_it(cx: &mut gpui::TestAppContext) {
+        use super::{Event, Hit, Offset, Query, search};
+
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            // Stand in for the index thread: the fixture is no real PDF.
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            let shared = viewer.shared().expect("shared").clone();
+            let _requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            viewer.toggle_sidebar(window, cx);
+            viewer.focus_search(window, cx);
+            // Deleting pages left 300 hits; the reader stood on ordinal 501.
+            let query = Query {
+                text: "Row".into(),
+                ..Default::default()
+            };
+            viewer.search_from(query, Some(501), cx);
+            let answer = |results: Vec<Hit>, viewer: &mut super::Viewer, cx: &mut _| {
+                let found = viewer.found().unwrap();
+                viewer.search_event(
+                    found.document,
+                    Event::Results {
+                        generation: found.generation,
+                        window: search::Window {
+                            results,
+                            truncated: false,
+                            page_count: 1,
+                        },
+                        elapsed: Default::default(),
+                        provisional: false,
+                    },
+                    cx,
+                );
+            };
+            answer(Vec::new(), viewer, cx);
+            let found = viewer.found().unwrap();
+            assert!(found.searching);
+            assert_eq!(found.offset, Offset::Last);
+            let hits = (0..300)
+                .map(|index| Hit {
+                    page_number: 1,
+                    page_match_index: index,
+                    match_index: index,
+                    start_offset: 4 * index,
+                    end_offset: 4 * index + 3,
+                    excerpt: Excerpt {
+                        matched: "Row".into(),
+                        before: String::new(),
+                        after: String::new(),
+                        prefix: false,
+                        suffix: false,
+                    },
+                })
+                .collect();
+            answer(hits, viewer, cx);
+            assert_eq!(viewer.current_mark_json()["ordinal"], 299);
+
+            // With nothing left at all, the last window answers once and stops.
+            viewer.search_from(viewer.found().unwrap().query.clone(), Some(501), cx);
+            answer(Vec::new(), viewer, cx);
+            answer(Vec::new(), viewer, cx);
+            assert!(!viewer.found().unwrap().searching);
+        });
+    }
+
+    /// Answers the pending request with three matches on one page.
+    fn three_matches(view: &gpui::Entity<super::Viewer>, cx: &mut gpui::VisualTestContext) {
+        use super::{Event, Hit, search};
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let found = viewer.found().unwrap();
+                let results = (0..3)
+                    .map(|index| Hit {
+                        page_number: 1,
+                        page_match_index: index,
+                        match_index: index,
+                        start_offset: 4 * index,
+                        end_offset: 4 * index + 3,
+                        excerpt: Excerpt {
+                            matched: "Row".into(),
+                            before: String::new(),
+                            after: String::new(),
+                            prefix: false,
+                            suffix: false,
+                        },
+                    })
+                    .collect();
+                viewer.search_event(
+                    found.document,
+                    Event::Results {
+                        generation: found.generation,
+                        window: search::Window {
+                            results,
+                            truncated: false,
+                            page_count: 1,
+                        },
+                        elapsed: Default::default(),
+                        provisional: false,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// The query, the current match and how many matches are held.
+    fn state(
+        view: &gpui::Entity<super::Viewer>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (String, Option<usize>, usize) {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let found = view.read(cx).found().unwrap();
+            (found.query.text.clone(), found.current, found.results.len())
+        })
+    }
+
+    #[gpui::test]
+    fn enter_steps_an_unchanged_query_and_runs_a_changed_one(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-enter", cx);
+        // Stand in for the index thread: the fixture is no real PDF.
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx);
+        for current in [1, 2, 0] {
+            cx.simulate_keystrokes("enter");
+            assert_eq!(state(&view, cx), ("Row".into(), Some(current), 3));
+        }
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(state(&view, cx), ("Row".into(), Some(2), 3));
+
+        // Typed but not submitted: every way of stepping runs the new query.
+        for (typed, keys) in [("s", "enter"), ("t", "shift-enter")] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes(keys);
+            let (text, current, held) = state(&view, cx);
+            assert!(text.ends_with(typed), "{keys} ran {text:?}");
+            assert_eq!((current, held), (None, 0));
+            three_matches(&view, cx);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn emptying_the_query_clears_the_results_at_once(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-empty", cx);
+        // Stand in for the index thread: the fixture is no real PDF.
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx);
+        cx.simulate_keystrokes("backspace backspace backspace");
+        assert_eq!(state(&view, cx), (String::new(), None, 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -776,6 +950,49 @@ impl Viewer {
         );
     }
 
+    /// The query field of the panel. An emptied one clears the results at once; other
+    /// edits wait for Enter or a step.
+    pub(super) fn new_query_field(
+        text: &str,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> Entity<Field> {
+        let field = cx.new(|cx| Field::inline_search(text, label, cx));
+        cx.observe(&field, |viewer, field, cx| {
+            let text = field.read(cx).text().to_owned();
+            let Some(sidebar) = &mut viewer.tab.sidebar else {
+                return;
+            };
+            let previous = std::mem::replace(&mut sidebar.text, text);
+            if resolve(&sidebar.text).is_empty() && !resolve(&previous).is_empty() {
+                viewer.run_search("", cx);
+            }
+        })
+        .detach();
+        field
+    }
+
+    /// Enter, Next and Previous: step through the results of the query as it stands,
+    /// or run it when it changed or failed.
+    pub(super) fn submit_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(sidebar) = &mut self.tab.sidebar else {
+            return;
+        };
+        if let Some(query) = &sidebar.query {
+            sidebar.text = query.read(cx).text().to_owned();
+        }
+        let text = sidebar.text.clone();
+        let resolved = resolve(&text);
+        if self
+            .found()
+            .is_none_or(|found| found.query.text != resolved || found.error.is_some())
+        {
+            self.run_search(&text, cx);
+        } else {
+            self.step_match(forward, cx);
+        }
+    }
+
     /// The stored query is already resolved. Resolving it again would strip
     /// literal whitespace that the reader preserved with quotes.
     pub(super) fn search_from(
@@ -858,6 +1075,15 @@ impl Viewer {
                 elapsed,
                 provisional,
             } if generation == found.generation => {
+                // The pages may have lost so many hits that this window is gone.
+                if !provisional
+                    && window.results.is_empty()
+                    && matches!(found.offset, Offset::At(at) if at > 0)
+                {
+                    let want = found.want;
+                    found.searching = false;
+                    return self.request_match_window(Offset::Last, want, cx);
+                }
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.results = window.results;
@@ -1240,7 +1466,7 @@ impl Viewer {
                     })
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                         viewer.input("search-step", json!({"forward": forward}));
-                        viewer.step_match(forward, cx)
+                        viewer.submit_search(forward, cx)
                     }))
             })
         };
