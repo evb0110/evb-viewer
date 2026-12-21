@@ -160,77 +160,35 @@ impl Viewer {
             tokens::TOOLBAR_BUTTON_RADIUS
         };
         let ink = toolbar_icon_color(state.selected, theme);
-        let mut button = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_keyshortcuts(shortcut.clone())
-            .aria_selected(state.selected)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(radius))
-            .min_w(px(control_w))
-            .h(px(control_h))
-            .px(px(if segmented {
-                3.0 * scale
+        let mut button = if icons::svg(icon).is_some() {
+            crate::ui::IconButton::new(id, icon, label.clone())
+        } else {
+            crate::ui::IconButton::custom(id, label.clone(), label.clone())
+        }
+        .shortcut(shortcut)
+        .selected(state.selected)
+        .disabled(!state.enabled)
+        .width(px(control_w))
+        .height(px(control_h))
+        .padding_x(px(if segmented {
+            3.0 * scale
+        } else {
+            tokens::TOOLBAR_BUTTON_PADDING * scale
+        }))
+        .icon_size(px(icon_size))
+        .radius(px(radius))
+        .icon_color(ink)
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+        }));
+        if action == Action::Reader(Command::QuickNote) {
+            let hint = if state.selected {
+                text(cx, "annotations.placeHint")
             } else {
-                tokens::TOOLBAR_BUTTON_PADDING * scale
-            }))
-            .text_color(ink)
-            .when(state.selected, |item| item.bg(theme.selected))
-            .when(!state.enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg(icon) {
-            button = button.child(svg().data(data).size(px(icon_size)).text_color(ink));
-        } else {
-            button = button.child(label.clone());
-        }
-        if state.enabled {
-            button = button
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| {
-                    s.bg(if state.selected {
-                        theme.selected
-                    } else {
-                        theme.hover
-                    })
-                    .text_color(if state.selected {
-                        theme.primary
-                    } else {
-                        theme.text
-                    })
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-                }));
-        }
-        let button = if action == Action::Reader(Command::QuickNote) {
-            let hint = |armed| {
-                if armed {
-                    "annotations.placeHint"
-                } else {
-                    "annotations.stickyDescription"
-                }
+                text(cx, "annotations.stickyDescription")
             };
-            // The hover delay may have started before the click changed tools.
-            let owner = cx.weak_entity();
-            button
-                .aria_description(text(cx, hint(state.selected)))
-                .tooltip(move |window, cx| {
-                    let armed = owner.upgrade().is_some_and(|v| {
-                        v.read(cx).editor.tool == Some(super::super::editor::Tool::Note)
-                    });
-                    crate::ui::tooltip(text(cx, hint(armed)), shortcut.clone())(window, cx)
-                })
-        } else {
-            button.tooltip(crate::ui::tooltip(label, shortcut))
-        };
+            button = button.aria_description(hint.clone()).tooltip_text(hint);
+        }
         track_button(button, diagnostic_id(action), cx)
     }
 
@@ -255,11 +213,6 @@ impl Viewer {
             text(cx, "toolbar.save")
         };
         let save_shortcut = save.hint();
-        let save_tip = if save_shortcut.is_empty() {
-            save_label.clone()
-        } else {
-            format!("{save_label}  {save_shortcut}")
-        };
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let primary_w = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round();
@@ -276,95 +229,42 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
-        let mut primary = div()
-            .id("save")
-            .role(Role::Button)
-            .aria_label(save_label)
-            .aria_keyshortcuts(save_shortcut)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(primary_w))
-            .h(px(control_h))
-            .rounded_l(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .text_color(primary_ink)
-            .when(!primary_enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg(icon_name) {
-            primary = primary.child(
-                svg()
-                    .data(data)
-                    .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
-                    .text_color(primary_ink),
-            );
-        }
-        if primary_enabled {
-            primary = primary
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        let primary = track_button(
+            crate::ui::IconButton::new("save", icon_name, save_label)
+                .shortcut(save_shortcut)
+                .disabled(!primary_enabled)
+                .width(px(primary_w))
+                .height(px(control_h))
+                .icon_size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
+                .round_sides(true, false)
+                .icon_color(primary_ink)
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
-                }));
-        }
-        let primary = track_button(
-            primary.tooltip(crate::ui::tooltip(save_tip.clone(), "")),
+                })),
             "save",
             cx,
         );
 
-        let trigger_ink = theme.text.opacity(0.86);
-        let mut trigger = div()
-            .id("save-options")
-            .role(Role::Button)
-            .aria_label(options_label.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(trigger_w))
-            .h(px(control_h))
-            .rounded_r(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .when(!primary_enabled, |item| {
-                item.rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            })
-            .text_color(trigger_ink)
-            .when(!trigger_enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg("ph:caret-down") {
-            trigger = trigger.child(
-                svg()
-                    .data(data)
-                    .size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
-                    .text_color(trigger_ink),
-            );
-        }
-        if trigger_enabled {
-            trigger = trigger
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(
-                        &[
-                            Action::Reader(Command::Save),
-                            Action::Reader(Command::SaveAs),
-                        ],
-                        "save",
-                        "toolbar.saveOptions",
-                        window,
-                        cx,
-                    );
-                }));
-        }
-        let trigger = trigger.tooltip(crate::ui::tooltip(options_label.clone(), ""));
+        let trigger = crate::ui::IconButton::new("save-options", "ph:caret-down", options_label)
+            .disabled(!trigger_enabled)
+            .width(px(trigger_w))
+            .height(px(control_h))
+            .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
+            .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .round_sides(!primary_enabled, true)
+            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.open_command_menu(
+                    &[
+                        Action::Reader(Command::Save),
+                        Action::Reader(Command::SaveAs),
+                    ],
+                    "save",
+                    "toolbar.saveOptions",
+                    window,
+                    cx,
+                );
+            }));
 
         div()
             .flex_none()
@@ -378,7 +278,6 @@ impl Viewer {
 
     fn edge_page_button(&self, last: bool, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let scale = active.scale();
         let count = self.pages().len();
         let enabled = focus.document.is_some()
@@ -404,38 +303,15 @@ impl Viewer {
         };
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        let ink = theme.text.opacity(0.86);
-        let mut button = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w(px((control_h * 0.85).round()))
-            .h(px(control_h))
-            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .text_color(ink)
-            .when(!enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg(icon) {
-            button = button.child(svg().data(data).size(px(15.0 * scale)).text_color(ink));
-        }
-        if enabled {
-            button = button
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                    viewer.jump_edge(last, cx);
-                }));
-        }
-        button
-            .tooltip(crate::ui::tooltip(label.clone(), ""))
+        crate::ui::IconButton::new(id, icon, label)
+            .disabled(!enabled)
+            .width(px((control_h * 0.85).round()))
+            .height(px(control_h))
+            .icon_size(px(15.0 * scale))
+            .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                viewer.jump_edge(last, cx);
+            }))
             .into_any_element()
     }
 
@@ -1956,6 +1832,7 @@ impl Viewer {
 
     fn start_recent(&mut self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> AnyElement {
         let search_label = text(cx, "emptyState.searchRecentFiles");
+        let search_placeholder = text(cx, "search.placeholder");
         let clear_label = text(cx, "search.clearSearchLabel");
         let search = self
             .controls
@@ -2009,7 +1886,7 @@ impl Viewer {
                         crate::ui::search_field(
                             &search,
                             "recent-search",
-                            search_label,
+                            search_placeholder,
                             clear_label,
                             cx,
                         )
@@ -2138,41 +2015,25 @@ impl Viewer {
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable);
-                let reveal_tip = reveal_label.clone();
-                let mut reveal_btn = div()
-                    .id(("recent-reveal", index))
-                    .role(Role::Button)
-                    .aria_label(format!("{reveal_label}: {}", entry.file_name))
-                    .tooltip(crate::ui::tooltip(reveal_tip.clone(), ""))
-                    .w(px(28. * scale))
-                    .h(px(24. * scale))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .child(
-                        svg()
-                            .path("ph:folder-open")
-                            .size(px(14. * scale))
-                            .text_color(if reveal_target.is_some() {
-                                theme.muted
-                            } else {
-                                theme.muted.opacity(0.45)
-                            }),
-                    );
+                let mut reveal_btn = crate::ui::IconButton::new(
+                    ("recent-reveal", index),
+                    "ph:folder-open",
+                    format!("{reveal_label}: {}", entry.file_name),
+                )
+                .tooltip_text(reveal_label.clone())
+                .width(px(28. * scale))
+                .height(px(24. * scale))
+                .icon_size(px(14. * scale))
+                .radius(px(tokens::RADIUS_SM))
+                .icon_color(theme.muted)
+                .hover_bg(theme.chrome)
+                .hover_fg(theme.text)
+                .disabled(reveal_target.is_none());
                 if let Some(reveal_path) = reveal_target {
-                    reveal_btn = reveal_btn
-                        .keyboard_control(theme)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            let _ = reveal::reveal_in_folder(&reveal_path, cx);
-                        });
-                } else {
-                    reveal_btn = reveal_btn
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                    reveal_btn = reveal_btn.on_click(move |_: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        let _ = reveal::reveal_in_folder(&reveal_path, cx);
+                    });
                 }
                 let row = div()
                     .id(("recent-file", index))
@@ -2223,26 +2084,23 @@ impl Viewer {
                     )
                     .child(reveal_btn)
                     .child(
-                        div()
-                            .id(("recent-remove", index))
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .aria_label(format!("{remove_label}: {}", entry.file_name))
-                            .w(px(28. * scale))
-                            .h(px(24. * scale))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
-                            .child("×")
-                            .on_click(move |_: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                session::remove_recent(remove_path.clone(), cx);
-                            }),
+                        crate::ui::IconButton::new(
+                            ("recent-remove", index),
+                            "ph:x",
+                            format!("{remove_label}: {}", entry.file_name),
+                        )
+                        .tooltip_text(remove_label.clone())
+                        .width(px(28. * scale))
+                        .height(px(24. * scale))
+                        .icon_size(px(14. * scale))
+                        .radius(px(tokens::RADIUS_SM))
+                        .icon_color(theme.muted)
+                        .hover_bg(theme.chrome)
+                        .hover_fg(theme.text)
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            session::remove_recent(remove_path.clone(), cx);
+                        }),
                     )
                     .on_click(move |_, _, cx| session::open_recent(open_path.clone(), cx));
                 list = list.child(row);

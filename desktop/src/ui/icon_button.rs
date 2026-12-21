@@ -37,6 +37,8 @@ enum Content {
 pub struct IconButton {
     id: ElementId,
     label: SharedString,
+    tooltip_label: Option<SharedString>,
+    description: Option<SharedString>,
     shortcut: SharedString,
     disabled_reason: SharedString,
     content: Content,
@@ -89,6 +91,8 @@ impl IconButton {
         Self {
             id: id.into(),
             label: label.into(),
+            tooltip_label: None,
+            description: None,
             shortcut: SharedString::default(),
             disabled_reason: SharedString::default(),
             content,
@@ -115,6 +119,22 @@ impl IconButton {
     #[allow(dead_code)]
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
         self.shortcut = shortcut.into();
+        self
+    }
+
+    /// Overrides the visible tooltip text while keeping the constructor `label`
+    /// as the accessible name (`aria_label`), for example when `aria_label`
+    /// includes row context or a toggle shows a contextual hint.
+    #[allow(dead_code)]
+    pub fn tooltip_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip_label = Some(text.into());
+        self
+    }
+
+    /// Sets `aria_description` on the button.
+    #[allow(dead_code)]
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -276,6 +296,7 @@ impl RenderOnce for IconButton {
             SharedString::default()
         };
         let label = self.label.clone();
+        let tip_text = self.tooltip_label.unwrap_or_else(|| label.clone());
         let shortcut = self.shortcut.clone();
 
         let keyboard_focused = self
@@ -287,6 +308,9 @@ impl RenderOnce for IconButton {
             .id(self.id)
             .role(self.role)
             .aria_label(label.clone())
+            .when_some(self.description.clone(), |el, desc| {
+                el.aria_description(desc)
+            })
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
             })
@@ -316,7 +340,7 @@ impl RenderOnce for IconButton {
             })
             .tooltip_show_delay(TOOLTIP_DELAY)
             .tooltip(tooltip_with_detail(
-                label.clone(),
+                tip_text.clone(),
                 shortcut.clone(),
                 detail.clone(),
             ));
@@ -361,7 +385,7 @@ impl RenderOnce for IconButton {
         button = button.child(visual);
 
         if keyboard_focused && !super::menu::any_open() && !super::tooltip::is_dismissed() {
-            let tip_label = label;
+            let tip_label = tip_text;
             let tip_shortcut = shortcut;
             let tip_detail = detail;
             let theme_c = theme;
@@ -470,6 +494,7 @@ mod tests {
             "workspace/window.rs",
             "viewport/bookmarks.rs",
             "viewport/thumbnails.rs",
+            "viewport/controls/view.rs",
             "assistant/panel.rs",
         ] {
             let source = std::fs::read_to_string(root.join(rel)).unwrap();
