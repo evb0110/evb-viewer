@@ -637,7 +637,7 @@ impl Viewer {
             "page": page}),
         );
         if page != self.page || !self.continuous {
-            self.sidebar_jump(page, cx);
+            self.jump_from_sidebar(page, crate::workspace::navigation::History::search_jump, cx);
         }
         cx.notify();
     }
