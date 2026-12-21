@@ -91,6 +91,14 @@ export async function batches<TInput, TOutput>(
     return output;
 }
 
+/**
+ * Reads an unneeded response to its end. Cancelling it instead resets its HTTP/2 stream, and Object Storage answers
+ * the resets of a whole build's uploads by closing the connection's streams with `ENHANCE_YOUR_CALM`.
+ */
+async function discard(response: Response) {
+    await response.arrayBuffer();
+}
+
 function storage(credentials: NodeJS.ProcessEnv) {
     const accessKey = credentials.YANDEX_S3_ACCESS_KEY_ID ?? credentials.MIRROR_S3_ACCESS_KEY_ID;
     const secretKey = credentials.YANDEX_S3_SECRET_KEY ?? credentials.MIRROR_S3_SECRET_KEY;
@@ -140,7 +148,7 @@ function storage(credentials: NodeJS.ProcessEnv) {
         });
         const createConflict = headers['if-none-match'] === '*' && [409, 412].includes(response.status);
         if (!response.ok && !createConflict && !(response.status === 404 && ['GET', 'HEAD'].includes(method))) {
-            await response.body?.cancel();
+            await discard(response);
             throw new Error(`Yandex ${method} ${key}: HTTP ${response.status}`);
         }
         return response;
@@ -291,7 +299,7 @@ async function publicResponse(url: string) {
         throw new Error(`Mirror verification ${url}: ${getCliErrorMessage(error)}`, { cause: error });
     });
     if (!response.ok) {
-        await response.body?.cancel();
+        await discard(response);
         throw new Error(`Mirror verification ${url}: HTTP ${response.status}`);
     }
     return response;
@@ -339,7 +347,7 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
                 await verifyBytes(existing, { key, sha256 }, true);
                 return;
             }
-            await existing.body?.cancel();
+            await discard(existing);
         }
         const response = await s3('PUT', objectKey, {
             body: storedEncoding(key) ? gzipSync(body, { level: 9 }) : body,
@@ -350,11 +358,11 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
                 ...(immutable ? { 'if-none-match': '*' } : {}),
             },
         });
-        await response.body?.cancel();
+        await discard(response);
         if (immutable && [409, 412].includes(response.status)) {
             const occupied = await s3('GET', objectKey);
             if (!occupied.ok) {
-                await occupied.body?.cancel();
+                await discard(occupied);
                 throw new Error(`Immutable PUT conflicted and the object is missing: ${key}`);
             }
             await verifyBytes(occupied, { key, sha256 }, true);
@@ -374,7 +382,7 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
                     await put(prior);
                     await verify(prior);
                 } else {
-                    await (await s3('DELETE', `${bucket}/index.html`)).body?.cancel();
+                    await discard(await s3('DELETE', `${bucket}/index.html`));
                 }
             } catch (restoreError) {
                 throw new Error(
@@ -597,13 +605,13 @@ async function deploy() {
         }
         const exists = await s3('HEAD', bucket);
         if (exists.status === 404) {
-            await (await s3('PUT', bucket)).body?.cancel();
+            await discard(await s3('PUT', bucket));
             try {
                 const claim = JSON.stringify({
                     bucket,
                     claimed_at: new Date().toISOString(),
                 });
-                await (
+                await discard(
                     await s3('PUT', `${bucket}/mirror-manifest.json`, {
                         body: claim,
                         headers: {
@@ -611,10 +619,10 @@ async function deploy() {
                             'x-amz-acl': 'public-read',
                             'cache-control': 'no-store',
                         },
-                    })
-                ).body?.cancel();
+                    }),
+                );
             } catch (error) {
-                await (await s3('DELETE', bucket)).body?.cancel();
+                await discard(await s3('DELETE', bucket));
                 throw error;
             }
         } else {
@@ -622,13 +630,13 @@ async function deploy() {
         }
         const xml =
             '<WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IndexDocument><Suffix>index.html</Suffix></IndexDocument><RoutingRules><RoutingRule><Condition><KeyPrefixEquals>workspace</KeyPrefixEquals></Condition><Redirect><ReplaceKeyWith></ReplaceKeyWith><HttpRedirectCode>302</HttpRedirectCode><Protocol>https</Protocol></Redirect></RoutingRule></RoutingRules></WebsiteConfiguration>';
-        await (
+        await discard(
             await s3('PUT', bucket, {
                 query: 'website=',
                 body: xml,
                 headers: { 'content-type': 'application/xml' },
-            })
-        ).body?.cancel();
+            }),
+        );
         await batches(modelData, async (model) => {
             const existing = await s3('HEAD', `${bucket}/${model.key}`);
             if (
