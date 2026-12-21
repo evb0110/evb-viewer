@@ -1543,10 +1543,9 @@ impl Viewer {
                 if key == "enter" || key == "escape" {
                     if key == "enter"
                         && !event.is_held
-                        && let Some(page) = doc.text.link_target(link)
+                        && let Some(target) = doc.text.link_target(link)
                     {
-                        self.input("link", json!({"page":page,"keyboard":true}));
-                        self.follow_link(page, cx);
+                        self.activate_link(target, "keyboard", cx);
                     }
                     cx.stop_propagation();
                     return;
@@ -2724,7 +2723,7 @@ impl Render for Viewer {
                                         let Some(doc) = &mut viewer.document else {
                                             return;
                                         };
-                                        let Some(page) = doc.text.link_target(key) else {
+                                        let Some(target) = doc.text.link_target(key) else {
                                             return;
                                         };
                                         if action == accesskit::Action::Focus {
@@ -2733,8 +2732,7 @@ impl Render for Viewer {
                                             cx.notify();
                                         } else {
                                             doc.text.leave_link();
-                                            viewer.input("link", json!({"page":page,"a11y":true}));
-                                            viewer.follow_link(page, cx);
+                                            viewer.activate_link(target, "a11y", cx);
                                         }
                                     });
                                 });

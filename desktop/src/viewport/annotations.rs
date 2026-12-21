@@ -51,6 +51,13 @@ fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
 }
 
 impl Document {
+    /// Four logical pixels at the current zoom, in fractions of the page.
+    pub(super) fn annotation_slop(&self, page: usize) -> f64 {
+        self.text.placement(page).map_or(0., |placement| {
+            4. / f64::from(f32::from(placement.bounds.size.width)).max(1.)
+        })
+    }
+
     /// The page and marker point under a window position.
     fn marker_at(&self, position: Point<Pixels>) -> Option<(u32, [f64; 2])> {
         let (number, pdf) = self.text.pdf_point(position)?;
@@ -82,13 +89,7 @@ impl Viewer {
             self.editor.select(None);
             return false;
         };
-        // Four logical pixels at the current zoom, in fractions of the page.
-        let slop = doc
-            .text
-            .placement(page_index as usize + 1)
-            .map_or(0., |placement| {
-                4. / f64::from(f32::from(placement.bounds.size.width)).max(1.)
-            });
+        let slop = doc.annotation_slop(page_index as usize + 1);
         // A press on the selected annotation's corner handle resizes it.
         if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id))
             && entity.page_index == page_index

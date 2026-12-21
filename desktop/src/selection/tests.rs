@@ -387,7 +387,10 @@ fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
     assert_eq!(text.cursor(pointer(450., 92.)), gpui::CursorStyle::Arrow);
     text.begin(from, 1);
     let link = text.release(pointer(113., 96.)).unwrap();
-    assert_eq!(text.link_target(link), Some(2));
+    assert_eq!(
+        text.link_target(link),
+        Some(layer::LinkTarget::Page(2, Default::default()))
+    );
     assert!(text.copy_text().is_empty());
     let mut after_jump = text.clone();
     after_jump.place(std::iter::empty());
@@ -404,6 +407,8 @@ fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
     text.shift_click(to);
     assert!(text.release(to).is_none());
     assert_eq!(text.copy_text(), "😀");
+    assert!(text.selected_at(pointer(120., 92.)));
+    assert!(!text.selected_at(pointer(103., 92.)));
     assert!(!text.dragging());
 }
 
@@ -551,11 +556,17 @@ fn tab_visits_only_visible_resolved_links_and_retires_the_departing_page() {
     assert!(text.step_link(false, visible));
     assert!(text.step_link(false, visible));
     let c = text.leave_link().unwrap();
-    assert_eq!(text.link_target(c), Some(4));
+    assert_eq!(
+        text.link_target(c),
+        Some(layer::LinkTarget::Page(4, Default::default()))
+    );
     text.focus_link(c);
     assert!(text.step_link(true, visible));
     let a = text.leave_link().unwrap();
-    assert_eq!(text.link_target(a), Some(2));
+    assert_eq!(
+        text.link_target(a),
+        Some(layer::LinkTarget::Page(2, Default::default()))
+    );
     text.focus_link(a);
     assert!(text.step_link(true, visible));
     assert!(text.leave_link().is_none());
@@ -650,4 +661,88 @@ fn double_and_triple_clicks_select_a_word_and_a_line_and_select_all_spans_pages(
             inventory("syriac").text()
         )
     );
+}
+#[test]
+fn a_named_destination_resolves_through_the_catalog_and_page_reference() {
+    let mut text = linked_page(json!([
+        {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":"anchor"}
+    ]));
+    assert_eq!(
+        text.request(2, 1),
+        Some(json!({"kind":"destination","name":"anchor"}))
+    );
+    text.receive(
+        2,
+        2,
+        layer::PageData::decode(json!({
+            "kind":"destination", "destination":[{"num":22,"gen":0},{"name":"XYZ"},null,560,null]
+        })),
+    );
+    assert_eq!(
+        text.request(3, 1),
+        Some(json!({"kind":"pageIndex","ref":{"num":22,"gen":0}}))
+    );
+    text.receive(3, 3, Some(layer::PageData::PageIndex(Some(5))));
+    let Some(layer::LinkTarget::Page(6, at)) = text.target_at(pointer(110., 92.)) else {
+        panic!("named destination did not resolve");
+    };
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        user_unit: 1.,
+        rotation: 0,
+    };
+    assert_eq!(at.fraction(page, 0), Some(232. / 792.));
+}
+
+#[test]
+fn links_only_offer_supported_urls_and_page_actions() {
+    for (field, value, accepted) in [
+        ("url", "  HTTP://Example.invalid:80/a b  ", true),
+        ("url", "https://example.invalid", true),
+        ("url", "mailto:test@example.invalid", true),
+        ("url", "javascript:void(0)", false),
+        ("url", "file:///forbidden.pdf", false),
+        ("url", "relative.pdf", false),
+        ("action", "FirstPage", true),
+        ("action", "LastPage", true),
+        ("action", "NextPage", true),
+        ("action", "PrevPage", true),
+        ("action", "Launch", false),
+    ] {
+        let text = linked_page(json!([
+            {"subtype":"Link","id":"a","rect":[100,680,150,720],(field):value}
+        ]));
+        assert_eq!(
+            text.target_at(pointer(110., 92.)).is_some(),
+            accepted,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn xyz_and_fit_h_keep_the_destination_coordinate_and_normalized_uri() {
+    let page = crate::layout::PageBox {
+        view_box: [30., 40., 630., 840.],
+        user_unit: 1.,
+        rotation: 0,
+    };
+    let text = linked_page(json!([
+        {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1,{"name":"XYZ"},180,640,null]},
+        {"subtype":"Link","id":"b","rect":[200,680,250,720],"dest":[3,{"name":"FitH"},440]},
+        {"subtype":"Link","id":"c","rect":[300,680,350,720],"url":"  HTTP://EXAMPLE.INVALID:80/a b   "}
+    ]));
+    let Some(layer::LinkTarget::Page(2, xyz)) = text.target_at(pointer(110., 92.)) else {
+        panic!()
+    };
+    let Some(layer::LinkTarget::Page(4, fit)) = text.target_at(pointer(210., 92.)) else {
+        panic!()
+    };
+    let Some(layer::LinkTarget::External(url)) = text.target_at(pointer(310., 92.)) else {
+        panic!()
+    };
+    assert_eq!(xyz.fraction(page, 0), Some(0.25));
+    assert_eq!(xyz.fraction(page, 90), Some(0.25));
+    assert_eq!(fit.fraction(page, 0), Some(0.5));
+    assert_eq!(url.as_str(), "http://example.invalid/a%20b");
 }
