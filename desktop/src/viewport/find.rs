@@ -206,6 +206,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switching_panels_hiding_the_sidebar_and_closing_the_tab_cancel_each_job_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::tab::Panel;
+        use std::sync::atomic::Ordering;
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            let next = viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision));
+            viewer.focus_search(window, cx);
+            let warm = next();
+            assert_eq!(
+                warm.is_some(),
+                crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            );
+            viewer.run_search("pending", cx);
+            let first = next().expect("explicit query");
+            if let Some(warm) = warm {
+                assert!(warm.load(Ordering::Relaxed));
+            }
+            viewer.show_sidebar_panel(Panel::Search, window, cx);
+            assert!(!first.load(Ordering::Relaxed) && next().is_none());
+            viewer.show_sidebar_panel(Panel::Pages, window, cx);
+            assert!(first.load(Ordering::Relaxed) && next().is_none());
+            viewer.show_sidebar_panel(Panel::Search, window, cx);
+            let second = next().expect("resume on returning to Search");
+            assert!(!second.load(Ordering::Relaxed) && next().is_none());
+            viewer.toggle_sidebar(window, cx);
+            assert!(second.load(Ordering::Relaxed) && next().is_none());
+            viewer.toggle_sidebar(window, cx);
+            let third = next().expect("resume when the sidebar reopens");
+            assert!(!third.load(Ordering::Relaxed) && next().is_none());
+            viewer.release(cx);
+            assert!(third.load(Ordering::Relaxed) && next().is_none());
+        });
+    }
+
+    #[gpui::test]
     fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -256,6 +296,7 @@ pub(super) struct Found {
     total: Option<usize>,
     current: Option<usize>,
     want: Want,
+    offset: Offset,
     searching: bool,
     progress: Option<(u32, u32)>,
     error: Option<String>,
@@ -269,6 +310,14 @@ pub(super) struct Found {
 impl Found {
     pub fn query_text(&self) -> &str {
         &self.query.text
+    }
+
+    fn request(&self) -> Request {
+        Request {
+            generation: self.generation,
+            query: self.query.clone(),
+            offset: self.offset,
+        }
     }
 }
 
@@ -347,8 +396,43 @@ impl Viewer {
         }
     }
 
-    /// Starts the document's search worker on first use.
+    /// Only a visible Search tab keeps a subscription. A pending window
+    /// resumes at its own offset when the reader returns to this pane.
+    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        if !self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|sidebar| sidebar.open && sidebar.panel == super::tab::Panel::Search)
+        {
+            document.search = None;
+            return;
+        }
+        if document.search.is_some() {
+            return;
+        }
+        let id = document.id;
+        let pdf = matches!(document.source, Source::Pdf(_));
+        if let Some(found) = self.found().filter(|f| f.document == id && f.searching) {
+            let request = found.request();
+            if let Some(worker) = self.search_worker(cx) {
+                worker.query(request);
+            }
+        } else if pdf
+            && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            && let Some(worker) = self.search_worker(cx)
+        {
+            worker.warm();
+        }
+    }
+
+    /// The pane owns its requests and event stream. Linked panes share
+    /// the working revision's index, even when one of them hides Search.
     fn search_worker(&mut self, cx: &mut Context<Self>) -> Option<&Search> {
+        let shared = self.shared().cloned();
         let document = self.document.as_mut()?;
         if document.search.is_none() {
             let source = match &document.source {
@@ -361,7 +445,14 @@ impl Viewer {
                     revision: document.revision.to_string(),
                 },
             };
-            let (worker, mut events) = search::Search::start(source, &document.revision).ok()?;
+            let (worker, mut events) = if let Some(shared) = shared {
+                shared.update(cx, |shared, _| {
+                    shared.search.subscribe(source, &document.revision)
+                })
+            } else {
+                Search::start(source, &document.revision)
+            }
+            .ok()?;
             let id = document.id;
             let task = cx.spawn(async move |this, cx| {
                 while let Some(event) = events.next().await {
@@ -409,6 +500,7 @@ impl Viewer {
             total: None,
             current: None,
             want: Want::First,
+            offset: Offset::At(0),
             searching: !query.text.is_empty() && error.is_none(),
             progress: None,
             error,
@@ -563,16 +655,13 @@ impl Viewer {
         let Some(found) = self.found_mut().filter(|f| !f.searching) else {
             return;
         };
-        let request = Request {
-            generation: found.generation + 1,
-            query: found.query.clone(),
-            offset,
-        };
-        found.generation = request.generation;
+        found.generation += 1;
+        found.offset = offset;
         found.want = want;
         found.searching = true;
         found.error = None;
         found.provisional = false;
+        let request = found.request();
         if let Some(worker) = self.search_worker(cx) {
             worker.query(request);
         }
@@ -593,6 +682,7 @@ impl Viewer {
             total: None,
             current: None,
             want: Want::First,
+            offset: Offset::At(0),
             searching: false,
             progress: None,
             error: None,

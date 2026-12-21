@@ -1095,6 +1095,7 @@ impl Viewer {
             window.focus(&field.focus_handle(cx), cx);
         }
         self.record(json!({"event":"sidebar-panel","panel":format!("{panel:?}")}));
+        self.search_visibility_changed(cx);
         cx.notify();
     }
 }
