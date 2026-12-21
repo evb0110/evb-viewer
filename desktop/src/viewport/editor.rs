@@ -840,7 +840,10 @@ impl Viewer {
                     Ok(message) => {
                         viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,
                             "kept": message.contains("was kept"), "repair": repair}));
-                        if message == "Saved" {
+                        if message == "Saved" && viewer.retained_output() {
+                            // The reader will open the published file in the same tab.
+                            viewer.editor.reset_tools();
+                        } else if message == "Saved" {
                             viewer.editor.feedback_key("status.saved");
                         } else {
                             viewer.editor.feedback(message);
@@ -907,6 +910,11 @@ impl Viewer {
         .min_w_0()
         .truncate()
         .child(message);
+        // A Save As notice can precede the first successful read. The error
+        // banner already offers Save As and there is no page to annotate yet.
+        if self.retained_output() {
+            return Some(base.child(feedback).into_any_element());
+        }
         if let Some(draft) = &self.editor.draft {
             let button = |key: &'static str, commit: bool, cx: &mut Context<Self>| {
                 let label = SharedString::from(labels.text(key).to_owned());

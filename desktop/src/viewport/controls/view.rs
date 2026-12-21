@@ -598,7 +598,9 @@ impl Viewer {
                             if viewer.accepts_input()
                                 && let Some(shared) = viewer.shared()
                             {
-                                viewer.start_open(shared.read(cx).view_path(), cx);
+                                let path = shared.read(cx).view_path();
+                                viewer.editor.reset_tools();
+                                viewer.start_open(path, cx);
                             }
                             return;
                         }
