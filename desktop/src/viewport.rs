@@ -3061,7 +3061,7 @@ impl Render for Viewer {
         // Each rendered style group contributes its own button bounds.
         self.style_buttons.clear();
         let style_strip = self.style_strip(window, cx);
-        let sidebar = self.sidebar_element(cx);
+        let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
         let update = self.update_notice(cx);
@@ -3360,16 +3360,49 @@ impl Render for Viewer {
             .children(ocr)
             .children(made)
             .children(export)
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if viewer.sidebar_dragging() {
+                    viewer.move_sidebar_drag(event, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                    if viewer.sidebar_dragging() {
+                        viewer.finish_sidebar_drag(cx);
+                    }
+                }),
+            )
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
-                None => div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .children(sidebar)
-                    .child(area)
-                    .children(review),
+                None => {
+                    let body_entity = cx.entity();
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            canvas(
+                                move |bounds: Bounds<Pixels>, _, cx| {
+                                    body_entity.update(cx, |viewer, cx| {
+                                        viewer.record_sidebar_pane_width(
+                                            f32::from(bounds.size.width),
+                                            cx,
+                                        );
+                                    });
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .children(sidebar_docked)
+                        .child(area)
+                        .children(review)
+                        .children(sidebar_overlay)
+                }
             })
             .child(status_bar)
             .children(hint)

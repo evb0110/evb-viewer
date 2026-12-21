@@ -1,32 +1,61 @@
-//! The annotations panel: the predecessor's comments list (`PdfAnnotationCommentsList.vue`) in the
-//! sidebar's Annotations tab. One row per live annotation of the shared history, in page order: its kind
-//! and page, its colour, its text, its author and the replies read from the file under it. A row takes the
-//! view to its annotation and selects it. Double-clicking a note or label opens its editor. The
-//! delete control removes the annotation as one undoable command. The
-//! filter matches the text, the replies, the author, the kind and `p3` or `page 3`, as `matchesCommentQuery`.
+//! The annotations panel (ED-38): the predecessor's comments list
+//! (`PdfAnnotationCommentsList.vue`) in the sidebar's Annotations tab.
 //!
-//! D28: the rows show no creation time, no shape style preview and no search-match marks; the list keeps no
-//! scroll position across an edit.
+//! Live annotations are ordered by page, creation time, then source order
+//! (`compareAnnotationCommentSummaries`). Each row shows its kind, page, colour
+//! chip, shape style preview (for shapes without text), text, author, formatted
+//! timestamp, replies, and search-match highlights. Edits keep the list's scroll
+//! position while changing the filter resets it to the top.
 use super::{Viewer, tab::Panel};
 use crate::{
     field::Field,
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, kinds},
     shell::{
+        catalog::Strings,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    ui::tokens,
 };
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Focusable, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Pixels, Role, canvas, div, list, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, Pixels, Role, StyledText, canvas, div, list,
+    prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    ops::Range,
     rc::Rc,
 };
+
+/// Shape style metadata rendered when a shape annotation has no comment text.
+#[derive(Clone, Hash, Debug, PartialEq)]
+struct ShapeStyle {
+    stroke_color: Option<[u8; 3]>,
+    fill_color: Option<[u8; 3]>,
+    stroke_width_tenths: Option<u32>,
+    opacity_hundredths: u8,
+}
+
+impl ShapeStyle {
+    fn label(&self, strings: &Strings) -> String {
+        if let Some(tenths) = self.stroke_width_tenths {
+            let formatted = if tenths.is_multiple_of(10) {
+                format!("{}", tenths / 10)
+            } else {
+                format!("{}.{}", tenths / 10, tenths % 10)
+            };
+            format!("{} {formatted} pt", strings.text("annotations.stroke"))
+        } else if self.fill_color.is_some() {
+            strings.text("annotationProperties.fill").to_owned()
+        } else {
+            strings.text("annotations.stroke").to_owned()
+        }
+    }
+}
 
 /// One row of the panel, read from its annotation.
 #[derive(Clone, Hash)]
@@ -35,8 +64,12 @@ struct Row {
     page: u32,
     kind: &'static str,
     color: Option<[u8; 3]>,
+    shape_style: Option<ShapeStyle>,
     text: String,
     author: String,
+    created_at_ms: i64,
+    time_label: String,
+    source_index: usize,
     replies: Vec<(String, String)>,
     deletable: bool,
 }
@@ -52,7 +85,7 @@ impl Row {
     /// separate accessibility nodes, including the lines hidden by clamping.
     fn accessible_name(&self, heading: &str) -> String {
         let mut name = heading.to_owned();
-        for part in [&self.text, &self.author]
+        for part in [&self.text, &self.author, &self.time_label]
             .into_iter()
             .chain(
                 self.replies
@@ -66,6 +99,191 @@ impl Row {
         }
         name
     }
+}
+
+/// Parses an annotation timestamp stored as epoch ms/s, ISO-8601, or PDF `D:YYYYMMDDHHmmSS`.
+pub(crate) fn parse_timestamp_ms(value: &Value) -> Option<i64> {
+    if let Some(num) = value.as_i64() {
+        if num <= 0 {
+            return None;
+        }
+        return Some(if num < 100_000_000_000 {
+            num.saturating_mul(1000)
+        } else {
+            num
+        });
+    }
+    if let Some(num) = value.as_f64() {
+        if !num.is_finite() || num <= 0.0 {
+            return None;
+        }
+        let n = num.round() as i64;
+        return Some(if n < 100_000_000_000 {
+            n.saturating_mul(1000)
+        } else {
+            n
+        });
+    }
+    let raw = value.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(num) = raw.parse::<i64>()
+        && num > 0
+    {
+        return Some(if num < 100_000_000_000 {
+            num.saturating_mul(1000)
+        } else {
+            num
+        });
+    }
+    if let Some(pdf) = raw.strip_prefix("D:") {
+        let digits: String = pdf.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 8 {
+            let year: i32 = digits.get(0..4)?.parse().ok()?;
+            let month: u32 = digits.get(4..6)?.parse().ok()?;
+            let day: u32 = digits.get(6..8)?.parse().ok()?;
+            let hour: u32 = digits.get(8..10).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let min: u32 = digits.get(10..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let sec: u32 = digits.get(12..14).and_then(|s| s.parse().ok()).unwrap_or(0);
+            return civil_to_epoch_ms(year, month, day, hour, min, sec);
+        }
+    }
+    // ISO-8601: YYYY-MM-DD[T| ]HH:MM[:SS]
+    if raw.len() >= 10
+        && raw.as_bytes().get(4) == Some(&b'-')
+        && raw.as_bytes().get(7) == Some(&b'-')
+    {
+        let year: i32 = raw.get(0..4)?.parse().ok()?;
+        let month: u32 = raw.get(5..7)?.parse().ok()?;
+        let day: u32 = raw.get(8..10)?.parse().ok()?;
+        let (hour, min, sec) = if raw.len() >= 16 {
+            (
+                raw.get(11..13).and_then(|s| s.parse().ok()).unwrap_or(0),
+                raw.get(14..16).and_then(|s| s.parse().ok()).unwrap_or(0),
+                raw.get(17..19).and_then(|s| s.parse().ok()).unwrap_or(0),
+            )
+        } else {
+            (0, 0, 0)
+        };
+        return civil_to_epoch_ms(year, month, day, hour, min, sec);
+    }
+    None
+}
+
+/// Howard Hinnant's civil-to-days algorithm (UTC epoch ms, no external crate).
+fn civil_to_epoch_ms(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    min: u32,
+    sec: u32,
+) -> Option<i64> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec);
+    Some(secs.saturating_mul(1000))
+}
+
+/// Formats UTC epoch milliseconds as `YYYY-MM-DD HH:MM` for compact display.
+pub(crate) fn format_timestamp_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let secs = ms / 1000;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    // Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+fn created_timestamp_ms(entity: &Entity) -> Option<i64> {
+    ["createdAt", "creationDate", "created", "date"]
+        .into_iter()
+        .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
+}
+
+fn display_timestamp_ms(entity: &Entity) -> Option<i64> {
+    ["modifiedAt", "M", "updatedAt"]
+        .into_iter()
+        .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
+        .or_else(|| created_timestamp_ms(entity))
+}
+
+/// Case-insensitive byte ranges in `text` matching `query` (for `StyledText` highlights).
+pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    // Map each lowercased character back to its original UTF-8 byte span so
+    // non-ASCII scripts (RTL Hebrew/Arabic/Syriac, Cyrillic, Greek) never
+    // slice mid-codepoint.
+    let mut lowered = String::with_capacity(text.len());
+    let mut map: Vec<(usize, usize)> = Vec::new();
+    for (orig_start, ch) in text.char_indices() {
+        let orig_end = orig_start + ch.len_utf8();
+        for low in ch.to_lowercase() {
+            let low_len = low.len_utf8();
+            lowered.push(low);
+            for _ in 0..low_len {
+                map.push((orig_start, orig_end));
+            }
+        }
+    }
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    while let Some(pos) = lowered[offset..].find(&needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        if let (Some(&(orig_start, _)), Some(&(_, orig_end))) =
+            (map.get(start), map.get(end.saturating_sub(1)))
+            && orig_start < orig_end
+            && orig_end <= text.len()
+        {
+            ranges.push(orig_start..orig_end);
+        }
+        offset = end;
+    }
+    ranges
+}
+
+fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
+    let ranges = match_byte_ranges(&text, query);
+    if ranges.is_empty() {
+        return text.into_any_element();
+    }
+    let style = HighlightStyle {
+        background_color: Some(rgba(highlight_bg).into()),
+        ..Default::default()
+    };
+    let runs: Vec<(Range<usize>, HighlightStyle)> =
+        ranges.into_iter().map(|r| (r, style)).collect();
+    StyledText::new(text)
+        .with_highlights(runs)
+        .into_any_element()
 }
 
 /// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
@@ -94,8 +312,41 @@ fn kind_label(entity: &Entity) -> &'static str {
     }
 }
 
-fn row(entity: &Entity) -> Row {
-    let text = |key: &str| {
+fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
+    if entity.kind != Kind::Shape || !text.is_empty() {
+        return None;
+    }
+    let stroke_color = kinds::rgb(entity.fields.get("strokeColor"));
+    let fill_color = entity
+        .fields
+        .get("fillColor")
+        .filter(|v| v.as_str() != Some("transparent"))
+        .and_then(|v| kinds::rgb(Some(v)));
+    let stroke_width_tenths = entity
+        .fields
+        .get("strokeWidth")
+        .and_then(Value::as_f64)
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .map(|w| (w * 10.0).round() as u32);
+    if stroke_color.is_none() && fill_color.is_none() && stroke_width_tenths.is_none() {
+        return None;
+    }
+    let opacity_hundredths = entity
+        .fields
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .filter(|o| o.is_finite())
+        .map_or(100, |o| (o.clamp(0.0, 1.0) * 100.0).round() as u8);
+    Some(ShapeStyle {
+        stroke_color,
+        fill_color,
+        stroke_width_tenths,
+        opacity_hundredths,
+    })
+}
+
+fn row(entity: &Entity, source_index: usize) -> Row {
+    let field_text = |key: &str| {
         entity
             .fields
             .get(key)
@@ -129,6 +380,15 @@ fn row(entity: &Entity) -> Row {
                 .collect()
         })
         .unwrap_or_default();
+    let text = match entity.kind {
+        Kind::TextBox => field_text("text"),
+        _ => field_text("contents"),
+    };
+    let created_at_ms = created_timestamp_ms(entity).unwrap_or(0);
+    let time_label = display_timestamp_ms(entity)
+        .map(format_timestamp_ms)
+        .unwrap_or_default();
+    let shape_style = shape_style(entity, &text);
     Row {
         id: entity.identity.id.clone(),
         page: entity.page_index + 1,
@@ -138,24 +398,41 @@ fn row(entity: &Entity) -> Row {
         } else {
             "color"
         })),
-        text: match entity.kind {
-            Kind::TextBox => text("text"),
-            _ => text("contents"),
-        },
+        shape_style,
+        text,
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
+        created_at_ms,
+        time_label,
+        source_index,
         replies,
         deletable: entity.fields.get("readOnly") != Some(&Value::Bool(true)),
     }
 }
 
+/// Orders live annotations by page, creation time, then source order
+/// (`compareAnnotationCommentSummaries` in `app/utils/pdfAnnotationComments.ts`).
+fn compare_rows(a: &Row, b: &Row) -> std::cmp::Ordering {
+    (a.page, a.created_at_ms, a.source_index, a.id.as_str()).cmp(&(
+        b.page,
+        b.created_at_ms,
+        b.source_index,
+        b.id.as_str(),
+    ))
+}
+
 /// Whether `row` matches the lowercased `query` (`matchesCommentQuery`).
-fn matches(row: &Row, query: &str, kind: &str) -> bool {
+fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
     if query.is_empty() {
         return true;
     }
     let has = |text: &str| text.to_lowercase().contains(query);
     let page = row.page.to_string();
+    let shape_matches = row
+        .shape_style
+        .as_ref()
+        .is_some_and(|style| has(&style.label(strings)));
     has(&row.text)
+        || shape_matches
         || row
             .replies
             .iter()
@@ -168,7 +445,14 @@ fn matches(row: &Row, query: &str, kind: &str) -> bool {
 }
 
 impl Viewer {
-    /// The rows in view: the live annotations in page order, then top to bottom, filtered by the query.
+    /// Count of live annotations for the sidebar header summary.
+    pub(super) fn live_annotation_count(&self) -> Option<usize> {
+        let edits = self.document.as_ref()?.edits.as_ref()?;
+        edits.ready().then(|| edits.live().count())
+    }
+
+    /// The rows in view: live annotations ordered by page, creation time, then
+    /// source order, filtered by the query.
     fn note_rows(&self, query: &str, cx: &gpui::App) -> Option<Vec<Row>> {
         let edits = self.document.as_ref()?.edits.as_ref()?;
         if !edits.ready() {
@@ -176,22 +460,14 @@ impl Viewer {
         }
         let strings = &cx.global::<Settings>().active.strings;
         let query = query.trim().to_lowercase();
-        let mut listed: Vec<&Entity> = edits.live().collect();
-        let place = |entity: &Entity| {
-            kinds::bounds(entity).map_or((0., 0.), |bounds| (bounds.top, bounds.left))
-        };
-        listed.sort_by(|a, b| {
-            (a.page_index, place(a))
-                .partial_cmp(&(b.page_index, place(b)))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        Some(
-            listed
-                .into_iter()
-                .map(row)
-                .filter(|row| matches(row, &query, strings.text(row.kind)))
-                .collect(),
-        )
+        let mut rows: Vec<Row> = edits
+            .live()
+            .enumerate()
+            .map(|(source_index, entity)| row(entity, source_index))
+            .collect();
+        rows.sort_by(compare_rows);
+        rows.retain(|row| matches(row, &query, strings.text(row.kind), strings));
+        Some(rows)
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
@@ -239,7 +515,10 @@ impl Viewer {
     /// The Annotations tab's body: its filter and the rows.
     pub(super) fn notes_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
+        let dark = active.dark;
+        let theme = Theme::new(dark);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let highlight_bg = palette.search_highlight_bg;
         let strings = active.strings.clone();
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return div().into_any_element();
@@ -249,6 +528,7 @@ impl Viewer {
             .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
             .clone();
         let query = field.read(cx).text().to_owned();
+        let normalized_query = query.trim().to_lowercase();
         let rows = self.note_rows(&query, cx);
         let inventory_notice = self
             .shared()
@@ -288,7 +568,7 @@ impl Viewer {
                     .bg(theme.elevated)
                     .text_xs()
                     .child(
-                        div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+                        div().font_weight(FontWeight::SEMIBOLD).child(
                             strings
                                 .text("annotations.inventoryIncompleteTitle")
                                 .to_owned(),
@@ -318,7 +598,6 @@ impl Viewer {
                 .flex_col()
                 .gap_2()
                 .child(header)
-                .children(inventory_notice)
                 .child(
                     div()
                         .text_sm()
@@ -329,7 +608,7 @@ impl Viewer {
         };
         if rows.is_empty() {
             self.clear_note_bounds();
-            let (title, hint) = if query.trim().is_empty() {
+            let (title, hint) = if normalized_query.is_empty() {
                 (
                     "annotations.noAnnotationsFound",
                     "annotations.noAnnotationsHint",
@@ -364,13 +643,24 @@ impl Viewer {
         }
         let mut hasher = DefaultHasher::new();
         rows.hash(&mut hasher);
+        normalized_query.hash(&mut hasher);
         let key = hasher.finish();
         let sidebar = self.tab.sidebar.as_mut().unwrap();
+        // ED-38: keep the list's scroll position across edits when the filter
+        // query stays the same; reset to top only when the query changes.
         let state = match &sidebar.notes {
-            Some((state, known)) if *known == key => state.clone(),
-            _ => {
+            Some((state, known, _)) if *known == key => state.clone(),
+            previous => {
+                let prev_scroll = previous
+                    .as_ref()
+                    .filter(|(_, _, prev_query)| *prev_query == normalized_query)
+                    .map(|(prev_state, _, _)| prev_state.logical_scroll_top());
                 let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
-                sidebar.notes = Some((state.clone(), key));
+                if let Some(mut scroll) = prev_scroll {
+                    scroll.item_ix = scroll.item_ix.min(rows.len().saturating_sub(1));
+                    state.scroll_to(scroll);
+                }
+                sidebar.notes = Some((state.clone(), key, normalized_query.clone()));
                 self.clear_note_bounds();
                 state
             }
@@ -380,6 +670,7 @@ impl Viewer {
         let entity = cx.entity();
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
+        let query_for_rows = normalized_query;
         let listed = list(state, move |ix, _window, _cx| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
@@ -401,24 +692,91 @@ impl Viewer {
                     .bg(gpui::rgb(u32::from_be_bytes([0, r, g, b])))
             });
             let mut body = div().flex().flex_col().flex_1().min_w_0().gap_1().child(
-                div()
+                div().flex().items_center().gap_1().children(chip).child(
+                    div().flex_1().min_w_0().text_sm().child(highlighted_text(
+                        heading.clone(),
+                        &query_for_rows,
+                        highlight_bg,
+                    )),
+                ),
+            );
+            if let Some(style) = &row.shape_style {
+                let stroke_rgb = style.stroke_color.or(style.fill_color);
+                let stroke_h = style
+                    .stroke_width_tenths
+                    .map_or(2.0, |t| (t as f32 / 10.0).clamp(1.0, 6.0));
+                let opacity = f32::from(style.opacity_hundredths) / 100.0;
+                let style_label = style.label(&strings);
+                let stroke_bar = div()
+                    .flex_none()
+                    .w(px(24.))
+                    .h(px(stroke_h))
+                    .rounded_full()
+                    .opacity(opacity)
+                    .bg(stroke_rgb.map_or(theme.text, |[r, g, b]| {
+                        gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+                    }));
+                let fill_swatch = style.fill_color.map(|[r, g, b]| {
+                    div()
+                        .flex_none()
+                        .size(px(10.))
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.border)
+                        .opacity(opacity)
+                        .bg(gpui::rgb(u32::from_be_bytes([0, r, g, b])))
+                });
+                body = body.child(
+                    div()
+                        .id(("note-shape-style", ix))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(stroke_bar)
+                        .children(fill_swatch)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .truncate()
+                                .child(highlighted_text(
+                                    style_label,
+                                    &query_for_rows,
+                                    highlight_bg,
+                                )),
+                        ),
+                );
+            } else if !row.text.is_empty() {
+                body = body.child(div().text_sm().line_clamp(3).child(highlighted_text(
+                    row.text.clone(),
+                    &query_for_rows,
+                    highlight_bg,
+                )));
+            }
+            if !row.author.is_empty() || !row.time_label.is_empty() {
+                let mut meta = div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .children(chip)
-                    .child(div().flex_1().min_w_0().text_sm().child(heading.clone())),
-            );
-            if !row.text.is_empty() {
-                body = body.child(div().text_sm().line_clamp(3).child(row.text.clone()));
-            }
-            if !row.author.is_empty() {
-                body = body.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .truncate()
-                        .child(row.author.clone()),
-                );
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .min_w_0();
+                if !row.author.is_empty() {
+                    meta = meta.child(div().truncate().child(highlighted_text(
+                        row.author.clone(),
+                        &query_for_rows,
+                        highlight_bg,
+                    )));
+                }
+                if !row.author.is_empty() && !row.time_label.is_empty() {
+                    meta = meta.child("·");
+                }
+                if !row.time_label.is_empty() {
+                    meta = meta.child(div().flex_none().child(row.time_label.clone()));
+                }
+                body = body.child(meta);
             }
             for (author, text) in &row.replies {
                 body = body.child(
@@ -431,15 +789,15 @@ impl Viewer {
                         .flex_col()
                         .text_sm()
                         .when(!author.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(author.clone()),
-                            )
+                            d.child(div().text_xs().text_color(theme.muted).truncate().child(
+                                highlighted_text(author.clone(), &query_for_rows, highlight_bg),
+                            ))
                         })
-                        .child(div().line_clamp(3).child(text.clone())),
+                        .child(div().line_clamp(3).child(highlighted_text(
+                            text.clone(),
+                            &query_for_rows,
+                            highlight_bg,
+                        ))),
                 );
             }
             let delete = row.deletable.then(|| {
@@ -531,30 +889,60 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// The sidebar's tabs: Pages, Annotations, Bookmarks, and Search (C6, Handoff 12).
-    pub(super) fn sidebar_tabs(&self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
+    /// The sidebar's 4-icon tab strip (`AppSidebarShell.vue` parity):
+    /// Pages, Annotations, Bookmarks, and Search (C6, Handoff 12).
+    pub(super) fn sidebar_tabs(
+        &self,
+        panel: Panel,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
         let tab = |id: &'static str, which: Panel, key: &'static str, icon: &'static str| {
             let on = panel == which;
+            let label = strings.text(key).to_owned();
             div()
                 .id(id)
                 .role(Role::Tab)
                 .keyboard_control(theme)
-                .aria_label(strings.text(key).to_owned())
+                .aria_label(label.clone())
                 .aria_selected(on)
+                .relative()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
+                .justify_center()
                 .gap_1()
-                .px_2()
-                .py_1()
+                .h(px(30.))
+                .px_1p5()
                 .rounded_md()
-                .text_sm()
-                .when(on, |d| d.bg(theme.selected))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { theme.primary } else { theme.muted })
+                .when(!on, |d| {
+                    d.hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                })
                 .cursor_pointer()
-                .child(gpui::svg().path(icon).size(px(14.)).text_color(theme.text))
-                .child(strings.text(key).to_owned())
+                .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
+                    theme.primary
+                } else {
+                    theme.muted
+                }))
+                .when(!compact, |d| d.child(div().truncate().child(label)))
+                .when(on, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(-4.))
+                            .left(px(4.))
+                            .right(px(4.))
+                            .h(px(2.))
+                            .bg(theme.primary),
+                    )
+                })
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.show_sidebar_panel(which, window, cx)
                 }))
@@ -579,9 +967,13 @@ impl Viewer {
             .id("sidebar-tabs")
             .role(Role::TabList)
             .flex()
-            // Four tabs wrap in a narrow sidebar rather than clip.
-            .flex_wrap()
+            .flex_none()
+            .items_center()
             .gap_1()
+            .px_1p5()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
             .child(tab(
                 "sidebar-pages",
                 Panel::Pages,
@@ -606,6 +998,52 @@ impl Viewer {
                 "sidebar.search",
                 "ph:magnifying-glass",
             ))
+            .into_any_element()
+    }
+
+    /// The sidebar panel header (`AppSidebarShell.vue`): localized active tab
+    /// title on the left and live count summary on the right.
+    pub(super) fn sidebar_header(
+        &self,
+        panel: Panel,
+        summary: Option<String>,
+        theme: Theme,
+        strings: &Strings,
+    ) -> AnyElement {
+        let title_key = match panel {
+            Panel::Pages => "sidebar.pages",
+            Panel::Annotations => "sidebar.annotations",
+            Panel::Bookmarks => "sidebar.bookmarks",
+            Panel::Search => "sidebar.search",
+        };
+        div()
+            .id("sidebar-header")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2p5()
+            .pt_2()
+            .pb_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.strong)
+                    .truncate()
+                    .child(strings.text(title_key).to_owned()),
+            )
+            .when_some(summary.filter(|s| !s.is_empty()), |d, summary| {
+                d.child(
+                    div()
+                        .id("sidebar-header-summary")
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(summary),
+                )
+            })
             .into_any_element()
     }
 
@@ -659,14 +1097,14 @@ mod tests {
     use super::*;
     use crate::history::annotations::Identity;
 
-    fn entity(kind: Kind, fields: Value) -> Entity {
+    fn entity(id: &str, page_index: u32, kind: Kind, fields: Value) -> Entity {
         Entity {
             kind,
             identity: Identity {
-                id: "a".into(),
+                id: id.into(),
                 pdf_ref: Some("8 0 R".into()),
             },
-            page_index: 2,
+            page_index,
             revision: 0,
             persisted_revision: 0,
             deleted: false,
@@ -678,20 +1116,25 @@ mod tests {
 
     #[test]
     fn a_row_reads_its_kind_text_and_replies_and_the_filter_matches_them() {
+        let strings = Strings::default();
         let highlight = entity(
+            "a",
+            2,
             Kind::TextMarkup,
             json!({"subtype": "Highlight", "contents": "Check this", "color": "#ffd400",
+                "createdAt": "2026-04-12T09:30:00Z",
                 "replies": [{"author": "Editor", "contents": "Done", "state": "Accepted"},
                     {"author": "Nobody", "contents": "  "}]}),
         );
-        let found = row(&highlight);
+        let found = row(&highlight, 0);
         assert_eq!(found.kind, "annotations.highlightLabel");
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
+        assert_eq!(found.time_label, "2026-04-12 09:30");
         assert_eq!(found.replies, vec![("Editor".into(), "Done".into())]);
         assert_eq!(
             found.accessible_name("Highlight · Page 3"),
-            "Highlight · Page 3 · Check this · Reviewer · Editor · Done"
+            "Highlight · Page 3 · Check this · Reviewer · 2026-04-12 09:30 · Editor · Done"
         );
         assert!(found.selected(Some("a")) && found.deletable);
         for query in [
@@ -704,9 +1147,9 @@ mod tests {
             "p3",
             "page 3",
         ] {
-            assert!(matches(&found, query, "highlight"), "{query}");
+            assert!(matches(&found, query, "highlight", &strings), "{query}");
         }
-        assert!(!matches(&found, "p4", "highlight"));
+        assert!(!matches(&found, "p4", "highlight", &strings));
         let restored = Entity {
             identity: Identity {
                 id: "a".into(),
@@ -714,13 +1157,97 @@ mod tests {
             },
             ..highlight
         };
-        assert!(row(&restored).replies.is_empty(), "no object, no replies");
-        let ink = entity(
-            Kind::Shape,
-            json!({"tool": "draw", "strokeColor": "#e11d48", "readOnly": true}),
+        assert!(
+            row(&restored, 0).replies.is_empty(),
+            "no object, no replies"
         );
-        let found = row(&ink);
+        let ink = entity(
+            "b",
+            2,
+            Kind::Shape,
+            json!({"tool": "draw", "strokeColor": "#e11d48", "strokeWidth": 2.5, "fillColor": "#fde047", "readOnly": true}),
+        );
+        let found = row(&ink, 1);
         assert_eq!(found.kind, "annotations.freehandLineLabel");
         assert!(!found.deletable && !found.selected(None));
+        let style = found.shape_style.as_ref().expect("shape style preview");
+        assert_eq!(style.stroke_width_tenths, Some(25));
+        assert_eq!(style.fill_color, Some([0xfd, 0xe0, 0x47]));
+        assert!(style.label(&strings).contains("2.5 pt"));
+    }
+
+    #[test]
+    fn ed38_comments_order_by_page_creation_time_then_source_order() {
+        let p2_early = row(
+            &entity(
+                "p2-early",
+                1,
+                Kind::Note,
+                json!({"contents": "p2", "createdAt": "2026-01-01T08:00:00Z"}),
+            ),
+            0,
+        );
+        let p1_late = row(
+            &entity(
+                "p1-late",
+                0,
+                Kind::Note,
+                json!({"contents": "late", "createdAt": "2026-01-02T12:00:00Z"}),
+            ),
+            1,
+        );
+        let p1_early_second = row(
+            &entity(
+                "p1-early-2",
+                0,
+                Kind::Note,
+                json!({"contents": "early2", "creationDate": "D:20260101090000Z"}),
+            ),
+            3,
+        );
+        let p1_early_first = row(
+            &entity(
+                "p1-early-1",
+                0,
+                Kind::Note,
+                json!({"contents": "early1", "createdAt": "2026-01-01T09:00:00Z"}),
+            ),
+            2,
+        );
+        let p1_undated = row(
+            &entity("p1-undated", 0, Kind::Note, json!({"contents": "none"})),
+            4,
+        );
+        let mut rows = [
+            p2_early,
+            p1_late,
+            p1_early_second,
+            p1_early_first,
+            p1_undated,
+        ];
+        rows.sort_by(compare_rows);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "p1-undated",
+                "p1-early-1",
+                "p1-early-2",
+                "p1-late",
+                "p2-early"
+            ],
+            "orders by page, then creation time (undated = 0 as Stable), then source order"
+        );
+    }
+
+    #[test]
+    fn ed38_match_byte_ranges_handles_ascii_and_rtl_scripts_safely() {
+        let text = "שלום עולם · مرحبا · Hello world";
+        let ranges = match_byte_ranges(text, "hello");
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&text[ranges[0].clone()], "Hello");
+        let rtl_ranges = match_byte_ranges(text, "שלום");
+        assert_eq!(rtl_ranges.len(), 1);
+        assert_eq!(&text[rtl_ranges[0].clone()], "שלום");
     }
 }

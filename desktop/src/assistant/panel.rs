@@ -13,14 +13,18 @@ use super::{
 };
 use crate::{
     field::Field,
-    shell::{icons, settings::Settings, theme::Theme},
+    shell::{
+        icons,
+        settings::{ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, PreferenceEdit, Settings},
+        theme::{KeyboardControl, Theme},
+    },
     viewport::Viewer,
     workspace::window::WorkspaceWindow,
 };
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, Role as A11y, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
-    svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y,
+    ScrollHandle, SharedString, Window, actions, div, prelude::*, px, svg,
 };
 
 actions!(
@@ -1965,29 +1969,111 @@ pub fn mount(
         .on_action(move |_: &SendMessage, window, cx| {
             send(&send_target, window, cx);
         });
+    let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
+    let drag_state = window.use_state(cx, |_, _| None::<(f32, f32, f32)>);
+    let panel_width = drag_state
+        .read(cx)
+        .map(|(_, _, live)| live)
+        .unwrap_or(persisted_width);
+    let drag_down = drag_state.clone();
+    let drag_move = drag_state.clone();
+    let drag_up = drag_state.clone();
+    let sash = div()
+        .id("assistant-resize-sash")
+        .role(A11y::Splitter)
+        .keyboard_control(theme)
+        .aria_label(SharedString::from(text(cx, "assistant.title")))
+        .flex_none()
+        .w(px(4.0))
+        .h_full()
+        .bg(theme.border)
+        .hover(move |s| s.bg(theme.primary.opacity(0.6)))
+        .cursor_col_resize()
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                let start_x = f32::from(event.position.x);
+                drag_down.write(cx, Some((start_x, panel_width, panel_width)));
+            },
+        )
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            let step = if event.keystroke.modifiers.shift {
+                32.0
+            } else {
+                16.0
+            };
+            let current = cx.global::<Settings>().active.assistant_width;
+            let next = match event.keystroke.key.as_str() {
+                // Left widens the right-docked panel; Right narrows it.
+                "left" => Some((current + step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
+                "right" => Some((current - step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
+                "home" => Some(ASSISTANT_WIDTH_MIN),
+                "end" => Some(ASSISTANT_WIDTH_MAX),
+                _ => None,
+            };
+            if let Some(width) = next {
+                Settings::set_preference(PreferenceEdit::AssistantWidth(width), cx);
+                cx.stop_propagation();
+            }
+        });
     Some(
         div()
-            .id("assistant-panel")
-            .key_context("AssistantPanel")
-            .role(A11y::Complementary)
-            .aria_label(SharedString::from(text(cx, "assistant.title")))
+            .id("assistant-panel-host")
             .flex_none()
-            .w(px(WIDTH))
-            .h_full()
             .flex()
-            .flex_col()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .on_action(move |_: &ClosePanel, window, cx| set_open(&owner, false, window, cx))
-            .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
-            .child(header)
-            .child(tools)
-            .children(secret_rows)
-            .child(messages)
-            .child(composer)
+            .flex_row()
+            .h_full()
+            .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+                let Some((start_x, start_w, _)) = *drag_move.read(cx) else {
+                    return;
+                };
+                if !event.dragging() {
+                    if let Some((_, _, live)) = drag_move.read(cx).to_owned() {
+                        drag_move.write(cx, None);
+                        Settings::set_preference(
+                            PreferenceEdit::AssistantWidth(f64::from(live)),
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                let delta = start_x - f32::from(event.position.x);
+                let live =
+                    (start_w + delta).clamp(ASSISTANT_WIDTH_MIN as f32, ASSISTANT_WIDTH_MAX as f32);
+                drag_move.write(cx, Some((start_x, start_w, live)));
+            })
+            .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
+                if let Some((_, _, live)) = *drag_up.read(cx) {
+                    drag_up.write(cx, None);
+                    Settings::set_preference(PreferenceEdit::AssistantWidth(f64::from(live)), cx);
+                }
+            })
+            .child(sash)
+            .child(
+                div()
+                    .id("assistant-panel")
+                    .key_context("AssistantPanel")
+                    .role(A11y::Complementary)
+                    .aria_label(SharedString::from(text(cx, "assistant.title")))
+                    .flex_none()
+                    .w(px(panel_width))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .bg(theme.chrome)
+                    .text_color(theme.text)
+                    .on_action(move |_: &ClosePanel, window, cx| {
+                        set_open(&owner, false, window, cx)
+                    })
+                    .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
+                    .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
+                    .child(header)
+                    .child(tools)
+                    .children(secret_rows)
+                    .child(messages)
+                    .child(composer),
+            )
             .into_any_element(),
     )
 }
