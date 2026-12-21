@@ -7,7 +7,7 @@
 //! answers each query with a `lookup` over it, one bounded result window at
 //! a time. The index lives in scratch the worker owns: closing the document
 //! drops the worker, which stops any engine it runs and removes the scratch.
-//! A newer query replaces one still waiting; a query never cancels a build.
+//! A newer query cancels the same view’s running build or lookup.
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -161,65 +161,120 @@ pub enum Source {
     Djvu { path: PathBuf, revision: String },
 }
 
-/// The search of one open document revision. Dropping it stops the worker.
-pub struct Search {
-    requests: Option<mpsc::Sender<Request>>,
-    stop: Arc<AtomicBool>,
+/// One index for the current working revision. Only its worker touches the
+/// index files. Each view receives and cancels only its own requests.
+#[derive(Default)]
+pub struct Pool {
+    current: Option<(String, mpsc::Sender<Work>)>,
 }
 
-impl Search {
-    pub fn start(
+type Subscription = (Search, channel::UnboundedReceiver<Event>);
+
+impl Pool {
+    pub fn subscribe(&mut self, source: Source, revision: &str) -> Result<Subscription, Error> {
+        self.connect(source, revision, engine::engine_path()?)
+    }
+
+    fn connect(
+        &mut self,
         source: Source,
         revision: &str,
-    ) -> Result<(Self, channel::UnboundedReceiver<Event>), Error> {
+        engine: PathBuf,
+    ) -> Result<Subscription, Error> {
+        if let Some((indexed, sender)) = &self.current
+            && indexed == revision
+        {
+            return Ok(Search::attach(sender.clone()));
+        }
         let (requests, inbox) = mpsc::channel();
-        let (events, receiver) = channel::unbounded();
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker = Worker {
+        let index = Index {
             source,
             revision: format!("text-10:rev:{revision}"),
             scratch: Scratch::create()?,
-            index: None,
-            stop: stop.clone(),
-            events,
-            engine: engine::engine_path()?,
+            engine,
         };
         thread::Builder::new()
             .name("evb-search".into())
-            .spawn(move || worker.run(inbox))?;
-        Ok((
+            .spawn(move || index.run(inbox))?;
+        self.current = Some((revision.to_owned(), requests.clone()));
+        Ok(Search::attach(requests))
+    }
+}
+
+/// A view's subscription. A window step can supersede an earlier step in
+/// the very same query generation, so cancellation belongs to each request.
+pub struct Search {
+    requests: mpsc::Sender<Work>,
+    events: channel::UnboundedSender<Event>,
+    active: std::cell::Cell<Option<Arc<AtomicBool>>>,
+}
+
+impl Search {
+    pub fn start(source: Source, revision: &str) -> Result<Subscription, Error> {
+        Pool::default().subscribe(source, revision)
+    }
+
+    fn attach(requests: mpsc::Sender<Work>) -> Subscription {
+        let (events, receiver) = channel::unbounded();
+        (
             Self {
-                requests: Some(requests),
-                stop,
+                requests,
+                events,
+                active: Default::default(),
             },
             receiver,
-        ))
+        )
+    }
+
+    pub fn warm(&self) {
+        self.send(None);
     }
 
     pub fn query(&self, request: Request) {
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(request);
+        self.send(Some(request));
+    }
+
+    fn send(&self, request: Option<Request>) {
+        self.cancel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.active.set(Some(stop.clone()));
+        let _ = self.requests.send(Work {
+            request,
+            stop,
+            events: self.events.clone(),
+        });
+    }
+
+    pub fn cancel(&self) {
+        if let Some(stop) = self.active.take() {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 }
 
 impl Drop for Search {
-    /// The worker kills a running engine within one poll, then removes its
-    /// scratch and ends. Nothing here waits for it.
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.requests = None;
+        self.cancel();
     }
 }
 
-struct Worker {
+struct Work {
+    /// A warm-up has no query to look up.
+    request: Option<Request>,
+    stop: Arc<AtomicBool>,
+    events: channel::UnboundedSender<Event>,
+}
+
+struct Index {
     source: Source,
     revision: String,
     scratch: Scratch,
-    index: Option<Result<PathBuf, String>>,
-    stop: Arc<AtomicBool>,
-    events: channel::UnboundedSender<Event>,
     engine: PathBuf,
+}
+
+struct Worker<'a> {
+    index: &'a Index,
+    work: &'a Work,
 }
 
 /// Writes one `encodePdfSearchPageRecord` frame directly into a buffered writer.
@@ -356,8 +411,7 @@ impl SidecarPage {
 /// The first window of a literal query over the pages read so far, as
 /// Electron's `followProvisionalMatches` shows it while the index is built.
 struct Follow<'a> {
-    inbox: &'a mpsc::Receiver<Request>,
-    request: Request,
+    request: &'a Request,
     started: Instant,
     /// Bytes of the page records already searched.
     searched: u64,
@@ -365,92 +419,100 @@ struct Follow<'a> {
     finished: bool,
 }
 
-impl Follow<'_> {
-    /// Takes the newest waiting query; a new one starts over.
-    fn refresh(&mut self) {
-        while let Ok(newer) = self.inbox.try_recv() {
-            if newer.generation != self.request.generation {
-                self.searched = 0;
-                self.results.clear();
-                self.finished = false;
-                self.started = Instant::now();
+impl Index {
+    fn run(self, inbox: mpsc::Receiver<Work>) {
+        let mut index = None;
+        for work in inbox {
+            let worker = Worker {
+                index: &self,
+                work: &work,
+            };
+            if worker.cancelled() {
+                continue;
             }
-            self.request = newer;
+            let started = Instant::now();
+            if index.is_none() {
+                let mut follow = work
+                    .request
+                    .as_ref()
+                    .filter(|r| !r.query.use_regex && r.offset == Offset::At(0))
+                    .map(|request| Follow {
+                        request,
+                        started,
+                        searched: 0,
+                        results: Vec::new(),
+                        finished: false,
+                    });
+                match worker.build(&mut follow) {
+                    Ok(path) => index = Some(path),
+                    Err(error) => {
+                        if let Some(request) = &work.request
+                            && !worker.cancelled()
+                        {
+                            let _ = work.events.unbounded_send(Event::Failed {
+                                generation: request.generation,
+                                message: error.message,
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Some(request) = &work.request else {
+                continue;
+            };
+            let generation = request.generation;
+            let answer = worker.lookup(index.as_deref().unwrap(), request);
+            if worker.cancelled() {
+                continue;
+            }
+            let event = match answer {
+                Ok(window) => Event::Results {
+                    generation,
+                    window,
+                    elapsed: started.elapsed(),
+                    provisional: false,
+                },
+                Err(error) => Event::Failed {
+                    generation,
+                    message: error.message,
+                },
+            };
+            let _ = work.events.unbounded_send(event);
         }
-    }
-
-    fn wanted(&self) -> bool {
-        !self.finished && !self.request.query.use_regex && self.request.offset == Offset::At(0)
     }
 }
 
-impl Worker {
-    fn run(mut self, inbox: mpsc::Receiver<Request>) {
-        while let Ok(mut request) = inbox.recv() {
-            // Only the newest waiting query is answered.
-            while let Ok(newer) = inbox.try_recv() {
-                request = newer;
-            }
-            let mut started = Instant::now();
-            if self.index.is_none() {
-                let mut follow = Follow {
-                    inbox: &inbox,
-                    request,
-                    started,
-                    searched: 0,
-                    results: Vec::new(),
-                    finished: false,
-                };
-                let built = self.build(&mut follow);
-                if self.stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                self.index = Some(built.map_err(|error| error.message));
-                follow.refresh();
-                (request, started) = (follow.request, follow.started);
-            }
-            let event = match &self.index {
-                Some(Ok(index)) => match self.lookup(index, &request) {
-                    Ok(window) => Event::Results {
-                        generation: request.generation,
-                        window,
-                        elapsed: started.elapsed(),
-                        provisional: false,
-                    },
-                    Err(error) => Event::Failed {
-                        generation: request.generation,
-                        message: error.message,
-                    },
-                },
-                Some(Err(message)) => Event::Failed {
-                    generation: request.generation,
-                    message: message.clone(),
-                },
-                None => unreachable!(),
-            };
-            if self.stop.load(Ordering::Relaxed) || self.events.unbounded_send(event).is_err() {
-                return;
-            }
-        }
+impl Worker<'_> {
+    fn cancelled(&self) -> bool {
+        self.work.stop.load(Ordering::Relaxed)
     }
 
-    /// Runs one engine job, killing it when the document closes.
+    /// The same poll that handles close also stops a superseded lookup or build.
     fn job(
         &self,
         inputs: &[&Path],
         job: Value,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<engine::JobResult, Error> {
+        if self.cancelled() {
+            return Err(Error::new("cancelled", "search cancelled"));
+        }
         let scratch = Scratch::create()?;
         let (sender, events) = mpsc::channel();
-        let process =
-            RunProcess::spawn(&self.engine, inputs, scratch.path(), &job, move |event| {
+        let process = RunProcess::spawn(
+            &self.index.engine,
+            inputs,
+            scratch.path(),
+            &job,
+            move |event| {
                 let _ = sender.send(event);
-            })?;
+            },
+        )?;
         let result = loop {
-            if self.stop.load(Ordering::Relaxed) {
+            if self.cancelled() {
                 process.kill()?;
-                return Err(Error::new("cancelled", "the document closed"));
+                return Err(Error::new("cancelled", "search cancelled"));
             }
             match events.recv_timeout(Duration::from_millis(50)) {
                 Ok(RunEvent::Progress { completed, total }) => progress(completed, total),
@@ -469,6 +531,7 @@ impl Worker {
         // Keep a named output past the job scratch.
         if let Some(name) = result.output.take() {
             let kept = self
+                .index
                 .scratch
                 .path()
                 .join(format!("out-{}", name.replace('/', "-")));
@@ -480,6 +543,7 @@ impl Worker {
 
     fn progress(&self, scanned: u32, total: u32) {
         let _ = self
+            .work
             .events
             .unbounded_send(Event::Progress { scanned, total });
     }
@@ -488,14 +552,13 @@ impl Worker {
     /// and reports the first window so far, until a match past it exists.
     fn follow(
         &self,
-        follow: &mut Follow,
+        follow: &mut Option<Follow>,
         records: &Path,
         file: &mut BufWriter<File>,
     ) -> Result<(), Error> {
-        follow.refresh();
-        if !follow.wanted() {
+        let Some(follow) = follow.as_mut().filter(|f| !f.finished) else {
             return Ok(());
-        }
+        };
         file.flush()?;
         let committed = file.stream_position()?;
         if committed <= follow.searched {
@@ -505,7 +568,7 @@ impl Worker {
         let probing = remaining == 0;
         let result = self.job(
             &[records],
-            json!({"kind": "search", "options": {"op": "pages", "revision": self.revision,
+            json!({"kind": "search", "options": {"op": "pages", "revision": self.index.revision,
                 "offset": follow.searched, "length": committed - follow.searched,
                 "query": {"query": follow.request.query.text,
                     "limit": if probing { 1 } else { remaining }, "contextChars": CONTEXT_CHARS,
@@ -550,7 +613,7 @@ impl Worker {
     }
 
     fn provisional(&self, follow: &Follow, truncated: bool) {
-        let _ = self.events.unbounded_send(Event::Results {
+        let _ = self.work.events.unbounded_send(Event::Results {
             generation: follow.request.generation,
             window: Window {
                 results: follow.results.clone(),
@@ -562,15 +625,17 @@ impl Worker {
         });
     }
 
-    fn build(&self, follow: &mut Follow) -> Result<PathBuf, Error> {
-        let records = self.scratch.path().join("pages");
+    fn build(&self, follow: &mut Option<Follow>) -> Result<PathBuf, Error> {
+        let records = self.index.scratch.path().join("pages");
         let raw_file = File::options()
-            .create_new(true)
+            // A cancelled build may have left a prefix in this index's private scratch.
+            .create(true)
+            .truncate(true)
             .read(true)
             .write(true)
             .open(&records)?;
         let mut file = BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file);
-        let page_count = match &self.source {
+        let page_count = match &self.index.source {
             Source::Pdf { path, pages } => {
                 self.read_pdf(path, *pages, &mut file, &records, follow)?;
                 Some(*pages)
@@ -584,7 +649,7 @@ impl Worker {
         drop(file);
         let result = self.job(
             &[&records],
-            json!({"kind": "search", "options": {"op": "index", "revision": self.revision,
+            json!({"kind": "search", "options": {"op": "index", "revision": self.index.revision,
                 "pageCount": page_count}}),
             &mut |_, _| {},
         )?;
@@ -594,7 +659,7 @@ impl Worker {
         let output = result
             .output
             .ok_or_else(|| Error::new("protocol", "the index job wrote no index"))?;
-        let index = self.scratch.path().join("index");
+        let index = self.index.scratch.path().join("index");
         fs::rename(output, &index)?;
         fs::remove_file(&records)?;
         Ok(index)
@@ -607,7 +672,7 @@ impl Worker {
         pages: u32,
         file: &mut BufWriter<File>,
         records: &Path,
-        follow: &mut Follow,
+        follow: &mut Option<Follow>,
     ) -> Result<(), Error> {
         let mut total_bytes = 0usize;
         let mut sidecar: Option<HashMap<u32, bool>> = None;
@@ -615,8 +680,7 @@ impl Worker {
         let mut next = 1u32;
         let mut batch_index = 0usize;
         while next <= effective_pages {
-            follow.refresh();
-            let size = pdf_batch_size(batch_index, follow.wanted());
+            let size = pdf_batch_size(batch_index, follow.as_ref().is_some_and(|f| !f.finished));
             batch_index += 1;
             let batch: Vec<u32> =
                 (next..=effective_pages.min(next.saturating_add(size - 1))).collect();
@@ -790,14 +854,14 @@ impl Worker {
         revision: &str,
         file: &mut BufWriter<File>,
         records: &Path,
-        follow: &mut Follow,
+        follow: &mut Option<Follow>,
     ) -> Result<(), Error> {
         let mut opened = djvu::open(path.to_owned(), revision.to_owned(), DJVU_TIMEOUT)?;
         let total = opened.document.page_count;
         let mut result = Ok(());
         for page in 1..=total {
-            if self.stop.load(Ordering::Relaxed) {
-                result = Err(Error::new("cancelled", "the document closed"));
+            if self.cancelled() {
+                result = Err(Error::new("cancelled", "search cancelled"));
                 break;
             }
             opened.session.read_djvu(
@@ -834,7 +898,7 @@ impl Worker {
         };
         let result = self.job(
             &[index],
-            json!({"kind": "search", "options": {"op": "lookup", "revision": self.revision,
+            json!({"kind": "search", "options": {"op": "lookup", "revision": self.index.revision,
                 "query": {"query": request.query.text, "limit": RESULT_LIMIT,
                     "contextChars": CONTEXT_CHARS, "resultOffset": offset,
                     "matchCase": request.query.match_case, "wholeWord": request.query.whole_word,

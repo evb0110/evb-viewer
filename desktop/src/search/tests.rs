@@ -13,10 +13,18 @@ fn superseding_a_running_lookup_stops_the_process_before_the_next_answer() {
 
     let dir = tempfile::tempdir().unwrap();
     let engine = dir.path().join("search-engine");
-    fs::write(&engine, r#"#!/usr/bin/env python3
+    fs::write(
+        &engine,
+        r#"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
-options = json.loads(sys.stdin.readline())["job"]["options"]
+request = json.loads(sys.stdin.readline())
+options = request["job"]["options"]
+if options["op"] == "index":
+    (root / "built").touch(exist_ok=False)
+    (pathlib.Path(request["scratch"]) / "index").touch()
+    print(json.dumps({"type":"result","result":{"output":"index","report":{"op":"coverage"}}}))
+    sys.exit(0)
 if options["query"]["query"] == "slow":
     (root / "active").write_text(str(os.getpid()))
     time.sleep(30)
@@ -29,26 +37,27 @@ else:
         raise RuntimeError("previous lookup still running")
 report = {"op":"matches", "value":{"results":[], "truncated":False, "pageCount":1}}
 print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
-    let (requests, inbox) = mpsc::channel();
-    let (events, mut receiver) = channel::unbounded();
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker = Worker {
-        source: Source::Pdf { path: dir.path().join("book.pdf"), pages: 1 },
-        revision: "test".into(),
-        scratch: Scratch::create().unwrap(),
-        index: Some(Ok(dir.path().join("index"))),
-        stop: stop.clone(),
-        events,
-        engine,
+    let mut pool = Pool::default();
+    let source = Source::Pdf {
+        path: dir.path().join("book.pdf"),
+        pages: 0,
     };
-    let thread = thread::spawn(move || worker.run(inbox));
-    let search = Search { requests: Some(requests), stop };
+    let (search, mut receiver) = pool
+        .connect(source.clone(), "test", engine.clone())
+        .unwrap();
+    let (other, mut second) = pool.connect(source, "test", engine).unwrap();
+    other.warm();
     let send = |generation, text: &str| {
         search.query(Request {
             generation,
-            query: Query { text: text.into(), ..Query::default() },
+            query: Query {
+                text: text.into(),
+                ..Query::default()
+            },
             offset: Offset::At(0),
         });
     };
@@ -58,6 +67,15 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         assert!(Instant::now() < deadline, "first lookup did not start");
         thread::sleep(Duration::from_millis(10));
     }
+    // A linked pane can use the same generation. Its query stays queued.
+    other.query(Request {
+        generation: 1,
+        query: Query {
+            text: "linked".into(),
+            ..Query::default()
+        },
+        offset: Offset::At(0),
+    });
     send(2, "next");
     let deadline = Instant::now() + Duration::from_secs(5);
     let answer = loop {
@@ -69,9 +87,15 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         }
         thread::sleep(Duration::from_millis(10));
     };
-    drop(search);
-    thread.join().unwrap();
-    assert!(matches!(answer, Some(Event::Results { generation: 2, .. })), "{answer:?}");
+    assert!(
+        matches!(answer, Some(Event::Results { generation: 2, .. })),
+        "{answer:?}"
+    );
+    assert!(matches!(
+        second.try_recv(),
+        Ok(Event::Results { generation: 1, .. })
+    ));
+    assert!(dir.path().join("built").exists());
 }
 
 #[derive(Deserialize)]
@@ -461,7 +485,7 @@ fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
 #[test]
 #[ignore = "needs evb-engine via EVB_ENGINE_PATH or next to the test binary"]
 fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
-    use super::{Event, Offset, Query, Request, Search, Source, Worker};
+    use super::{Event, Index, Offset, Pool, Query, Request, Source, Work, Worker};
     use futures::StreamExt;
     use std::collections::HashMap;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -476,17 +500,24 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
 
     // 1. Direct payload parity: `evb-ocr-text-only` == `with-evb-ocr-text`.
     let (events_tx, _events_rx) = futures::channel::mpsc::unbounded();
-    let probe_worker = Worker {
-        source: Source::Pdf {
-            path: pdf_path.clone(),
-            pages: 14,
-        },
+    let source = Source::Pdf {
+        path: pdf_path.clone(),
+        pages: 14,
+    };
+    let index = Index {
+        source: source.clone(),
         revision: "text-10:rev:parity".into(),
         scratch: crate::engine::Scratch::create().unwrap(),
-        index: None,
+        engine: engine.clone(),
+    };
+    let work = Work {
+        request: None,
         stop: Arc::new(AtomicBool::new(false)),
         events: events_tx,
-        engine: engine.clone(),
+    };
+    let probe_worker = Worker {
+        index: &index,
+        work: &work,
     };
     let mut sidecar_a: Option<HashMap<u32, bool>> = None;
     let mut sidecar_b: Option<HashMap<u32, bool>> = None;
@@ -517,26 +548,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     );
 
     // 2. End-to-end Search worker: OCR-text hit, plain hit, mixed hit, and provisional->final order.
-    let (requests, inbox) = std::sync::mpsc::channel();
-    let (events, mut receiver) = futures::channel::mpsc::unbounded();
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker = Worker {
-        source: Source::Pdf {
-            path: pdf_path.clone(),
-            pages: 14,
-        },
-        revision: "text-10:rev:e2e".into(),
-        scratch: crate::engine::Scratch::create().unwrap(),
-        index: None,
-        stop: stop.clone(),
-        events,
-        engine,
-    };
-    std::thread::spawn(move || worker.run(inbox));
-    let search = Search {
-        requests: Some(requests),
-        stop,
-    };
+    let (search, mut receiver) = Pool::default().connect(source, "e2e", engine).unwrap();
 
     // First query triggers cold build -> must emit provisional batches before final indexed window.
     search.query(Request {
