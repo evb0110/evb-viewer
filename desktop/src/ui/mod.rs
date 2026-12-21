@@ -2,7 +2,12 @@
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
 pub mod chrome;
+pub mod menu;
 pub mod tokens;
+pub mod tooltip;
+
+pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
+pub use tooltip::tooltip;
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
@@ -65,8 +70,20 @@ pub fn install(cx: &mut App) {
         .collect();
     cx.clear_key_bindings();
     cx.bind_keys(kept);
+    gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
     sync(cx);
     cx.observe_global::<Settings>(sync).detach();
+}
+
+/// The Phosphor icon drawn for a library component's own icon (D32: its Lucide set never
+/// reaches users). Icons the wrapped components do not draw stay unmapped.
+fn library_icon(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "icons/chevron-right.svg" => "ph:caret-right",
+        "icons/chevron-left.svg" => "ph:caret-left",
+        "icons/check.svg" => "ph:check",
+        _ => return None,
+    })
 }
 
 fn window_wide(binding: &KeyBinding) -> bool {
@@ -218,8 +235,12 @@ mod tests {
                 }
             }
         }
-        for icon in ["ph:file", "ph:chat", "ph:bookmark", "ph:trash"] {
+        for icon in ["ph:file", "ph:chat", "ph:bookmark", "ph:trash", "ph:check"] {
             assert!(names.contains(icon), "{icon} among {names:?}");
+        }
+        // The reader commands' icons come from the shared registry, not from a literal here.
+        for command in crate::shell::catalog::Command::ALL {
+            names.insert(command.descriptor().2.to_owned());
         }
         for name in names {
             let svg = Assets.load(&name).unwrap();

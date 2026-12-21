@@ -607,7 +607,7 @@ fn a_tab_menu_acts_on_its_tab_only_when_a_command_is_chosen(cx: &mut gpui::TestA
     assert_eq!(shown(handle, cx), (Some(tabs[2].clone()), 3));
     let open_menu = |cx: &mut gpui::TestAppContext| {
         handle
-            .update(cx, |w, window, cx| w.tab_menu(&tabs[1], window, cx))
+            .update(cx, |w, window, cx| w.tab_menu(&tabs[1], None, window, cx))
             .unwrap();
         cx.run_until_parked();
     };
@@ -624,7 +624,8 @@ fn a_tab_menu_acts_on_its_tab_only_when_a_command_is_chosen(cx: &mut gpui::TestA
         "dismissing acted"
     );
     open_menu(cx);
-    cx.simulate_keystrokes(handle.window(), "down down enter");
+    // The first Down selects New Tab, as in Stable's menu opened by the pointer.
+    cx.simulate_keystrokes(handle.window(), "down down down enter");
     cx.run_until_parked();
     assert_eq!(shown(handle, cx), (Some(tabs[1].clone()), 1));
     std::fs::remove_dir_all(root).unwrap();
@@ -647,9 +648,9 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
     });
     // New Tab, Close Tab, Close Others, Close Tabs to the Right.
     handle
-        .update(cx, |w, window, cx| w.tab_menu(&tabs[0], window, cx))
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[0], None, window, cx))
         .unwrap();
-    cx.simulate_keystrokes(handle.window(), "down down down enter");
+    cx.simulate_keystrokes(handle.window(), "down down down down enter");
     cx.run_until_parked();
     assert_eq!(shown(handle, cx), (Some(tabs[0].clone()), 1));
 
@@ -665,7 +666,7 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
     // One tab: New Tab, Close Tab, Split Right, Split Down, Show in Folder, Copy Path, then the
     // other window by its title.
     handle
-        .update(cx, |w, window, cx| w.tab_menu(&tabs[0], window, cx))
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[0], None, window, cx))
         .unwrap();
     cx.simulate_keystrokes(handle.window(), "up enter");
     // Every checkpoint write succeeds.
@@ -704,7 +705,7 @@ fn a_tab_moves_to_a_new_window_without_a_checkpoint_store(cx: &mut gpui::TestApp
     let (handle, tabs) = three_tabs(&root, cx);
     assert!(cx.read(|cx| cx.global::<Session>().writer.is_none()));
     handle
-        .update(cx, |w, window, cx| w.tab_menu(&tabs[1], window, cx))
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[1], None, window, cx))
         .unwrap();
     // Move Tab to New Window is the last row.
     cx.simulate_keystrokes(handle.window(), "up enter");

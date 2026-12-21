@@ -294,17 +294,21 @@ pub fn caption_controls(
 
 /// Stable's `WindowMenuButton`: the application menu at the row's start on
 /// Windows and Linux, where no menu bar shows.
+/// `open` receives the button's bounds, for the menu to open under it.
 pub fn window_menu_button(
     theme: Theme,
     labels: &Labels,
-    open: impl Fn(&mut Window, &mut App) + 'static,
+    open: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
     if cfg!(target_os = "macos") {
         return None;
     }
+    let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
+    let painted = bounds.clone();
     Some(
         div()
             .id("window-menu")
+            .relative()
             .role(Role::Button)
             .aria_label(labels.menu.clone())
             .occlude()
@@ -316,7 +320,12 @@ pub fn window_menu_button(
             .text_color(theme.text)
             .hover(move |style| style.bg(theme.subtle_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| open(window, cx))
+            .on_click(move |_, window, cx| open(bounds.get(), window, cx))
+            .child(
+                gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
             .child(
                 svg()
                     .path("ph:list")

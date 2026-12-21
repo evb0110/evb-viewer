@@ -143,7 +143,6 @@ pub enum Action {
     Close,
     CloseWindow,
     Menu,
-    OpenRecent,
     ClearRecent,
     Copy,
     CopyPath,
@@ -322,7 +321,6 @@ impl Action {
             Self::Close => ("close", "common.close", "ph:x"),
             Self::CloseWindow => ("close-window", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
-            Self::OpenRecent => ("open-recent", "menu.openRecent", ""),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", ""),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
@@ -446,7 +444,6 @@ impl Action {
                 | CopyPath
                 | Close
                 | CloseWindow
-                | OpenRecent
                 | ClearRecent
                 | NewTab
                 | NextTab
@@ -495,7 +492,7 @@ impl Action {
         };
         let (visible, available) = match self {
             Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
-            Close | CloseWindow | OpenRecent | ClearRecent => (true, true),
+            Close | CloseWindow | ClearRecent => (true, true),
             PreviousPage => (open, focus.has_previous_page && !focus.composing),
             NextPage => (open, focus.has_next_page && !focus.composing),
             // Zoom changes the view without ending the note or editing its text.
@@ -689,16 +686,16 @@ impl Action {
             Self::PenTabletMode => Box::new(PenTabletMode),
             Self::NewWhiteboard => Box::new(NewWhiteboard),
             Self::Quit => Box::new(Quit),
-            Self::OpenRecent | Self::MovePagesUp | Self::MovePagesDown => {
+            Self::MovePagesUp | Self::MovePagesDown => {
                 return None;
             }
         };
         Some(action)
     }
 
-    /// Maps any GPUI command action back to its `Action`, so tests can assert
-    /// menu items and key bindings dispatch the exact same command.
-    #[cfg(test)]
+    /// Maps any GPUI command action back to its `Action`: the in-window menus run a menu bar item
+    /// as the reader's own command, and tests assert menu items and key bindings dispatch the
+    /// exact same command.
     pub fn from_gpui_action(action: &dyn gpui::Action) -> Option<Self> {
         let any = action.as_any();
         if any.is::<Open>() {

@@ -29,6 +29,7 @@ mod review;
 mod scan;
 mod scrollbar;
 mod styles;
+pub(crate) use controls::ChoiceRow;
 pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{
@@ -2833,7 +2834,7 @@ impl Viewer {
             "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
-            "choices": self.controls.choices(),
+            "choices": self.controls.choices(cx),
             "notes": self.note_bounds.iter().map(|(id, (bounds, replies))| {
                 let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
                     .map(|value| f64::from(f32::from(value)));
@@ -3067,7 +3068,7 @@ impl Render for Viewer {
                         .as_ref()
                         .and_then(|doc| doc.text.pdf_point(event.position))
                         .map(|(page, _)| page);
-                    viewer.page_menu(page, window, cx);
+                    viewer.page_menu(page, event.position, window, cx);
                 }),
             )
             .relative()
@@ -3318,6 +3319,7 @@ impl Render for Viewer {
             })
             .children(hint)
             .children(modal)
+            .children(self.controls.menu_layer(cx))
     }
 }
 

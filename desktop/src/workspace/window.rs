@@ -37,8 +37,8 @@ use crate::{
         tokens,
     },
     viewport::{
-        Opened, Options, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer,
-        WorkspaceContext, pool_tier, resolve_tab_lifecycle,
+        ChoiceRow, Opened, Options, TabEvent, TabLifecycleInput, TabSeed, TabTemperature,
+        ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
     },
 };
 use futures::channel::oneshot;
@@ -320,6 +320,8 @@ pub struct WorkspaceWindow {
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
+    /// Each tab as last painted: its menu opens under it from the keyboard.
+    tab_bounds: HashMap<String, Bounds<Pixels>>,
     /// The pane edge a dragged tab would split now, previewed on that pane.
     split_preview: Option<(String, Direction)>,
     dragging: Option<String>,
@@ -464,6 +466,7 @@ impl WorkspaceWindow {
             notices: Vec::new(),
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
+            tab_bounds: HashMap::new(),
             split_preview: None,
             dragging: None,
             // The first frame names the window.
@@ -680,8 +683,15 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    /// Opens `tab`'s menu on its pane's shown view. Nothing changes until a command is chosen.
-    pub(super) fn tab_menu(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `tab`'s menu on its pane's shown view, at the pointer `at`, else under the tab (Shift+F10).
+    /// Nothing changes until a command is chosen.
+    pub(super) fn tab_menu(
+        &mut self,
+        tab: &str,
+        at: Option<gpui::Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pane) = self.model.pane_of(tab) else {
             return;
         };
@@ -711,14 +721,28 @@ impl WorkspaceWindow {
         let (commands, rows): (Vec<_>, Vec<_>) =
             tab_menu::commands(&context, &settings.active.strings)
                 .into_iter()
+                .map(|(command, label)| {
+                    let row = ChoiceRow {
+                        label,
+                        icon: command.icon(),
+                        section: command.section(),
+                    };
+                    (command, row)
+                })
                 .unzip();
         let mut title = self.tabs[tab].read(cx).title(cx);
         if title.is_empty() {
             title = settings.active.strings.text("tabs.newTab").to_owned();
         }
-        session::log(json!({"event": "tab-menu", "tab": tab, "rows": rows}), cx);
+        let labels: Vec<_> = rows.iter().map(|row| row.label.clone()).collect();
+        session::log(json!({"event": "tab-menu", "tab": tab, "rows": labels}), cx);
+        let anchor = match (at, self.tab_bounds.get(tab)) {
+            (Some(point), _) => ui::MenuAnchor::Point(point),
+            (None, Some(bounds)) => ui::MenuAnchor::Below(*bounds),
+            (None, None) => ui::MenuAnchor::Point(gpui::point(px(0.), px(ui::chrome::ROW))),
+        };
         if surface.update(cx, |viewer, cx| {
-            viewer.show_choices(title, rows, window, cx)
+            viewer.show_choices(title, rows, anchor, window, cx)
         }) {
             self.tab_menu = Some(OpenTabMenu {
                 tab: tab.to_owned(),
@@ -875,9 +899,11 @@ impl WorkspaceWindow {
             menu: strings.text("toolbar.appMenu").to_owned(),
         };
         let workspace = cx.weak_entity();
-        let menu = chrome::window_menu_button(theme, &labels, move |window, cx| {
+        let menu = chrome::window_menu_button(theme, &labels, move |button, window, cx| {
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.dispatch_viewer_action(Action::Menu, Origin::Platform, window, cx);
+                if let Some(viewer) = workspace.active_viewer().cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.app_menu_from(button, window, cx));
+                }
             });
         });
         let workspace = cx.weak_entity();
@@ -1526,6 +1552,7 @@ impl WorkspaceWindow {
         self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
+        self.tab_bounds.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
             self.add(
@@ -2217,9 +2244,9 @@ impl WorkspaceWindow {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
-                            workspace.tab_menu(&menu_id, window, cx);
+                            workspace.tab_menu(&menu_id, Some(event.position), window, cx);
                         }),
                     )
                     .on_key_down(
@@ -2227,7 +2254,7 @@ impl WorkspaceWindow {
                             let key = &event.keystroke;
                             if key.key == "f10" && key.modifiers.shift && !event.is_held {
                                 cx.stop_propagation();
-                                workspace.tab_menu(&keyboard_id, window, cx);
+                                workspace.tab_menu(&keyboard_id, None, window, cx);
                             }
                         }),
                     )
@@ -2289,7 +2316,21 @@ impl WorkspaceWindow {
                                 cx.stop_propagation();
                                 workspace.close_tab(&close_id, window, cx)
                             })),
-                    ),
+                    )
+                    .relative()
+                    .child({
+                        let (workspace, tab) = (cx.entity(), tab.clone());
+                        canvas(
+                            move |bounds, _, cx| {
+                                workspace.update(cx, |workspace, _| {
+                                    workspace.tab_bounds.insert(tab.clone(), bounds)
+                                });
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    }),
             );
         }
         let pane_id = pane.id.clone();

@@ -1,13 +1,18 @@
 //! Page operations from a view (M18, section 9.2): the page list's selection, the commands that act on
 //! it (Electron's page context menu and selection bar), and the reading position each view keeps through
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
-use super::{Source, Viewer};
+use super::{Source, Viewer, controls::Choice};
 use crate::{
     engine::Error,
     history::pages::PageMap,
     layout::PageBox,
     pilot_edit::{Margins, PageOp, Paged, extract_name},
-    shell::settings::Settings,
+    shell::{
+        commands::{Action, Focus},
+        menu_icons,
+        settings::Settings,
+    },
+    ui,
 };
 use gpui::{Context, Modifiers, PathPromptOptions};
 use serde_json::json;
@@ -104,6 +109,78 @@ impl Viewer {
             pages: vec![page as u32 - 1],
             generation: self.shown_generation(),
         }
+    }
+
+    /// Stable's page menu (`PdfPageContextMenu.vue`) for `targets`: the pages it acts on, then the
+    /// page commands, each acting on `targets` as they are now (T1).
+    pub(super) fn page_menu_entries(
+        &self,
+        targets: Targets,
+        focus: Focus,
+        cx: &gpui::App,
+    ) -> Vec<ui::MenuEntry<Choice>> {
+        use Action::*;
+        let strings = &cx.global::<Settings>().active.strings;
+        let label = |page: u32| {
+            let page = page as usize + 1;
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.labels.label(page))
+                .unwrap_or_else(|| page.to_string())
+        };
+        let title = match targets.pages[..] {
+            [] => return Vec::new(),
+            [page] => strings
+                .text("pageOps.pageTarget")
+                .replace("{page}", &format!("\u{2068}{}\u{2069}", label(page))),
+            _ => strings.count("pageOps.pagesSelected", targets.pages.len()),
+        };
+        let row = |action: Action, focus: Focus| -> ui::MenuEntry<Choice> {
+            let state = action.state(focus);
+            let mut item = ui::MenuItem::new(
+                Choice::Command {
+                    action,
+                    target: state.target,
+                    pages: Some(targets.clone()),
+                },
+                strings.text(action.descriptor().1),
+            )
+            .icon(menu_icons::icon(action))
+            .disabled(!state.enabled);
+            if action == DeletePages {
+                item = item.danger();
+            }
+            item.into()
+        };
+        let mut entries = vec![
+            ui::MenuEntry::Label(title.into()),
+            row(DeletePages, focus),
+            row(ExtractPages, focus),
+            ui::MenuEntry::Separator,
+            row(RotatePagesClockwise, focus),
+            row(RotatePagesCounterclockwise, focus),
+            ui::MenuEntry::Separator,
+            row(InsertPagesBefore, focus),
+            row(InsertPagesAfter, focus),
+        ];
+        // One page: Reset when it is the opening page, else Set it.
+        if let [page] = targets.pages[..] {
+            let here = Focus {
+                here: page,
+                ..focus
+            };
+            let opening = focus.opening.flatten() == Some(page);
+            entries.push(ui::MenuEntry::Separator);
+            entries.push(row(
+                if opening {
+                    ResetOpeningPage
+                } else {
+                    SetOpeningPage
+                },
+                here,
+            ));
+        }
+        entries
     }
 
     /// Whether pages chosen on the bytes of `generation` still name the same pages. When they do not,

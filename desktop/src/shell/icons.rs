@@ -59,6 +59,29 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:minus" => include_bytes!("../../assets/phosphor/minus.svg"),
         "ph:square" => include_bytes!("../../assets/phosphor/square.svg"),
         "ph:copy-simple" => include_bytes!("../../assets/phosphor/copy-simple.svg"),
+        "ph:arrow-line-right" => include_bytes!("../../assets/phosphor/arrow-line-right.svg"),
+        "ph:arrow-square-out" => include_bytes!("../../assets/phosphor/arrow-square-out.svg"),
+        "ph:caret-left" => include_bytes!("../../assets/phosphor/caret-left.svg"),
+        "ph:check" => include_bytes!("../../assets/phosphor/check.svg"),
+        "ph:clock" => include_bytes!("../../assets/phosphor/clock.svg"),
+        "ph:crop" => include_bytes!("../../assets/phosphor/crop.svg"),
+        "ph:cursor-text" => include_bytes!("../../assets/phosphor/cursor-text.svg"),
+        "ph:export" => include_bytes!("../../assets/phosphor/export.svg"),
+        "ph:file-plus" => include_bytes!("../../assets/phosphor/file-plus.svg"),
+        "ph:file-text" => include_bytes!("../../assets/phosphor/file-text.svg"),
+        "ph:gauge" => include_bytes!("../../assets/phosphor/gauge.svg"),
+        "ph:images" => include_bytes!("../../assets/phosphor/images.svg"),
+        "ph:scissors" => include_bytes!("../../assets/phosphor/scissors.svg"),
+        "ph:square-split-horizontal" => {
+            include_bytes!("../../assets/phosphor/square-split-horizontal.svg")
+        }
+        "ph:square-split-vertical" => {
+            include_bytes!("../../assets/phosphor/square-split-vertical.svg")
+        }
+        "ph:stack" => include_bytes!("../../assets/phosphor/stack.svg"),
+        "ph:text-aa" => include_bytes!("../../assets/phosphor/text-aa.svg"),
+        "ph:text-columns" => include_bytes!("../../assets/phosphor/text-columns.svg"),
+        "ph:x-circle" => include_bytes!("../../assets/phosphor/x-circle.svg"),
         _ => return None,
     })
 }
