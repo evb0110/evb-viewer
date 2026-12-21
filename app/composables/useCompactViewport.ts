@@ -1,3 +1,4 @@
+// CI timing probe: app/renderer PR (4/4)
 import { computed, onScopeDispose, ref, type Ref } from 'vue';
 import { isElectronRoutePath } from '@app/utils/platform';
 
