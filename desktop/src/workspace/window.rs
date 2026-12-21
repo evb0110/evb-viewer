@@ -298,6 +298,34 @@ pub(super) struct WindowNotice {
     pub kept_original_for: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SplitChoice {
+    Direction(Direction),
+    AnotherView,
+    OpenFile,
+    NewWhiteboard,
+    MoveTab(String),
+    JoinPanes,
+}
+
+fn split_direction_icon(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Left => "ph:arrow-left",
+        Direction::Right => "ph:arrow-right",
+        Direction::Up => "ph:arrow-up",
+        Direction::Down => "ph:arrow-down",
+    }
+}
+
+fn split_direction_label(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Left => "menu.splitEditorLeft",
+        Direction::Right => "menu.splitEditorRight",
+        Direction::Up => "menu.splitEditorUp",
+        Direction::Down => "menu.splitEditorDown",
+    }
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -322,6 +350,14 @@ pub struct WorkspaceWindow {
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
+    /// Each pane's split-view trigger button as last painted.
+    pane_split_bounds: HashMap<String, Bounds<Pixels>>,
+    /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
+    split_menu: Entity<ui::Menu<SplitChoice>>,
+    /// Selected split direction in the split-view menu (defaults to Right).
+    split_direction: Direction,
+    /// Pane that currently owns the open split-view menu.
+    split_menu_pane: Option<String>,
     /// The pane edge a dragged tab would split now, previewed on that pane.
     split_preview: Option<(String, Direction)>,
     dragging: Option<String>,
@@ -341,6 +377,8 @@ pub struct WorkspaceWindow {
     frame_rendered: bool,
     ready: Option<oneshot::Sender<()>>,
     _activation: Option<Subscription>,
+    _split_menu_chosen: Subscription,
+    _split_menu_closed: Subscription,
     _restore_focus: Subscription,
 }
 
@@ -450,6 +488,22 @@ impl WorkspaceWindow {
             }
         });
         let restored = !model.tabs().is_empty();
+        let split_menu = ui::Menu::new(cx);
+        let _split_menu_chosen = cx.subscribe_in(
+            &split_menu,
+            window,
+            |workspace, _, chosen: &ui::MenuChosen<SplitChoice>, window, cx| {
+                workspace.run_split_choice(chosen.0.clone(), window, cx);
+            },
+        );
+        let _split_menu_closed = cx.subscribe_in(
+            &split_menu,
+            window,
+            |workspace, _, _: &ui::menu::MenuClosed, _, cx| {
+                workspace.split_menu_pane = None;
+                cx.notify();
+            },
+        );
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
             model,
@@ -469,6 +523,10 @@ impl WorkspaceWindow {
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
+            pane_split_bounds: HashMap::new(),
+            split_menu,
+            split_direction: Direction::Right,
+            split_menu_pane: None,
             split_preview: None,
             dragging: None,
             // The first frame names the window.
@@ -483,6 +541,8 @@ impl WorkspaceWindow {
             frame_rendered: false,
             ready,
             _activation: Some(activation),
+            _split_menu_chosen,
+            _split_menu_closed,
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
@@ -1488,7 +1548,334 @@ impl WorkspaceWindow {
         self.split_pane(&active, direction, linked, window, cx);
     }
 
-    /// A new pane on the `direction` side of `target`: a second view of the tab in front when
+    /// Opens the title-row split-view menu (`PaneSplitMenu.vue`) for `pane_id`
+    /// anchored below its split button via C3 `ui::Menu`.
+    pub(super) fn open_split_menu(
+        &mut self,
+        pane_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.model.pane(pane_id).cloned() else {
+            return;
+        };
+        if !self.outgoing.is_empty() || !self.incoming.is_empty() {
+            return;
+        }
+        let can_split = self.model.can_split();
+        let can_join = self.model.panes.len() > 1;
+        if !can_split && !can_join {
+            return;
+        }
+        let can_link = pane
+            .active
+            .as_deref()
+            .and_then(|tab| self.tabs.get(tab))
+            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
+        entries.push(ui::MenuEntry::Label(
+            strings.text("tabs.splitView").to_owned().into(),
+        ));
+        let directions = [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ]
+        .into_iter()
+        .map(|direction| {
+            ui::MenuItem::new(
+                SplitChoice::Direction(direction),
+                strings.text(split_direction_label(direction)).to_owned(),
+            )
+            .icon(split_direction_icon(direction))
+            .checked(direction == self.split_direction)
+            .into()
+        })
+        .collect();
+        entries.push(ui::MenuEntry::Submenu {
+            label: strings
+                .text(split_direction_label(self.split_direction))
+                .to_owned()
+                .into(),
+            icon: Some(split_direction_icon(self.split_direction)),
+            disabled: !can_split,
+            entries: directions,
+        });
+        entries.push(ui::MenuEntry::Separator);
+        if can_link {
+            entries.push(
+                ui::MenuItem::new(
+                    SplitChoice::AnotherView,
+                    strings.text("tabs.anotherView").to_owned(),
+                )
+                .icon("ph:copy")
+                .disabled(!can_split)
+                .into(),
+            );
+        }
+        entries.push(
+            ui::MenuItem::new(
+                SplitChoice::OpenFile,
+                strings.text("menu.openFile").to_owned(),
+            )
+            .icon("ph:folder-open")
+            .disabled(!can_split)
+            .into(),
+        );
+        entries.push(
+            ui::MenuItem::new(
+                SplitChoice::NewWhiteboard,
+                strings.text("menu.newWhiteboard").to_owned(),
+            )
+            .icon("ph:chalkboard-simple")
+            .disabled(!can_split)
+            .into(),
+        );
+        let other_tabs: Vec<(String, String)> = pane
+            .tabs
+            .iter()
+            .filter(|tab| pane.active.as_deref() != Some(tab.as_str()) && !self.moving(tab))
+            .filter_map(|tab| {
+                let viewer = self.tabs.get(tab)?;
+                let mut title = viewer.read(cx).title(cx);
+                if title.is_empty() {
+                    title = strings.text("tabs.newTab").to_owned();
+                }
+                Some((tab.clone(), title))
+            })
+            .collect();
+        if !other_tabs.is_empty() {
+            entries.push(ui::MenuEntry::Separator);
+            entries.push(ui::MenuEntry::Label(
+                strings.text("tabs.moveOpenTab").to_owned().into(),
+            ));
+            for (tab_id, title) in other_tabs {
+                entries.push(
+                    ui::MenuItem::new(SplitChoice::MoveTab(tab_id), title)
+                        .icon("ph:file-text")
+                        .disabled(!can_split)
+                        .into(),
+                );
+            }
+        }
+        if can_join {
+            entries.push(ui::MenuEntry::Separator);
+            entries.push(
+                ui::MenuItem::new(
+                    SplitChoice::JoinPanes,
+                    strings.text("tabs.joinPanes").to_owned(),
+                )
+                .icon("ph:stack-plus")
+                .into(),
+            );
+        }
+        let bounds = self
+            .pane_split_bounds
+            .get(pane_id)
+            .copied()
+            .unwrap_or(Bounds {
+                origin: gpui::point(px(0.), px(0.)),
+                size: size(px(0.), px(chrome::ROW)),
+            });
+        let label = strings.text("tabs.splitView").to_owned();
+        self.split_menu_pane = Some(pane_id.to_owned());
+        self.split_menu.update(cx, |menu, cx| {
+            menu.open(
+                label,
+                entries,
+                ui::MenuAnchor::Below(bounds),
+                tokens::MENU_MIN_WIDTH,
+                window,
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    fn run_split_choice(
+        &mut self,
+        choice: SplitChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self
+            .split_menu_pane
+            .clone()
+            .unwrap_or_else(|| self.model.active_pane.clone());
+        if self.model.pane(&pane_id).is_none() {
+            return;
+        }
+        match choice {
+            SplitChoice::Direction(direction) => {
+                self.split_direction = direction;
+                let pane = pane_id.clone();
+                let entity = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    entity.update(cx, |workspace, cx| {
+                        workspace.open_split_menu(&pane, window, cx);
+                    });
+                });
+            }
+            SplitChoice::AnotherView => {
+                self.split_pane(&pane_id, self.split_direction, true, window, cx);
+            }
+            SplitChoice::OpenFile => {
+                let direction = self.split_direction;
+                let prompt = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("toolbar.openPdf")
+                    .to_owned();
+                let response = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: Some(prompt.into()),
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = response.await;
+                    let _ = this.update_in(cx, |workspace, window, cx| {
+                        if let Ok(Ok(Some(paths))) = outcome
+                            && !paths.is_empty()
+                        {
+                            workspace.split_pane(&pane_id, direction, false, window, cx);
+                            crate::application::submit(paths, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            SplitChoice::NewWhiteboard => {
+                let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
+                match crate::whiteboard::create_whiteboard_file(&root) {
+                    Ok(path) => {
+                        let Some(new_pane) = self.model.split_pane(&pane_id, self.split_direction)
+                        else {
+                            return;
+                        };
+                        let id = self.add(
+                            Seed {
+                                pane: Some(new_pane),
+                                ..Seed::of(TabSeed {
+                                    path: Some(path.clone()),
+                                    ..TabSeed::default()
+                                })
+                            },
+                            false,
+                            window,
+                            cx,
+                        );
+                        self.activate(&id, window, cx);
+                        session::log(
+                            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                    }
+                }
+            }
+            SplitChoice::MoveTab(tab_id) => {
+                if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {
+                    return;
+                }
+                let Some(new_pane) = self.model.split_pane(&pane_id, self.split_direction) else {
+                    return;
+                };
+                if self.model.move_to(&tab_id, &new_pane, None) {
+                    self.record_activation(&tab_id);
+                    self.focus_active(window, cx);
+                    self.sync_context(cx);
+                    self.reconcile_tab_lifecycle(cx);
+                    self.schedule_checkpoint(cx);
+                    cx.notify();
+                }
+            }
+            SplitChoice::JoinPanes => self.join_panes(&pane_id, window, cx),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn split_menu_open(&self, cx: &App) -> bool {
+        self.split_menu.read(cx).is_open()
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_split_another_view_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_menu
+            .update(cx, |menu, cx| menu.close(window, cx));
+        self.run_split_choice(SplitChoice::AnotherView, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_split_move_tab_for_test(
+        &mut self,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_menu
+            .update(cx, |menu, cx| menu.close(window, cx));
+        self.run_split_choice(SplitChoice::MoveTab(tab.to_owned()), window, cx);
+    }
+
+    /// Collapses every pane into `target`, closing redundant linked views of
+    /// shared documents while preserving `target`'s selected view (`joinPanes`).
+    pub(super) fn join_panes(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.panes.len() <= 1 || !self.outgoing.is_empty() || !self.incoming.is_empty() {
+            return;
+        }
+        let Some(selected) = self.model.pane(target).and_then(|pane| pane.active.clone()) else {
+            return;
+        };
+        let mut seen = BTreeSet::new();
+        let all_tabs = self.model.tabs();
+        let ordered = std::iter::once(selected.clone())
+            .chain(all_tabs.into_iter().filter(|id| id != &selected));
+        let mut redundant = Vec::new();
+        for id in ordered {
+            let Some(shared) = self.tabs.get(&id).and_then(|v| v.read(cx).shared()) else {
+                continue;
+            };
+            let key = shared.read(cx).key;
+            if !seen.insert(key) && shared.read(cx).views() > 1 {
+                redundant.push(id);
+            }
+        }
+        for id in redundant {
+            self.remove_tab(&id, window, cx);
+        }
+        let incoming: Vec<String> = self
+            .model
+            .panes
+            .iter()
+            .filter(|pane| pane.id != target)
+            .flat_map(|pane| pane.tabs.iter().cloned())
+            .collect();
+        for id in incoming {
+            self.model.move_to(&id, target, None);
+        }
+        self.maximized_pane = None;
+        if self.tabs.contains_key(&selected) {
+            self.activate(&selected, window, cx);
+        } else {
+            self.focus_active(window, cx);
+            self.sync_context(cx);
+            self.reconcile_tab_lifecycle(cx);
+            self.schedule_checkpoint(cx);
+            cx.notify();
+        }
+    }
+
+    /// A new pane on the `direction` side of `target`: a second view of `target`'s shown tab when
     /// `linked`, otherwise an empty tab.
     fn split_pane(
         &mut self,
@@ -1500,7 +1887,10 @@ impl WorkspaceWindow {
     ) {
         let seed = if linked {
             let Some(seed) = self
-                .active_viewer()
+                .model
+                .pane(target)
+                .and_then(|pane| pane.active.as_deref())
+                .and_then(|tab| self.tabs.get(tab))
                 .and_then(|viewer| viewer.read(cx).linked_seed(cx))
             else {
                 return;
@@ -2439,6 +2829,138 @@ impl WorkspaceWindow {
                 workspace.model.activate_pane(&pane_id);
                 workspace.run(Action::NewTab, window, cx)
             }));
+        let can_split = self.model.can_split();
+        let can_join = self.model.panes.len() > 1;
+        let split_disabled =
+            (!can_split && !can_join) || !self.outgoing.is_empty() || !self.incoming.is_empty();
+        let split_open = self.split_menu.read(cx).is_open()
+            && self.split_menu_pane.as_deref() == Some(pane.id.as_str());
+        let split_label = strings.text("tabs.splitView").to_owned();
+        let split_pane_id = pane.id.clone();
+        let split_bounds_pane = pane.id.clone();
+        let split_workspace = cx.entity();
+        let split_trigger = div()
+            .id(gpui::SharedString::from(format!("pane-split-{}", pane.id)))
+            .debug_selector(|| format!("pane-split-{}", pane.id))
+            .role(Role::Button)
+            .keyboard_control(theme)
+            .aria_label(split_label.clone())
+            .occlude()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .self_center()
+            .w(px(tokens::TAB_NEW_WIDTH * scale))
+            .h(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
+            .mr(px(tokens::SPACE_SM * scale))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .when(split_open, |btn| {
+                btn.bg(theme.subtle_hover).text_color(theme.primary)
+            })
+            .when(!split_open, |btn| btn.text_color(theme.dimmed))
+            .when(split_disabled, |btn| btn.opacity(tokens::OPACITY_DISABLED))
+            .when(!split_disabled, |btn| {
+                btn.cursor_pointer()
+                    .hover(move |s| s.bg(theme.subtle_hover).text_color(theme.text))
+            })
+            .tooltip(ui::tooltip(split_label, ""))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(
+                svg()
+                    .path("ph:square-split-horizontal")
+                    .size(px(14. * scale))
+                    .text_color(if split_open {
+                        theme.primary
+                    } else {
+                        theme.dimmed
+                    }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        split_workspace.update(cx, |workspace, _| {
+                            workspace
+                                .pane_split_bounds
+                                .insert(split_bounds_pane.clone(), bounds);
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when(!split_disabled, |btn| {
+                btn.on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                    if workspace.split_menu.read(cx).is_open()
+                        && workspace.split_menu_pane.as_deref() == Some(split_pane_id.as_str())
+                    {
+                        workspace
+                            .split_menu
+                            .update(cx, |menu, cx| menu.close(window, cx));
+                    } else {
+                        workspace.open_split_menu(&split_pane_id, window, cx);
+                    }
+                }))
+            });
+
+        // End-of-title-row sidebar toggle reusing Track E's `toggle-sidebar` command (#2742).
+        let sidebar_toggle = (top && right_edge).then(|| {
+            let action = Action::Reader(Command::ToggleSidebar);
+            let focus = self
+                .active_viewer()
+                .map(|viewer| viewer.read(cx).menu_focus(window, cx).0)
+                .unwrap_or_default();
+            let state = action.state(focus);
+            let label = strings.text("toolbar.toggleSidebar").to_owned();
+            let shortcut = action.hint();
+            let active = state.selected;
+            let enabled = state.enabled;
+            div()
+                .id("title-row-sidebar-toggle")
+                .debug_selector(|| "title-row-sidebar-toggle".to_owned())
+                .role(Role::Button)
+                .keyboard_control(theme)
+                .aria_label(label.clone())
+                .when(!shortcut.is_empty(), |btn| {
+                    btn.aria_keyshortcuts(shortcut.clone())
+                })
+                .aria_selected(active)
+                .occlude()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .self_center()
+                .w(px(tokens::TAB_NEW_WIDTH * scale))
+                .h(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
+                .mr(px(tokens::SPACE_SM * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .when(active, |btn| {
+                    btn.bg(theme.selected).text_color(theme.primary)
+                })
+                .when(!active, |btn| btn.text_color(theme.dimmed))
+                .when(!enabled, |btn| btn.opacity(tokens::OPACITY_DISABLED))
+                .when(enabled, |btn| {
+                    btn.cursor_pointer()
+                        .hover(move |s| s.bg(theme.subtle_hover).text_color(theme.text))
+                })
+                .tooltip(ui::tooltip(label, shortcut))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .child(
+                    svg()
+                        .path("ph:sidebar-simple")
+                        .size(px(14. * scale))
+                        .text_color(if active { theme.primary } else { theme.dimmed }),
+                )
+                .when(enabled, |btn| {
+                    btn.on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                        workspace.dispatch_viewer_action(action, Origin::Toolbar, window, cx);
+                    }))
+                })
+        });
+
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
             .flex()
@@ -2458,7 +2980,9 @@ impl WorkspaceWindow {
                     .items_stretch()
                     .child(list)
                     .child(new_tab),
-            );
+            )
+            .child(split_trigger)
+            .children(sidebar_toggle);
         if title_row {
             strip = chrome::drag_area(strip, &self.title_drag);
         }
@@ -3103,6 +3627,7 @@ impl Render for WorkspaceWindow {
         // Below the panes, so the top panes' strips stay the window's top row.
         .children(notices)
         .children(overlays)
+        .children(ui::menu_layer(&self.split_menu, cx))
     }
 }
 

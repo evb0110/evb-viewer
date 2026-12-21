@@ -1417,3 +1417,136 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// C2 follow-up: the title-row split-view menu opens on C3 `ui::Menu`, supports
+/// direction changes, linked Another View, Move Open Tab, and Join Panes.
+#[gpui::test]
+fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("c2-split-menu");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, _beta, gamma) = (&tabs[0], &tabs[1], &tabs[2]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    let first_pane = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
+        .unwrap();
+    // Open the split-view menu on the single pane.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap(),
+        "split-view menu must open"
+    );
+
+    // Choose "Another view of this PDF" (first enabled action after Direction submenu -> down + enter,
+    // or navigate cleanly via menu items). Verify linked split creates a second pane.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.choose_split_another_view_for_test(window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let after_link = panes(handle, &mut view);
+    assert_eq!(after_link.len(), 2, "Another View must split into 2 panes");
+    assert_eq!(after_link[0].len(), 3);
+    assert_eq!(after_link[1].len(), 1);
+
+    // Move inactive tab `alpha` into a third pane via the split menu.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_move_tab_for_test(alpha, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(
+        panes(handle, &mut view).len(),
+        3,
+        "Move Open Tab must split into a 3rd pane"
+    );
+
+    // Join all panes back into `first_pane`: closes the redundant linked view of `gamma`
+    // while preserving the 3 distinct tabs (`alpha`, `beta`, `gamma`).
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.join_panes(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let joined = panes(handle, &mut view);
+    assert_eq!(joined.len(), 1, "Join Panes collapses back to 1 pane");
+    assert_eq!(
+        joined[0].len(),
+        3,
+        "Join Panes closes the redundant linked view and keeps all 3 distinct tabs"
+    );
+    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// C2 follow-up: the end-of-title-row sidebar toggle reuses Track E's
+/// `toggle-sidebar` command and reflects open/closed state.
+#[gpui::test]
+fn c2_title_row_sidebar_toggle_reuses_command_and_shows_state(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("c2-sidebar-toggle");
+    let pdf = root.join("book.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        window::open(
+            options,
+            vec![Seed::blank(), Seed::opened(Ok(opened))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    let click_sidebar = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view
+            .debug_bounds("title-row-sidebar-toggle")
+            .expect("title-row sidebar toggle drawn");
+        view.simulate_click(bounds.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+    };
+    let sidebar_open = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, window, cx| {
+                let (_, tabs) = w.agent_tabs();
+                let active = w.agent_tabs().0.unwrap().clone();
+                let viewer = tabs.into_iter().find(|(id, ..)| **id == active).unwrap().3;
+                viewer.read(cx).menu_focus(window, cx).0.sidebar
+            })
+            .unwrap()
+    };
+
+    assert!(!sidebar_open(&mut view), "sidebar starts closed");
+    click_sidebar(&mut view);
+    assert!(
+        sidebar_open(&mut view),
+        "clicking title-row toggle opens sidebar via toggle-sidebar"
+    );
+    click_sidebar(&mut view);
+    assert!(
+        !sidebar_open(&mut view),
+        "clicking title-row toggle again closes sidebar"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
