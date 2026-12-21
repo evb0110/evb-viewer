@@ -1687,6 +1687,7 @@ dependencies = [
  "raw-window-handle",
  "rcgen",
  "regex",
+ "regex-syntax",
  "rustls",
  "serde",
  "serde_json",
