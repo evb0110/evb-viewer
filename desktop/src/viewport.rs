@@ -699,6 +699,25 @@ pub struct Viewer {
     health: health::Health,
 }
 
+/// Computes the aspect-preserving idle preview dimensions, scale, and intrinsic
+/// page rotation for `page_box` so rotated and tall pages fit without cropping (R04.1).
+fn idle_preview_raster(page_box: PageBox) -> Option<(u32, u32, f64, u16)> {
+    const MAX_PREVIEW_HEIGHT_PX: u32 = 512;
+    let (natural_w, natural_h) = page_box.turned_size(0);
+    if natural_w <= 0.0 || natural_h <= 0.0 {
+        return None;
+    }
+    let mut width = crate::preview_cache::PREVIEW_WIDTH_PX;
+    let mut scale = f64::from(width) / natural_w;
+    let mut height = (natural_h * scale).round().max(1.0) as u32;
+    if height > MAX_PREVIEW_HEIGHT_PX {
+        scale = f64::from(MAX_PREVIEW_HEIGHT_PX) / natural_h;
+        height = MAX_PREVIEW_HEIGHT_PX;
+        width = (natural_w * scale).round().max(1.0) as u32;
+    }
+    Some((width, height, scale, page_box.rotation % 360))
+}
+
 impl Viewer {
     fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = cx
@@ -2550,7 +2569,7 @@ impl Viewer {
                     continue;
                 }
                 if document.tiles.all_ready(&page_keys)
-                    || document.tiles.stand_ins(&probe).next().is_some()
+                    || document.tiles.has_visible_stand_in(&probe, &page_keys)
                 {
                     continue;
                 }
@@ -3071,15 +3090,11 @@ impl Viewer {
         let Some(page_box) = document.pages.get(page as usize - 1) else {
             return;
         };
-        let (natural_w, natural_h) = page_box.turned_size(0);
-        if natural_w <= 0.0 || natural_h <= 0.0 {
+        let Some((width, height, scale, rotation)) = idle_preview_raster(*page_box) else {
             document.preview_cached_pages.insert(page);
             return;
-        }
-        let width = crate::preview_cache::PREVIEW_WIDTH_PX;
-        let scale = f64::from(width) / natural_w;
-        let height = (natural_h * scale).round().clamp(1.0, 512.0) as u32;
-        let (matrix, _, _) = page_transform(page_box.view_box, page_box.user_unit, scale, 0);
+        };
+        let (matrix, _, _) = page_transform(page_box.view_box, page_box.user_unit, scale, rotation);
         let next_id = self.tile_request_id.wrapping_add(1);
         self.tile_request_id = next_id;
         let key = TileKey {
@@ -5020,5 +5035,43 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn idle_preview_raster_respects_intrinsic_rotation_and_fits_tall_pages_without_cropping() {
+        // 1. Intrinsically rotated 320x160 page (/Rotate 90, 180, 270) must pass its
+        // intrinsic rotation to page_transform instead of 0 (R04.1).
+        for rot in [90u16, 180, 270] {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 320.0, 160.0],
+                rotation: rot,
+                user_unit: 1.0,
+            };
+            let (w, h, scale, transform_rot) = idle_preview_raster(page).unwrap();
+            assert_eq!(
+                transform_rot, rot,
+                "intrinsic /Rotate {rot} must be preserved"
+            );
+            let (tw, th) = page.turned_size(0);
+            assert_eq!(w, crate::preview_cache::PREVIEW_WIDTH_PX);
+            assert!((scale - f64::from(w) / tw).abs() < 1e-6);
+            assert_eq!(h, (th * scale).round() as u32);
+        }
+
+        // 2. Tall 160x1280 page: clamping height to 512 must also reduce scale & width
+        // proportionally (64x512 at scale 0.4) instead of cropping half the page (R04.1).
+        let tall = PageBox {
+            view_box: [0.0, 0.0, 160.0, 1280.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let (w, h, scale, rot) = idle_preview_raster(tall).unwrap();
+        assert_eq!(rot, 0);
+        assert_eq!(h, 512);
+        assert_eq!(
+            w, 64,
+            "tall page preview must shrink width proportionally to fit 512px height"
+        );
+        assert!((scale - 512.0 / 1280.0).abs() < 1e-6);
     }
 }
