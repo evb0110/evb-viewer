@@ -1690,17 +1690,12 @@ fn publish(
             )
         }
         Err(error) => {
-            let mut error = store_error(error);
-            // As in Stable, distinguish an unwritable file from its folder
-            // only after a denial. The store's probe never creates or truncates.
-            if error.code == "permission-denied"
-                && target_destination.as_deref().is_some_and(|path| {
-                    store::publication::assert_writable(path)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-                })
-            {
-                error.code = "file-read-only".into();
-            }
+            let baseline = if save_as.is_none() {
+                state.baseline.as_deref()
+            } else {
+                None
+            };
+            let error = save_error(error, target_destination.as_deref(), baseline);
             (unsaved(bindings), Err(error), kept_originals)
         }
     }
@@ -1810,6 +1805,34 @@ fn write_error_code(error: &std::io::Error) -> &'static str {
         StorageFull | QuotaExceeded => "disk-full",
         _ => "publication",
     }
+}
+
+fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) -> Error {
+    // On Windows a reader may allow writing but deny rename. The store
+    // keeps its journal after staging. Only name the lock when the file
+    // still matches the original. Otherwise the outcome remains unknown.
+    if let StoreError::Publication(failure) = &error
+        && failure.external_write_committed.is_none()
+        && let StoreError::Io(cause) = &failure.cause
+        && write_error_code(cause) == "file-busy"
+        && let (Some(path), Some(baseline)) = (target, baseline)
+        && let Ok(found) = store::witness::path_fact(path)
+        && store::witness::same(found.as_deref(), Some(baseline))
+    {
+        return Error::new("file-busy", cause);
+    }
+    let mut error = store_error(error);
+    // As in Stable, distinguish an unwritable file from its folder only
+    // after a denial. The store's probe never creates or truncates.
+    if error.code == "permission-denied"
+        && target.is_some_and(|path| {
+            store::publication::assert_writable(path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        })
+    {
+        error.code = "file-read-only".into();
+    }
+    error
 }
 
 fn store_error(error: StoreError) -> Error {

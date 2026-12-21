@@ -46,6 +46,28 @@ fn save_codes_preserve_the_publication_failure() {
 }
 
 #[test]
+fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains() {
+    let root = store::testing::scratch("held-after-staging");
+    let path = root.join("target.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let baseline = store::witness::path_fact(&path).unwrap();
+    let refused = || {
+        let cause = StoreError::Io(std::io::ErrorKind::ResourceBusy.into());
+        save_error(
+            StoreError::publication(cause, None, None),
+            Some(&path),
+            baseline.as_deref(),
+        )
+    };
+    let held = refused();
+    std::fs::write(&path, b"changed").unwrap();
+    let uncertain = refused();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(held.code, "file-busy");
+    assert_eq!(uncertain.code, "publication");
+}
+
+#[test]
 fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
     let mut session = PilotEdit::new("unused.pdf".into(), None);
     assert!(session.highlight(0, page(), &[]).is_err());
