@@ -315,7 +315,7 @@ jobs:
         run: |
           cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
           cargo clippy --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
-          cargo test --locked --offline --target "$TARGET" --workspace --all-targets --no-run
+          cargo test --locked --offline --target "$TARGET" --workspace --no-run
 
   warm_desktop_win_release:
     name: Warm Desktop Windows Release Cache

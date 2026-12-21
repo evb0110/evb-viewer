@@ -422,7 +422,7 @@ jobs:
 
       - name: Verify Markdown links and anchors (docs-only fast path)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only == 'true' }}
-        run: pnpm exec vitest run --project unit-policy tests/unit/scripts/markdownLinkPolicy.test.ts
+        run: node scripts/ci/check-markdown-links.mjs
 
       - name: Restore lint caches
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' }}
@@ -1208,7 +1208,7 @@ jobs:
           if ((${#pkg_args[@]} == 0)); then
             pkg_args=(--workspace)
           fi
-          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets
+          cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
 
       - name: D09 dependency tree report
         if: ${{ matrix.target != 'x86_64-pc-windows-msvc' }}

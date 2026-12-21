@@ -1682,6 +1682,40 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
         });
 
+        it('keeps the docs-only fast lint path independent of .nuxt/tsconfig.json', () => {
+            const docsSelection = classifyChangedFiles(['docs/gpui-next-parity.md'], { event: 'pull_request' });
+            expect(docsSelection.docsOnly).toBe(true);
+            expect(docsSelection.selected).toEqual(['publication_policy', 'lint']);
+
+            const ciSource = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+            const fastStepMatch = /Verify Markdown links and anchors \(docs-only fast path\)[\s\S]{0,300}run:\s*(.+)/u.exec(ciSource);
+            expect(fastStepMatch?.[1]?.trim()).toBe('node scripts/ci/check-markdown-links.mjs');
+
+            const tmpRepo = mkdtempSync(join(tmpdir(), 'evb-docs-only-lint-'));
+            try {
+                mkdirSync(join(tmpRepo, 'docs'), { recursive: true });
+                writeFileSync(join(tmpRepo, 'docs/gpui-next-parity.md'), '# GPUI Parity\n\nSee [anchor](#gpui-parity).\n', 'utf8');
+                const ok = spawnSync(process.execPath, [resolve(process.cwd(), 'scripts/ci/check-markdown-links.mjs'), '--root', tmpRepo], {
+                    encoding: 'utf8',
+                });
+                expect(ok.status, ok.stderr).toBe(0);
+                expect(ok.stdout).toContain('valid across 1 file(s)');
+
+                writeFileSync(join(tmpRepo, 'docs/gpui-next-parity.md'), '# GPUI Parity\n\nSee [broken](missing.md).\n', 'utf8');
+                const bad = spawnSync(
+                    process.execPath,
+                    [resolve(process.cwd(), 'scripts/ci/check-markdown-links.mjs'), '--root', tmpRepo],
+                    {
+                        encoding: 'utf8',
+                    },
+                );
+                expect(bad.status).toBe(1);
+                expect(bad.stderr).toContain('missing.md (target does not exist)');
+            } finally {
+                rmSync(tmpRepo, { recursive: true, force: true });
+            }
+        });
+
         it('requires desktop_native, desktop_native_windows_exe, and the desktop-only decision before accepting a desktop-only selection', () => {
             const needs = makeNeeds(['desktop/src/main.rs']);
             expect(needs.changed_areas.outputs.desktop_only).toBe('true');
