@@ -2367,8 +2367,8 @@ export default {
 
             openPermissionDenied: 'Il sistema ha negato l’accesso a «{name}».',
             openLimit: plural({
-                one: 'Puoi aprire fino a {limit} file alla volta. È stato ignorato {count} file.',
-                other: 'Puoi aprire fino a {limit} file alla volta. Sono stati ignorati {count} file.',
+                one: 'Hai selezionato {count} file, superando il limite di {limit}. Nessun file è stato aperto.',
+                other: 'Hai selezionato {count} file, superando il limite di {limit}. Nessun file è stato aperto.',
             }),
             openNotFound:
                 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato, eliminato o il suo archivio è stato cancellato.',

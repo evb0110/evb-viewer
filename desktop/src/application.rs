@@ -30,6 +30,7 @@ use std::{
     time::Duration,
 };
 
+// Each pending path can pin a file or occupy a probe thread until the OS returns.
 const MAX_FILES: usize = 64;
 const PARALLEL: usize = 4;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
@@ -49,8 +50,14 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
     std::fs::remove_file(profile.join(PANIC_FILE)).is_ok()
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 enum Activation {
     Urls(Vec<String>),
+    OverLimit {
+        attempted: u32,
+    },
+    #[serde(skip)]
     Reopen,
 }
 
@@ -82,14 +89,12 @@ pub fn argument(value: OsString, cwd: &Path) -> PathBuf {
     cwd.join(value)
 }
 
-/// Preserve the first spelling and order. One extra distinct path suffices
-/// to reject the entire activation, both at launch and in the live queue.
+/// Preserve the first spelling and order and count the whole distinct batch.
 fn distinct(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     paths
         .into_iter()
         .filter(|path| seen.insert(path.clone()))
-        .take(MAX_FILES + 1)
         .collect()
 }
 
@@ -130,11 +135,12 @@ impl<G, T> Queue<G, T> {
         self.items.front()?.path.file_name()
     }
 
-    fn enqueue(&mut self, paths: Vec<PathBuf>) -> Option<u64> {
+    fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
         let mut paths = distinct(paths);
         paths.retain(|path| !self.items.iter().any(|p| p.path == *path));
-        if self.items.len() + paths.len() > MAX_FILES {
-            return None;
+        let attempted = self.items.len() + paths.len();
+        if attempted > MAX_FILES {
+            return Err(attempted);
         }
         for path in paths {
             self.next += 1;
@@ -147,7 +153,7 @@ impl<G, T> Queue<G, T> {
                 result: None,
             });
         }
-        Some(self.next)
+        Ok(self.next)
     }
 
     fn start_probes(&mut self) -> Vec<(u64, PathBuf)> {
@@ -243,6 +249,17 @@ fn should_quit_when_last_window_closes(diagnostic: bool, quitting: bool) -> bool
     !cfg!(target_os = "macos") || diagnostic || quitting
 }
 
+fn report_limit(attempted: usize, cx: &mut App) {
+    let text = cx
+        .global::<Settings>()
+        .active
+        .strings
+        .count("errors.file.openLimit", attempted)
+        .replace("{limit}", &MAX_FILES.to_string());
+    session::reopen(cx);
+    session::add_notice(text, cx);
+}
+
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     if paths.is_empty() {
         session::reopen(cx);
@@ -251,9 +268,12 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::interrupt_install(cx);
-    let Some(last) = cx.global_mut::<Workspace>().queue.enqueue(paths) else {
-        cx.defer(|cx| session::show_error("errors.file.open", None, cx));
-        return;
+    let last = match cx.global_mut::<Workspace>().queue.enqueue(paths) {
+        Ok(last) => last,
+        Err(attempted) => {
+            cx.defer(move |cx| report_limit(attempted, cx));
+            return;
+        }
     };
     let deadline = cx.background_executor().timer(FIRST_BATCH_BUDGET);
     cx.spawn(async move |cx| {
@@ -563,6 +583,10 @@ pub fn run(
                         .iter()
                         .map(|item| file_url(item).unwrap_or_default())
                         .collect(),
+                    Activation::OverLimit { attempted } => {
+                        cx.update(|cx| report_limit(attempted as usize, cx));
+                        continue;
+                    }
                     Activation::Reopen => Vec::new(),
                 };
                 cx.update(|cx| submit(paths, cx));
@@ -616,19 +640,18 @@ mod tests {
     fn only_distinct_paths_count_toward_the_open_limit() {
         let mut queue = Queue::<(), ()>::default();
         let paths = vec![PathBuf::from("first.pdf"); MAX_FILES + 1];
-        assert_eq!(queue.enqueue(paths), Some(1));
+        assert_eq!(queue.enqueue(paths), Ok(1));
         assert_eq!(
             queue.enqueue((1..MAX_FILES).map(|i| format!("{i}.pdf").into()).collect()),
-            Some(MAX_FILES as u64)
+            Ok(MAX_FILES as u64)
         );
         assert_eq!(
             queue.enqueue(vec!["first.pdf".into()]),
-            Some(MAX_FILES as u64)
+            Ok(MAX_FILES as u64)
         );
-        assert!(
-            queue
-                .enqueue(vec!["first.pdf".into(), "extra.pdf".into()])
-                .is_none()
+        assert_eq!(
+            queue.enqueue(vec!["first.pdf".into(), "extra.pdf".into()]),
+            Err(MAX_FILES + 1)
         );
         assert_eq!(queue.items.len(), MAX_FILES);
         assert_eq!(queue.items[0].path, Path::new("first.pdf"));
@@ -681,7 +704,7 @@ mod tests {
             .map(|i| PathBuf::from(format!("{i}.pdf")))
             .collect();
         queue.enqueue(files).unwrap();
-        assert!(queue.enqueue(vec!["excess.pdf".into()]).is_none());
+        assert_eq!(queue.enqueue(vec!["excess.pdf".into()]), Err(MAX_FILES + 1));
         for (id, _) in queue.start_probes() {
             queue.probed(id, ());
         }
@@ -779,10 +802,10 @@ mod tests {
                     restored.contains(&count.to_string()),
                     "{locale}: {restored}"
                 );
-                let skipped = strings.count("errors.file.openLimit", count);
+                let limit = strings.count("errors.file.openLimit", count);
                 assert!(
-                    skipped.contains(&count.to_string()) && skipped.contains("{limit}"),
-                    "{locale}: {skipped}"
+                    limit.contains(&count.to_string()) && limit.contains("{limit}"),
+                    "{locale}: {limit}"
                 );
             }
         }

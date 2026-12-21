@@ -1,6 +1,6 @@
 //! The profile owns one local activation endpoint. The second process sends
-//! file URLs, never command-line options. No network listener, periodic timer
-//! or serialized list of a user's documents is needed.
+//! file URLs or the count of a refused batch, never command-line options.
+//! No network listener, periodic timer or stored document list is needed.
 mod predecessor;
 use crate::store::fsio;
 use futures::channel::mpsc::Sender;
@@ -65,29 +65,37 @@ fn receive(mut stream: UnixStream, sender: &mut Sender<Activation>) -> io::Resul
     }
     let mut bytes = vec![0; len];
     stream.read_exact(&mut bytes)?;
-    let urls: Vec<String> = serde_json::from_slice(&bytes)?;
-    if urls.len() > MAX_FILES {
-        return Err(io::Error::other("too many files"));
+    let activation = serde_json::from_slice(&bytes)?;
+    match &activation {
+        Activation::Urls(urls) if urls.len() <= MAX_FILES => {}
+        Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
+        _ => return Err(io::Error::other("invalid activation count")),
     }
-    sender
-        .try_send(Activation::Urls(urls))
-        .map_err(io::Error::other)?;
+    sender.try_send(activation).map_err(io::Error::other)?;
     stream.write_all(b"ok")
 }
 
 fn forward(ready: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    let urls: Vec<_> = paths
-        .iter()
-        // One malformed argument is a rejected item, not a rejected batch.
-        // An empty string is never a valid file URL at the receiving end.
-        .map(|path| {
-            url::Url::from_file_path(path)
-                .map(String::from)
-                .unwrap_or_default()
-        })
-        .collect();
-    let bytes = serde_json::to_vec(&urls)?;
-    if urls.len() > MAX_FILES || bytes.len() > LIMIT {
+    let activation = if paths.len() > MAX_FILES {
+        Activation::OverLimit {
+            attempted: u32::try_from(paths.len()).map_err(io::Error::other)?,
+        }
+    } else {
+        Activation::Urls(
+            paths
+                .iter()
+                // One malformed argument is a rejected item, not a rejected batch.
+                // An empty string is never a valid file URL at the receiving end.
+                .map(|path| {
+                    url::Url::from_file_path(path)
+                        .map(String::from)
+                        .unwrap_or_default()
+                })
+                .collect(),
+        )
+    };
+    let bytes = serde_json::to_vec(&activation)?;
+    if bytes.len() > LIMIT {
         return Err(io::Error::other("activation too large"));
     }
     let start = Instant::now();
@@ -217,7 +225,10 @@ mod tests {
         fs::remove_dir_all(profile).unwrap();
         assert!(forwarded.unwrap().is_none());
         assert_eq!(input.len(), count);
-        assert!(!matches!(rx.try_recv().unwrap(), Activation::Urls(_)));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Activation::OverLimit { attempted } if attempted as usize == count
+        ));
         assert!(rx.try_recv().is_err());
     }
 
@@ -238,7 +249,9 @@ mod tests {
             let bytes = serde_json::to_vec(&payload).unwrap();
             let mut stream = UnixStream::connect(first.directory.join("open")).unwrap();
             deadline(&stream).unwrap();
-            stream.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+            stream
+                .write_all(&(bytes.len() as u32).to_le_bytes())
+                .unwrap();
             stream.write_all(&bytes).unwrap();
             assert!(stream.read_exact(&mut [0; 2]).is_err(), "{payload}");
             assert!(rx.try_recv().is_err(), "{payload}");

@@ -75,7 +75,10 @@ fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui
             .strings
             .count("errors.file.openLimit", 69)
             .replace("{limit}", "64");
-        assert_eq!(workspaces(cx)[0].read(cx).unwrap().notice_texts(), [expected]);
+        assert_eq!(
+            workspaces(cx)[0].read(cx).unwrap().notice_texts(),
+            [expected]
+        );
     });
 }
 

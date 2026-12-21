@@ -2373,8 +2373,8 @@ export default {
 
             openPermissionDenied: 'Het systeem heeft de toegang tot ‘{name}’ geweigerd.',
             openLimit: plural({
-                one: 'Je kunt maximaal {limit} bestanden tegelijk openen. Er is {count} bestand overgeslagen.',
-                other: 'Je kunt maximaal {limit} bestanden tegelijk openen. Er zijn {count} bestanden overgeslagen.',
+                one: 'Je hebt {count} bestand geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',
+                other: 'Je hebt {count} bestanden geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',
             }),
             openNotFound: '"{name}" kon niet worden geopend. Het bestand is mogelijk verplaatst, verwijderd, of de opslag is gewist.',
             passwordPromptTitle: 'Wachtwoord vereist',
