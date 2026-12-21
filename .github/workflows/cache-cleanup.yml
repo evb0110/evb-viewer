@@ -16,6 +16,7 @@ on:
       - CI
       - CI Nightly
       - Warm CI Caches
+      - Release
     branches:
       - main
     types:

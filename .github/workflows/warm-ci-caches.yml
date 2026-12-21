@@ -267,7 +267,6 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
 
     steps:
       - name: Checkout
