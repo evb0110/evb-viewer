@@ -182,6 +182,7 @@ impl Controls {
         Self {
             dialog: None,
             menu: None,
+            menu_focus: None,
             menu_stale: false,
             app_menu_at: None,
             picker: false,
