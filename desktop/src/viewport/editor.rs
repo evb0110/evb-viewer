@@ -179,6 +179,8 @@ pub(super) struct Editor {
     pub(super) sketch: Option<super::figures::Sketch>,
     /// The text tool is sizing a box. Its field opens on release.
     placing: Option<Label>,
+    /// An image being placed is local to this view until Apply.
+    pub(super) image: Option<crate::history::annotations::Entity>,
     /// Decoded pending images, for the paint.
     pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
@@ -278,7 +280,7 @@ impl Editor {
     }
 
     pub(super) fn blocked(&self) -> bool {
-        self.busy || self.composing()
+        self.busy || self.composing() || self.image.is_some()
     }
 
     pub(super) fn busy(&self) -> bool {

@@ -146,8 +146,10 @@ impl Viewer {
                 } else {
                     event.modifiers.control
                 };
-                if !viewer.area_armed && !viewer.hand && viewer.resize_from(event.position) {
-                    viewer.input("annotation-resize", json!({}));
+                if (viewer.editor.image.is_some() || (!viewer.area_armed && !viewer.hand))
+                    && viewer.frame_pointer(event.position)
+                {
+                    viewer.input("annotation-frame", json!({}));
                 } else if !viewer.area_armed
                     && (event.modifiers.shift || modifier)
                     && viewer.toggle_annotation(event.position, cx)

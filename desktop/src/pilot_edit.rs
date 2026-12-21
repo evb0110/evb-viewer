@@ -939,12 +939,7 @@ impl PilotEdit {
 
     /// An image placed on `page_index` from its PNG or JPEG `bytes`: centred, at its natural size (96 pixels
     /// to the inch) and at most half the page across, its bytes kept with it (Electron's draft raster).
-    pub fn place_image(
-        &mut self,
-        page_index: u32,
-        page: PageBox,
-        bytes: &[u8],
-    ) -> Result<String, Error> {
+    pub fn image_draft(page_index: u32, page: PageBox, bytes: &[u8]) -> Result<Entity, Error> {
         let raster = raster(bytes)?;
         let (w, h) = (
             raster["width"].as_f64().unwrap(),
@@ -957,12 +952,20 @@ impl PilotEdit {
         let fit = (0.5 / fw).min(0.5 / fh).min(1.);
         fw *= fit;
         fh *= fit;
-        self.create(
+        Ok(entity(
             Kind::PlacedImage,
             page_index,
+            None,
             json!({"rect": {"left": (1. - fw) / 2., "top": (1. - fh) / 2., "width": fw, "height": fh},
                 "rotation": 0, "image": raster}),
-        )
+        ))
+    }
+
+    pub fn accept_image(&mut self, mut image: Entity) -> Result<String, Error> {
+        image.author = self.author.clone();
+        let id = image.identity.id.clone();
+        self.push(image)?;
+        Ok(id)
     }
 
     /// One freehand stroke on `page_index` as an ink annotation, in marker space: one `/InkList`

@@ -139,6 +139,21 @@ impl Viewer {
     }
 
     fn style_controls(&self) -> Option<Controls> {
+        if let Some(image) = &self.editor.image {
+            let frame = Frame::of(
+                image,
+                self.document.as_ref()?.pages[image.page_index as usize],
+            )?;
+            return Some(Controls {
+                target: Target::Selected,
+                steppers: vec![],
+                fill: None,
+                turn: Some(Turn {
+                    angle: Some(frame.rotation),
+                    fits: frame.turned(90.).is_some(),
+                }),
+            });
+        }
         if !self.editor.selected.is_empty() {
             let doc = self.document.as_ref()?;
             let edits = doc.edits.as_ref()?;
@@ -247,6 +262,14 @@ impl Viewer {
     }
 
     fn rotate_selection(&mut self, degrees: f64, cx: &mut Context<Self>) {
+        if let Some(draft) = self.editor.image.as_mut() {
+            let page = self.document.as_ref().unwrap().pages[draft.page_index as usize];
+            if let Some(patch) = Frame::of(draft, page).and_then(|frame| frame.turned(degrees)) {
+                draft.fields.extend(patch);
+                cx.notify();
+            }
+            return;
+        }
         let Some((doc, mut edits)) = self.edit_snapshot() else {
             return;
         };
@@ -268,7 +291,7 @@ impl Viewer {
 
     /// A stepper's press: the selected annotation's field, else the tool's default, one step on.
     fn step_style(&mut self, control: &'static str, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.image.is_none() && self.editor.blocked() {
             return;
         }
         let Some(controls) = self.style_controls() else {
@@ -346,7 +369,7 @@ impl Viewer {
 
     /// The floating style controls, while edit tools are out and something takes a style.
     pub(super) fn style_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.editor.tools_shown() || self.editor.blocked() {
+        if self.editor.image.is_none() && (!self.editor.tools_shown() || self.editor.blocked()) {
             return None;
         }
         let controls = self.style_controls()?;
@@ -450,6 +473,36 @@ impl Viewer {
                     step(TURN_RIGHT, "↷", cx),
                 ],
             ));
+        }
+        if self.editor.image.is_some() {
+            let mut buttons = Vec::new();
+            for (id, key, apply) in [
+                ("image-cancel", "annotations.cancelImagePlacement", false),
+                ("image-apply", "annotations.embedImageToPage", true),
+            ] {
+                let label = labels.text(key).to_owned();
+                buttons.push(
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(label.clone())
+                        .child(label)
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .when(apply, |button| button.bg(theme.selected))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.finish_image(apply, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            groups.push(group(vec!["image-cancel", "image-apply"], buttons));
         }
         if let Some(current) = &controls.fill {
             let mut ids = vec!["", "style-fill-none"];
