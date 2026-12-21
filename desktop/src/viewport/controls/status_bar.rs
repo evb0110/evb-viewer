@@ -186,14 +186,14 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
 
-        let is_settings = self.is_settings_page();
-        let has_document = !is_settings && self.document.is_some();
+        let is_start_tool = self.is_settings_page() || self.is_combine_page();
+        let has_document = !is_start_tool && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
 
-        let file_path = (!is_settings).then(|| self.file(cx)).flatten();
+        let file_path = (!is_start_tool).then(|| self.file(cx)).flatten();
         let can_show_in_folder = file_path.as_deref().is_some_and(|p| p.is_absolute());
         let title = self.title(cx);
-        let display_name = status_file_label(file_path.as_deref(), is_settings, &title, &strings);
+        let display_name = status_file_label(file_path.as_deref(), is_start_tool, &title, &strings);
         let full_path = file_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())

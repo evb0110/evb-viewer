@@ -113,8 +113,6 @@ enum Panel {
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
     Unprotected(protected::UnprotectedDialog),
-    /// M18: Combine Files to PDF.
-    Combine(combine::CombineDialog),
     /// A14 (M18): Optimize PDF.
     Optimize(Box<optimize::OptimizeDialog>),
 }
@@ -148,6 +146,8 @@ pub(super) struct Controls {
     pub(super) closing: Option<(Scope, Changes)>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
+    /// Combine Files to PDF rendered as a page inside this tab.
+    combine_page: Option<combine::CombinePage>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
 }
@@ -170,7 +170,6 @@ impl Controls {
             Panel::Numbering(_) => "numbering",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
-            Panel::Combine(_) => "combine",
             Panel::ConfirmClose { .. } => "confirm-close",
             _ => "other",
         })
@@ -260,6 +259,7 @@ impl Viewer {
             && self.editor.image.is_none()
             && !self.exporting()
             && !self.converting()
+            && !self.combine_running()
             && !matches!(self.capture, super::capture::Capture::Copying)
             && !self.review_applying()
             && self
@@ -315,11 +315,13 @@ impl Viewer {
             && !self.controls.picker
             && self.controls.dialog.is_none()
             && self.controls.settings_page.is_none()
+            && self.controls.combine_page.is_none()
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.settings_page = None;
+        self.controls.combine_page = None;
         self.controls.recent_search = None;
         self.defaults(cx);
         self.scroll = Default::default();
@@ -731,7 +733,6 @@ impl Viewer {
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 // Closing the dialog stops its run: nothing it made opens.
-                Panel::Combine(dialog) => dialog.stop(),
                 Panel::Optimize(dialog) => dialog.stop(),
                 _ => {}
             }
@@ -815,7 +816,6 @@ impl Viewer {
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
-            Panel::Combine(_) => ("combine", self.combine_rows()),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             _ => ("other", Vec::new()),
@@ -1193,9 +1193,7 @@ impl Viewer {
                 window,
                 cx,
             ),
-            CombineFiles => {
-                self.show_panel(Panel::Combine(combine::CombineDialog::new()), window, cx)
-            }
+            CombineFiles => self.open_combine_page(window, cx),
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
@@ -1319,7 +1317,6 @@ impl Viewer {
             Panel::Numbering(_) => return self.numbering_row(index, delta, window, cx),
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
-            Panel::Combine(_) => return self.combine_row(index, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
             Panel::ConfirmClose {
                 target,
@@ -1401,7 +1398,6 @@ impl Viewer {
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
-                Panel::Combine(_) => return self.combine_key(event, window, cx),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
@@ -1421,6 +1417,9 @@ impl Viewer {
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
                 _ => {}
             }
+            return true;
+        }
+        if self.controls.combine_page.is_some() && self.combine_key(event, window, cx) {
             return true;
         }
         if key == "escape" && !m.modified() {
