@@ -918,15 +918,33 @@ impl<I> Tiles<I> {
         self.all_ready(self.plan.iter().filter(|key| key.same_raster(probe)))
     }
 
+    /// Whether `key` is currently tracked as a sidebar/rail thumbnail entry.
+    pub fn is_thumbnail(&self, key: &TileKey) -> bool {
+        self.entries.get(key).is_some_and(|entry| entry.thumbnail)
+    }
+
     /// Which images to paint for one visible page raster `probe` covering
-    /// `page_keys` (D33 complete reveal): either the complete sharp set of
-    /// `page_keys` (when every visible tile is ready), or only `stand_ins`
-    /// from another scale (painted base), or nothing over the paper shell
-    /// (cold shell). Never paints a partial sharp set.
+    /// `page_keys` (D33 complete reveal) at rest: never falls back to a
+    /// sidebar thumbnail (D31/R09).
+    #[cfg(test)]
     pub fn reveal_page<'a>(
         &'a self,
         probe: &'a TileKey,
         page_keys: &'a [TileKey],
+    ) -> PageReveal<'a, I> {
+        self.reveal_page_with_thumbnails(probe, page_keys, false)
+    }
+
+    /// Like [`Self::reveal_page`], optionally falling back to a cached
+    /// thumbnail for `(document, page)` at any bucket when no viewport
+    /// stand-in exists during fast motion (D44). A thumbnail covers the whole
+    /// page as a single complete image, preserving D33 until full-res sharp
+    /// tiles replace it.
+    pub fn reveal_page_with_thumbnails<'a>(
+        &'a self,
+        probe: &'a TileKey,
+        page_keys: &'a [TileKey],
+        allow_thumbnail: bool,
     ) -> PageReveal<'a, I> {
         if self.all_ready(page_keys) {
             let sharp = page_keys
@@ -936,10 +954,12 @@ impl<I> Tiles<I> {
             PageReveal::Complete(sharp)
         } else {
             let stand_ins: Vec<_> = self.stand_ins(probe).collect();
-            if stand_ins.is_empty() {
-                PageReveal::Shell
-            } else {
+            if !stand_ins.is_empty() {
                 PageReveal::StandIns(stand_ins)
+            } else if allow_thumbnail && let Some(thumbnail) = self.thumbnail_image(probe) {
+                PageReveal::StandIns(vec![thumbnail])
+            } else {
+                PageReveal::Shell
             }
         }
     }
@@ -2418,6 +2438,157 @@ mod tests {
         assert!(tiles.at_rest());
         tiles.retry_failed_thumbnails();
         assert!(!tiles.thumbnail_failed(&failing));
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn fast_motion_uses_cached_thumbnail_as_stand_in_without_breaking_rest_d31() {
+        let mut ledger = Ledger::new(Policy::CONSTRAINED);
+        let mut tiles = Tiles::default();
+        let thumb = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 42,
+            rotation: 0,
+            scale: 420,
+            raster: (256, 332),
+            rect: [0, 0, 256, 332],
+        };
+        // Cache a thumbnail for page 42 (retained after scrolling past it in the rail).
+        tiles.plan_with_rail(
+            Vec::new(),
+            vec![thumb.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_rail_request(1, &ledger), Some(thumb.clone()));
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(thumb.clone())
+        );
+        tiles.uploaded(&thumb, 77u32);
+        tiles.painted(&thumb, &mut ledger);
+
+        // Full-res 2.4x viewport tiles for page 42 are planned but not yet delivered.
+        let sharp_keys: Vec<TileKey> = grid(1468, 1900, [0, 0, 1468, 1900], 512)
+            .into_iter()
+            .map(|rect| TileKey {
+                document: 1,
+                revision: Arc::from("r1"),
+                appearance: 0,
+                page: 42,
+                rotation: 0,
+                scale: 2400,
+                raster: (1468, 1900),
+                rect,
+            })
+            .collect();
+        let probe = TileKey {
+            rect: [0, 0, 0, 0],
+            ..sharp_keys[0].clone()
+        };
+        tiles.plan_with_rail(
+            sharp_keys.clone(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(tiles.is_thumbnail(&thumb));
+
+        // D31/R09 at rest: reveal_page (allow_thumbnail = false) stays on paper shell.
+        assert_eq!(tiles.reveal_page(&probe, &sharp_keys), PageReveal::Shell);
+        assert_eq!(
+            tiles.reveal_page_with_thumbnails(&probe, &sharp_keys, false),
+            PageReveal::Shell
+        );
+
+        // D44 fast motion: cached thumbnail stands in as a single complete page image.
+        let PageReveal::StandIns(thumb_stand_ins) =
+            tiles.reveal_page_with_thumbnails(&probe, &sharp_keys, true)
+        else {
+            panic!("expected thumbnail stand-in during fast motion");
+        };
+        assert_eq!(thumb_stand_ins, vec![(&thumb, &77u32)]);
+
+        // Partial sharp delivery never tears and keeps the thumbnail stand-in.
+        let first_sharp = tiles.next_request(2, &ledger).expect("first sharp");
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(first_sharp.clone())
+        );
+        tiles.uploaded(&first_sharp, 100u32);
+        let PageReveal::StandIns(still_thumb) =
+            tiles.reveal_page_with_thumbnails(&probe, &sharp_keys, true)
+        else {
+            panic!("partial sharp must not tear; thumbnail stand-in should remain");
+        };
+        assert_eq!(still_thumb, vec![(&thumb, &77u32)]);
+
+        // Deliver the rest of the sharp tiles: Complete replaces the thumbnail stand-in.
+        let mut req_id = 3u64;
+        while let Some(key) = tiles.next_request(req_id, &ledger) {
+            assert_eq!(
+                tiles.delivered(req_id, true, &mut ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 200u32);
+            req_id += 1;
+        }
+        let PageReveal::Complete(complete) =
+            tiles.reveal_page_with_thumbnails(&probe, &sharp_keys, true)
+        else {
+            panic!("complete sharp set must replace thumbnail stand-in");
+        };
+        assert_eq!(complete.len(), sharp_keys.len());
+        assert!(complete.iter().all(|(k, _)| !tiles.is_thumbnail(k)));
+
+        // If a higher-res viewport stand-in exists (e.g. zooming from 2.4x to 3.0x),
+        // it takes precedence over the thumbnail even during fast motion.
+        for k in &sharp_keys {
+            tiles.painted(k, &mut ledger);
+        }
+        let zoomed_keys: Vec<TileKey> = grid(1800, 2330, [0, 0, 1800, 2330], 512)
+            .into_iter()
+            .map(|rect| TileKey {
+                document: 1,
+                revision: Arc::from("r1"),
+                appearance: 0,
+                page: 42,
+                rotation: 0,
+                scale: 3000,
+                raster: (1800, 2330),
+                rect,
+            })
+            .collect();
+        let zoomed_probe = TileKey {
+            rect: [0, 0, 0, 0],
+            ..zoomed_keys[0].clone()
+        };
+        tiles.plan_with_rail(
+            zoomed_keys.clone(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        let PageReveal::StandIns(viewport_stand_ins) =
+            tiles.reveal_page_with_thumbnails(&zoomed_probe, &zoomed_keys, true)
+        else {
+            panic!("expected prior viewport stand-in");
+        };
+        assert_eq!(viewport_stand_ins.len(), sharp_keys.len());
+        assert!(
+            viewport_stand_ins
+                .iter()
+                .all(|(k, _)| !tiles.is_thumbnail(k))
+        );
+
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);

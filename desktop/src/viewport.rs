@@ -173,6 +173,10 @@ struct Document {
     rotated_stand_ins: std::collections::HashMap<(TileKey, u16), Arc<RenderImage>>,
     /// Retired rotated stand-ins awaiting `window.drop_image` in `painted()`.
     dropped_stand_ins: Vec<Arc<RenderImage>>,
+    /// Visible pages currently showing a cached rail thumbnail as a fast-motion
+    /// stand-in (D44); held across motion settle until sharp tiles arrive so
+    /// releasing the scrollbar or ending a fling never flashes blank.
+    thumbnail_stand_in_pages: std::collections::HashSet<usize>,
     source: Source,
     appearance: u64,
     edits: Option<PilotEdit>,
@@ -608,6 +612,9 @@ pub struct Viewer {
     rail_overscan: Vec<TileKey>,
     hand: bool,
     drag: Option<Drag>,
+    /// Recent scrollbar thumb / hand-pan release timestamp so a sub-vsync drag
+    /// still gets a thumbnail stand-in on its landing frame (matches `wheel::QUIET`).
+    thumb_drag_tail: Option<Instant>,
     /// Zoom to Area is armed for the next drag.
     area_armed: bool,
     capture: capture::Capture,
@@ -685,6 +692,7 @@ impl Viewer {
             rail_overscan: Vec::new(),
             hand: false,
             drag: None,
+            thumb_drag_tail: None,
             area_armed: false,
             capture: Default::default(),
             rail: thumbnails::Rail::default(),
@@ -994,6 +1002,7 @@ impl Viewer {
             tiles: Tiles::default(),
             rotated_stand_ins: std::collections::HashMap::new(),
             dropped_stand_ins: Vec::new(),
+            thumbnail_stand_in_pages: std::collections::HashSet::new(),
             source,
             text: Layer::default(),
             appearance,
@@ -1322,6 +1331,7 @@ impl Viewer {
         self.rail_overscan.clear();
         self.rail.clear();
         self.drag = None;
+        self.thumb_drag_tail = None;
         cx.notify();
     }
 
@@ -1353,6 +1363,7 @@ impl Viewer {
         self.rail_overscan.clear();
         self.rail.clear();
         self.drag = None;
+        self.thumb_drag_tail = None;
         Some(tiles)
     }
 
@@ -1379,6 +1390,7 @@ impl Viewer {
         self.rail_overscan.clear();
         self.rail.clear();
         self.drag = None;
+        self.thumb_drag_tail = None;
         self.rested = false;
         cx.notify();
     }
@@ -1870,7 +1882,10 @@ impl Viewer {
         }
         if let Some(drag) = self.drag.take() {
             if let Drag::Thumb(grab) = drag {
+                self.thumb_drag_tail = Some(Instant::now());
                 self.drag_thumb(event.position.y, grab);
+            } else if let Drag::Pan(_) = drag {
+                self.thumb_drag_tail = Some(Instant::now());
             } else if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
                 self.area_armed = false;
@@ -2625,6 +2640,14 @@ impl Viewer {
         }
     }
 
+    fn fast_motion(&self) -> bool {
+        self.motion().moving
+            || matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)))
+            || self
+                .thumb_drag_tail
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+    }
+
     fn frame(&mut self, placed: &[Placed], bounds: Bounds<Pixels>, scale_factor: f32) -> Frame {
         let sf = scale_factor;
         let to_logical = |x: f64, y: f64, w: f64, h: f64| {
@@ -2669,9 +2692,13 @@ impl Viewer {
                 (page, probe, page_keys)
             })
             .collect();
+        let fast_motion = self.fast_motion();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
+        document
+            .thumbnail_stand_in_pages
+            .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             frame.pages.push(to_logical(
@@ -2684,26 +2711,50 @@ impl Viewer {
                 continue;
             };
             // D33 complete reveal: paint a visible page's sharp raster only as
-            // a complete set; otherwise keep its stretched/rotated stand-ins or paper shell.
+            // a complete set; otherwise keep its stretched/rotated stand-ins
+            // (including a cached rail thumbnail during fast motion, D44) or
+            // paper shell.
             enum Resolved {
                 Complete(Vec<(TileKey, Arc<RenderImage>)>),
                 StandIns(Vec<(TileKey, Arc<RenderImage>)>),
                 Shell,
             }
-            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
-                PageReveal::Complete(sharp) => Resolved::Complete(
-                    sharp
-                        .into_iter()
-                        .map(|(k, img)| (k.clone(), img.clone()))
-                        .collect(),
-                ),
-                PageReveal::StandIns(stand_ins) => Resolved::StandIns(
-                    stand_ins
-                        .into_iter()
-                        .map(|(k, img)| (k.clone(), img.clone()))
-                        .collect(),
-                ),
-                PageReveal::Shell => Resolved::Shell,
+            let allow_thumbnail =
+                fast_motion || document.thumbnail_stand_in_pages.contains(&page.page);
+            let resolved = match document.tiles.reveal_page_with_thumbnails(
+                &probe,
+                &page_keys,
+                allow_thumbnail,
+            ) {
+                PageReveal::Complete(sharp) => {
+                    document.thumbnail_stand_in_pages.remove(&page.page);
+                    Resolved::Complete(
+                        sharp
+                            .into_iter()
+                            .map(|(k, img)| (k.clone(), img.clone()))
+                            .collect(),
+                    )
+                }
+                PageReveal::StandIns(stand_ins) => {
+                    if stand_ins
+                        .iter()
+                        .any(|(k, _)| document.tiles.is_thumbnail(k))
+                    {
+                        document.thumbnail_stand_in_pages.insert(page.page);
+                    } else {
+                        document.thumbnail_stand_in_pages.remove(&page.page);
+                    }
+                    Resolved::StandIns(
+                        stand_ins
+                            .into_iter()
+                            .map(|(k, img)| (k.clone(), img.clone()))
+                            .collect(),
+                    )
+                }
+                PageReveal::Shell => {
+                    document.thumbnail_stand_in_pages.remove(&page.page);
+                    Resolved::Shell
+                }
             };
             match resolved {
                 Resolved::Complete(sharp) => {
@@ -3941,6 +3992,156 @@ mod tests {
             assert!(viewer.tab.anchor.is_none());
             let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
             assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
+        });
+    }
+
+    #[gpui::test]
+    fn fast_motion_paints_cached_thumbnail_stand_in_and_holds_until_sharp(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 10];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let doc_id = doc.id;
+            let rev = doc.revision.clone();
+            let app = doc.appearance;
+
+            // Cache a rail thumbnail for page 5 at 256 px bucket.
+            let thumb = TileKey {
+                document: doc_id,
+                revision: rev,
+                appearance: app,
+                page: 5,
+                rotation: 0,
+                scale: 418,
+                raster: (256, 331),
+                rect: [0, 0, 256, 331],
+            };
+            let thumb_img = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::from_pixel(256, 331, image::Rgba([200, 180, 160, 255])),
+            )]));
+            doc.tiles.plan_with_rail(
+                Vec::new(),
+                vec![thumb.clone()],
+                Vec::new(),
+                Vec::new(),
+                &mut viewer.ledger,
+            );
+            assert_eq!(
+                doc.tiles.next_rail_request(1, &viewer.ledger),
+                Some(thumb.clone())
+            );
+            assert_eq!(
+                doc.tiles.delivered(1, true, &mut viewer.ledger),
+                tiles::Delivery::Ready(thumb.clone())
+            );
+            doc.tiles.uploaded(&thumb, thumb_img);
+            doc.tiles.painted(&thumb, &mut viewer.ledger);
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer.jump(5);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geometry = viewer.geometry.clone().expect("geometry");
+            let placed = viewer.place(&geometry, 1.0);
+            let page5_idx = placed
+                .iter()
+                .position(|p| p.page == 5)
+                .expect("page 5 visible");
+
+            // At rest (no fast motion): D31/R09 keeps page 5 on its paper shell.
+            let rest_frame = viewer.frame(&placed, bounds, 1.0);
+            assert!(
+                rest_frame
+                    .images
+                    .iter()
+                    .all(|(_, _, k)| k.as_ref().is_none_or(|k| k.page != 5)),
+                "thumbnail must not stand in at rest"
+            );
+
+            // During scrollbar thumb drag (fast motion): page 5 paints the cached
+            // thumbnail scaled to the exact full page rect via B2's stand-in path.
+            viewer.drag = Some(Drag::Thumb(10.0));
+            let drag_frame = viewer.frame(&placed, bounds, 1.0);
+            let page5_images: Vec<_> = drag_frame
+                .images
+                .iter()
+                .filter(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 5))
+                .collect();
+            assert_eq!(page5_images.len(), 1);
+            assert_eq!(page5_images[0].0, drag_frame.pages[page5_idx]);
+            assert_eq!(page5_images[0].2.as_ref(), Some(&thumb));
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .thumbnail_stand_in_pages
+                    .contains(&5)
+            );
+
+            // Releasing the thumb before full-res tiles finish must NOT flash blank:
+            // the active thumbnail stand-in holds until sharp tiles arrive.
+            viewer.drag = None;
+            viewer.thumb_drag_tail = None;
+            let settled_waiting = viewer.frame(&placed, bounds, 1.0);
+            let held_images: Vec<_> = settled_waiting
+                .images
+                .iter()
+                .filter(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 5))
+                .collect();
+            assert_eq!(held_images.len(), 1);
+            assert_eq!(held_images[0].2.as_ref(), Some(&thumb));
+
+            // Deliver and upload all sharp viewport tiles for page 5: sharp replaces
+            // the thumbnail stand-in atomically and clears thumbnail_stand_in_pages.
+            let sharp_keys: Vec<TileKey> = viewer
+                .planned
+                .iter()
+                .filter(|k| k.page == 5)
+                .cloned()
+                .collect();
+            assert!(!sharp_keys.is_empty());
+            let doc = viewer.document.as_mut().unwrap();
+            let mut req_id = 10u64;
+            while let Some(key) = doc.tiles.next_request(req_id, &viewer.ledger) {
+                assert_eq!(
+                    doc.tiles.delivered(req_id, true, &mut viewer.ledger),
+                    tiles::Delivery::Ready(key.clone())
+                );
+                let img = Arc::new(RenderImage::new([image::Frame::new(
+                    image::RgbaImage::from_pixel(
+                        key.rect[2].max(1),
+                        key.rect[3].max(1),
+                        image::Rgba([40, 40, 40, 255]),
+                    ),
+                )]));
+                doc.tiles.uploaded(&key, img);
+                req_id += 1;
+            }
+            let sharp_frame = viewer.frame(&placed, bounds, 1.0);
+            let sharp_p5: Vec<_> = sharp_frame
+                .images
+                .iter()
+                .filter(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 5))
+                .collect();
+            assert_eq!(sharp_p5.len(), sharp_keys.len());
+            assert!(sharp_p5.iter().all(|(_, _, k)| k.as_ref() != Some(&thumb)));
+            assert!(
+                !viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .thumbnail_stand_in_pages
+                    .contains(&5)
+            );
         });
     }
 }
