@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createCanvas, loadImage, type Image } from '@napi-rs/canvas';
+import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import type { TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 
@@ -39,6 +40,79 @@ function exactly(image: Image, size: TFrameSize): IWindowCapture {
 /** Logical position of the borderless window on BGK's KWin screen. */
 const KWIN_ORIGIN = { x: 40, y: 40 } as const;
 
+const kwinRectSchema = v.object({
+    x: v.pipe(v.number(), v.finite()),
+    y: v.pipe(v.number(), v.finite()),
+    width: v.pipe(v.number(), v.finite(), v.minValue(1)),
+    height: v.pipe(v.number(), v.finite(), v.minValue(1)),
+});
+
+const kwinWindowGeometrySchema = v.object({
+    frame: kwinRectSchema,
+    client: kwinRectSchema,
+    buffer: kwinRectSchema,
+});
+
+export type TKwinWindowGeometry = v.InferOutput<typeof kwinWindowGeometrySchema>;
+
+function formatJournalSince(date: Date) {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function parseKwinGeometryLog(logOutput: string, tag: string): TKwinWindowGeometry | null {
+    const prefix = `${tag} `;
+    const entries = logOutput.split('\n').flatMap((line) => {
+        const idx = line.indexOf(prefix);
+        if (idx < 0) {
+            return [];
+        }
+        const value = line.slice(idx + prefix.length).trim();
+        return value.length > 0 ? [value] : [];
+    });
+    if (!entries.includes('end')) {
+        return null;
+    }
+    const payload = entries.findLast((line) => line !== 'end');
+    if (!payload) {
+        return null;
+    }
+    return v.parse(kwinWindowGeometrySchema, JSON.parse(payload));
+}
+
+/**
+ * Choose the KWin geometry rectangle whose device-pixel extent matches the
+ * painted GPUI viewport (`size`). Under client-side decorations
+ * (`_GTK_FRAME_EXTENTS` on X11 or `xdg_surface.set_window_geometry` on
+ * Wayland), `frameGeometry` excludes the transparent shadow inset while
+ * `bufferGeometry` / `clientGeometry` spans the full painted GPUI viewport
+ * buffer in which `pages[].rect` coordinates are expressed.
+ */
+export function resolveKwinCaptureOrigin(
+    geometry: TKwinWindowGeometry,
+    size: TFrameSize,
+    scale: number,
+    image: { readonly width: number; readonly height: number },
+): { x: number; y: number } {
+    const candidates = [geometry.buffer, geometry.client, geometry.frame] as const;
+    const matched = candidates.find(
+        (rect) => Math.abs(Math.round(rect.width * scale) - size[0]) <= 2 && Math.abs(Math.round(rect.height * scale) - size[1]) <= 2,
+    );
+    if (!matched) {
+        throw new Error(
+            `KWin window geometry does not match painted frame ${size[0]}x${size[1]} ` +
+                `(buffer=${Math.round(geometry.buffer.width * scale)}x${Math.round(geometry.buffer.height * scale)}, ` +
+                `client=${Math.round(geometry.client.width * scale)}x${Math.round(geometry.client.height * scale)}, ` +
+                `frame=${Math.round(geometry.frame.width * scale)}x${Math.round(geometry.frame.height * scale)})`,
+        );
+    }
+    const origin = { x: Math.round(matched.x * scale), y: Math.round(matched.y * scale) };
+    if (origin.x < 0 || origin.y < 0 || origin.x + size[0] > image.width || origin.y + size[1] > image.height) {
+        throw new Error('Placed window lies outside the screen capture');
+    }
+    return origin;
+}
+
 async function runKwinScript(name: string, source: string) {
     const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'm07-kwin-'));
     const file = join(dir, `${name}.js`);
@@ -54,15 +128,47 @@ async function runKwinScript(name: string, source: string) {
     }
 }
 
+async function queryKwinWindowGeometry(pid: number): Promise<TKwinWindowGeometry> {
+    const tag = `m07-geom-${pid}-${Date.now()}`;
+    const since = formatJournalSince(new Date(Date.now() - 2000));
+    await runKwinScript(
+        tag,
+        `function out(text) { print("${tag} " + text); }
+for (const w of workspace.windowList()) {
+    if (w.pid === ${pid} && w.normalWindow) {
+        out(JSON.stringify({
+            frame: { x: w.frameGeometry.x, y: w.frameGeometry.y, width: w.frameGeometry.width, height: w.frameGeometry.height },
+            client: { x: w.clientGeometry.x, y: w.clientGeometry.y, width: w.clientGeometry.width, height: w.clientGeometry.height },
+            buffer: { x: w.bufferGeometry.x, y: w.bufferGeometry.y, width: w.bufferGeometry.width, height: w.bufferGeometry.height },
+        }));
+    }
+}
+out("end");`,
+    );
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+        const { stdout } = await exec('journalctl', ['--user', '--since', since, '--no-pager', '-o', 'cat'], { timeout: 10000 });
+        const geometry = parseKwinGeometryLog(stdout, tag);
+        if (geometry) {
+            return geometry;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(`KWin did not report window geometry for pid ${pid}`);
+}
+
 /**
- * Linux, X11 and Wayland alike: KWin removes the frame and moves the window
- * to a known point once per session, and the screen capture is KWin's
- * composited output, what the user sees. A Wayland client cannot read its
- * own place on screen, and under Xwayland `import` reads the X server's copy
- * of the window, which lagged the presented frame after a DjVu jump (M07 P05).
+ * Linux, X11 and Wayland alike: KWin strips any server-side frame and moves
+ * the window to a known point once per session without resizing client-side
+ * decorated windows, then reports the live buffer/client/frame geometry so the
+ * capture crops from the real painted viewport origin. The screen capture is
+ * KWin's composited output, what the user sees. A Wayland client cannot read
+ * its own place on screen, and under Xwayland `import` reads the X server's
+ * copy of the window, which lagged the presented frame after a DjVu jump
+ * (M07 P05).
  */
 function kwinCapture() {
     let placed = false;
+    let cachedGeometry: { geometry: TKwinWindowGeometry; size: TFrameSize } | null = null;
     return async (pid: number, size: TFrameSize, scale: number): Promise<IWindowCapture> => {
         if (!placed) {
             await runKwinScript(
@@ -70,24 +176,37 @@ function kwinCapture() {
                 `for (const w of workspace.windowList()) {
     // GPUI sets _NET_WM_PID on X11. The caption names the open document.
     if (w.pid === ${pid} && w.normalWindow) {
-        w.noBorder = true;
-        w.frameGeometry = { x: ${KWIN_ORIGIN.x}, y: ${KWIN_ORIGIN.y}, width: w.clientGeometry.width, height: w.clientGeometry.height };
+        const insetX = Math.max(0, w.frameGeometry.x - w.bufferGeometry.x);
+        const insetY = Math.max(0, w.frameGeometry.y - w.bufferGeometry.y);
+        const width = Math.min(w.frameGeometry.width, w.clientGeometry.width);
+        const height = Math.min(w.frameGeometry.height, w.clientGeometry.height);
+        if (w.frameGeometry.width > w.clientGeometry.width || w.frameGeometry.height > w.clientGeometry.height) {
+            w.noBorder = true;
+        }
+        w.frameGeometry = {
+            x: Math.max(${KWIN_ORIGIN.x}, insetX + 16),
+            y: Math.max(${KWIN_ORIGIN.y}, insetY + 16),
+            width,
+            height,
+        };
     }
 }`,
             );
             placed = true;
+            cachedGeometry = null;
             // One compositor frame for the move. The window content is unchanged.
             await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        if (!cachedGeometry || cachedGeometry.size[0] !== size[0] || cachedGeometry.size[1] !== size[1]) {
+            const geometry = await queryKwinWindowGeometry(pid);
+            cachedGeometry = { geometry, size };
         }
         const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'm07-shot-'));
         const file = join(dir, 'screen.png');
         try {
             await exec('spectacle', ['-b', '-n', '-f', '-o', file], { timeout: 15000 });
             const image = await loadImage(readFileSync(file));
-            const origin = { x: Math.round(KWIN_ORIGIN.x * scale), y: Math.round(KWIN_ORIGIN.y * scale) };
-            if (origin.x + size[0] > image.width || origin.y + size[1] > image.height) {
-                throw new Error('Placed window lies outside the screen capture');
-            }
+            const origin = resolveKwinCaptureOrigin(cachedGeometry.geometry, size, scale, image);
             return { image, origin };
         } finally {
             rmSync(dir, { recursive: true, force: true });
