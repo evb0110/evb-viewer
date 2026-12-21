@@ -300,6 +300,9 @@ fn merge_page_override(loaded: &PageOverride, edited_page: &PageOverride) -> Pag
             target.placement_overrides.set(half, Some(alignment));
         }
     }
+    if !edited_page.manual_zones.is_empty() {
+        target.manual_zones = edited_page.manual_zones.clone();
+    }
     if let Some(page_margins) = edited_page.margins_mm {
         target.margins_mm = Some(page_margins);
     }
