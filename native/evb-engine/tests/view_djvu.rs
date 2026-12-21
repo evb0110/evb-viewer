@@ -621,3 +621,27 @@ fn protocol_golden_and_malformed_requests() {
     assert_error(&replies[1], 1, "No DjVu document is open");
     assert_error_untagged(&replies[2], "Only a DjVu document has components");
 }
+
+#[test]
+fn cancel_skips_queued_djvu_renders_without_restarting_the_session() {
+    let book = eusebius();
+    let replies = view(&[
+        open(&book, &[]),
+        tile(1, 1, (200, 280), 0, [0, 0, 64, 64]),
+        tile(2, 2, (200, 280), 0, [0, 0, 64, 64]),
+        json!({"cancel": {"generation": 2}}),
+        tile(3, 3, (200, 280), 0, [0, 0, 64, 64]),
+        json!("close"),
+    ]);
+    assert_eq!(replies[0].header["type"], "opened");
+    assert_eq!(replies[2].header["type"], "error", "{}", replies[2].header);
+    assert_eq!(replies[2].header["generation"], 2);
+    assert_eq!(replies[2].header["code"], "cancelled");
+    assert_eq!(
+        replies[3].header["type"], "djvu-tile",
+        "{}",
+        replies[3].header
+    );
+    assert_eq!(replies[3].header["generation"], 3);
+    assert_eq!(replies[4].header["type"], "closed");
+}

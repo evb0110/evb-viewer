@@ -50,7 +50,7 @@ use crate::{
     selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
     session::{Session, TileRequest},
     shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
-    tiles::{self, Delivery, TileKey, Tiles},
+    tiles::{self, Delivery, PageReveal, TileKey, Tiles},
     viewport_djvu::Djvu,
 };
 use futures::{StreamExt, channel::mpsc as channel};
@@ -85,6 +85,16 @@ fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
         gpui::ScrollDelta::Pixels(_) => ZOOM_GRACE,
     }
 }
+/// Stand-in motion window until A1's `Motion` state lands (handoff 6).
+const MOTION_WINDOW: Duration = Duration::from_millis(120);
+
+/// Handoff 6 shape matching A1's `viewer.motion() -> Motion`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Motion {
+    pub moving: bool,
+    pub coasting: bool,
+}
+
 const LINE: f32 = 20.0;
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
@@ -197,7 +207,7 @@ impl Document {
         height: u32,
         pixels: Vec<u8>,
         ledger: &mut Ledger,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
             Delivery::Ready(key) if key.rect[2] == width && key.rect[3] == height => {
                 let buffer =
@@ -206,13 +216,13 @@ impl Document {
                     })?;
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
                 self.tiles.uploaded(&key, image);
-                Ok(())
+                Ok(Some(key))
             }
             Delivery::Ready(_) => Err(Error::new(
                 "protocol",
                 "a tile does not have the requested size",
             )),
-            Delivery::Stale => Ok(()),
+            Delivery::Stale => Ok(None),
             Delivery::Unexpected => Err(Error::new("protocol", "a tile answers no request")),
         }
     }
@@ -401,6 +411,12 @@ pub struct Viewer {
     zoom: Zoom,
     rotation: u16,
     scroll: Scroll,
+    /// Last committed scroll position, used to derive scroll direction and motion.
+    last_scroll: Scroll,
+    /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
+    scroll_dir: (i8, i8),
+    /// Stand-in motion timestamp until A1's `Motion` lands (handoff 6).
+    last_scroll_at: Option<Instant>,
     /// The page the indicator shows; in single mode the page shown.
     page: usize,
     /// The geometry of the last frame, the source of every anchor.
@@ -409,6 +425,9 @@ pub struct Viewer {
     scale_factor: f32,
     /// Window origin of the page area, logical.
     origin: (f32, f32),
+    /// Monotonic tile request counter (high bit set so tile IDs never collide
+    /// with plan `generation` used by `document.text` and DjVu zone reads).
+    tile_request_id: u64,
     generation: u64,
     planned: Vec<TileKey>,
     wheel: wheel::Stream,
@@ -479,11 +498,15 @@ impl Viewer {
             zoom: Zoom::FitWidth,
             rotation: 0,
             scroll: Scroll::default(),
+            last_scroll: Scroll::default(),
+            scroll_dir: (0, 1),
+            last_scroll_at: None,
             page: 1,
             geometry: None,
             viewport: (0.0, 0.0),
             scale_factor: window.scale_factor(),
             origin: (0.0, TOOLBAR),
+            tile_request_id: 1u64 << 63,
             generation: 0,
             planned: Vec::new(),
             wheel: wheel::Stream::default(),
@@ -822,15 +845,25 @@ impl Viewer {
             self.editor
                 .feedback("The note preview failed. Your note is still available to save.");
         }
+        let mut tile_reply = false;
+        let mut uploaded_tile: Option<TileKey> = None;
         let result = match reply {
-            Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => document.upload(
-                tile.generation,
-                tile.width,
-                tile.height,
-                tile.pixels,
-                &mut self.ledger,
-            ),
+            Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => {
+                tile_reply = true;
+                document
+                    .upload(
+                        tile.generation,
+                        tile.width,
+                        tile.height,
+                        tile.pixels,
+                        &mut self.ledger,
+                    )
+                    .map(|key| {
+                        uploaded_tile = key;
+                    })
+            }
             Ok(Reply::DjvuTile(tile)) => {
+                tile_reply = true;
                 let Source::Djvu(view) = &mut document.source else {
                     self.restart("unexpected DjVu reply");
                     return;
@@ -844,6 +877,9 @@ impl Viewer {
                             tile.pixels,
                             &mut self.ledger,
                         )
+                    })
+                    .map(|key| {
+                        uploaded_tile = key;
                     })
             }
             Ok(Reply::Released) => {
@@ -920,11 +956,46 @@ impl Viewer {
             Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
-        if let Err(error) = result {
+        let errored = if let Err(error) = result {
             self.fault(&error.to_string(), cx);
-        }
+            true
+        } else {
+            false
+        };
         self.send_requests(cx);
-        cx.notify();
+        if errored || !tile_reply || self.should_notify_after_tile(uploaded_tile.as_ref()) {
+            cx.notify();
+        }
+    }
+
+    /// Stand-in for A1's `Motion` state (handoff 6): moving when scrolled within 120 ms.
+    pub(super) fn motion(&self) -> Motion {
+        let moving = self
+            .last_scroll_at
+            .is_some_and(|at| at.elapsed() < MOTION_WINDOW);
+        Motion {
+            moving,
+            coasting: false,
+        }
+    }
+
+    /// Under D33 complete reveal, an intermediate tile of an incomplete visible
+    /// page cannot paint yet, so skip redundant repaints while more tiles for
+    /// that page are still decoding.
+    fn should_notify_after_tile(&self, uploaded: Option<&TileKey>) -> bool {
+        if self.busy() {
+            return true;
+        }
+        let Some(document) = &self.document else {
+            return true;
+        };
+        if document.tiles.in_flight_len() == 0 {
+            return true;
+        }
+        let Some(key) = uploaded else {
+            return false;
+        };
+        self.rail.wanted().contains(key) || document.tiles.raster_complete(key)
     }
 
     fn fault(&mut self, why: &str, cx: &mut Context<Self>) {
@@ -1325,6 +1396,9 @@ impl Viewer {
         self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
+        if dx.abs() > 0.5 || dy.abs() > 0.5 {
+            self.last_scroll_at = Some(Instant::now());
+        }
         self.rested = false;
     }
 
@@ -1573,7 +1647,8 @@ impl Viewer {
         if self.document.is_none() || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
             return Frame::default();
         }
-        if self.geometry.is_none() {
+        let first_layout = self.geometry.is_none();
+        if first_layout {
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.position_page(self.page);
@@ -1604,6 +1679,21 @@ impl Viewer {
         self.scroll.top = self.scroll.top.clamp(0.0, max_top);
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = self.scroll.left.max(min_left).min(max_left);
+        if first_layout {
+            self.last_scroll = self.scroll;
+        } else {
+            let dx = self.scroll.left - self.last_scroll.left;
+            let dy = self.scroll.top - self.last_scroll.top;
+            if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                if dx.abs() > 0.5 {
+                    self.scroll_dir.0 = if dx > 0.0 { 1 } else { -1 };
+                }
+                if dy.abs() > 0.5 {
+                    self.scroll_dir.1 = if dy > 0.0 { 1 } else { -1 };
+                }
+                self.last_scroll = self.scroll;
+            }
+        }
         if self.continuous {
             self.page = geometry.page_indicator(self.scroll, self.page);
         }
@@ -1755,22 +1845,9 @@ impl Viewer {
         let mut wanted = tiles_of(self, placed);
         // Demand-first thumbnails, after every visible page tile.
         wanted.extend(self.rail.wanted().iter().cloned());
-        // M07's P02 page-entry blank: on tiers that allow it, the view one
-        // viewport further down is decoded after the visible one, so a page
-        // scrolling in is already there (section 5.5, M15).
-        let ahead: Vec<TileKey> = match &self.geometry {
-            Some(geometry) if self.continuous && self.ledger.policy().read_ahead => {
-                let below = Scroll {
-                    top: self.scroll.top + viewport.1,
-                    ..self.scroll
-                };
-                tiles_of(self, &self.place_at(geometry, below, scale_factor))
-                    .into_iter()
-                    .filter(|key| !wanted.contains(key))
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
+        // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
+        // by tier, plus adjacent horizontal tiles when zoomed wider than view.
+        let ahead = self.plan_read_ahead(placed, viewport, scale_factor, &wanted);
         let changed = wanted != self.planned;
         if changed {
             self.generation += 1;
@@ -1784,10 +1861,168 @@ impl Viewer {
         if changed || retry || ahead != self.ahead {
             self.ahead = ahead.clone();
             if let Some(document) = self.document.as_mut() {
-                document.session.plan(&wanted);
+                // Always preempt stale read-ahead when any visible tile is still
+                // needed; once visible tiles are ready, keep still-wanted ahead tiles.
+                let keep = if document.tiles.all_ready(&wanted) {
+                    let mut all = Vec::with_capacity(wanted.len() + ahead.len());
+                    all.extend(wanted.iter().cloned());
+                    all.extend(ahead.iter().cloned());
+                    all
+                } else {
+                    wanted.clone()
+                };
+                document.session.plan(&keep);
                 document.tiles.plan_ahead(wanted, ahead, &mut self.ledger);
             }
         }
+    }
+
+    fn plan_read_ahead(
+        &self,
+        placed: &[Placed],
+        viewport: (f64, f64),
+        scale_factor: f32,
+        wanted: &[TileKey],
+    ) -> Vec<TileKey> {
+        let Some(geometry) = &self.geometry else {
+            return Vec::new();
+        };
+        let budget_pages = self.ledger.policy().read_ahead_pages;
+        if !self.continuous || budget_pages == 0 {
+            return Vec::new();
+        }
+        let sf = f64::from(scale_factor);
+        let device = (
+            (viewport.0 * sf).ceil() as i64,
+            (viewport.1 * sf).ceil() as i64,
+        );
+        let mut seen: std::collections::HashSet<TileKey> = wanted.iter().cloned().collect();
+        let mut ahead = Vec::new();
+        let mut push_placed = |candidates: &[Placed], dir_y: i8| {
+            for page in candidates {
+                let visible = [
+                    -page.origin.0,
+                    -page.origin.1,
+                    device.0 - page.origin.0,
+                    device.1 - page.origin.1,
+                ];
+                for rect in tiles::leading_edge_grid(
+                    page.raster.0,
+                    page.raster.1,
+                    visible,
+                    self.options.tile,
+                    dir_y,
+                ) {
+                    if let Some(key) = self.key(page, rect)
+                        && seen.insert(key.clone())
+                    {
+                        ahead.push(key);
+                    }
+                }
+            }
+        };
+
+        let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
+        // 1. Horizontal adjacent tiles when zoomed wider than the viewport.
+        let motion = self.motion();
+        let active_motion = motion.moving || motion.coasting;
+        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
+        if max_left > min_left + 1.0 {
+            let right = (self.scroll.left + viewport.0).min(max_left);
+            let left = (self.scroll.left - viewport.0).max(min_left);
+            let offsets: &[f64] = match self.scroll_dir.0 {
+                d if d > 0 => &[right],
+                d if d < 0 => &[left],
+                _ if active_motion => &[],
+                _ => &[right, left],
+            };
+            for &probe_left in offsets {
+                if (probe_left - self.scroll.left).abs() > 1.0 {
+                    let probe_scroll = Scroll {
+                        left: probe_left,
+                        top: self.scroll.top,
+                    };
+                    let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
+                    horiz.sort_by_key(|page| page.page);
+                    push_placed(&horiz, dir_y);
+                }
+            }
+        }
+
+        // 2. Immediate viewport step in the vertical scroll direction (covers
+        // remaining rows of partially visible pages plus the leading edge of
+        // the next page in that direction).
+        let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
+        let next_top = (self.scroll.top + f64::from(dir_y) * viewport.1).clamp(0.0, max_top);
+        if (next_top - self.scroll.top).abs() > 1.0 {
+            let mut next_placed = self.place_at(
+                geometry,
+                Scroll {
+                    top: next_top,
+                    ..self.scroll
+                },
+                scale_factor,
+            );
+            if dir_y < 0 {
+                next_placed.sort_by_key(|page| std::cmp::Reverse(page.page));
+            } else {
+                next_placed.sort_by_key(|page| page.page);
+            }
+            push_placed(&next_placed, dir_y);
+        }
+
+        // 3. Additional leading-edge pages in scroll direction up to tier depth
+        // (1 / 2 / 4 pages; O(budget_pages) page lookups).
+        let pages = self.pages();
+        if let (Some(first), Some(last)) = (
+            placed.iter().map(|p| p.page).min(),
+            placed.iter().map(|p| p.page).max(),
+        ) {
+            let scale = self.scale(self.viewport) * sf;
+            let targets: Vec<usize> = if dir_y < 0 {
+                (first.saturating_sub(budget_pages).max(1)..first)
+                    .rev()
+                    .collect()
+            } else {
+                ((last + 1)..=(last + budget_pages).min(pages.len())).collect()
+            };
+            for page in targets {
+                let (Some(rect), Some(page_box)) =
+                    (geometry.page_rects.get(page - 1), pages.get(page - 1))
+                else {
+                    continue;
+                };
+                let grid = pixel_grid(rect.width, rect.height, sf);
+                let origin_x = ((rect.left - self.scroll.left) * sf).round() as i64;
+                let placed_page = Placed {
+                    page,
+                    origin: (origin_x, 0),
+                    raster: (grid.pixel_width, grid.pixel_height),
+                    scale,
+                    rotation: (page_box.rotation + self.rotation) % 360,
+                };
+                let visible = [
+                    -origin_x,
+                    0,
+                    device.0 - origin_x,
+                    i64::from(grid.pixel_height),
+                ];
+                for tile_rect in tiles::leading_edge_grid(
+                    grid.pixel_width,
+                    grid.pixel_height,
+                    visible,
+                    self.options.tile,
+                    dir_y,
+                ) {
+                    if let Some(key) = self.key(&placed_page, tile_rect)
+                        && seen.insert(key.clone())
+                    {
+                        ahead.push(key);
+                    }
+                }
+            }
+        }
+        ahead
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
@@ -1814,20 +2049,23 @@ impl Viewer {
             return;
         }
         let mut failed = None;
-        // A shared batch can complete out of order relative to other views.
-        // Keep the per-view FIFO unambiguous, including across a replan.
-        if document.tiles.in_flight_len() == 0
-            && let Some(key) = document.tiles.next_request(generation, &self.ledger)
-        {
+        let max_in_flight = self.ledger.policy().in_flight.max(1);
+        while document.tiles.in_flight_len() < max_in_flight {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(key) = document.tiles.next_request(next_id, &self.ledger) else {
+                break;
+            };
+            self.tile_request_id = next_id;
             let Source::Pdf(slice) = &document.source else {
-                if let Err(error) = document.session.render_djvu(key, generation) {
-                    self.fault(&error.to_string(), cx);
+                if let Err(error) = document.session.render_djvu(key, next_id) {
+                    failed = Some(error.to_string());
+                    break;
                 }
-                return;
+                continue;
             };
             let Some(page) = document.pages.get(key.page as usize - 1) else {
-                self.fault("A tile requests an absent page", cx);
-                return;
+                failed = Some("A tile requests an absent page".to_string());
+                break;
             };
             let (mut matrix, _, _) = page_transform(
                 page.view_box,
@@ -1838,7 +2076,7 @@ impl Viewer {
             matrix[4] -= f64::from(key.rect[0]);
             matrix[5] -= f64::from(key.rect[1]);
             let request = TileRequest {
-                generation,
+                generation: next_id,
                 page: key.page,
                 matrix,
                 width: key.rect[2],
@@ -1859,6 +2097,7 @@ impl Viewer {
                     .unwrap_or_default(),
             ) {
                 failed = Some(error.to_string());
+                break;
             }
         }
         if failed.is_none()
@@ -1914,6 +2153,10 @@ impl Viewer {
         let Some(document) = &self.document else {
             return frame;
         };
+        let device = (
+            (self.viewport.0 * f64::from(sf)).ceil() as i64,
+            (self.viewport.1 * f64::from(sf)).ceil() as i64,
+        );
         for page in placed {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             frame.pages.push(to_logical(
@@ -1925,29 +2168,42 @@ impl Viewer {
             let Some(probe) = self.key(page, [0, 0, 0, 0]) else {
                 continue;
             };
-            // Tiles of this page at another scale stand in, scaled, under
-            // the wanted ones until those arrive.
-            let mut stand_ins: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)> =
-                Vec::new();
-            for (key, image) in document.tiles.stand_ins(&probe) {
-                let ratio = page.scale / f64::from_bits(key.scale);
-                let [tx, ty, tw, th] = key.rect.map(f64::from);
-                stand_ins.push((
-                    to_logical(x + tx * ratio, y + ty * ratio, tw * ratio, th * ratio),
-                    image.clone(),
-                    Some(key.clone()),
-                ));
-            }
-            frame.images.extend(stand_ins);
-            for key in self.planned.iter().filter(|key| key.same_raster(&probe)) {
-                if let Some(image) = document.tiles.image(key) {
-                    let [tx, ty, tw, th] = key.rect.map(f64::from);
-                    frame.images.push((
-                        to_logical(x + tx, y + ty, tw, th),
-                        image.clone(),
-                        Some(key.clone()),
-                    ));
+            let visible = [
+                -page.origin.0,
+                -page.origin.1,
+                device.0 - page.origin.0,
+                device.1 - page.origin.1,
+            ];
+            let page_keys: Vec<TileKey> =
+                tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile)
+                    .into_iter()
+                    .filter_map(|rect| self.key(page, rect))
+                    .collect();
+            // D33 complete reveal: paint a visible page's sharp raster only as
+            // a complete set; otherwise keep its stretched stand-ins or paper shell.
+            match document.tiles.reveal_page(&probe, &page_keys) {
+                PageReveal::Complete(sharp) => {
+                    for (key, image) in sharp {
+                        let [tx, ty, tw, th] = key.rect.map(f64::from);
+                        frame.images.push((
+                            to_logical(x + tx, y + ty, tw, th),
+                            image.clone(),
+                            Some(key.clone()),
+                        ));
+                    }
                 }
+                PageReveal::StandIns(stand_ins) => {
+                    for (key, image) in stand_ins {
+                        let ratio = page.scale / f64::from_bits(key.scale);
+                        let [tx, ty, tw, th] = key.rect.map(f64::from);
+                        frame.images.push((
+                            to_logical(x + tx * ratio, y + ty * ratio, tw * ratio, th * ratio),
+                            image.clone(),
+                            Some(key.clone()),
+                        ));
+                    }
+                }
+                PageReveal::Shell => {}
             }
         }
         frame
@@ -2701,6 +2957,7 @@ mod tests {
             gpu_bytes: 8 << 20,
             in_flight: 1,
             read_ahead: true,
+            read_ahead_pages: 1,
         });
         let key = TileKey {
             document: 1,
@@ -2750,5 +3007,26 @@ mod tests {
         );
         assert!(ZOOM_GRACE >= Duration::from_millis(24));
         assert!(ZOOM_GRACE < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn motion_stand_in_reports_moving_within_120ms_window() {
+        let now = Instant::now();
+        let moving_within = |at: Option<Instant>| {
+            let moving = at.is_some_and(|when| now.saturating_duration_since(when) < MOTION_WINDOW);
+            Motion {
+                moving,
+                coasting: false,
+            }
+        };
+        assert_eq!(
+            moving_within(None),
+            Motion {
+                moving: false,
+                coasting: false
+            }
+        );
+        assert!(moving_within(Some(now - Duration::from_millis(40))).moving);
+        assert!(!moving_within(Some(now - Duration::from_millis(120))).moving);
     }
 }

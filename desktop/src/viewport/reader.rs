@@ -20,6 +20,20 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// Poll interval while waiting for an active engine reply.
+const POLL_STEP: Duration = Duration::from_millis(20);
+/// Brief drain grace after sending `Cancel` for an abandoned active tile before
+/// restarting the view process, so fast cached tiles finish cleanly without
+/// losing the engine's prepared page.
+const CANCEL_DRAIN: Duration = Duration::from_millis(20);
+
+/// Pinned DjVu identity carried across a cancel-triggered process restart so
+/// indirect DjVu siblings are verified and the view's epoch stays unbroken.
+struct DjvuRestart {
+    epoch: u64,
+    page_count: usize,
+    components: Arc<[(crate::engine::ComponentGrant, String)]>,
+}
 
 /// Cold opens and checkpoint restores can race. Keep weak entries so the
 /// last tab, including a failed or cancelled open, releases the process.
@@ -110,11 +124,15 @@ impl Readers {
             wake,
             pid: pid.clone(),
         });
-        let pdf = reader.djvu.is_none();
+        let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
+            epoch: view.counters.epoch,
+            page_count: reader.pages.len(),
+            components: view.components.clone(),
+        });
         thread::Builder::new()
             .name("evb-document-reader".into())
             .spawn(move || {
-                run(session, &grant, pdf, &queue, receiver, &pid);
+                run(session, &grant, djvu_restart, &queue, receiver, &pid);
                 drop(lease);
             })?;
         readers.push(Arc::downgrade(&reader));
@@ -217,7 +235,7 @@ impl Batch {
 
 #[derive(Default)]
 struct Queue {
-    active: Option<Batch>,
+    active: VecDeque<Batch>,
     pending: VecDeque<Batch>,
 }
 
@@ -239,8 +257,10 @@ impl Queue {
     }
 
     fn next(&mut self) -> Option<Arc<Demand>> {
-        self.active = self.pending.pop_front();
-        self.active.as_ref().map(|batch| batch.demand.clone())
+        let batch = self.pending.pop_front()?;
+        let demand = batch.demand.clone();
+        self.active.push_back(batch);
+        Some(demand)
     }
 
     /// Never revive an abandoned decode, even if a view goes back to the
@@ -401,71 +421,344 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
     }
 }
 
+fn recheck_djvu(
+    grant: &Grant,
+    components: &[(crate::engine::ComponentGrant, String)],
+) -> Result<(), Error> {
+    grant.recheck()?;
+    for (component, expected) in components {
+        let current = crate::store::witness::path_fact(&component.path)?;
+        if current.as_deref() != Some(expected.as_str()) {
+            return Err(Error::new(
+                "stale-revision",
+                format!(
+                    "The DjVu component {} changed after the document was opened",
+                    component.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn restart_djvu(session: &mut Session, grant: &Grant, djvu: &DjvuRestart) -> Result<(), Error> {
+    recheck_djvu(grant, &djvu.components)?;
+    session.restart()?;
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::new(
+                "timeout",
+                "The restarted DjVu view process did not open",
+            ));
+        }
+        let Some(reply) = session.next(left) else {
+            return Err(Error::new(
+                "timeout",
+                "The restarted DjVu view process did not open",
+            ));
+        };
+        match reply? {
+            Reply::DjvuOpened(document) if document.page_count as usize == djvu.page_count => {
+                return Ok(());
+            }
+            Reply::DjvuOpened(_) => {
+                return Err(Error::new(
+                    "stale-revision",
+                    "The DjVu document changed page count on restart",
+                ));
+            }
+            Reply::Opened => continue,
+            Reply::Failed { error, .. } => return Err(error),
+            _ => continue,
+        }
+    }
+}
+
+struct InFlight {
+    serial: u64,
+    demand: Arc<Demand>,
+    started: Instant,
+    cancel_sent: Option<Instant>,
+}
+
+fn can_pipeline(demand: &Demand, session: &Session) -> bool {
+    match &demand.work {
+        Work::Djvu => true,
+        Work::Pdf(_, appearances) => {
+            appearances.is_empty() && session.rejected_appearance().is_none()
+        }
+        _ => false,
+    }
+}
+
+fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> Result<(), Error> {
+    match &demand.work {
+        Work::Pdf(tile, _) => session.render_pipelined(TileRequest {
+            generation: serial,
+            slice: tile.slice.clone(),
+            ..*tile
+        }),
+        Work::Djvu => session
+            .render_djvu_pipelined(viewport_djvu::request(demand.key.as_ref().unwrap(), serial)),
+        _ => Err(Error::new("protocol", "non-pipelined work")),
+    }
+}
+
+fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
+    match (&demand.work, reply) {
+        (_, Reply::Failed { .. }) | (Work::Release, Reply::Released) => true,
+        (Work::Text(_) | Work::DjvuText(_), Reply::Data { generation, .. }) => {
+            *generation == serial
+        }
+        (Work::Pdf(tile, _), Reply::Tile(answer)) => {
+            answer.generation == serial
+                && (answer.width, answer.height) == (tile.width, tile.height)
+        }
+        (Work::Djvu, Reply::DjvuTile(answer)) => {
+            answer.generation == serial
+                && demand
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.rect == answer.rect)
+        }
+        _ => false,
+    }
+}
+
+/// Maximum pipelined tile requests the shared reader keeps in flight on one
+/// view process (B1 measured 2 vs 1 and 3 on BGK: 2 cuts settle time without
+/// extra engine processes or RSS; 3 adds no further gain).
+const PIPELINE_DEPTH: usize = 2;
+
 fn run(
     mut session: Session,
     grant: &Grant,
-    pdf: bool,
+    djvu_restart: Option<DjvuRestart>,
     queue: &Mutex<Queue>,
     wake: mpsc::Receiver<()>,
     pid: &AtomicU32,
 ) {
-    let mut serial = 0;
+    let max_in_flight = PIPELINE_DEPTH;
+    let mut serial = 0u64;
+    let mut in_flight: VecDeque<InFlight> = VecDeque::new();
     while wake.recv().is_ok() {
         loop {
+            // Fill the pipeline with eligible tile requests up to max_in_flight.
+            let mut send_error: Option<Error> = None;
+            while in_flight.len() < max_in_flight {
+                let next_demand = {
+                    let mut guard = queue.lock().unwrap();
+                    let eligible = guard
+                        .pending
+                        .front()
+                        .is_some_and(|batch| can_pipeline(&batch.demand, &session));
+                    if max_in_flight > 1 && eligible {
+                        guard.next()
+                    } else {
+                        None
+                    }
+                };
+                let Some(demand) = next_demand else { break };
+                serial += 1;
+                if let Err(error) = send_pipelined_tile(&mut session, &demand, serial) {
+                    send_error = Some(error);
+                    in_flight.push_back(InFlight {
+                        serial,
+                        demand,
+                        started: Instant::now(),
+                        cancel_sent: None,
+                    });
+                    break;
+                }
+                in_flight.push_back(InFlight {
+                    serial,
+                    demand,
+                    started: Instant::now(),
+                    cancel_sent: None,
+                });
+            }
+
+            if !in_flight.is_empty() {
+                let front_serial = in_flight.front().unwrap().serial;
+                session.set_generation_floor(front_serial);
+                let result = if let Some(error) = send_error {
+                    Err(error)
+                } else {
+                    wait_pipelined(&mut session, &mut in_flight, queue)
+                };
+                let mut result = result;
+                if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
+                    tile.counters.epoch = djvu.epoch;
+                }
+                if let Err(error) = &result {
+                    let error = error.clone();
+                    let restarted = match &djvu_restart {
+                        None => grant.recheck().and_then(|()| session.restart()).is_ok(),
+                        Some(djvu) if error.code == "cancelled" => {
+                            restart_djvu(&mut session, grant, djvu).is_ok()
+                        }
+                        Some(_) => false,
+                    };
+                    if !restarted {
+                        drop(session);
+                        pid.store(0, Ordering::Release);
+                        in_flight.clear();
+                        let mut guard = queue.lock().unwrap();
+                        let q = &mut *guard;
+                        for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+                            deliver(batch.views, Err(error.clone()), None);
+                        }
+                        return;
+                    }
+                    pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+                    let _ = in_flight.pop_front();
+                    let (front_batch, rest) = {
+                        let mut guard = queue.lock().unwrap();
+                        let front = guard.active.pop_front().unwrap();
+                        let rest: Vec<Batch> = guard.active.drain(..).collect();
+                        (front, rest)
+                    };
+                    in_flight.clear();
+                    deliver(front_batch.views, result, None);
+                    // Re-queue still-wanted pipelined entries onto the fresh session.
+                    let mut guard = queue.lock().unwrap();
+                    for batch in rest.into_iter().rev() {
+                        if batch.wanted() {
+                            guard.pending.push_front(batch);
+                        } else {
+                            deliver(batch.views, Err(error.clone()), None);
+                        }
+                    }
+                    continue;
+                }
+                let _ = in_flight.pop_front();
+                let batch = queue.lock().unwrap().active.pop_front().unwrap();
+                deliver(batch.views, result, None);
+                continue;
+            }
+
+            // Single-request serialized path (in_flight == 1, text reads, appearances, release).
             let demand = queue.lock().unwrap().next();
             let Some(demand) = demand else { break };
             serial += 1;
-            let result = execute(&mut session, &demand, serial, queue, pdf);
+            let mut result = execute(&mut session, &demand, serial, queue);
+            if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
+                tile.counters.epoch = djvu.epoch;
+            }
             let rejected = session.rejected_appearance().map(str::to_owned);
             if let Err(error) = &result {
-                // Sibling grants can't prove an indirect DjVu stayed at the
-                // same epoch. Only PDF may restart on the pinned revision.
-                if !pdf || grant.recheck().and_then(|()| session.restart()).is_err() {
+                let restarted = match &djvu_restart {
+                    None => grant.recheck().and_then(|()| session.restart()).is_ok(),
+                    // Cancel an abandoned DjVu decode like a PDF one after
+                    // re-verifying the index and every sibling witness (V-R17).
+                    Some(djvu) if error.code == "cancelled" => {
+                        restart_djvu(&mut session, grant, djvu).is_ok()
+                    }
+                    Some(_) => false,
+                };
+                if !restarted {
                     drop(session);
                     pid.store(0, Ordering::Release);
-                    let mut queue = queue.lock().unwrap();
-                    let active = queue.active.take();
-                    for batch in active.into_iter().chain(queue.pending.drain(..)) {
+                    let mut guard = queue.lock().unwrap();
+                    let q = &mut *guard;
+                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
                         deliver(batch.views, Err(error.clone()), None);
                     }
                     return;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
             }
-            let batch = queue.lock().unwrap().active.take().unwrap();
+            let batch = queue.lock().unwrap().active.pop_front().unwrap();
             deliver(batch.views, result, rejected);
         }
     }
     let _ = session.close();
 }
 
-/// Wait only while an operation is outstanding. Give an unwanted PDF a
-/// short chance to drain, then restart before returning its reservation.
+fn wait_pipelined(
+    session: &mut Session,
+    in_flight: &mut VecDeque<InFlight>,
+    queue: &Mutex<Queue>,
+) -> Result<Reply, Error> {
+    loop {
+        if let Some(result) = session.next(POLL_STEP) {
+            match result? {
+                Reply::Opened | Reply::DjvuOpened(_) | Reply::Released => continue,
+                answer => {
+                    let front = in_flight.front().expect("non-empty pipeline");
+                    if reply_matches(&front.demand, front.serial, &answer) {
+                        return Ok(answer);
+                    }
+                    return Err(Error::new(
+                        "protocol",
+                        "The engine answered a different request",
+                    ));
+                }
+            }
+        }
+        {
+            let guard = queue.lock().unwrap();
+            for (index, item) in in_flight.iter_mut().enumerate() {
+                let unwanted = guard.active.get(index).is_none_or(|batch| !batch.wanted());
+                if unwanted && item.cancel_sent.is_none() {
+                    let _ = session.cancel(item.serial);
+                    item.cancel_sent = Some(Instant::now());
+                }
+            }
+        }
+        let front = in_flight.front().expect("non-empty pipeline");
+        if front
+            .cancel_sent
+            .is_some_and(|sent_at| sent_at.elapsed() >= CANCEL_DRAIN)
+        {
+            return Err(Error::new("cancelled", "No view still needs this decode"));
+        }
+        if front.started.elapsed() >= TIMEOUT {
+            return Err(Error::new("timeout", "The view process did not answer"));
+        }
+    }
+}
+
+/// Wait only while an operation is outstanding. Give an unwanted PDF or DjVu
+/// tile decode a brief chance to drain after sending `Cancel`, then restart
+/// before returning its reservation (V-R05, V-R17).
 fn execute(
     session: &mut Session,
     demand: &Demand,
     serial: u64,
     queue: &Mutex<Queue>,
-    pdf: bool,
 ) -> Result<Reply, Error> {
     let deadline = Instant::now() + TIMEOUT;
-    let next = |session: &mut Session| loop {
-        if let Some(result) = session.next(Duration::from_millis(75)) {
+    let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu);
+    let mut cancel_sent: Option<Instant> = None;
+    let mut next = |session: &mut Session| loop {
+        if let Some(result) = session.next(POLL_STEP) {
             match result? {
-                Reply::Opened => continue,
+                Reply::Opened | Reply::DjvuOpened(_) => continue,
                 Reply::Released if !matches!(demand.work, Work::Release) => continue,
                 answer => return Ok(answer),
             }
         }
-        if pdf
+        if cancellable
             && queue
                 .lock()
                 .unwrap()
                 .active
-                .as_ref()
+                .front()
                 .is_none_or(|batch| !batch.wanted())
         {
-            return Err(Error::new("cancelled", "No view still needs this decode"));
+            match cancel_sent {
+                None => {
+                    let _ = session.cancel(serial);
+                    cancel_sent = Some(Instant::now());
+                }
+                Some(sent_at) if sent_at.elapsed() >= CANCEL_DRAIN => {
+                    return Err(Error::new("cancelled", "No view still needs this decode"));
+                }
+                Some(_) => {}
+            }
         }
         if Instant::now() >= deadline {
             return Err(Error::new("timeout", "The view process did not answer"));
@@ -606,7 +899,7 @@ mod tests {
         assert!(queue.pending.is_empty());
         drop(first);
         queue.withdraw(&address, None);
-        let batch = queue.active.take().unwrap();
+        let batch = queue.active.pop_front().unwrap();
         assert!(batch.wanted());
         deliver(batch.views, raster(), None);
         let Reply::Tile(answer) = second.try_recv().unwrap().reply.unwrap() else {
@@ -636,7 +929,7 @@ mod tests {
         for (sender, _, _, local) in &receivers {
             queue.withdraw(sender, Some(&[key(*local)]));
         }
-        assert!(queue.active.as_ref().unwrap().wanted());
+        assert!(queue.active.front().unwrap().wanted());
         for (sender, rx, tiles, _) in &mut receivers {
             tiles.plan(vec![], &mut ledger);
             queue.withdraw(sender, Some(&[]));
@@ -644,11 +937,11 @@ mod tests {
             assert!(rx.try_recv().is_err());
         }
         assert_eq!(ledger.leases(), 2);
-        assert!(!queue.active.as_ref().unwrap().wanted());
+        assert!(!queue.active.front().unwrap().wanted());
         let (later, returned) = interest(16);
         queue.submit(demand(), later);
         assert_eq!(queue.pending.len(), 1);
-        deliver(queue.active.take().unwrap().views, raster(), None);
+        deliver(queue.active.pop_front().unwrap().views, raster(), None);
         for (_, rx, mut tiles, local) in receivers {
             let Reply::Failed {
                 generation: Some(generation),
@@ -668,7 +961,7 @@ mod tests {
         assert!(ledger.is_empty());
         assert!(returned.try_recv().is_err());
         queue.next().unwrap();
-        deliver(queue.active.take().unwrap().views, raster(), None);
+        deliver(queue.active.pop_front().unwrap().views, raster(), None);
         assert!(matches!(
             returned.try_recv().unwrap().reply,
             Ok(Reply::Tile(Tile { generation: 16, .. }))
@@ -706,5 +999,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn recheck_djvu_accepts_unchanged_siblings_and_refuses_mutated_ones() {
+        let dir =
+            std::env::temp_dir().join(format!("evb-reader-djvu-recheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let index = dir.join("index.djvu");
+        let sibling = dir.join("page1.djvu");
+        std::fs::write(&index, b"AT&TFORMindex").unwrap();
+        std::fs::write(&sibling, b"AT&TFORMpage1").unwrap();
+        let grant = Grant::acquire(index).unwrap();
+        let fact = crate::store::witness::path_fact(&sibling)
+            .unwrap()
+            .expect("sibling fact");
+        let components = vec![(
+            crate::engine::ComponentGrant {
+                name: "page1.djvu".into(),
+                path: sibling.clone(),
+            },
+            fact,
+        )];
+        recheck_djvu(&grant, &components).expect("unchanged sibling must pass");
+        std::fs::write(&sibling, b"AT&TFORMpage1-mutated").unwrap();
+        let error = recheck_djvu(&grant, &components).unwrap_err();
+        assert_eq!(error.code, "stale-revision");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

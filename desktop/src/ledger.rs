@@ -55,21 +55,28 @@ impl Tier {
     }
 
     pub fn policy(self) -> Policy {
-        let (bytes, read_ahead) = match self {
+        let (bytes, read_ahead_pages) = match self {
             Self::Constrained => return Policy::CONSTRAINED,
             // Room for the view, one more of its size and the view read
             // ahead (about 15 MiB each for P02 at scale 2), and little else
             // retained: a 96 MiB pool settled P02 at 220 MiB against G03's
             // 200 on BGK, 64 MiB keeps it near the ≤2 GiB tier's 187 (M15).
-            Self::Small | Self::Medium | Self::Large => (64 * MIB, true),
+            // Direction-aware read-ahead depth scales 1/2/4 pages by tier (V-R04),
+            // still strictly bounded by the ledger's free headroom.
+            Self::Small => (64 * MIB, 1),
+            Self::Medium => (64 * MIB, 2),
+            Self::Large => (64 * MIB, 4),
         };
-        // One request in flight on every tier: a second concurrent request
-        // is admitted only once it is measured to shorten navigation (5.5).
+        // Two pipelined tile requests on non-constrained tiers: measured on BGK
+        // (B1) to cut P02 blank/stale 57 -> 43 ms, ccitt116 zoom settle 112 -> 49 ms
+        // and DjVu fitWidth settle 68 -> 9 ms without extra engine RSS; 3 in flight
+        // gave no further gain. Constrained (≤2 GiB) stays at 1.
         Policy {
             cpu_bytes: bytes,
             gpu_bytes: bytes,
-            in_flight: 1,
-            read_ahead,
+            in_flight: 2,
+            read_ahead: read_ahead_pages > 0,
+            read_ahead_pages,
         }
     }
 }
@@ -124,6 +131,8 @@ pub struct Policy {
     pub in_flight: usize,
     /// Tiles just past the viewport may be requested after the visible ones.
     pub read_ahead: bool,
+    /// Leading-edge pages to read ahead in the scroll direction (0/1/2/4 by tier, V-R04).
+    pub read_ahead_pages: usize,
 }
 
 impl Policy {
@@ -132,6 +141,7 @@ impl Policy {
         gpu_bytes: 48 << 20,
         in_flight: 1,
         read_ahead: false,
+        read_ahead_pages: 0,
     };
 }
 
@@ -146,6 +156,10 @@ pub struct Lease {
 impl Lease {
     pub fn cpu(&self) -> u64 {
         self.cpu
+    }
+
+    pub fn gpu(&self) -> u64 {
+        self.gpu
     }
 }
 
@@ -380,6 +394,7 @@ mod tests {
             gpu_bytes: 100,
             in_flight: 1,
             read_ahead: false,
+            read_ahead_pages: 0,
         });
         let mut first = ledger.reserve(60).unwrap();
         assert!(ledger.reserve(41).is_none());
@@ -400,8 +415,16 @@ mod tests {
         assert_eq!(Tier::for_memory(Some(64 * GIB)), Tier::Large);
         assert_eq!(Tier::for_memory(None), Tier::Small);
         assert_eq!(Tier::Constrained.policy(), Policy::CONSTRAINED);
+        assert_eq!(Tier::Constrained.policy().in_flight, 1);
+        assert_eq!(Tier::Small.policy().in_flight, 2);
+        assert_eq!(Tier::Medium.policy().in_flight, 2);
+        assert_eq!(Tier::Large.policy().in_flight, 2);
         assert!(!Tier::Constrained.policy().read_ahead);
+        assert_eq!(Tier::Constrained.policy().read_ahead_pages, 0);
         assert!(Tier::Small.policy().read_ahead);
+        assert_eq!(Tier::Small.policy().read_ahead_pages, 1);
+        assert_eq!(Tier::Medium.policy().read_ahead_pages, 2);
+        assert_eq!(Tier::Large.policy().read_ahead_pages, 4);
         assert!(host_memory().is_some_and(|bytes| bytes > 0));
     }
 

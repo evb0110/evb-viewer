@@ -448,3 +448,29 @@ fn each_message_answers_once_and_malformed_requests_get_errors() {
         "{output}"
     );
 }
+
+#[test]
+fn cancel_skips_queued_pdf_renders_without_restarting_the_session() {
+    let scratch = Scratch::new("cancel-pdf");
+    let pdf = scratch.0.join("freetext.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let plain = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&pdf, "r1"),
+        render(1, 1, (64, 64), 0.5, plain),
+        render(2, 1, (64, 64), 0.5, plain),
+        json!({"cancel": {"generation": 2}}).to_string(),
+        render(3, 1, (64, 64), 0.5, plain),
+        json!("close").to_string(),
+    ]);
+    assert_eq!(replies[0].header["type"], "opened");
+    // Generation 2 is guaranteed cancelled because cancel(2) is read ahead of it;
+    // generation 1 may complete or cancel depending on scheduling, and generation 3
+    // must render normally on the same open session.
+    assert_eq!(replies[2].header["type"], "error", "{}", replies[2].header);
+    assert_eq!(replies[2].header["generation"], 2);
+    assert_eq!(replies[2].header["code"], "cancelled");
+    assert_eq!(replies[3].header["type"], "tile", "{}", replies[3].header);
+    assert_eq!(replies[3].header["generation"], 3);
+    assert_eq!(replies[4].header["type"], "closed");
+}

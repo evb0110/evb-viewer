@@ -447,6 +447,10 @@ pub enum Request {
         digest: String,
         document: String,
     },
+    /// Cancels queued engine requests at or below `generation`.
+    Cancel {
+        generation: u64,
+    },
     Release,
     Close,
 }

@@ -125,6 +125,48 @@ impl Session {
         }
     }
 
+    fn send_pipelined(&mut self, request: &Request) -> Result<(), Error> {
+        match &mut self.process {
+            Some(process) => process.send(request),
+            None => Err(Error::new(
+                "ended",
+                "the view process ended, restart the session",
+            )),
+        }
+    }
+
+    pub fn render_pipelined(&mut self, tile: TileRequest) -> Result<(), Error> {
+        let request = Request::Render {
+            generation: tile.generation,
+            page: tile.page,
+            matrix: tile.matrix,
+            width: tile.width,
+            height: tile.height,
+            opaque: true,
+            slice: tile.slice,
+        };
+        self.send_pipelined(&request)
+    }
+
+    pub fn render_djvu_pipelined(&mut self, tile: DjvuTileRequest) -> Result<(), Error> {
+        let [_, _, width, height] = tile.rect;
+        let request = Request::DjvuRender {
+            generation: tile.generation,
+            page: tile.page,
+            width: tile.width,
+            height: tile.height,
+            rotation: tile.rotation,
+            rect: tile.rect,
+            max_bytes: u64::from(width) * u64::from(height) * 4,
+        };
+        self.send_pipelined(&request)
+    }
+
+    /// Resets the minimum accepted generation floor after draining a pipeline.
+    pub fn set_generation_floor(&mut self, floor: u64) {
+        self.generation = floor;
+    }
+
     pub fn render(&mut self, tile: TileRequest) -> Result<(), Error> {
         let request = Request::Render {
             generation: tile.generation,
@@ -156,6 +198,14 @@ impl Session {
     /// Asks the open DjVu document one `djvu-read` task.
     pub fn read_djvu(&mut self, generation: u64, task: Value) -> Result<(), Error> {
         self.send(generation, &Request::DjvuRead { generation, task })
+    }
+
+    /// Cancels queued work at or below `generation` without restarting the process.
+    pub fn cancel(&mut self, generation: u64) -> Result<(), Error> {
+        match &mut self.process {
+            Some(process) => process.send(&Request::Cancel { generation }),
+            None => Ok(()),
+        }
     }
 
     /// Drops what the engine retains for this document.

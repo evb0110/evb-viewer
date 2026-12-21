@@ -23,6 +23,11 @@ use std::{
     fmt,
     fs::File,
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
     time::SystemTime,
 };
 
@@ -70,6 +75,10 @@ enum Request {
     DjvuRead {
         generation: u64,
         task: DjvuReadTask,
+    },
+    /// Cancels queued requests at or below `generation` without restarting the process.
+    Cancel {
+        generation: u64,
     },
     Release,
     Close,
@@ -325,6 +334,7 @@ impl View {
                 }
                 Ok((Reply::Released, Vec::new()))
             }
+            Request::Cancel { .. } => Ok((Reply::Released, Vec::new())),
             Request::Close => Ok((Reply::Closed, Vec::new())),
         }
     }
@@ -467,55 +477,132 @@ impl FileRequestIo for &Host<'_> {
     }
 }
 
+enum Incoming {
+    Request(
+        std::result::Result<Request, String>,
+        Option<mpsc::SyncSender<()>>,
+    ),
+    IoError(io::Error),
+}
+
 /// Serves requests from `input` until `close` or end of input.
-pub fn serve(input: impl BufRead, output: impl Write) -> io::Result<()> {
+pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
-    for line in input.split(b'\n') {
-        let request = serde_json::from_slice::<Request>(&line?);
-        let generation = match &request {
-            Ok(
-                Request::Render { generation, .. }
-                | Request::Read { generation, .. }
-                | Request::DjvuRead { generation, .. },
-            ) => Some(*generation),
-            Ok(Request::DjvuRender(request)) => Some(request.generation),
-            _ => None,
-        };
-        let close = matches!(request, Ok(Request::Close));
-        let reply = request
-            .map_err(|error| NativeError::new(NativeErrorCode::InvalidRequest, error.to_string()))
-            .map_err(Into::into)
-            .and_then(|request| view.respond(request));
-        let (reply, payload) = reply.unwrap_or_else(|error| {
-            let code = if error.is::<Stale>() {
-                "stale-revision".to_string()
-            } else {
-                NativeErrorEnvelope::from_error(error.as_ref())
-                    .code
-                    .to_string()
-            };
-            let message = error.to_string();
-            let reply = Reply::Error {
-                generation,
-                code,
-                message,
-            };
-            (reply, Vec::new())
+    let cancelled_before = AtomicU64::new(0);
+    let (tx, rx) = mpsc::channel::<Incoming>();
+    thread::scope(|scope| {
+        let cancelled = &cancelled_before;
+        scope.spawn(move || {
+            for line in input.split(b'\n') {
+                match line {
+                    Ok(bytes) => match serde_json::from_slice::<Request>(&bytes) {
+                        Ok(Request::Cancel { generation }) => {
+                            cancelled.fetch_max(generation.saturating_add(1), Ordering::Release);
+                        }
+                        Ok(Request::Close) => {
+                            let _ = tx.send(Incoming::Request(Ok(Request::Close), None));
+                            break;
+                        }
+                        Ok(request @ Request::Open { .. }) => {
+                            // Synchronize `open` before reading the next line so
+                            // callers that mutate files after `open` observe the
+                            // exact revision opened.
+                            let (ack_tx, ack_rx) = mpsc::sync_channel(0);
+                            if tx
+                                .send(Incoming::Request(Ok(request), Some(ack_tx)))
+                                .is_err()
+                            {
+                                break;
+                            }
+                            let _ = ack_rx.recv();
+                        }
+                        Ok(request) => {
+                            if tx.send(Incoming::Request(Ok(request), None)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            if tx
+                                .send(Incoming::Request(Err(error.to_string()), None))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    },
+                    Err(error) => {
+                        let _ = tx.send(Incoming::IoError(error));
+                        break;
+                    }
+                }
+            }
         });
-        serde_json::to_writer(
-            &mut output,
-            &Header {
-                reply,
-                bytes: payload.len(),
-            },
-        )?;
-        output.write_all(b"\n")?;
-        output.write_all(&payload)?;
-        output.flush()?;
-        if close {
-            break;
+        while let Ok(incoming) = rx.recv() {
+            let (request, open_ack) = match incoming {
+                Incoming::IoError(error) => return Err(error),
+                Incoming::Request(request, ack) => (request, ack),
+            };
+            let generation = match &request {
+                Ok(
+                    Request::Render { generation, .. }
+                    | Request::Read { generation, .. }
+                    | Request::DjvuRead { generation, .. },
+                ) => Some(*generation),
+                Ok(Request::DjvuRender(request)) => Some(request.generation),
+                _ => None,
+            };
+            let close = matches!(request, Ok(Request::Close));
+            let reply = match request {
+                Ok(_)
+                    if generation
+                        .is_some_and(|id| id < cancelled_before.load(Ordering::Acquire)) =>
+                {
+                    Ok((
+                        Reply::Error {
+                            generation,
+                            code: "cancelled".into(),
+                            message: "The request was cancelled".into(),
+                        },
+                        Vec::new(),
+                    ))
+                }
+                request => request
+                    .map_err(|error| NativeError::new(NativeErrorCode::InvalidRequest, error))
+                    .map_err(Into::into)
+                    .and_then(|request| view.respond(request)),
+            };
+            let (reply, payload) = reply.unwrap_or_else(|error| {
+                let code = if error.is::<Stale>() {
+                    "stale-revision".to_string()
+                } else {
+                    NativeErrorEnvelope::from_error(error.as_ref())
+                        .code
+                        .to_string()
+                };
+                let message = error.to_string();
+                let reply = Reply::Error {
+                    generation,
+                    code,
+                    message,
+                };
+                (reply, Vec::new())
+            });
+            serde_json::to_writer(
+                &mut output,
+                &Header {
+                    reply,
+                    bytes: payload.len(),
+                },
+            )?;
+            output.write_all(b"\n")?;
+            output.write_all(&payload)?;
+            output.flush()?;
+            drop(open_ack);
+            if close {
+                break;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }

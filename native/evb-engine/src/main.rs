@@ -45,7 +45,7 @@ fn main() -> io::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         [command] if command == "view" => {
-            evb_engine::view::serve(io::stdin().lock(), io::stdout().lock())?;
+            evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }
         _ => {
