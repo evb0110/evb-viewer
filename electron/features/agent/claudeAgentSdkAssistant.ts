@@ -233,7 +233,7 @@ function normalizeClaudeSdkModelInfo(rawModel: unknown): IAgentAssistantModelOpt
             : undefined;
     return {
         id,
-        // "Claude Opus 5.5", as in T3 Code's catalog; the trigger keeps "Opus 5.5".
+        // "Claude Opus 5.6", as in T3 Code's catalog; the trigger keeps "Opus 5.6".
         label: label.full,
         shortLabel: label.short,
         ...(known?.isLegacy ? { isLegacy: true } : {}),

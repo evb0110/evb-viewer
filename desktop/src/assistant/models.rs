@@ -308,7 +308,7 @@ pub fn codex(page: &Value) -> Option<Vec<Model>> {
     Some(dedupe(models))
 }
 
-/// "Claude Opus 5.5" from `claude-opus-5-5-20261101[1m]` (`labelClaudeSdkModel`).
+/// "Claude Opus 5.6" from `claude-opus-5-6-20261101[1m]` (`labelClaudeSdkModel`).
 fn claude_label(id: &str, resolved: &str, display: &str) -> String {
     let fallback = if display.is_empty() { id } else { display };
     let qualifier = display
@@ -635,21 +635,21 @@ mod tests {
     #[test]
     fn claude_catalog_labels_releases_and_folds_the_default_pointer() {
         let raw = json!([
-            {"value": "default", "displayName": "Default", "resolvedModel": "claude-opus-5-5"},
-            {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-5",
+            {"value": "default", "displayName": "Default", "resolvedModel": "claude-opus-5-6"},
+            {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-6",
              "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": true},
-            {"value": "opus[1m]", "displayName": "Opus (1M context)", "resolvedModel": "claude-opus-5-5-20261101[1m]",
+            {"value": "opus[1m]", "displayName": "Opus (1M context)", "resolvedModel": "claude-opus-5-6-20261101[1m]",
              "supportsEffort": false, "supportedEffortLevels": ["low"]},
             {"value": "haiku", "displayName": "Haiku"}
         ]);
         let models = claude(&raw);
         assert_eq!(
             models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
-            ["Claude Opus 5.5", "Claude Opus 5.5 (1M context)", "Haiku"]
+            ["Claude Opus 5.6", "Claude Opus 5.6 (1M context)", "Haiku"]
         );
         assert!(models[0].is_default);
         assert_eq!(models[0].tiers, ["fast"]);
-        // T3 Code's manifest gives Opus 5.5 its default reasoning level.
+        // T3 Code's manifest gives Opus 5.6 its default reasoning level.
         let efforts = models[0].efforts.as_ref().unwrap();
         assert!(efforts.iter().any(|e| e.id == "medium" && e.is_default));
         assert!(models[1].efforts.is_none());

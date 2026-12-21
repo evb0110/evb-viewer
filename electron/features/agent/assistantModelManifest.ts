@@ -1,5 +1,5 @@
 import type { TAssistantDriver } from '@contracts/assistant';
-// T3 Code apps/server/src/provider/model-manifest.json (1feecb3713), MIT, copied unchanged.
+// T3 Code apps/server/src/provider/model-manifest.json (4c102a8ba2), MIT, copied unchanged.
 import manifest from '@electron/features/agent/t3ModelManifest.json';
 
 interface IManifestEffortOption {

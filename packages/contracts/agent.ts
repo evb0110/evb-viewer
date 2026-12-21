@@ -324,7 +324,7 @@ const agentAssistantServiceTierOptionSchema = v.object({
 const agentAssistantModelOptionSchema = v.object({
     id: v.string(),
     label: v.string(),
-    // The trigger's name, such as "Opus 5.5" for "Claude Opus 5.5".
+    // The trigger's name, such as "Opus 5.6" for "Claude Opus 5.6".
     shortLabel: v.optional(v.string()),
     // Listed under "Show more" until it is a favorite.
     isLegacy: v.optional(v.boolean()),
