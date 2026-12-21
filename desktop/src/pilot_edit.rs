@@ -271,6 +271,10 @@ impl NoteDraft {
         self
     }
 
+    pub(crate) fn set_box_rect(&mut self, rect: geometry::Rect) {
+        Arc::make_mut(&mut self.base).fields["rect"] = json!(rect);
+    }
+
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
     pub fn sticky(
         page_index: u32,
@@ -484,12 +488,13 @@ impl PilotEdit {
             .collect();
         for note in notes {
             if let Some(page) = page(note.page_index)
-                && let Ok((appearance, _)) = preview(&note, page)
+                && let Ok(prepared) = preview(note, page, false)
             {
+                let note = prepared.entity;
                 self.shaped
                     .insert(note.identity.id.clone(), note.fingerprint());
                 self.appearances
-                    .insert(note.identity.id.clone(), appearance);
+                    .insert(note.identity.id, prepared.appearance);
             }
         }
     }
@@ -847,16 +852,12 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
+        let placing = note.identity.pdf_ref.is_none() && note.fields["text"] == "";
         if note.fields["text"] != draft.text {
             note.fields.remove("recoveryData");
         }
         note.fields.insert("text".into(), draft.text.into());
-        let (appearance, bytes) = preview(&note, page)?;
-        Ok(PreparedNote {
-            entity: note,
-            appearance,
-            bytes,
-        })
+        preview(note, page, placing)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
@@ -1348,9 +1349,14 @@ impl PilotEdit {
     }
 }
 
-/// The FreeText preview the engine shapes for `note`: the same portable shaper that will write it. Its
-/// one-page PDF also serves as a display edit slice.
-fn preview(note: &Entity, page: PageBox) -> Result<(Arc<Appearance>, Vec<u8>), Error> {
+/// Line height and room for marks in em, shared by the field and the PDF preview.
+pub(crate) fn label_height(lines: usize) -> f64 {
+    1.35 * lines as f64 + 0.3
+}
+
+/// The same portable shaper that writes the PDF supplies the line count and
+/// the actual type size. Its one-page PDF also serves as a display edit slice.
+fn shape_label(note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "textBoxAppearance", "payload": {
             "page": {"view": page.view_box, "rotation": page.rotation, "userUnit": page.user_unit},
@@ -1362,16 +1368,54 @@ fn preview(note: &Entity, page: PageBox) -> Result<(Arc<Appearance>, Vec<u8>), E
         error.message.push_str(". The FreeText draft was kept.");
         error
     })?;
-    let preview = preview
+    let path = preview
         .output
         .ok_or_else(|| Error::new("protocol", "Missing FreeText preview"))?;
-    let bytes = std::fs::read(preview)?;
+    Ok((
+        std::fs::read(path)?,
+        preview.report["data"]["textBoxes"][0].clone(),
+    ))
+}
+
+fn preview(mut note: Entity, page: PageBox, placing: bool) -> Result<PreparedNote, Error> {
+    let (mut bytes, metrics) = shape_label(&note, page)?;
+    // The field and the PDF may wrap at different glyphs. If the writer
+    // shrank a new label, measure at its chosen width with the full page
+    // height, then grow it to the unshrunk lines. Existing frames stay put.
+    if placing
+        && let Some(size) = note.fields["fontSize"].as_f64()
+        && metrics["fittedFontSize"]
+            .as_f64()
+            .is_some_and(|fit| fit < size)
+        && let Some(mut rect) = kinds::bounds(&note)
+    {
+        note.fields["rect"] = json!(geometry::Rect {
+            top: 0.,
+            height: 1.,
+            ..rect
+        });
+        let (_, full) = shape_label(&note, page)?;
+        let lines = full["lineCount"]
+            .as_u64()
+            .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
+        let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., page.rotation);
+        rect.height = (label_height(lines as usize) * size / height)
+            .max(rect.height)
+            .min(1.);
+        rect.top = rect.top.min(1. - rect.height);
+        note.fields["rect"] = json!(rect);
+        bytes = shape_label(&note, page)?.0;
+    }
     let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let digest = Sha256::digest(document.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Ok((Arc::new(Appearance { digest, document }), bytes))
+    Ok(PreparedNote {
+        entity: note,
+        appearance: Arc::new(Appearance { digest, document }),
+        bytes,
+    })
 }
 
 impl SaveTicket {

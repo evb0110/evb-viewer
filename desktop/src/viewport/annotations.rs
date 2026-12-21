@@ -305,7 +305,7 @@ impl Viewer {
 
     /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
     /// it, and the selection's outline.
-    pub(super) fn paint_annotations(&self, window: &mut Window) {
+    pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) {
         let Some(doc) = &self.document else {
             return;
         };
@@ -346,6 +346,15 @@ impl Viewer {
             outline(window, doc, &moved);
         } else if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id)) {
             outline(window, doc, entity);
+        }
+        if let Some((number, rect)) = self.label_preview(window, cx)
+            && let Some(placement) = doc.text.placement(number)
+        {
+            let placed = Placed {
+                placement,
+                page: doc.pages[number - 1],
+            };
+            stroke_path(window, &placed.corners(rect), 1.5, true, SELECTION);
         }
         // The figure being dragged out, in its tool's style.
         if let Some(sketch) = &self.editor.sketch

@@ -1,6 +1,7 @@
 //! The reader owns one active draft and one pending user action; its document's edits belong to the
 //! shared document every linked view shows (M14). Only the real engine decides if a FreeText appearance
 //! can be saved.
+mod label;
 use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
 use crate::{
     field::Field,
@@ -17,6 +18,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
     Role, SharedString, Window, div, prelude::*, px,
 };
+use label::Label;
 use serde_json::json;
 use std::path::Path;
 
@@ -24,6 +26,7 @@ struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
     note: NoteDraft,
+    label: Option<Label>,
 }
 
 /// A creation tool armed for the next press on a page.
@@ -174,6 +177,8 @@ pub(super) struct Editor {
     pub(super) stroke: Option<Stroke>,
     /// A figure being dragged out with a shape tool.
     pub(super) sketch: Option<super::figures::Sketch>,
+    /// The text tool is sizing a box. Its field opens on release.
+    placing: Option<Label>,
     /// Decoded pending images, for the paint.
     pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
@@ -300,10 +305,14 @@ impl Draft {
         };
         let label = cx.global::<Settings>().active.strings.text(key).to_owned();
         let field = cx.new(|cx| Field::note(&note.text, label, cx));
-        let changes = cx.observe(&field, |viewer, _, cx| viewer.sync_note(cx));
+        let changes = cx.observe(&field, |viewer, _, cx| {
+            viewer.sync_note(cx);
+            cx.notify();
+        });
         Self {
             field,
             note,
+            label: None,
             _changes: changes,
         }
     }
@@ -316,15 +325,6 @@ fn digest(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
-    let [left, bottom, right, top] = page.view_box;
-    let w = (270. / page.user_unit).min(right - left);
-    let h = (96. / page.user_unit).min(top - bottom);
-    let x = x.clamp(left, (right - w).max(left));
-    let y = y.clamp((bottom + h).min(top), top);
-    [x, (y - h).max(bottom), (x + w).min(right), y]
 }
 
 impl Viewer {
@@ -613,7 +613,6 @@ impl Viewer {
             _ => return false,
         };
         let text_size = self.setting(Setting::TextSize);
-        let author = Settings::author_name(cx);
         let Some(doc) = &mut self.document else {
             return false;
         };
@@ -621,34 +620,43 @@ impl Viewer {
             return true;
         };
         let page = doc.pages[number - 1];
+        doc.text.clear();
+        if tool == Tool::Text {
+            self.editor.placing = Some(Label::new(number, page, point, position, text_size));
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
+        let placed = NoteDraft::sticky(
+            number as u32 - 1,
+            page,
+            point,
+            self.editor
+                .color
+                .unwrap_or(style(Action::Reader(Command::QuickNote)).0),
+        );
+        self.open_draft(placed, None, window, cx)
+    }
+
+    fn open_draft(
+        &mut self,
+        placed: Result<NoteDraft, Error>,
+        label: Option<Label>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.editor.tool = None;
-        let placed = match tool {
-            Tool::Note => NoteDraft::sticky(
-                number as u32 - 1,
-                page,
-                point,
-                self.editor
-                    .color
-                    .unwrap_or(style(Action::Reader(Command::QuickNote)).0),
-            )
-            .map(|note| note.authored(author)),
-            _ => NoteDraft::new(number as u32 - 1, page, note_rect(page, point), text_size).map(
-                |note| {
-                    note.colored(self.editor.color.unwrap_or(style(Action::TextBox).0))
-                        .authored(author)
-                },
-            ),
-        };
         let note = match placed {
-            Ok(note) => note,
+            Ok(note) => note.authored(Settings::author_name(cx)),
             Err(error) => {
                 self.editor.feedback(error.message);
                 cx.notify();
                 return true;
             }
         };
-        doc.text.clear();
-        let draft = Draft::new(note, cx);
+        let number = note.page();
+        let mut draft = Draft::new(note, cx);
+        draft.label = label;
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
         self.sync_note(cx);
@@ -712,6 +720,9 @@ impl Viewer {
         let mut note = draft.note.clone();
         let (id, number) = (doc.id, note.page());
         let page = doc.pages[number - 1];
+        if let Some(label) = draft.label {
+            note.set_box_rect(label.fit(draft.field.read(cx), window));
+        }
         let field = draft.field.clone();
         let Some(text) = field.update(cx, Field::begin_commit) else {
             self.editor.feedback_key("noteWindow.writeNote");
@@ -1175,27 +1186,5 @@ impl Viewer {
                 .child(feedback)
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn note_stays_in_the_actual_crop_even_on_a_tiny_page() {
-        let page = PageBox {
-            view_box: [5., 30., 200., 110.],
-            user_unit: 1.,
-            rotation: 90,
-        };
-        assert_eq!(note_rect(page, [195., 31.]), page.view_box);
-        let page = PageBox {
-            view_box: [-35., -47., 500., 660.],
-            user_unit: 2.,
-            rotation: 270,
-        };
-        assert_eq!(note_rect(page, [480., -46.]), [365., -47., 500., 1.]);
-        assert_eq!(note_rect(page, [15., 460.]), [15., 412., 150., 460.]);
     }
 }
