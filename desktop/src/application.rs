@@ -532,6 +532,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_missing_image_is_refused_before_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = probe(dir.path().join("missing.png")).err().unwrap();
+        assert_eq!(error.code, "not-found");
+    }
+
+    #[test]
     fn an_empty_pdf_is_refused_before_starting_a_reader_or_repair() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("empty.pdf");
