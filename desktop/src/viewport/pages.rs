@@ -105,10 +105,10 @@ fn text(cx: &gpui::App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    /// What a page command acts on: the page list's selection, else the current page.
-    pub(super) fn page_targets(&self) -> Targets {
+    /// The page list's selection without falling back to the current page (global Pages menu).
+    pub(super) fn selected_page_targets(&self) -> Targets {
         let count = self.pages().len();
-        let selected: Vec<u32> = self
+        let pages = self
             .rail
             .selection
             .pages
@@ -116,15 +116,20 @@ impl Viewer {
             .filter(|page| (1..=count).contains(*page))
             .map(|page| *page as u32 - 1)
             .collect();
-        let pages = if selected.is_empty() && count > 0 {
-            vec![self.page.clamp(1, count) as u32 - 1]
-        } else {
-            selected
-        };
         Targets {
             pages,
             generation: self.shown_generation(),
         }
+    }
+
+    /// What a page command acts on: the page list's selection, else the current page.
+    pub(super) fn page_targets(&self) -> Targets {
+        let mut targets = self.selected_page_targets();
+        let count = self.pages().len();
+        if targets.pages.is_empty() && count > 0 {
+            targets.pages.push(self.page.clamp(1, count) as u32 - 1);
+        }
+        targets
     }
 
     /// What a page command started on one-based `page` acts on (a right-click or a drag there): the
@@ -245,8 +250,12 @@ impl Viewer {
         };
         let name = op.name();
         let id = self.document.as_ref().map(|doc| doc.id);
-        self.record(json!({"event": "page-operation", "operation": name,
-            "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()}));
+        let mut event = json!({"event": "page-operation", "operation": name,
+            "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()});
+        if let PageOp::Insert { after, .. } = &op {
+            event["after"] = json!(after);
+        }
+        self.record(event);
         let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
         let task = match started {
             Ok(task) => task,

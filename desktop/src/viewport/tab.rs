@@ -2995,9 +2995,13 @@ pub(super) mod tests {
                 assert_eq!(viewer.controls.dialog_kind(), None, "no modal list");
                 assert!(viewer.controls.menu_open(cx));
                 let choices = viewer.controls.choices(cx);
-                for id in ["open-file", "delete-pages", "zoom", "fullscreen"] {
+                for id in ["open-file", "insert-pages-after", "zoom", "fullscreen"] {
                     assert!(choices.contains(&id), "{id} in {choices:?}");
                 }
+                assert!(
+                    !choices.contains(&"delete-pages"),
+                    "delete-pages stays disabled in global Pages menu when nothing is selected"
+                );
                 viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
                 assert_eq!(viewer.controls.dialog_kind(), None);
                 assert_eq!(
@@ -3015,6 +3019,147 @@ pub(super) mod tests {
             })
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn global_pages_commands_require_selection_while_page_menu_acts_on_clicked_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (linked, cx) = linked(cx, "global-pages-selection");
+        let (shared, a, log) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.shared.clone(), linked.a.clone(), linked.log.clone())
+        });
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                // Global app menu disables Rotate/Extract/Delete when nothing is selected.
+                viewer.dispatch(
+                    Action::Menu,
+                    crate::shell::commands::Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                let choices = viewer.controls.choices(cx);
+                assert!(choices.contains(&"insert-pages-after"));
+                for id in [
+                    "delete-pages",
+                    "extract-pages",
+                    "rotate-pages-cw",
+                    "rotate-pages-ccw",
+                ] {
+                    assert!(
+                        !choices.contains(&id),
+                        "{id} must be disabled in global Pages menu with no selection"
+                    );
+                }
+                viewer.close_menu(window, cx);
+                // Direct global dispatch with no selection must not fall back to the current page.
+                for action in [
+                    Action::DeletePages,
+                    Action::RotatePagesClockwise,
+                    Action::RotatePagesCounterclockwise,
+                    Action::ExtractPages,
+                ] {
+                    viewer.dispatch(
+                        action,
+                        crate::shell::commands::Origin::Menu,
+                        target,
+                        window,
+                        cx,
+                    );
+                }
+                assert!(!viewer.controls.picking());
+            })
+        });
+        assert!(
+            operated(&log, "tab-a").is_empty(),
+            "zero-selection global page commands must not mutate the current page"
+        );
+        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+
+        // Page context menu on clicked page 2 still acts on page 2 even with nothing selected.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                let choice = viewer
+                    .controls
+                    .menu_choice(Action::DeletePages, cx)
+                    .expect("page menu still offers Delete on clicked page");
+                viewer.chosen(choice, window, cx);
+            })
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([2])]);
+        cx.run_until_parked();
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn global_insert_pages_appends_at_end_while_page_menu_inserts_after_clicked_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (linked, cx) = linked(cx, "global-insert-append");
+        let (a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        let extra = dir.join("extra.pdf");
+        fs::write(&extra, b"%PDF-1.4\n").unwrap();
+
+        // Page 2 is current and selected on a 4-page PDF: global Insert Pages must append after page 4.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                viewer.rail.selection.click(2, toggle());
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::InsertPagesAfter,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert!(cx.did_prompt_for_paths());
+        let extra_global = extra.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![extra_global]));
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["operation"], "insert");
+        assert_eq!(
+            ops[0]["after"], 4,
+            "global Insert Pages must append after the last page"
+        );
+
+        // Page context menu Insert After on page 2 must still insert after page 2.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.rail.selection.clear();
+                viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                let choice = viewer
+                    .controls
+                    .menu_choice(Action::InsertPagesAfter, cx)
+                    .expect("page menu offers Insert After");
+                viewer.chosen(choice, window, cx);
+            })
+        });
+        assert!(cx.did_prompt_for_paths());
+        let extra_ctx = extra.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![extra_ctx]));
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[1]["operation"], "insert");
+        assert_eq!(
+            ops[1]["after"], 2,
+            "page context menu Insert After must insert after the clicked page"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

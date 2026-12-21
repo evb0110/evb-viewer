@@ -1814,6 +1814,178 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("left-menu-edit-field");
+    let pdf = root.join("sample.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let mut edits = PilotEdit::new(pdf.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        draft.text = "Saved doc note".into();
+        edits.accept_sticky(draft).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    // Open and focus the sidebar Search field, type text, and select all of it.
+    let find_key = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    let select_all_key = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.simulate_keystrokes(handle.window(), find_key);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "old");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), select_all_key);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
+    });
+
+    // Open the left application menu (PopupMenu steals focus) and choose Edit > Paste.
+    let paste_shortcut = handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer.choose_app_menu_label("Edit", "Paste", window, cx)
+            })
+        })
+        .unwrap()
+        .expect("Edit > Paste must be enabled");
+    cx.run_until_parked();
+    let expected_paste_shortcut = if cfg!(target_os = "macos") {
+        "⌘V"
+    } else {
+        "Ctrl+V"
+    };
+    assert_eq!(paste_shortcut, expected_paste_shortcut);
+    let field_text = handle
+        .update(cx, |workspace, _, cx| {
+            workspace
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .search_field_text(cx)
+        })
+        .unwrap();
+    assert_eq!(
+        field_text.as_deref(),
+        Some("needle"),
+        "Edit > Paste from the left menu button must paste into the focused text field"
+    );
+
+    // Edit > Undo from the left menu button must undo the text field, leaving the document edit intact.
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer
+                    .choose_app_menu_label("Edit", "Undo", window, cx)
+                    .expect("Edit > Undo must be enabled");
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
+        "Edit > Undo from the left menu button must not undo the document while a field is focused"
+    );
+    let field_after_undo = handle
+        .update(cx, |workspace, _, cx| {
+            workspace
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .search_field_text(cx)
+        })
+        .unwrap();
+    assert_eq!(
+        field_after_undo.as_deref(),
+        Some("old"),
+        "Edit > Undo must revert the field paste"
+    );
+
+    // Edit > Redo from the left menu button must redo the text field paste.
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer
+                    .choose_app_menu_label("Edit", "Redo", window, cx)
+                    .expect("Edit > Redo must be enabled");
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let field_after_redo = handle
+        .update(cx, |workspace, _, cx| {
+            workspace
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .search_field_text(cx)
+        })
+        .unwrap();
+    assert_eq!(
+        field_after_redo.as_deref(),
+        Some("needle"),
+        "Edit > Redo must restore the field paste"
+    );
+    assert!(
+        cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
+        "document edit must remain intact after field Redo"
+    );
+
+    // Focus the viewer instead of the search field; Edit > Undo from the left menu button now undoes the document.
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer.focus_handle(cx).focus(window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer
+                    .choose_app_menu_label("Edit", "Undo", window, cx)
+                    .expect("Edit > Undo must be enabled for dirty document");
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
+        "Edit > Undo with no focused field must undo the document"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Every way of closing a finished run's dialog acknowledges it, so the next open shows the options.
 #[gpui::test]
 fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
