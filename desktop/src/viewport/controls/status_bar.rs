@@ -108,6 +108,41 @@ fn revision_file_bytes(revision: &str) -> Option<u64> {
     revision.split('-').next()?.parse::<u64>().ok()
 }
 
+/// Resolves the status bar's left-side file label matching Stable's
+/// `PdfStatusBar.vue`: shows the full file path when a document is open,
+/// or `No file open` on the Settings tab and empty views.
+pub(crate) fn status_file_label(
+    file_path: Option<&std::path::Path>,
+    is_settings_page: bool,
+    title: &str,
+    strings: &Strings,
+) -> String {
+    if is_settings_page {
+        return strings.text("status.noFileOpen").to_owned();
+    }
+    if let Some(full) = file_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return full;
+    }
+    if title.is_empty() {
+        strings.text("status.noFileOpen").to_owned()
+    } else {
+        title.to_owned()
+    }
+}
+
+/// Vertical insets keeping the Settings page strictly between the reader
+/// toolbar and status bar so the status bar (`No file open`) remains visible
+/// on the Settings tab, matching Stable.
+pub(crate) fn settings_page_vertical_insets(scale: f32) -> (f32, f32) {
+    (
+        (tokens::TOOLBAR_ROW_HEIGHT * scale).round(),
+        (tokens::STATUSBAR_HEIGHT * scale).round(),
+    )
+}
+
 fn divider(theme: Theme, scale: f32) -> gpui::Div {
     div()
         .flex_none()
@@ -143,29 +178,18 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
 
-        let has_document = self.document.is_some();
+        let is_settings = self.is_settings_page();
+        let has_document = !is_settings && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
 
-        let file_path = self.file(cx);
+        let file_path = (!is_settings).then(|| self.file(cx)).flatten();
         let can_show_in_folder = file_path.as_deref().is_some_and(|p| p.is_absolute());
+        let title = self.title(cx);
+        let display_name = status_file_label(file_path.as_deref(), is_settings, &title, &strings);
         let full_path = file_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty());
-        let display_name = file_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|s| !s.is_empty())
-            .or_else(|| full_path.clone())
-            .unwrap_or_else(|| {
-                let title = self.title(cx);
-                if title.is_empty() {
-                    strings.text("status.noFileOpen").to_owned()
-                } else {
-                    title
-                }
-            });
 
         let show_in_folder_label = strings.text("status.showInFolder").to_owned();
         let folder_icon_size = 13.5 * scale;
@@ -503,5 +527,30 @@ mod tests {
         assert_eq!(format_bytes(1536, &strings), "1.50 KB");
         assert_eq!(format_bytes(12 * 1024, &strings), "12.0 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024, &strings), "2.00 MB");
+    }
+
+    #[test]
+    fn status_bar_shows_full_file_path_and_no_file_open_on_settings_tab() {
+        let strings = Strings::default();
+        let path = std::path::Path::new("/Users/runner/work/_temp/fixtures/marked-two-page.pdf");
+        assert_eq!(
+            status_file_label(Some(path), false, "marked-two-page.pdf", &strings),
+            "/Users/runner/work/_temp/fixtures/marked-two-page.pdf"
+        );
+        assert_eq!(
+            status_file_label(Some(path), true, "marked-two-page.pdf", &strings),
+            strings.text("status.noFileOpen")
+        );
+        assert_eq!(
+            status_file_label(None, false, "", &strings),
+            strings.text("status.noFileOpen")
+        );
+        let (top, bottom) = settings_page_vertical_insets(1.0);
+        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT.round());
+        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT.round());
+        assert!(
+            bottom >= 30.0,
+            "Settings tab must keep the status bar visible"
+        );
     }
 }
