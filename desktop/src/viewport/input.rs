@@ -19,6 +19,7 @@ impl Viewer {
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
         self.cancel_capture(cx);
         self.cancel_annotation();
+        self.editor.pen_hover = None;
         self.drag = None;
         if let Some(doc) = &mut self.document {
             doc.text.end();
@@ -27,7 +28,8 @@ impl Viewer {
     }
 
     pub(super) fn cancel_annotation(&mut self) -> bool {
-        self.cancel_label()
+        self.take_eraser().is_some()
+            || self.cancel_label()
             || self.take_carry().is_some()
             || self.editor.stroke.take().is_some()
             || self.editor.sketch.take().is_some()
@@ -112,11 +114,37 @@ impl Viewer {
     }
 
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
-        area.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                let source = evb_pointer::current().source;
-                if viewer.editor.pen_down() && source != viewer.editor.pointer {
+        let mut area = area
+            .on_any_mouse_down(cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                let sample = evb_pointer::current();
+                let source = sample.source;
+                if viewer.editor.eraser.is_some()
+                    || (viewer.editor.pen_down() && source != viewer.editor.pointer)
+                {
+                    return;
+                }
+                let tablet = cx.global::<Settings>().active.pen_tablet_mode;
+                let draw = tablet
+                    && source == Pointer::Pen
+                    && matches!(
+                        viewer.editor.tool,
+                        Some(editor::Tool::Draw | editor::Tool::Shape(_))
+                    );
+                // Xwayland can report the pen barrel as a middle click.
+                if (tablet && source == Pointer::Eraser)
+                    || (draw && matches!(event.button, MouseButton::Right | MouseButton::Middle))
+                {
+                    window.prevent_default();
+                    window.focus(&viewer.focus, cx);
+                    viewer.begin_eraser(event.position, event.button, &sample);
+                    cx.notify();
+                    return;
+                }
+                if event.button != MouseButton::Left {
+                    if event.button == MouseButton::Right {
+                        window.prevent_default();
+                        viewer.canvas_context_menu(event.position, window, cx);
+                    }
                     return;
                 }
                 if source == Pointer::Pen && viewer.editor.pointer == Pointer::Touch {
@@ -139,7 +167,6 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
-                let tablet = cx.global::<Settings>().active.pen_tablet_mode;
                 let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
                 if !select && viewer.note_pointer(event.position, window, cx) {
                     // The reader's focusable ancestor receives this mouse-down
@@ -157,12 +184,6 @@ impl Viewer {
                 } else {
                     event.modifiers.control
                 };
-                let draw = tablet
-                    && source == Pointer::Pen
-                    && matches!(
-                        viewer.editor.tool,
-                        Some(editor::Tool::Draw | editor::Tool::Shape(_))
-                    );
                 if (viewer.editor.image.is_some() || (!draw && !viewer.area_armed && !viewer.hand))
                     && viewer.frame_pointer(event.position)
                 {
@@ -189,55 +210,83 @@ impl Viewer {
                     viewer.press_text(event);
                 }
                 cx.notify();
-            }),
-        )
-        .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
-            if viewer.editor.pen_down() && evb_pointer::current().source != viewer.editor.pointer {
-                return;
-            }
-            if viewer.capture.active() {
-                if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
+            }))
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
+                let sample = evb_pointer::current();
+                if viewer.editor.pen_down() && sample.source != viewer.editor.pointer {
+                    return;
+                }
+                if viewer.editor.eraser.is_some() {
+                    viewer.erase_to(event.position, &sample);
+                    if event.pressed_button.is_none() {
+                        viewer.finish_eraser(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                let hover = (matches!(sample.source, Pointer::Pen | Pointer::Eraser)
+                    && cx.global::<Settings>().active.pen_tablet_mode)
+                    .then_some((event.position, sample.source));
+                if viewer.editor.pen_hover != hover {
+                    viewer.editor.pen_hover = hover;
                     cx.notify();
                 }
-                return;
-            }
-            // When capture ended just before mouse-up, the first move
-            // without the button is our release. A later up is a no-op.
-            let editing = if event.dragging() {
-                viewer.label_to(event.position)
-                    || viewer.sketch_to(event.position)
-                    || viewer.stroke_to(event.position)
-                    || viewer.carry_to(event.position, event.modifiers.shift)
-            } else {
-                viewer.release_annotation(event.position, event.modifiers.shift, window, cx)
-            };
-            if editing {
-                cx.notify();
-                return;
-            }
-            match viewer.drag {
-                Some(Drag::Thumb(grab)) if event.dragging() => {
-                    viewer.drag_thumb(event.position.y, grab);
+                if viewer.capture.active() {
+                    if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                // When capture ended just before mouse-up, the first move
+                // without the button is our release. A later up is a no-op.
+                let editing = if event.dragging() {
+                    viewer.label_to(event.position)
+                        || viewer.sketch_to(event.position)
+                        || viewer.stroke_to(event.position)
+                        || viewer.carry_to(event.position, event.modifiers.shift)
+                } else {
+                    viewer.release_annotation(event.position, event.modifiers.shift, window, cx)
+                };
+                if editing {
+                    cx.notify();
+                    return;
+                }
+                match viewer.drag {
+                    Some(Drag::Thumb(grab)) if event.dragging() => {
+                        viewer.drag_thumb(event.position.y, grab);
+                        cx.notify();
+                    }
+                    Some(Drag::Pan(last)) if event.dragging() => {
+                        let delta = event.position - last;
+                        viewer.scroll_by(
+                            -f64::from(f32::from(delta.x)),
+                            -f64::from(f32::from(delta.y)),
+                        );
+                        viewer.drag = Some(Drag::Pan(event.position));
+                        cx.notify();
+                    }
+                    Some(Drag::Area(start, _)) => {
+                        viewer.drag = Some(Drag::Area(start, event.position));
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
+            .on_mouse_exit(cx.listener(|viewer, _: &gpui::MouseExitEvent, _, cx| {
+                if matches!(
+                    evb_pointer::current().source,
+                    Pointer::Pen | Pointer::Eraser
+                ) && viewer.editor.pen_hover.take().is_some()
+                {
                     cx.notify();
                 }
-                Some(Drag::Pan(last)) if event.dragging() => {
-                    let delta = event.position - last;
-                    viewer.scroll_by(
-                        -f64::from(f32::from(delta.x)),
-                        -f64::from(f32::from(delta.y)),
-                    );
-                    viewer.drag = Some(Drag::Pan(event.position));
-                    cx.notify();
-                }
-                Some(Drag::Area(start, _)) => {
-                    viewer.drag = Some(Drag::Area(start, event.position));
-                    cx.notify();
-                }
-                _ => {}
-            }
-        }))
-        .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
-        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
+            }));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            area = area
+                .on_mouse_up(button, cx.listener(Self::end_selection))
+                .on_mouse_up_out(button, cx.listener(Self::end_selection));
+        }
+        area
     }
 
     fn press_text(&mut self, event: &MouseDownEvent) {
@@ -276,7 +325,7 @@ impl Viewer {
     }
 
     /// Page elements only get moves inside their bounds. Watch the window
-    /// for the remainder of a text drag, including moves past the edge.
+    /// for text drags and pen hover crossing the edge.
     pub(super) fn text_pointer(&self, window: &mut Window, entity: &gpui::Entity<Self>) {
         let (Some(doc), Some(area)) = (&self.document, &self.page_hitbox) else {
             return;
@@ -293,19 +342,21 @@ impl Viewer {
                 return;
             }
             viewer.update(cx, |viewer, cx| {
+                let inside = bounds.contains(&event.position);
+                if !inside && viewer.editor.pen_hover.take().is_some() {
+                    cx.notify();
+                }
                 let Some(doc) = &mut viewer.document else {
                     return;
                 };
                 if doc.text.dragging() {
                     if !event.dragging() {
                         doc.text.end();
-                    } else if bounds.contains(&event.position) {
+                    } else if inside {
                         doc.text.extend(event.position);
                     }
                     cx.notify();
-                } else if bounds.contains(&event.position)
-                    && doc.text.cursor(event.position) != cursor
-                {
+                } else if inside && doc.text.cursor(event.position) != cursor {
                     cx.notify();
                 }
             });

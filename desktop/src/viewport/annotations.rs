@@ -20,6 +20,9 @@ use crate::{
 use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px};
 use serde_json::{Value, json};
 
+mod eraser;
+pub(super) use eraser::Eraser;
+
 /// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Carry {
@@ -438,18 +441,17 @@ impl Viewer {
     }
 
     pub(super) fn delete_annotation(&mut self, cx: &mut Context<Self>) {
+        self.delete_annotations(&self.editor.selected.clone(), cx);
+    }
+
+    fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return;
         };
-        match edits.change_selection(
-            self.editor
-                .selected
-                .iter()
-                .map(|id| (id.as_str(), AnnotationEdit::Delete)),
-        ) {
+        match edits.change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete))) {
             Ok(true) => {
                 self.editor.select(None);
                 self.commit_edits(edits, cx);
@@ -511,12 +513,24 @@ impl Viewer {
             .carry
             .as_ref()
             .filter(|carry| carry.press.is_none());
+        let erasing = self
+            .editor
+            .eraser
+            .as_ref()
+            .map_or(&[][..], |s| s.ids.as_slice());
         for entity in edits.note_icons().chain(edits.overlays()) {
-            if carry.is_some() && self.editor.selected.contains(&entity.identity.id) {
+            if erasing.contains(&entity.identity.id)
+                || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
+            {
                 continue;
             }
             if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
                 paint_entity(window, doc, entity, 1.0);
+            }
+        }
+        for id in erasing {
+            if let Some(entity) = edits.get(id) {
+                paint_entity(window, doc, entity, 0.25);
             }
         }
         for entity in self
@@ -524,6 +538,7 @@ impl Viewer {
             .image
             .iter()
             .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+            .filter(|entity| !erasing.contains(&entity.identity.id))
         {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
             let Some(carry) = carry else {
@@ -597,6 +612,10 @@ impl Viewer {
                 });
             }
         }
+        if let Some([surround, ring]) = self.pen_ring(cx) {
+            window.paint_quad(surround);
+            window.paint_quad(ring);
+        }
     }
 }
 
@@ -641,6 +660,61 @@ impl Placed {
     fn scale(&self) -> f32 {
         let [a, b, c, d, ..] = self.placement.matrix;
         (a * d - b * c).abs().sqrt() as f32
+    }
+
+    /// The same window-space outline for painting and the pen eraser.
+    fn shape_paths(&self, entity: &Entity) -> Vec<Vec<Point<Pixels>>> {
+        let Some(rect) = rect_field(entity, "rect") else {
+            return Vec::new();
+        };
+        let project = |points: &Value| {
+            marker_points(Some(points))
+                .into_iter()
+                .map(|p| self.window(p))
+                .collect()
+        };
+        match entity.fields["tool"].as_str().unwrap_or("rectangle") {
+            "rectangle" => vec![self.corners(rect).to_vec()],
+            "circle" => {
+                let (cx, cy) = (rect.left + rect.width / 2., rect.top + rect.height / 2.);
+                vec![
+                    (0..48)
+                        .map(|i| {
+                            let a = std::f64::consts::TAU * f64::from(i) / 48.;
+                            self.window([
+                                cx + rect.width / 2. * a.cos(),
+                                cy + rect.height / 2. * a.sin(),
+                            ])
+                        })
+                        .collect(),
+                ]
+            }
+            "line" | "arrow" => {
+                let ends = marker_points(entity.fields.get("points"));
+                match (ends.first(), ends.last()) {
+                    (Some(&a), Some(&b)) => vec![vec![self.window(a), self.window(b)]],
+                    _ => Vec::new(),
+                }
+            }
+            _ => match entity.fields.get("strokes").and_then(Value::as_array) {
+                Some(strokes) if !strokes.is_empty() => strokes.iter().map(project).collect(),
+                _ => entity
+                    .fields
+                    .get("points")
+                    .into_iter()
+                    .map(project)
+                    .collect(),
+            },
+        }
+    }
+
+    fn shape_width(&self, entity: &Entity) -> f32 {
+        entity
+            .fields
+            .get("strokeWidth")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.) as f32
+            * self.scale()
     }
 
     fn corners(&self, rect: Rect) -> [Point<Pixels>; 4] {
@@ -789,12 +863,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
             }
         }
         Kind::Shape => {
-            let width = entity
-                .fields
-                .get("strokeWidth")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.) as f32
-                * placed.scale();
+            let width = placed.shape_width(entity);
             let ink = color(entity.fields.get("strokeColor"), opacity * alpha).unwrap_or(hsla(
                 0.,
                 0.,
@@ -802,37 +871,16 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                 opacity * alpha,
             ));
             let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
-            let Some(rect) = rect_field(entity, "rect") else {
-                return;
-            };
-            match tool {
-                "rectangle" | "circle" => {
-                    let outline: Vec<Point<Pixels>> = if tool == "circle" {
-                        let (cx, cy) = (rect.left + rect.width / 2., rect.top + rect.height / 2.);
-                        (0..48)
-                            .map(|i| {
-                                let a = std::f64::consts::TAU * f64::from(i) / 48.;
-                                placed.window([
-                                    cx + rect.width / 2. * a.cos(),
-                                    cy + rect.height / 2. * a.sin(),
-                                ])
-                            })
-                            .collect()
-                    } else {
-                        placed.corners(rect).to_vec()
-                    };
-                    if let Some(fill_ink) = color(entity.fields.get("fill"), opacity * alpha) {
-                        fill(window, &outline, fill_ink);
-                    }
-                    stroke_path(window, &outline, width, true, ink);
+            let closed = matches!(tool, "rectangle" | "circle");
+            for path in placed.shape_paths(entity) {
+                if closed && let Some(fill_ink) = color(entity.fields.get("fill"), opacity * alpha)
+                {
+                    fill(window, &path, fill_ink);
                 }
-                "line" | "arrow" => {
-                    let ends = marker_points(entity.fields.get("points"));
-                    let (Some(&a), Some(&b)) = (ends.first(), ends.last()) else {
-                        return;
-                    };
-                    let (a, b) = (placed.window(a), placed.window(b));
-                    stroke_path(window, &[a, b], width, false, ink);
+                stroke_path(window, &path, width, closed, ink);
+                if matches!(tool, "line" | "arrow")
+                    && let [a, b] = path[..]
+                {
                     let end = entity.fields.get("lineEndStyle").and_then(Value::as_str);
                     let arrow = match end {
                         Some(style) => style.contains("Arrow"),
@@ -850,20 +898,6 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                             )
                         };
                         fill(window, &[b, wing(1.), wing(-1.)], ink);
-                    }
-                }
-                _ => {
-                    let strokes: Vec<Vec<[f64; 2]>> =
-                        match entity.fields.get("strokes").and_then(Value::as_array) {
-                            Some(strokes) => {
-                                strokes.iter().map(|s| marker_points(Some(s))).collect()
-                            }
-                            None => vec![marker_points(entity.fields.get("points"))],
-                        };
-                    for line in strokes {
-                        let points: Vec<Point<Pixels>> =
-                            line.into_iter().map(|p| placed.window(p)).collect();
-                        stroke_path(window, &points, width, false, ink);
                     }
                 }
             }

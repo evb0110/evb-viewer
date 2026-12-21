@@ -1844,7 +1844,18 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.pen_down() && evb_pointer::current().source != self.editor.pointer {
+        let sample = evb_pointer::current();
+        if self.editor.pen_down() && sample.source != self.editor.pointer {
+            return;
+        }
+        if let Some(eraser) = &self.editor.eraser {
+            if event.button == eraser.button {
+                self.erase_to(event.position, &sample);
+                self.finish_eraser(cx);
+            }
+            return;
+        }
+        if event.button != MouseButton::Left {
             return;
         }
         if self.capture.active() {
@@ -3168,13 +3179,6 @@ impl Render for Viewer {
                 }
             })
             .map(|area| Self::primary_pointer(area, cx))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.canvas_context_menu(event.position, window, cx);
-                }),
-            )
             .relative()
             .flex_1()
             .min_w_0()
