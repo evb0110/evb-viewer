@@ -1207,12 +1207,12 @@ jobs:
             .tmp/android-e2e/*.txt
           if-no-files-found: ignore
 
-  # ARM64 Linux and ARM64 Windows native desktop builds moved out of PR CI to
-  # keep 2+ GB of rarely-used target caches from evicting main's WASM/Rust
-  # caches. Run nightly without persisting target caches so regressions still
-  # surface visibly in ci-nightly-failure.
-  nightly_desktop_native_arm64:
-    name: Desktop Native ARM64 (${{ matrix.target }})
+  # Full thin-LTO release builds and build-report verification across all 5
+  # desktop targets (x64 + ARM64). Runs nightly without persisting target caches
+  # so CI keeps lean single-profile caches while every target's full release
+  # binary, size baseline, and D09 markers are verified visibly every night.
+  nightly_desktop_native_release:
+    name: Desktop Native Release (${{ matrix.target }})
     if: ${{ inputs.warm_caches_only != true }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -1220,6 +1220,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
           - os: windows-11-arm
@@ -1231,8 +1237,6 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
     steps:
       - name: Checkout
@@ -1302,7 +1306,7 @@ jobs:
       - nightly_electron_e2e_macos_extended
       - nightly_android_build
       - nightly_android_e2e
-      - nightly_desktop_native_arm64
+      - nightly_desktop_native_release
       - warm_windows_arm64_cache
       - check_ubuntu_dependency_caches
       - warm_ubuntu_dependency_caches

@@ -40,8 +40,10 @@ interface IChangedAreaSelection {
     rust_proved_shards: string[];
     rust_shards: IRustShard[];
     rust_catastrophe: boolean;
+    desktop_crates: string[];
     selected: string[];
     verifiedTree: boolean;
+    wasmCacheHit: boolean;
 }
 
 interface IProvedRust {
@@ -1281,6 +1283,7 @@ describe('changed-area classifier', () => {
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: strictBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
+                desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -1290,7 +1293,7 @@ describe('changed-area classifier', () => {
                         docs_only: JSON.stringify(selection.docsOnly),
                         desktop_only: JSON.stringify(selection.desktopOnly ?? false),
                         verified_tree: JSON.stringify(selection.verifiedTree),
-                        wasm_cache_hit: JSON.stringify(wasmCacheHit),
+                        wasm_cache_hit: JSON.stringify(selection.wasmCacheHit),
                         native_cache_hit: JSON.stringify(nativeCacheHit),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         selected_lanes: JSON.stringify(selection.lanes),
@@ -1302,6 +1305,7 @@ describe('changed-area classifier', () => {
                         rust_shards: JSON.stringify(selection.rust_shards),
                         rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
+                        desktop_crates: JSON.stringify(selection.desktop_crates),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                     },
                 },
@@ -1351,9 +1355,15 @@ describe('changed-area classifier', () => {
 
         it('depends on the complete required graph and preserves build dependencies', () => {
             expect(gate.needs).toEqual(
-                expect.arrayContaining(['changed_areas', 'build_native_linux', 'browser_integration_esbuild', ...ALL_JOBS]),
+                expect.arrayContaining([
+                    'changed_areas',
+                    'build_native_linux',
+                    'desktop_native_windows_exe',
+                    'browser_integration_esbuild',
+                    ...ALL_JOBS,
+                ]),
             );
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 3);
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 4);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
@@ -1672,11 +1682,22 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
         });
 
-        it('requires desktop_native and the desktop-only decision before accepting a desktop-only selection', () => {
+        it('requires desktop_native, desktop_native_windows_exe, and the desktop-only decision before accepting a desktop-only selection', () => {
             const needs = makeNeeds(['desktop/src/main.rs']);
             expect(needs.changed_areas.outputs.desktop_only).toBe('true');
+            expect(JSON.parse(needs.changed_areas.outputs.desktop_crates!)).toEqual(['evb-desktop']);
             needs.desktop_native = { result: 'failure' };
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('desktop_native: failure');
+
+            const missingWinExe = makeNeeds(['desktop/src/main.rs']);
+            missingWinExe.desktop_native_windows_exe = { result: 'skipped' };
+            expect(() => requireWorkflowGates(missingWinExe, 'pull_request')).toThrow('desktop_native_windows_exe: skipped');
+
+            const updaterChange = makeNeeds(['desktop/updater/src/lib.rs']);
+            expect(JSON.parse(updaterChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
+
+            const pushDesktop = makeNeeds(['desktop/src/main.rs'], 'push');
+            expect(JSON.parse(pushDesktop.changed_areas.outputs.desktop_crates!)).toEqual([]);
 
             const undeclared = makeNeeds(['desktop/src/main.rs']);
             undeclared.changed_areas.outputs.desktop_only = 'false';
@@ -1685,6 +1706,12 @@ describe('changed-area classifier', () => {
             const mixedNeeds = makeNeeds(['desktop/src/main.rs', 'app/app.vue']);
             mixedNeeds.changed_areas.outputs.desktop_only = 'true';
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
+
+            // Verified-tree main push may bypass no-op build_wasm when release WASM caches hit.
+            const verifiedWasmHit = makeNeeds(['desktop/src/main.rs'], 'push', true, null, true);
+            expect(JSON.parse(verifiedWasmHit.changed_areas.outputs.selected!)).toEqual(['publication_policy']);
+            expect(verifiedWasmHit.changed_areas.outputs.wasm_cache_hit).toBe('true');
+            expect(() => requireWorkflowGates(verifiedWasmHit, 'push')).not.toThrow();
         });
 
         it('runs single-pass gates_ok on non-draft PRs and skips changed_areas and gates_ok on drafts', () => {
@@ -1701,9 +1728,9 @@ describe('changed-area classifier', () => {
             };
             expect(nightly.jobs.nightly_android_build).toBeDefined();
             expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
-            expect(nightly.jobs.nightly_desktop_native_arm64).toBeDefined();
+            expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
             expect(nightly.jobs.report?.needs).toEqual(
-                expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e', 'nightly_desktop_native_arm64']),
+                expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e', 'nightly_desktop_native_release']),
             );
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
@@ -1840,6 +1867,7 @@ describe('changed-area classifier', () => {
             const reusedNeeds: IWorkflowNeeds = {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: selection.selected.includes('strict_build') ? 'success' : 'skipped' },
+                desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -2118,6 +2146,7 @@ describe('changed-area classifier', () => {
                 'rust_shards=[]',
                 'rust_proved_shards=[]',
                 'rust_catastrophe=true',
+                'desktop_crates=[]',
                 `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
                 'reused_baseline_run_id=',
                 'reused_baseline_attempt=',
@@ -2893,9 +2922,8 @@ exit 1
 
         it('chains proofs across coalesced PR merges, writes only the last proof, and fails closed on intermediate Rust merges', () => {
             const root = createTempRepository();
-            const fakeBin = join(root, '.fake-bin');
+            const fakeBin = mkdtempSync(join(tmpdir(), 'evb-chain-fake-bin-'));
             try {
-                mkdirSync(fakeBin, { recursive: true });
                 mkdirSync(join(root, 'docs'), { recursive: true });
                 writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
                 const greenBase = commitAll(root, 'green base');
@@ -2916,7 +2944,7 @@ exit 1
                 runGit(root, ['merge', '--no-ff', prTwoHead, '-m', 'Merge PR 2']);
                 const mergeTwo = runGit(root, ['rev-parse', 'HEAD']);
 
-                const proofFile = join(root, 'chain-proof');
+                const proofFile = join(fakeBin, 'chain-proof');
                 const ghStubPath = join(fakeBin, 'gh');
                 const writeChainStub = (passingPush: string, merges: Array<{ mergeSha: string; prHead: string; runId: string }>) => {
                     const pullCases = merges
@@ -2999,7 +3027,65 @@ exit 1
                 expect(rustIntermediate.status, rustIntermediate.stderr).toBe(0);
                 expect(rustIntermediate.stdout.trim()).toBe(mergeTwo);
                 expect(existsSync(proofFile)).toBe(false);
+
+                // Prefix-advancing: proves earlier non-overlapping PR merges and stops at
+                // the first overlapping merge (both overlapping desktop/ and overlapping app/),
+                // so main tests only the unproved combined tail instead of re-running earlier PRs.
+                runGit(root, ['checkout', '-b', 'pr-desktop-1']);
+                mkdirSync(join(root, 'desktop/src'), { recursive: true });
+                writeFileSync(join(root, 'desktop/src/a.rs'), 'pub const A: u8 = 1;\n', 'utf8');
+                const prDesktop1Head = commitAll(root, 'pr desktop 1');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prDesktop1Head, '-m', 'Merge desktop PR 1']);
+                const mergeDesktop1 = runGit(root, ['rev-parse', 'HEAD']);
+
+                // Second desktop PR branched BEFORE mergeDesktop1 (same-area overlap!).
+                runGit(root, ['checkout', '-b', 'pr-desktop-2', mergeAfterRust]);
+                mkdirSync(join(root, 'desktop/src'), { recursive: true });
+                writeFileSync(join(root, 'desktop/src/b.rs'), 'pub const B: u8 = 2;\n', 'utf8');
+                const prDesktop2Head = commitAll(root, 'pr desktop 2');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prDesktop2Head, '-m', 'Merge overlapping desktop PR 2']);
+                const mergeDesktop2 = runGit(root, ['rev-parse', 'HEAD']);
+
+                writeChainStub(mergeAfterRust, [
+                    { mergeSha: mergeDesktop1, prHead: prDesktop1Head, runId: '88005' },
+                    { mergeSha: mergeDesktop2, prHead: prDesktop2Head, runId: '88006' },
+                ]);
+                const overlapDesktop = runChain(mergeDesktop1, mergeDesktop2);
+                expect(overlapDesktop.status, overlapDesktop.stderr).toBe(0);
+                // Advances past proved mergeDesktop1, stops at overlapping mergeDesktop2 so
+                // main diffs mergeDesktop1..mergeDesktop2 (testing the combined desktop tree).
+                expect(overlapDesktop.stdout.trim()).toBe(mergeDesktop1);
+                expect(existsSync(proofFile)).toBe(false);
+
+                // Same rule for app/: two overlapping app/ PRs must test the combined tree on main.
+                runGit(root, ['checkout', '-b', 'pr-app-1']);
+                mkdirSync(join(root, 'app'), { recursive: true });
+                writeFileSync(join(root, 'app/one.ts'), 'export const ONE = 1;\n', 'utf8');
+                const prApp1Head = commitAll(root, 'pr app 1');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prApp1Head, '-m', 'Merge app PR 1']);
+                const mergeApp1 = runGit(root, ['rev-parse', 'HEAD']);
+
+                runGit(root, ['checkout', '-b', 'pr-app-2', mergeDesktop2]);
+                mkdirSync(join(root, 'app'), { recursive: true });
+                writeFileSync(join(root, 'app/two.ts'), 'export const TWO = 2;\n', 'utf8');
+                const prApp2Head = commitAll(root, 'pr app 2');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prApp2Head, '-m', 'Merge overlapping app PR 2']);
+                const mergeApp2 = runGit(root, ['rev-parse', 'HEAD']);
+
+                writeChainStub(mergeDesktop2, [
+                    { mergeSha: mergeApp1, prHead: prApp1Head, runId: '88007' },
+                    { mergeSha: mergeApp2, prHead: prApp2Head, runId: '88008' },
+                ]);
+                const overlapApp = runChain(mergeApp1, mergeApp2);
+                expect(overlapApp.status, overlapApp.stderr).toBe(0);
+                expect(overlapApp.stdout.trim()).toBe(mergeApp1);
+                expect(existsSync(proofFile)).toBe(false);
             } finally {
+                removeTemporaryDirectorySync(fakeBin);
                 removeTemporaryDirectorySync(root);
             }
         });

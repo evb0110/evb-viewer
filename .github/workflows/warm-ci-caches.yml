@@ -28,6 +28,10 @@ on:
       - 'scripts/wasm-artifacts.mjs'
       - 'rust-toolchain.toml'
       - '.cargo/**'
+      - 'desktop/Cargo.toml'
+      - 'desktop/Cargo.lock'
+      - 'desktop/updater/Cargo.toml'
+      - 'desktop/rust-toolchain.toml'
   workflow_dispatch:
 
 concurrency:
@@ -42,9 +46,53 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  detect:
+    name: Detect Warm Targets
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+    steps:
+      - name: Checkout history metadata
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            package.json
+
+      - name: Scope cache warmers
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" 2>/dev/null || true)"
+          if grep -Eq '^(desktop/(Cargo\.toml|Cargo\.lock|updater/Cargo\.toml|rust-toolchain\.toml))$' <<<"$changed"; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "desktop=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Evq '^(desktop/|docs/|.*\.md$)' <<<"$changed"; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+
   warm_pr_wasm:
     name: Warm PR WASM Cache
-    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' }}
+    needs: detect
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.native == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -70,7 +118,8 @@ jobs:
 
   warm_linux_native:
     name: Warm Linux Native CI Cache
-    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' }}
+    needs: detect
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.native == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -128,3 +177,148 @@ jobs:
             .tmp/windows-job-launcher
             .tmp/evb-engine
           key: ${{ steps.electron_native_lookup.outputs.cache-primary-key }}
+
+  warm_desktop_debug:
+    name: Warm Desktop Debug Cache (${{ matrix.target }})
+    needs: detect
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.desktop == 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /electron/features/agent/t3ModelManifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install Linux build libraries
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install the desktop toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Enable lld-link on Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore and save Desktop debug cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-debug-v2-${{ matrix.target }}
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Warm clippy and test dependencies
+        run: |
+          cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          cargo clippy --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
+          cargo test --locked --offline --target "$TARGET" --workspace --lib --bins --tests --no-run
+
+  warm_desktop_win_release:
+    name: Warm Desktop Windows Release Cache
+    needs: detect
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.desktop == 'true' }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /electron/features/agent/t3ModelManifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install the desktop toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Enable lld-link on Windows
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore and save Desktop Windows release cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-win-release-v2-x86_64-pc-windows-msvc
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Warm Windows release dependencies
+        run: |
+          cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next

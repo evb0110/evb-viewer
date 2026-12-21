@@ -14,7 +14,7 @@ export const MAIN_REF = 'refs/heads/main';
 // `wasm-simd-oracle-v1-*`) and multi-variant tool caches (`apt-debs-v2-*`,
 // `toolchain-v1-*`, etc.) so active PRs never suffer mid-run cache misses.
 const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
-    /^v0-rust-desktop-native-(?<target>x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-desktop-native-(?:debug-v2|win-release-v2)-(?<target>x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<shard>native-test-fast-v2|native-ci-linux-x64|scan-cleanup-catastrophe-v2)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<armShard>arm64-native-test-fast)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
@@ -24,10 +24,10 @@ const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
 ]);
 
 // Retired Rust cache families whose jobs moved to unified keys, cache-all-crates
-// v2/v3 keys, or nightly no-cache builds. Deleted unconditionally on main to
-// reclaim quota immediately.
+// v2/v3 keys, single-profile desktop-native v2 keys, or nightly no-cache builds.
+// Deleted unconditionally on main to reclaim quota immediately.
 const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
-    /^v0-rust-desktop-native-(?:aarch64-unknown-linux-gnu-Linux-arm64|aarch64-pc-windows-msvc-Windows_NT-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-desktop-native-(?:x86_64-unknown-linux-gnu-Linux-x64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-unknown-linux-gnu-Linux-arm64|aarch64-pc-windows-msvc-Windows_NT-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?:other|pdf-page-ops|scan-cleanup|native-test-fast|scan-cleanup-catastrophe)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-windows-native-ci-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?:arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
@@ -52,7 +52,8 @@ export function classifyMainRustCacheFamily(key) {
             continue;
         }
         if (match.groups?.target) {
-            return `desktop-native:${match.groups.target}`;
+            const profile = key.startsWith('v0-rust-desktop-native-win-release-v2-') ? 'win-release-v2' : 'debug-v2';
+            return `desktop-native-${profile}:${match.groups.target}`;
         }
         if (match.groups?.shard) {
             return `native-x64:${match.groups.shard}`;

@@ -365,20 +365,24 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: desktop -> target
-          shared-key: desktop-native-${{ env.TARGET }}
+          shared-key: desktop-native-debug-v2-${{ env.TARGET }}
+          cache-all-crates: 'true'
           save-if: 'false'
+
+      - name: Resolve locked dependencies offline
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Formatting
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+        run: cargo clippy --locked --offline --target "$TARGET" --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --locked --target "$TARGET"
+        run: cargo test --locked --offline --target "$TARGET" --lib --bins --tests
 
       - name: Release build
-        run: cargo build --locked --release --target "$TARGET"
+        run: cargo build --locked --offline --release --target "$TARGET"
 
       - name: Build report
         run: node scripts/build-report.mjs --target "$TARGET"

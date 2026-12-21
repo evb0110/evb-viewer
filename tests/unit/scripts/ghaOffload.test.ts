@@ -671,6 +671,10 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
                         env: v.record(v.string(), v.string()),
                         steps: v.array(jobStepSchema),
                     }),
+                    desktop_native_windows_exe: v.object({
+                        env: v.record(v.string(), v.string()),
+                        steps: v.array(jobStepSchema),
+                    }),
                 }),
             }),
             parse(ciRaw),
@@ -720,11 +724,10 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(offloadRustCache?.uses).toBe(ciRustCache?.uses);
         expect(offloadRustCache?.with?.workspaces).toBe(ciRustCache?.with?.workspaces);
 
-        const uploadedNames = ciDoc.jobs.desktop_native.steps
+        const uploadedNames = ciDoc.jobs.desktop_native_windows_exe.steps
             .filter((step) => step.uses?.startsWith('actions/upload-artifact@'))
             .map((step) => step.with?.name);
         expect(uploadedNames).toContain('evb-viewer-next-x86_64-pc-windows-msvc');
-        expect(uploadedNames).toContain('evb-viewer-next-x86_64-unknown-linux-gnu');
 
         const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
         expect(macosRun).toContain('--project unit-policy');
