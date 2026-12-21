@@ -41,8 +41,8 @@ const RAIL: f32 = 320.;
 const PAGE_LIST: f32 = 176.;
 /// Scan-cleanup thumbnail rail geometry (PR-S14, reuses B4 thumbnail lane & policies).
 const SCAN_RAIL_MARGIN: f32 = 8.0;
-const SCAN_RAIL_GAP: f32 = 10.0;
-const SCAN_RAIL_LABEL_HEIGHT: f32 = 34.0;
+const SCAN_RAIL_GAP: f32 = 12.0;
+const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
 const SCAN_RAIL_MIN_THUMB: f64 = 24.0;
 /// A preview starts once the choices rest this long, so a run of steps renders once.
@@ -4205,10 +4205,10 @@ impl Viewer {
                         div()
                             .w_full()
                             .h(px(SCAN_RAIL_LABEL_HEIGHT))
-                            .pt_0p5()
+                            .pt_1()
                             .flex()
                             .flex_col()
-                            .justify_center()
+                            .justify_start()
                             .child(
                                 div()
                                     .flex()
@@ -4587,8 +4587,11 @@ impl Viewer {
         };
         let mut value = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap_1()
+            .ml_auto()
+            .max_w_full()
             .text_color(theme.primary);
         if steps && row.enabled {
             value = value.child(arrow("less", "‹", -1));
@@ -4605,15 +4608,17 @@ impl Viewer {
             .when_some(row.toggled, |s, toggled| s.aria_toggled(toggled))
             .when(current, |s| s.bg(theme.selected).aria_active_descendant())
             .flex()
+            .flex_wrap()
             .justify_between()
             .items_center()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_0p5()
             .px_2()
             .py_1()
             .rounded_md()
             .text_sm()
             .when(!row.enabled, |s| s.opacity(0.45))
-            .child(div().min_w_0().whitespace_normal().child(row.label))
+            .child(div().max_w_full().whitespace_normal().child(row.label))
             .child(value)
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                 window.prevent_default()
@@ -5750,5 +5755,19 @@ mod tests {
             scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
             "Excluded"
         );
+    }
+
+    #[test]
+    fn scan_rail_label_height_fits_two_text_lines_without_clipping() {
+        // Two text_xs lines (~18 px each with Noto Sans descenders) plus top padding need >= 40 px
+        // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
+        let label_allowance = ScanRail::row_total_height(100.0) - 100.0;
+        assert!(
+            label_allowance >= 42.0,
+            "scan rail label allowance={label_allowance} clips the second label line"
+        );
+        const {
+            assert!(SCAN_RAIL_GAP >= 12.0);
+        }
     }
 }
