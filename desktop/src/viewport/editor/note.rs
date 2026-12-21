@@ -2,6 +2,7 @@
 //! zoom, sidebar toggle or scroll carries the window without moving the annotation itself.
 use super::{Draft, Settings, Theme, Viewer};
 use crate::shell::theme::KeyboardControl;
+use crate::viewport::comments::{display_timestamp_ms, time_label};
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, Size, Window, container_query,
@@ -110,6 +111,16 @@ impl Viewer {
             active.strings.text("annotations.page"),
             draft.note.page()
         );
+        let annotation = draft.note.annotation();
+        let author = annotation
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| active.strings.text("noteWindow.unknownAuthor"));
+        let date = time_label(display_timestamp_ms(annotation), &active.strings)
+            .unwrap_or_else(|| active.strings.text("noteWindow.noDate").to_owned());
+        let details = format!("{author} · {date}");
         let view = cx.entity();
         let note = div()
             .on_children_prepainted(move |bounds, _, cx| {
@@ -121,7 +132,7 @@ impl Viewer {
             })
             .id("note-window")
             .role(Role::Group)
-            .aria_label(title.clone())
+            .aria_label(format!("{title} · {details}"))
             .absolute()
             .left(offset.x)
             .top(offset.y)
@@ -143,8 +154,16 @@ impl Viewer {
                     .text_sm()
                     .text_color(theme.strong)
                     .cursor(CursorStyle::OpenHand)
-                    .truncate()
-                    .child(title)
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(title))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(details),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
