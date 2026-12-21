@@ -1553,6 +1553,13 @@ impl Viewer {
         self.view_mode.row_bounds(self.page, self.pages().len())
     }
 
+    /// D48: view-only per-page downscaling of same-shape `> 2x` width outliers
+    /// applies in continuous layout at every zoom except Fit Height and explicit
+    /// `equalizePageWidths`.
+    fn normalize_same_shape_outliers(&self) -> bool {
+        self.continuous && !self.equalize_widths && self.zoom != Zoom::FitHeight
+    }
+
     /// Available row height for per-row continuous Fit Height (Stable `c83d153aeb`,
     /// `2267dd90d3`: active in continuous Fit Height regardless of `equalize_widths`).
     fn per_row_fit_height(&self, viewport: (f64, f64)) -> Option<f64> {
@@ -2339,6 +2346,7 @@ impl Viewer {
             pages,
             self.rotation,
             self.equalize_widths,
+            self.normalize_same_shape_outliers(),
             self.view_mode,
         );
         let cache = self.layout_cache.borrow();
@@ -4392,7 +4400,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fit_width_and_indicator_match_stable_on_2280_mixed_pages_start_and_end(
+    fn fit_width_ignores_extreme_outliers_and_preserves_centering_and_anchors_on_2280_pages(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, window, cx| {
@@ -4435,21 +4443,71 @@ mod tests {
             assert!(!focus_manual.actual_size);
             assert_eq!(viewer.zoom_label(), "115%");
 
-            // Continuous Fit Width without equalization matches Stable ADR 0006 (widest row -> 34%).
+            // D48: Continuous Fit Width with equalize off ignores the 8.86x outliers
+            // (4094 > 2 * 462) and fits the ordinary 462 pt pages (~301% instead of 34%),
+            // invariant across ordinary pages (1, 2275) and the outlier page itself (500).
             viewer.zoom_to(Zoom::FitWidth, viewer.centre());
             viewer.prepare(bounds, 1.0, false, cx);
             let focus_fw = viewer.focus_state(window, cx);
             assert!(focus_fw.fit_width);
             assert!(!focus_fw.fit_height);
-            let expected_raw_fw = (1432.0 - 40.0) / 4094.0;
-            assert!((viewer.scale(viewer.viewport) - expected_raw_fw).abs() < 1e-6);
-            assert_eq!(viewer.zoom_label(), "34%");
+            let expected_ordinary_fw = (1432.0 - 40.0) / 462.0;
+            assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
+            assert_eq!(viewer.zoom_label(), "301%");
             viewer.jump(1);
             viewer.prepare(bounds, 1.0, false, cx);
-            assert!((viewer.scale(viewer.viewport) - expected_raw_fw).abs() < 1e-6);
+            assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
+            let centered_left = viewer.scroll.left;
+            let geom = viewer.geometry.as_ref().unwrap();
+            let p1_screen_left = geom.page_rects[0].left - centered_left;
+            assert!(
+                (p1_screen_left - (1432.0 - geom.page_rects[0].width) / 2.0).abs() <= 1.0,
+                "ordinary page 1 must be centered on open, got left={p1_screen_left}"
+            );
+
+            // Vertical scrolling across ordinary pages must not drift sideways.
+            viewer.scroll.top += 500.0;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scroll.left - centered_left).abs() < 1e-6);
+
+            // Outlier page 500 keeps the same scale, allows horizontal scroll, and
+            // returning to ordinary pages re-centers automatically instead of stranding.
+            viewer.jump(500);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
+            let outlier_min_left = viewer
+                .geometry
+                .as_ref()
+                .unwrap()
+                .visible_horizontal_bounds(viewer.scroll.top, None);
+            assert!(
+                outlier_min_left.1 - outlier_min_left.0 > 1000.0,
+                "outlier page 500 must be reachable by horizontal scroll"
+            );
+            viewer.scroll.left = outlier_min_left.1;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scroll.left - outlier_min_left.1).abs() <= 1.0);
+            viewer.jump(502);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(
+                (viewer.scroll.left - centered_left).abs() <= 1.0,
+                "returning to ordinary page must re-center instead of staying stranded"
+            );
+
+            // Resize, rotation, and re-applying Fit Width preserve page and anchor.
+            let narrower = Bounds::new(point(px(0.), px(0.)), size(px(1100.), px(790.)));
+            viewer.prepare(narrower, 1.0, false, cx);
+            assert_eq!(viewer.page, 502);
+            viewer.rotate(90);
+            viewer.prepare(narrower, 1.0, false, cx);
+            assert_eq!(viewer.page, 502);
+            viewer.rotate(270);
+            viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 502);
 
             // Enabling equalizePageWidths clamps the 4094 pt outlier by 1/8 -> 511.75 pt (272%),
-            // filling the viewport at both start and end (matching Stable L06).
+            // unchanged from Stable L06.
             viewer.set_equalize_widths(true);
             viewer.prepare(bounds, 1.0, false, cx);
             let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
@@ -4464,6 +4522,9 @@ mod tests {
             viewer.set_continuous(false);
             viewer.prepare(bounds, 1.0, false, cx);
             assert!((viewer.scale(viewer.viewport) - (1432.0 - 40.0) / 462.0).abs() < 1e-6);
+            viewer.jump(500);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - (1432.0 - 40.0) / 4094.0).abs() < 1e-6);
 
             // Fit Height highlights only Fit Height; manual zoom clears it.
             viewer.zoom_to(Zoom::FitHeight, viewer.centre());
@@ -4474,6 +4535,72 @@ mod tests {
             let focus_manual_again = viewer.focus_state(window, cx);
             assert!(!focus_manual_again.fit_width);
             assert!(!focus_manual_again.fit_height);
+
+            // D48 same-shape outlier downscale: wrong-DPI scan (4956x7040, aspect within ±10%
+            // of 559x788) scales to ordinary width in continuous Fit Width AND manual zoom,
+            // while keeping real PDF page coordinates for annotations/selection placement.
+            let book = PageBox {
+                view_box: [0.0, 0.0, 559.0, 788.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let wrong_dpi = PageBox {
+                view_box: [0.0, 0.0, 4956.0, 7040.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let mut book_pages = vec![book; 12];
+            book_pages[4] = wrong_dpi; // page 5: 8.87x width, aspect ratio 1.0077 (same shape)
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = book_pages;
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.set_continuous(true);
+            viewer.set_equalize_widths(false);
+            viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+            viewer.jump(5);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let book_fw = (1432.0 - 40.0) / 559.0;
+            assert!((viewer.scale(viewer.viewport) - book_fw).abs() < 1e-6);
+            let geom_fw = viewer.geometry.as_ref().unwrap();
+            assert!((geom_fw.page_rects[4].width - geom_fw.page_rects[0].width).abs() <= 1.0);
+
+            // Stepping away from Fit Width to manual zoom keeps the downscale (no 9x jump).
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geom_man = viewer.geometry.as_ref().unwrap();
+            assert!((geom_man.page_rects[4].width - 559.0 * 2.0).abs() <= 1.0);
+
+            // Selection/annotation coordinate mapping on the scaled outlier uses real PDF
+            // coordinates [0..4956, 0..7040] in both directions (screen -> PDF and PDF -> screen).
+            let doc = viewer.document.as_ref().unwrap();
+            let placement = doc
+                .text
+                .placement(5)
+                .expect("scaled outlier page 5 must have an active placement");
+            assert_eq!(placement.view, [0.0, 0.0, 4956.0, 7040.0]);
+            let center = placement.bounds.center();
+            let (hit_page, hit_pdf) = doc
+                .text
+                .pdf_point(center)
+                .expect("screen center on scaled outlier page must map to real PDF coords");
+            assert_eq!(hit_page, 5);
+            assert!(
+                (hit_pdf[0] - 2478.0).abs() <= 5.0 && (hit_pdf[1] - 3520.0).abs() <= 5.0,
+                "screen center must map to real PDF center (2478, 3520), got {hit_pdf:?}"
+            );
+            let draft =
+                crate::pilot_edit::NoteDraft::sticky(4, wrong_dpi, [2478.0, 3520.0], "#ffd400")
+                    .expect("valid sticky note in real PDF coordinates");
+            let anchor = doc
+                .note_anchor(&draft)
+                .expect("note anchor on scaled outlier page");
+            // `note_anchor` returns the top-right corner of the 20-pt sticky icon at [2478, 3520].
+            let icon_w_px = (20.0 * 2.0 * (559.0 / 4956.0)) as f32;
+            assert!(
+                (f32::from(anchor.x) - (f32::from(center.x) + icon_w_px)).abs() <= 1.5
+                    && (f32::from(anchor.y) - f32::from(center.y)).abs() <= 1.5,
+                "real PDF sticky note top-right must map to scaled screen center+{icon_w_px}px, got {anchor:?} vs {center:?}"
+            );
         });
     }
 
