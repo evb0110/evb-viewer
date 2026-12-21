@@ -1839,7 +1839,10 @@ mod tests {
                 "Ctrl"
             };
             assert_eq!(keys("menu.paste"), Some(format!("{primary}+V")));
-            let open = Action::Reader(Command::OpenFile).descriptor().1;
+            let open =
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::OpenFile)
+                    .descriptor()
+                    .1;
             assert_eq!(keys(open), Some(format!("{primary}+O")));
             let mut labels: Vec<_> = rows.iter().map(|(label, _)| *label).collect();
             labels.sort_unstable();
