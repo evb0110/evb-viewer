@@ -157,6 +157,11 @@ impl Djvu {
         }
     }
 
+    /// Whether this page's zones have arrived (or cannot be read).
+    pub fn settled(&self, page: u32) -> bool {
+        self.zones.contains_key(&page) || self.unavailable.contains(&page)
+    }
+
     /// A match's quads in the page's upright pixels (y up), when the page
     /// reads as the index read it. Zones lie in raw, unturned pixels. The
     /// boxes of a span are worked out once for as long as the zones are held.

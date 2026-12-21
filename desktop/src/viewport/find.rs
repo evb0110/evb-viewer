@@ -137,6 +137,127 @@ mod tests {
         );
         assert_eq!(&text[matched], "café كتاب");
     }
+    /// A DjVu match low on a tall page comes into view from the same page,
+    /// another page and a turned one, continuous or one page at a time.
+    #[gpui::test]
+    fn a_djvu_match_far_down_a_page_is_scrolled_into_view(cx: &mut gpui::TestAppContext) {
+        use crate::engine::{DjvuDocument, DjvuPageSize};
+        use serde_json::json;
+        use std::collections::BTreeSet;
+        for (continuous, rotation) in [(true, 0), (false, 0), (true, 180), (false, 90)] {
+            let (dir, view, cx) = super::super::tab::tests::editable_tab("djvu-reveal", cx);
+            // Upright 1200x3000; the raw pixels and their zones are turned.
+            let raw = if rotation == 90 {
+                (3000., 1200.)
+            } else {
+                (1200., 3000.)
+            };
+            // One word near the upright foot and one near its head, both
+            // centred across the page.
+            let (foot, head): ([f64; 4], [f64; 4]) = match rotation {
+                90 => ([20., 500., 80., 700.], [2900., 500., 2960., 700.]),
+                180 => ([500., 2920., 700., 2980.], [500., 40., 700., 100.]),
+                _ => ([500., 20., 700., 80.], [500., 2900., 700., 2960.]),
+            };
+            let zone = |r: [f64; 4]| {
+                json!({"type": "word", "lineId": 0, "text": "hit",
+                    "xmin": r[0], "ymin": r[1], "xmax": r[2], "ymax": r[3]})
+            };
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let size = DjvuPageSize {
+                        width: 1200,
+                        height: 3000,
+                        dpi: 100,
+                        rotation,
+                    };
+                    let (djvu, pages) = crate::viewport_djvu::Djvu::new(DjvuDocument {
+                        epoch: 1,
+                        page_count: 3,
+                        doc_type: "single".into(),
+                        pages: vec![Some(size); 3],
+                    })
+                    .unwrap();
+                    let document = viewer.document.as_mut().unwrap();
+                    document.source = super::Source::Djvu(djvu);
+                    document.pages = pages;
+                    document.pages_generation += 1;
+                    viewer.continuous = continuous;
+                    viewer.toggle_sidebar(window, cx);
+                    viewer.run_search("", cx);
+                    let found = viewer.found_mut().unwrap();
+                    // Page 1's head word, its foot word, then page 3's foot word.
+                    for (index, (page, start)) in [(1, 0), (1, 4), (3, 4)].into_iter().enumerate() {
+                        found.results.push(super::Hit {
+                            page_number: page,
+                            page_match_index: index,
+                            match_index: index,
+                            start_offset: start,
+                            end_offset: start + 3,
+                            excerpt: Excerpt {
+                                prefix: false,
+                                suffix: false,
+                                before: String::new(),
+                                matched: "hit".into(),
+                                after: String::new(),
+                            },
+                        });
+                    }
+                    cx.notify();
+                })
+            });
+            // Next, Previous, a click on a result (Enter selects the same way).
+            for (step, select) in [1, 2, 1, 0, 1].into_iter().enumerate() {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let now = viewer.found().unwrap().current.unwrap_or(0);
+                        match step {
+                            1 => viewer.step_match(true, cx),
+                            2 => viewer.step_match(false, cx),
+                            _ => viewer.select_match(select, cx),
+                        }
+                        assert_eq!(viewer.found().unwrap().current, Some(select), "from {now}");
+                    })
+                });
+                cx.run_until_parked();
+                // The page's zones arrive, as the view session would send them.
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let page = viewer.found().unwrap().results[select].page_number;
+                        let super::Source::Djvu(djvu) =
+                            &mut viewer.document.as_mut().unwrap().source
+                        else {
+                            unreachable!()
+                        };
+                        if djvu.zone_request(1, &BTreeSet::from([page])).is_some() {
+                            djvu.receive_zones(
+                                1,
+                                Some(&json!({"text": "hit hit",
+                                    "pageWidth": raw.0, "pageHeight": raw.1,
+                                    "zones": [zone(head), zone(foot)]})),
+                            );
+                        }
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    let viewer = view.read(cx);
+                    let mark = viewer.current_mark_json();
+                    let rect: [f64; 4] = serde_json::from_value(mark["rect"].clone()).unwrap();
+                    let top = f64::from(viewer.origin.1);
+                    assert!(
+                        rect[1] >= top && rect[3] <= top + viewer.viewport.1,
+                        "continuous {continuous} rotation {rotation} step {step}: {rect:?} \
+                         outside {top}+{}",
+                        viewer.viewport.1
+                    );
+                });
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[gpui::test]
     fn a_command_tail_keeps_the_reveal_but_the_readers_scroll_cancels_it(
         cx: &mut gpui::TestAppContext,
@@ -783,6 +904,23 @@ impl Found {
     }
 }
 
+/// A DjVu match's quads in its page's upright pixels.
+fn djvu_quads(
+    view: &crate::viewport_djvu::Djvu,
+    pages: &[crate::layout::PageBox],
+    hit: &Hit,
+) -> Option<crate::viewport_djvu::Quads> {
+    let [.., width, height] = pages
+        .get((hit.page_number as usize).checked_sub(1)?)?
+        .view_box;
+    view.mark_quads(
+        hit.page_number,
+        (hit.start_offset, hit.end_offset),
+        &hit.excerpt.matched,
+        (width, height),
+    )
+}
+
 /// Focus targets of the panel, kept across renders.
 pub(super) struct Focuses {
     pub list: FocusHandle,
@@ -1290,13 +1428,7 @@ impl Viewer {
             .enumerate()
             .filter(|(_, hit)| view.places.contains_key(&hit.page_number))
             .filter_map(|(index, hit)| {
-                let [.., width, height] = document.pages[hit.page_number as usize - 1].view_box;
-                let quads = view.mark_quads(
-                    hit.page_number,
-                    (hit.start_offset, hit.end_offset),
-                    &hit.excerpt.matched,
-                    (width, height),
-                )?;
+                let quads = djvu_quads(view, &document.pages, hit)?;
                 Some((hit.page_number, quads, found.current == Some(index)))
             })
             .collect()
@@ -1339,10 +1471,18 @@ impl Viewer {
         let Some(document) = &self.document else {
             return false;
         };
-        if !document.text.settled(page) {
-            return false;
-        }
-        let located = document.text.mark_fraction(&mark);
+        // Either source waits for the page's text before it can be located.
+        let located = match &document.source {
+            Source::Pdf(_) if document.text.settled(page) => document.text.mark_fraction(&mark),
+            Source::Djvu(view) if view.settled(mark.hit.page_number) => {
+                let Some(&place) = view.places.get(&mark.hit.page_number) else {
+                    return false;
+                };
+                djvu_quads(view, &document.pages, mark.hit)
+                    .and_then(|quads| crate::selection::layer::quads_fraction(place, &quads))
+            }
+            _ => return false,
+        };
         let mut moved = false;
         if let Some((fraction, top, bottom)) = located {
             let area_top = f64::from(self.origin.1);
