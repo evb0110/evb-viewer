@@ -50,6 +50,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:magnifying-glass" => include_bytes!("../../assets/phosphor/magnifying-glass.svg"),
         "ph:hand" => include_bytes!("../../assets/phosphor/hand.svg"),
         "ph:book-open" => include_bytes!("../../assets/phosphor/book-open.svg"),
+        "ph:bookmark" => include_bytes!("../../assets/phosphor/bookmark.svg"),
         "ph:selection-plus" => include_bytes!("../../assets/phosphor/selection-plus.svg"),
         "ph:arrow-left" => include_bytes!("../../assets/phosphor/arrow-left.svg"),
         "ph:arrow-right" => include_bytes!("../../assets/phosphor/arrow-right.svg"),

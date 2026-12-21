@@ -328,7 +328,7 @@ pub fn run(
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
         None => None,
     };
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
         if tx.try_send(Activation::Urls(urls)).is_err() {

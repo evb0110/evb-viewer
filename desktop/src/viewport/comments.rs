@@ -541,7 +541,7 @@ impl Viewer {
                 "sidebar-bookmarks",
                 Panel::Bookmarks,
                 "sidebar.bookmarks",
-                "ph:book-open",
+                "ph:bookmark",
             ))
             .into_any_element()
     }

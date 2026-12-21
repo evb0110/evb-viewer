@@ -28,6 +28,21 @@ fn fonts() -> Vec<Cow<'static, [u8]>> {
     ]
 }
 
+/// Next's Phosphor icons by their `ph:` names for `svg().path(..)`, in feature code and in the
+/// library components the wrappers fill with Next's icons. Register it on
+/// the application before it runs.
+pub struct Assets;
+
+impl gpui::AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(crate::shell::icons::svg(path).map(Cow::Borrowed))
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
 /// Install once, before any window opens and before the app binds its keys.
 pub fn install(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(fonts()) {
@@ -175,6 +190,40 @@ mod tests {
             }
             assert!(!bound(cx, "escape", "Dialog").is_empty());
         });
+    }
+
+    /// Every icon name in the source paints from the asset source, the
+    /// sidebar's tab icons included (`svg().path(..)` had no source before).
+    #[test]
+    fn every_icon_named_in_the_source_has_an_asset() {
+        use gpui::AssetSource;
+        let mut names = std::collections::BTreeSet::new();
+        let mut pending = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    for part in source.split("\"ph:").skip(1) {
+                        let name = &part[..part.find('"').unwrap_or(0)];
+                        let icon =
+                            |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+                        if !name.is_empty() && name.chars().all(icon) {
+                            names.insert(format!("ph:{name}"));
+                        }
+                    }
+                }
+            }
+        }
+        for icon in ["ph:file", "ph:chat", "ph:bookmark", "ph:trash"] {
+            assert!(names.contains(icon), "{icon} among {names:?}");
+        }
+        for name in names {
+            let svg = Assets.load(&name).unwrap();
+            assert!(svg.is_some_and(|svg| svg.starts_with(b"<svg")), "{name}");
+        }
     }
 
     /// Stable's family resolves to its own face in each weight Next uses, on
