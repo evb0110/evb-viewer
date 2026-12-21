@@ -241,14 +241,17 @@ impl Inventory {
         Some(start + unit)
     }
 
-    /// A search hit's range on this page as grapheme-aligned UTF-16
-    /// offsets, when the page reads as the index read it.
-    pub fn hit_range(&self, start: usize, end: usize, matched: &str) -> Option<(usize, usize)> {
+    /// Map this result window through the displayed page's source spans
+    /// to grapheme-aligned UTF-16 offsets.
+    pub(crate) fn visual_hit_range(
+        &self,
+        visuals: &crate::search::visual::Visuals,
+        query: &crate::search::Query,
+        results: &[crate::search::Hit],
+        hit: &crate::search::Hit,
+    ) -> Option<(usize, usize)> {
         let search = self.search.as_ref()?;
-        let units: Vec<u16> = search.text.encode_utf16().collect();
-        if String::from_utf16(units.get(start..end)?).ok()? != matched {
-            return None;
-        }
+        let (start, end) = visuals.range(&search.text, query, results, hit)?;
         let (first, last) = search.range(start, end)?;
         let from = self.item_offset(first.entry as usize, first.start as usize)?;
         let to = self.item_offset(last.entry as usize, last.end as usize)?;

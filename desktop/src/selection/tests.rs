@@ -605,6 +605,83 @@ fn a_refused_annotation_read_does_not_retire_valid_text() {
     assert_eq!(text.bytes(), before);
 }
 
+fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {
+    crate::search::Hit {
+        page_number: 9,
+        page_match_index,
+        match_index: 499 + page_match_index,
+        start_offset,
+        end_offset: start_offset + matched.encode_utf16().count(),
+        excerpt: crate::search::Excerpt {
+            prefix: false,
+            suffix: false,
+            before: String::new(),
+            matched: matched.into(),
+            after: String::new(),
+        },
+    }
+}
+
+#[test]
+fn drifted_ocr_hits_use_the_page_ordinals_of_the_requested_window() {
+    use crate::search::Query;
+    for (query, view, examples) in [
+        (
+            Query {
+                text: r"M\d".into(),
+                use_regex: true,
+                ..Query::default()
+            },
+            "😀 M0 m1 M2 M3",
+            [("M1", "m1"), ("M2", "M2")],
+        ),
+        (
+            Query {
+                text: "a.b".into(),
+                ..Query::default()
+            },
+            "😀 axb a.b A.B a.b",
+            [("a.b", "A.B"), ("a.b", "a.b")],
+        ),
+        (
+            Query {
+                text: "E 0".into(),
+                match_case: true,
+                whole_word: true,
+                use_regex: false,
+            },
+            "😀 e 0 E 0 A’E 0 E 0c E   0 E 0",
+            [("E 0", "E   0"), ("E 0", "E 0")],
+        ),
+    ] {
+        let mut data = corpus()["plain"].take();
+        data["content"]["items"][0]["str"] = json!(view);
+        data["content"]["items"][0]["width"] = json!(180.);
+        data["content"]["items"][0]["spaceWidth"] = json!(10.);
+        for character in view.chars() {
+            data["content"]["styles"]["f_5_0"]["charWidths"][character.to_string()] = json!(500);
+        }
+        let mut page = Inventory::from_data(data).unwrap();
+        page.index_search([0., 0., 612., 792.]);
+        let hits: Vec<_> = examples
+            .iter()
+            .enumerate()
+            .map(|(i, &(indexed, _))| {
+                let start = (i + 1) * (indexed.len() + 1);
+                indexed_hit(i + 1, start, indexed)
+            })
+            .collect();
+        let visuals = crate::search::visual::Visuals::default();
+        for (hit, (_, expected)) in hits.iter().zip(examples) {
+            let range = page.visual_hit_range(&visuals, &query, &hits, hit);
+            let (start, end) = range.unwrap_or_else(|| panic!("lost hit {hit:?} for {query:?}"));
+            let selected = page.select(start, end).unwrap();
+            assert_eq!(selected.text, expected);
+            assert!(!selected.quads.is_empty());
+        }
+    }
+}
+
 /// M16: every engine hit of the corpus maps back through the search
 /// projection's source map onto the same logical range of the inventory.
 #[test]
@@ -615,18 +692,31 @@ fn search_hits_map_onto_the_inventory_through_the_projection() {
         let mut page = inventory(sample["page"].as_str().unwrap());
         page.index_search([0., 0., 612., 792.]);
         let units: Vec<u16> = page.text().encode_utf16().collect();
+        let range = |ordinal, start, matched: &str| {
+            let hit = indexed_hit(ordinal, start, matched);
+            let query = crate::search::Query {
+                text: matched.to_owned(),
+                ..Default::default()
+            };
+            page.visual_hit_range(
+                &Default::default(),
+                &query,
+                std::slice::from_ref(&hit),
+                &hit,
+            )
+        };
         let occurrences: Vec<Occurrence> = serde_json::from_value(sample["hits"].clone()).unwrap();
         for hit in occurrences {
             let matched = String::from_utf16(&units[hit.start_offset..hit.end_offset]).unwrap();
             assert_eq!(
-                page.hit_range(hit.start_offset, hit.end_offset, &matched),
+                range(hit.page_match_index, hit.start_offset, &matched),
                 Some((hit.start_offset, hit.end_offset)),
                 "{sample}"
             );
             checked += 1;
         }
-        // A hit whose text differs from the page's (another projection) is refused.
-        assert_eq!(page.hit_range(0, 1, "\u{fffd}"), None);
+        // A hit absent from the displayed text still has no paintable range.
+        assert_eq!(range(0, 0, "\u{fffd}"), None);
     }
     assert!(checked >= 8, "{checked}");
 }
