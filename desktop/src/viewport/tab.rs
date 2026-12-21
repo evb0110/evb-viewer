@@ -1360,19 +1360,18 @@ impl Viewer {
         }
     }
 
-    fn sidebar_summary(&self, panel: Panel) -> Option<String> {
+    pub(super) fn sidebar_summary(
+        &self,
+        panel: Panel,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Option<String> {
         match panel {
             Panel::Pages => {
                 let total = self.pages().len();
                 if total == 0 {
                     return None;
                 }
-                let selected = self.rail.selection.pages.len();
-                if selected > 0 {
-                    Some(format!("{selected} / {total}"))
-                } else {
-                    Some(total.to_string())
-                }
+                Some(strings.count("export.pageCount", total))
             }
             Panel::Annotations => self
                 .live_annotation_count()
@@ -1688,7 +1687,7 @@ impl Viewer {
             .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
             .clone();
         let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
-        let summary = self.sidebar_summary(panel);
+        let summary = self.sidebar_summary(panel, &strings);
         let header = self.sidebar_header(panel, summary, theme, &strings, cx);
         let pages = (panel == Panel::Pages).then(|| {
             (

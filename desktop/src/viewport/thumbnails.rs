@@ -13,23 +13,50 @@ use crate::{
     tiles::{self, TileKey},
 };
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window, canvas, div,
-    fill, point, prelude::*, px, rgb, size, svg,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString,
+    Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size, svg,
 };
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-/// Margin around thumbnails, logical pixels.
-const MARGIN: f32 = 10.0;
-const GAP: f32 = 12.0;
-/// Space reserved beneath each thumbnail for its visible page number / label (SB-T10).
-const LABEL_HEIGHT: f32 = 20.0;
-/// Width reserved on the right edge for the rail scrollbar (SB-T8).
+/// Rail content inset around the page list (`--app-sidebar-content-padding: 0.5rem`, 8 px).
+const RAIL_PADDING: f32 = 8.0;
+/// Vertical gap between inline thumbnail rows (`DocumentThumbnailLayout.itemGap`).
+const ROW_GAP: f32 = 8.0;
+/// Vertical padding inside each inline row (`--app-space-6xl: 0.625rem`, 10 px).
+const ROW_PAD_Y: f32 = 10.0;
+/// Horizontal padding inside each inline row (`--app-sidebar-content-padding: 0.5rem`, 8 px).
+const ROW_PAD_X: f32 = 8.0;
+/// Transparent row border width (`DocumentThumbnailItem.vue`).
+const ROW_BORDER: f32 = 1.0;
+/// Vertical chrome per inline row (`2 * (10 + 1) = 22 px`).
+const ROW_CHROME_Y: f32 = 2.0 * (ROW_PAD_Y + ROW_BORDER);
+/// Horizontal chrome per inline row (`2 * (8 + 1) = 18 px`).
+const ROW_CHROME_X: f32 = 2.0 * (ROW_PAD_X + ROW_BORDER);
+/// Minimum inline row height (`calc(4rem + 2 * 0.625rem) = 84 px`).
+const ROW_MIN_HEIGHT: f32 = 84.0;
+/// Horizontal gap between thumbnail, label column, and checkbox cell (`--app-space-6xl`).
+const INLINE_COL_GAP: f32 = 10.0;
+/// Reader inline thumbnail width share (`useDocumentThumbnailController.ts::INLINE_FRAME_SHARE`).
+const INLINE_FRAME_SHARE: f64 = 0.38;
+/// Minimum preview width so ultra-narrow rails never collapse to zero.
+const MIN_INLINE_PREVIEW_WIDTH: f64 = 24.0;
+/// Width of the right-aligned checkbox hit target (`--app-control-height-sm: 2rem`).
+const CHECKBOX_TARGET_SIZE: f32 = 32.0;
+/// Width/height of the visible checkbox square (`--app-control-icon-sm`).
+const CHECKBOX_BOX_SIZE: f32 = 16.0;
+/// Left active indicator width on the current page row (`--app-focus-ring-width`).
+const CURRENT_BAR_WIDTH: f32 = 2.0;
+/// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
 const SCROLLBAR_WIDTH: f32 = 10.0;
 const MIN_THUMB: f64 = 24.0;
+/// Default A4 portrait aspect ratio cap (`DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
+const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
+/// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
+const MIN_ASPECT_RATIO: f64 = 0.5;
 /// How far a press moves before it is a drag, logical pixels.
 const DRAG_START: f32 = 6.0;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
@@ -147,10 +174,26 @@ impl RailBar {
     }
 }
 
+/// Resolves Stable's compact horizontal inline thumbnail preview width
+/// (`useDocumentThumbnailController.ts::INLINE_FRAME_SHARE = 0.38`).
+pub(super) fn inline_preview_width(rail_width: f64, rail_height: f64, aspect_ratio: f64) -> f64 {
+    let content_w = (rail_width - 2.0 * f64::from(RAIL_PADDING)).max(1.0);
+    let available = (content_w - f64::from(ROW_CHROME_X)).max(1.0);
+    let content_h = (rail_height - 2.0 * f64::from(RAIL_PADDING)).max(f64::from(ROW_MIN_HEIGHT));
+    let width_for_height = (content_h - f64::from(ROW_CHROME_Y)).max(1.0)
+        / aspect_ratio.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO);
+    (available * INLINE_FRAME_SHARE)
+        .min(width_for_height)
+        .floor()
+        .max(MIN_INLINE_PREVIEW_WIDTH)
+}
+
 #[derive(Clone)]
 struct Item {
     page: usize,
-    /// Thumbnail image bounds in window logical pixels.
+    /// Full horizontal inline row bounds in window logical pixels.
+    row_bounds: Bounds<Pixels>,
+    /// Thumbnail image bounds inside the row, window logical pixels.
     bounds: Bounds<Pixels>,
     /// Whether the item intersects the visible rail viewport (vs virtual overscan).
     visible: bool,
@@ -162,7 +205,7 @@ struct RailLayoutKey {
     document_id: u64,
     pages_generation: u64,
     rotation: u16,
-    inner_quarter_px: u32,
+    preview_quarter_px: u32,
 }
 
 #[derive(Default)]
@@ -278,7 +321,9 @@ impl Rail {
     }
 
     fn row_total_height(thumb_height: f64) -> f64 {
-        thumb_height + f64::from(LABEL_HEIGHT)
+        (thumb_height + f64::from(ROW_CHROME_Y))
+            .ceil()
+            .max(f64::from(ROW_MIN_HEIGHT))
     }
 
     fn bar(&self) -> Option<RailBar> {
@@ -326,13 +371,46 @@ impl Viewer {
             self.rail.dropping = Some(self.rail.slot_at(content_y));
         }
     }
-    fn ensure_rail_layout(&mut self, inner: f64) {
+    fn sample_rail_aspect_ratio(&self) -> f64 {
+        let pages = self.pages();
+        let count = pages.len();
+        if count == 0 {
+            return DEFAULT_ASPECT_RATIO;
+        }
+        let mut indices = [
+            0,
+            1.min(count - 1),
+            count / 2,
+            count.saturating_sub(2),
+            count - 1,
+        ];
+        indices.sort_unstable();
+        let mut ratios: Vec<f64> = Vec::with_capacity(5);
+        let mut prev = usize::MAX;
+        for idx in indices {
+            if idx == prev {
+                continue;
+            }
+            prev = idx;
+            let (w, h) = pages[idx].turned_size(self.rotation);
+            if w > 0.0 && h > 0.0 {
+                ratios.push(h / w);
+            }
+        }
+        if ratios.is_empty() {
+            return DEFAULT_ASPECT_RATIO;
+        }
+        ratios.sort_by(|a, b| a.total_cmp(b));
+        ratios[ratios.len() / 2].clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)
+    }
+
+    fn ensure_rail_layout(&mut self, preview_w: f64) {
         let (doc_id, pages_gen) = self.layout_identity();
         let key = RailLayoutKey {
             document_id: doc_id,
             pages_generation: pages_gen,
             rotation: self.rotation,
-            inner_quarter_px: (inner * 4.0).round().max(1.0) as u32,
+            preview_quarter_px: (preview_w * 4.0).round().max(1.0) as u32,
         };
         if self.rail.layout_key == Some(key) && self.rail.tops.len() == self.pages().len() {
             return;
@@ -362,21 +440,21 @@ impl Viewer {
                     ((scroll - top) / Rail::row_total_height(height).max(1.0)).clamp(0.0, 1.0);
                 (idx, frac)
             });
-        let mut y = f64::from(MARGIN);
+        let mut y = f64::from(RAIL_PADDING);
         let tops: Vec<(f64, f64, f64)> = self
             .pages()
             .iter()
             .map(|page| {
                 let (width, height) = page.turned_size(self.rotation);
-                let scale = if width > 0.0 { inner / width } else { 0.0 };
+                let scale = if width > 0.0 { preview_w / width } else { 0.0 };
                 let thumb_h = (height * scale).max(1.0);
                 let top = y;
-                y += Rail::row_total_height(thumb_h) + f64::from(GAP);
+                y += Rail::row_total_height(thumb_h) + f64::from(ROW_GAP);
                 (top, thumb_h, scale)
             })
             .collect();
         self.rail.content_height = tops.last().map_or(0.0, |&(top, height, _)| {
-            top + Rail::row_total_height(height) + f64::from(MARGIN)
+            top + Rail::row_total_height(height) + f64::from(RAIL_PADDING)
         });
         if let Some((idx, frac)) = scroll_anchor
             && let Some(&(new_top, new_height, _)) = tops.get(idx)
@@ -428,12 +506,14 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         self.rail.shown = Some(bounds);
-        let inner =
-            f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN - SCROLLBAR_WIDTH).max(1.0);
+        let rail_w = f64::from(f32::from(bounds.size.width));
+        let rail_h = f64::from(f32::from(bounds.size.height));
+        let aspect = self.sample_rail_aspect_ratio();
+        let preview_w = inline_preview_width(rail_w, rail_h, aspect);
         let prev_layout_key = self.rail.layout_key;
-        self.ensure_rail_layout(inner);
+        self.ensure_rail_layout(preview_w);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
-        let live_bucket_w = raster_width_bucket(inner, f64::from(scale_factor)).min(max_w);
+        let live_bucket_w = raster_width_bucket(preview_w, f64::from(scale_factor)).min(max_w);
         let resizing = self.sidebar_dragging();
         let request_bucket_w = if resizing {
             self.rail.settled_bucket_w.unwrap_or(live_bucket_w)
@@ -445,7 +525,14 @@ impl Viewer {
             self.rested = false;
         }
         let content = self.rail.content_height;
-        let visible = f64::from(f32::from(bounds.size.height));
+        let visible = rail_h;
+        let scrollbar_reserve = if content > visible {
+            f64::from(SCROLLBAR_WIDTH)
+        } else {
+            0.0
+        };
+        let row_w = (rail_w - 2.0 * f64::from(RAIL_PADDING) - scrollbar_reserve).max(1.0);
+        let thumb_inset_x = f64::from(ROW_PAD_X + ROW_BORDER);
         let now = Instant::now();
 
         // SB-T6: follow the current page with 700 ms manual cooldown, 160 ms
@@ -527,15 +614,26 @@ impl Viewer {
                     overscan_demand.push((dist, index, tile_key.clone()));
                 }
             }
+            let row_y = top - scroll;
+            let thumb_offset_y = ((total_h - height) / 2.0).max(0.0);
+            let row_bounds = Bounds::new(
+                point(
+                    bounds.origin.x + px(RAIL_PADDING),
+                    bounds.origin.y + px(row_y as f32),
+                ),
+                size(px(row_w as f32), px(total_h as f32)),
+            );
+            let thumb_bounds = Bounds::new(
+                point(
+                    row_bounds.origin.x + px(thumb_inset_x as f32),
+                    row_bounds.origin.y + px(thumb_offset_y as f32),
+                ),
+                size(px(preview_w as f32), px(height as f32)),
+            );
             items.push(Item {
                 page: index + 1,
-                bounds: Bounds::new(
-                    point(
-                        bounds.origin.x + px(MARGIN),
-                        bounds.origin.y + px((top - scroll) as f32),
-                    ),
-                    size(px(inner as f32), px(height as f32)),
-                ),
+                row_bounds,
+                bounds: thumb_bounds,
                 visible: is_visible,
                 key,
             });
@@ -547,14 +645,16 @@ impl Viewer {
         let wanted_overscan: Vec<TileKey> =
             overscan_demand.into_iter().map(|(_, _, k)| k).collect();
 
-        let changed =
-            self.rail.origin != bounds.origin
-                || self.rail.items.len() != items.len()
-                || self.rail.wanted_visible != wanted_visible
-                || self.rail.wanted_overscan != wanted_overscan
-                || self.rail.items.iter().zip(&items).any(|(a, b)| {
-                    a.page != b.page || a.bounds != b.bounds || a.visible != b.visible
-                });
+        let changed = self.rail.origin != bounds.origin
+            || self.rail.items.len() != items.len()
+            || self.rail.wanted_visible != wanted_visible
+            || self.rail.wanted_overscan != wanted_overscan
+            || self.rail.items.iter().zip(&items).any(|(a, b)| {
+                a.page != b.page
+                    || a.row_bounds != b.row_bounds
+                    || a.bounds != b.bounds
+                    || a.visible != b.visible
+            });
         self.rail.origin = bounds.origin;
         self.rail.items = items;
         self.rail.wanted_visible = wanted_visible;
@@ -949,6 +1049,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let page_word = active.strings.text("annotations.page").to_owned();
+        let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
         let deselect_word = active
             .strings
@@ -958,7 +1059,8 @@ impl Viewer {
         let label = active.strings.text("sidebar.pages").to_owned();
         let selection_bar = self.selection_bar_element(cx);
 
-        // One accessible, clickable composite row per virtualized thumbnail.
+        // One accessible, clickable compact horizontal inline row per virtualized page
+        // matching Stable's DocumentThumbnailItem.vue (.is-inline) + PdfThumbnails.css.
         let items: Vec<_> = self
             .rail
             .items
@@ -967,14 +1069,17 @@ impl Viewer {
                 let page = item.page;
                 let is_selected = self.rail.selection.pages.contains(&page);
                 let is_current = page == self.page;
-                let display_label = match document.labels.label(page) {
-                    Some(printed) if printed != page.to_string() => {
-                        format!("{printed} ({page})")
-                    }
-                    _ => page.to_string(),
+                let printed_detail = document
+                    .labels
+                    .label(page)
+                    .filter(|printed| *printed != page.to_string())
+                    .map(|printed| page_label_tpl.replace("{label}", &printed));
+                let primary_label = format!("{page_word} {page}");
+                let name = match &printed_detail {
+                    Some(detail) => format!("{primary_label}, {detail}"),
+                    None => primary_label.clone(),
                 };
-                let name = format!("{page_word} {display_label}");
-                let at = item.bounds.origin - self.rail.origin;
+                let at = item.row_bounds.origin - self.rail.origin;
                 let failed = item
                     .key
                     .as_ref()
@@ -984,8 +1089,11 @@ impl Viewer {
                 } else {
                     selected_word.clone()
                 };
+                let row_group = SharedString::from(format!("thumb-row-{page}"));
+                let show_check = is_current || is_selected;
                 div()
                     .id(("thumbnail", page))
+                    .group(row_group.clone())
                     .role(Role::ListItem)
                     .aria_label(name)
                     .aria_selected(is_current)
@@ -996,11 +1104,23 @@ impl Viewer {
                     .absolute()
                     .left(at.x)
                     .top(at.y)
-                    .w(item.bounds.size.width)
-                    .h(item.bounds.size.height + px(LABEL_HEIGHT))
+                    .w(item.row_bounds.size.width)
+                    .h(item.row_bounds.size.height)
+                    .px(px(ROW_PAD_X + ROW_BORDER))
+                    .py(px(ROW_PAD_Y + ROW_BORDER))
+                    .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(INLINE_COL_GAP))
                     .cursor_pointer()
+                    .hover(move |s| {
+                        if is_current || is_selected {
+                            s.bg(theme.text.opacity(0.03))
+                        } else {
+                            s.bg(theme.text.opacity(0.04))
+                        }
+                    })
                     .aria_description(if is_selected {
                         selected_word.clone()
                     } else {
@@ -1037,71 +1157,13 @@ impl Viewer {
                         }
                         cx.notify();
                     }))
+                    // Left column: fixed-width frame where the canvas paints the thumbnail image.
                     .child(
                         div()
                             .relative()
+                            .flex_none()
                             .w(item.bounds.size.width)
                             .h(item.bounds.size.height)
-                            // Inventory Pages pane: per-row selection checkbox using ui/ tokens + Phosphor check.
-                            .child(
-                                div()
-                                    .id(("thumb-check", page))
-                                    .role(Role::CheckBox)
-                                    .aria_label(check_label)
-                                    .aria_selected(is_selected)
-                                    .aria_toggled(if is_selected {
-                                        accesskit::Toggled::True
-                                    } else {
-                                        accesskit::Toggled::False
-                                    })
-                                    .absolute()
-                                    .top(px(4.0))
-                                    .left(px(4.0))
-                                    .size(px(18.0))
-                                    .rounded(px(crate::ui::tokens::RADIUS_SM))
-                                    .border_1()
-                                    .border_color(if is_selected {
-                                        theme.primary
-                                    } else {
-                                        theme.strong_border
-                                    })
-                                    .bg(if is_selected {
-                                        theme.primary
-                                    } else {
-                                        theme.overlay.opacity(0.92)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        if is_selected {
-                                            s
-                                        } else {
-                                            s.border_color(theme.primary)
-                                        }
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        viewer.rail.selection.toggle(page);
-                                        viewer.rested = false;
-                                        cx.notify();
-                                    }))
-                                    .when(is_selected, |el| {
-                                        el.child(
-                                            svg()
-                                                .path("ph:check")
-                                                .size(px(12.0))
-                                                .text_color(theme.chrome),
-                                        )
-                                    }),
-                            )
                             // SB-T4: surface retry control after 3 consecutive failures.
                             .when(failed, |el| {
                                 el.child(
@@ -1110,9 +1172,9 @@ impl Viewer {
                                         .role(Role::Button)
                                         .aria_label(retry_word.clone())
                                         .absolute()
-                                        .bottom(px(4.0))
-                                        .right(px(4.0))
-                                        .px_1p5()
+                                        .bottom(px(2.0))
+                                        .right(px(2.0))
+                                        .px_1()
                                         .py_0p5()
                                         .rounded_sm()
                                         .bg(theme.elevated)
@@ -1127,35 +1189,111 @@ impl Viewer {
                                                 cx.stop_propagation();
                                             }),
                                         )
-                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(doc) = viewer.document.as_mut() {
-                                                doc.tiles.retry_failed_thumbnails();
-                                            }
-                                            viewer.rested = false;
-                                            cx.notify();
-                                        }))
+                                        .on_click(cx.listener(
+                                            move |viewer, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(doc) = viewer.document.as_mut() {
+                                                    doc.tiles.retry_failed_thumbnails();
+                                                }
+                                                viewer.rested = false;
+                                                cx.notify();
+                                            },
+                                        ))
                                         .child(retry_word.clone()),
                                 )
                             }),
                     )
-                    // SB-T10: visible page number or printed label below each thumbnail.
+                    // Middle column: localized "Page N" plus optional printed label detail.
                     .child(
                         div()
                             .id(("thumb-label", page))
-                            .w_full()
-                            .h(px(LABEL_HEIGHT))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if is_current {
+                                        theme.primary
+                                    } else {
+                                        theme.text
+                                    })
+                                    .truncate()
+                                    .child(primary_label),
+                            )
+                            .when_some(printed_detail, |el, detail| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .truncate()
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    // Right column: dedicated selection checkbox cell (PdfThumbnails.css).
+                    .child(
+                        div()
+                            .id(("thumb-check", page))
+                            .role(Role::CheckBox)
+                            .aria_label(check_label)
+                            .aria_selected(is_selected)
+                            .aria_toggled(if is_selected {
+                                accesskit::Toggled::True
+                            } else {
+                                accesskit::Toggled::False
+                            })
+                            .flex_none()
+                            .size(px(CHECKBOX_TARGET_SIZE))
+                            .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(if is_current {
-                                theme.primary
-                            } else {
-                                theme.muted
+                            .cursor_pointer()
+                            .when(!show_check, |el| {
+                                el.opacity(0.0)
+                                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
                             })
-                            .when(is_current, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
-                            .child(display_label),
+                            .hover(move |s| s.bg(theme.selected.opacity(0.6)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                viewer.rail.selection.toggle(page);
+                                viewer.rested = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(CHECKBOX_BOX_SIZE))
+                                    .rounded(px(2.0))
+                                    .border_1()
+                                    .border_color(theme.primary)
+                                    .bg(if is_selected {
+                                        theme.primary
+                                    } else {
+                                        theme.chrome
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(is_selected, |el| {
+                                        el.child(
+                                            svg()
+                                                .path("ph:check")
+                                                .size(px(12.0))
+                                                .text_color(theme.chrome),
+                                        )
+                                    }),
+                            ),
                     )
             })
             .collect();
@@ -1293,12 +1431,21 @@ impl Viewer {
                         let entity = entity.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
-                            entity.update(cx, |viewer, cx| {
-                                if viewer.prepare_rail(bounds, scale_factor, cx) {
+                            let changed = entity.update(cx, |viewer, cx| {
+                                let changed = viewer.prepare_rail(bounds, scale_factor, cx);
+                                if changed {
                                     // The accessible items and tile plan follow the new layout.
                                     cx.notify();
                                 }
-                            })
+                                changed
+                            });
+                            if changed {
+                                // `cx.notify()` during prepaint can be ignored until the next
+                                // event; request an animation frame so thumbnail requests plan
+                                // and dispatch on the very next frame even when viewport tiles
+                                // are already settled.
+                                window.request_animation_frame();
+                            }
                         }
                     },
                     move |bounds, (), window, cx| {
@@ -1309,25 +1456,37 @@ impl Viewer {
                             return;
                         };
                         let dropping = viewer.rail.dropping;
+                        let page_shadow = [BoxShadow {
+                            color: hsla(0.0, 0.0, 0.0, 0.14),
+                            offset: point(px(0.0), px(1.0)),
+                            blur_radius: px(3.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }];
+                        let row_radius = Corners::all(px(crate::ui::tokens::CONTROL_RADIUS));
+                        let thumb_radius = Corners::all(px(2.0));
                         for item in &viewer.rail.items {
                             if !item.visible {
                                 continue;
                             }
-                            if viewer.rail.selection.pages.contains(&item.page) {
-                                let ring = Bounds::new(
-                                    item.bounds.origin - point(px(5.0), px(5.0)),
-                                    item.bounds.size + size(px(10.0), px(10.0)),
+                            let is_current = item.page == viewer.page;
+                            let is_selected = viewer.rail.selection.pages.contains(&item.page);
+                            if is_current || is_selected {
+                                window.paint_quad(
+                                    fill(item.row_bounds, theme.selected).corner_radii(row_radius),
                                 );
-                                window.paint_quad(fill(ring, theme.selected));
                             }
-                            if item.page == viewer.page {
-                                let ring = Bounds::new(
-                                    item.bounds.origin - point(px(3.0), px(3.0)),
-                                    item.bounds.size + size(px(6.0), px(6.0)),
+                            if is_current {
+                                let bar = Bounds::new(
+                                    item.row_bounds.origin,
+                                    size(px(CURRENT_BAR_WIDTH), item.row_bounds.size.height),
                                 );
-                                window.paint_quad(fill(ring, theme.primary));
+                                window.paint_quad(fill(bar, theme.primary));
                             }
-                            window.paint_quad(fill(item.bounds, rgb(0xffffff)));
+                            window.paint_drop_shadows(item.bounds, thumb_radius, &page_shadow);
+                            window.paint_quad(
+                                fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
+                            );
                             // SB-T7: paint exact key, larger bucket, or adopted stand-in without blanking.
                             if let Some(key) = &item.key
                                 && let Some((painted_key, image)) =
@@ -1336,7 +1495,7 @@ impl Viewer {
                                     .paint_image(
                                         item.bounds,
                                         item.bounds,
-                                        Default::default(),
+                                        thumb_radius,
                                         image.clone(),
                                         0,
                                         false,
@@ -1347,23 +1506,27 @@ impl Viewer {
                             } else {
                                 blank_rows += 1;
                             }
-                            // The slot a drop lands in: a bar above its page, or below the last.
-                            let bar = |y: Pixels| {
+                            // The slot a drop lands in: a 2 px bar inset inside the row's top or bottom edge.
+                            let drop_bar = |y: Pixels| {
                                 Bounds::new(
-                                    point(item.bounds.origin.x, y - px(2.0)),
-                                    size(item.bounds.size.width, px(4.0)),
+                                    point(item.row_bounds.origin.x + px(ROW_PAD_X), y),
+                                    size(
+                                        (item.row_bounds.size.width - px(2.0 * ROW_PAD_X))
+                                            .max(px(1.0)),
+                                        px(2.0),
+                                    ),
                                 )
                             };
                             if dropping == Some(item.page as u32 - 1) {
                                 window.paint_quad(fill(
-                                    bar(item.bounds.origin.y - px(GAP / 2.0)),
+                                    drop_bar(item.row_bounds.origin.y),
                                     theme.primary,
                                 ));
                             } else if dropping == Some(item.page as u32)
                                 && item.page == viewer.rail.tops.len()
                             {
                                 window.paint_quad(fill(
-                                    bar(item.bounds.bottom() + px(LABEL_HEIGHT + GAP / 2.0)),
+                                    drop_bar(item.row_bounds.bottom() - px(2.0)),
                                     theme.primary,
                                 ));
                             }
@@ -1574,10 +1737,12 @@ mod tests {
 
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
+            let aspect = viewer.sample_rail_aspect_ratio();
+            let expected_initial_w = inline_preview_width(272.0, 600.0, aspect) as f32;
             let initial_w = f32::from(viewer.rail.items[0].bounds.size.width);
             let initial_key = viewer.rail.wanted_visible[0].clone();
-            assert_eq!(initial_key.raster.0, 512);
-            assert!((initial_w - 242.0).abs() < 1.0);
+            assert_eq!(initial_key.raster.0, 192);
+            assert!((initial_w - expected_initial_w).abs() < 1.0);
 
             // Commit a thumbnail image for the initial 272 px bucket.
             let dummy = Arc::new(RenderImage::new([image::Frame::new(
@@ -1611,9 +1776,10 @@ mod tests {
                 viewer.tab.sidebar.as_mut().unwrap().live_width = Some(step_w);
                 viewer.prepare_rail(bounds_for(step_w), 2.0, cx);
                 let thumb_w = f32::from(viewer.rail.items[0].bounds.size.width);
+                let expected_w = inline_preview_width(f64::from(step_w), 600.0, aspect) as f32;
                 assert!(
-                    (thumb_w - (step_w - 2.0 * MARGIN - SCROLLBAR_WIDTH)).abs() < 1.0,
-                    "thumbnail width {thumb_w} must track live sidebar width {step_w}"
+                    (thumb_w - expected_w).abs() < 1.0,
+                    "thumbnail width {thumb_w} must track live sidebar width {step_w} (expected {expected_w})"
                 );
                 // During drag, tile demand holds the pre-drag bucket (no intermediate bucket churn).
                 assert_eq!(
@@ -1637,9 +1803,9 @@ mod tests {
             assert_eq!(cx.global::<Settings>().active.sidebar_width, 392.0);
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let settled_key = viewer.rail.wanted_visible[0].clone();
-            assert_eq!(settled_key.raster.0, 736);
+            assert_eq!(settled_key.raster.0, 288);
             assert_eq!(settled_key.raster.0 % RASTER_WIDTH_BUCKET, 0);
-            // Even before the 736 px tile returns, the 512 px bitmap prevents blank rows.
+            // Even before the 288 px tile returns, the 192 px bitmap prevents blank rows.
             assert!(
                 viewer
                     .document
@@ -1654,7 +1820,11 @@ mod tests {
             viewer.record_sidebar_pane_width(500.0, cx);
             assert!(super::super::tab::sidebar_is_overlay(500.0));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
-            assert!((f32::from(viewer.rail.items[0].bounds.size.width) - 362.0).abs() < 1.0);
+            let expected_overlay_w = inline_preview_width(392.0, 600.0, aspect) as f32;
+            assert!(
+                (f32::from(viewer.rail.items[0].bounds.size.width) - expected_overlay_w).abs()
+                    < 1.0
+            );
         });
     }
 
@@ -1750,6 +1920,60 @@ mod tests {
             assert!(
                 (scan_after_px - (expected_notch + 37.5)).abs() < 1e-4,
                 "scan rail pixel deltas should pass through unchanged"
+            );
+        });
+    }
+
+    /// B4 visual parity (Track F macOS comparison): Pages rail uses Stable's compact
+    /// horizontal inline rows (38% thumbnail share) so both pages of a 2-page A4 document
+    /// fit cleanly without clipping or a scrollbar, and the header reads "2 pages".
+    #[gpui::test]
+    fn inline_rail_rows_match_stable_density_and_header_page_count(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::PageBox, shell::catalog::Strings, viewport::tab::Panel};
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let a4 = PageBox {
+                view_box: [0.0, 0.0, 595.0, 842.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![a4, a4];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let rail_bounds = Bounds::new(point(px(8.), px(163.)), size(px(255.), px(443.)));
+            viewer.prepare_rail(rail_bounds, 1.0, cx);
+            assert_eq!(viewer.rail.items.len(), 2);
+            let row1 = &viewer.rail.items[0];
+            let row2 = &viewer.rail.items[1];
+            assert!(row1.visible && row2.visible);
+            assert!(
+                f32::from(row1.bounds.size.width) < 100.0,
+                "inline thumbnail width should be compact (~83 px), got {}",
+                f32::from(row1.bounds.size.width)
+            );
+            assert!(
+                row1.row_bounds.size.width > row1.bounds.size.width * 2.0,
+                "horizontal row must leave room beside the thumbnail for label and checkbox"
+            );
+            assert!(
+                row2.row_bounds.bottom() <= rail_bounds.bottom(),
+                "both pages of a 2-page A4 PDF must fit completely inside a 443 px rail"
+            );
+            assert!(
+                viewer.rail.bar().is_none(),
+                "2-page A4 rail should not overflow or paint a scrollbar"
+            );
+            assert_eq!(viewer.rail.wanted_visible.len(), 2);
+
+            let strings = Strings::default();
+            assert_eq!(
+                viewer.sidebar_summary(Panel::Pages, &strings).as_deref(),
+                Some("2 pages")
+            );
+            viewer.document.as_mut().unwrap().pages.truncate(1);
+            assert_eq!(
+                viewer.sidebar_summary(Panel::Pages, &strings).as_deref(),
+                Some("1 page")
             );
         });
     }
