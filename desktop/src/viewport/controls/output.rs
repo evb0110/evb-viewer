@@ -417,6 +417,10 @@ impl Viewer {
         if total == 0 {
             return;
         }
+        if matches!(target, Target::Docx) && total == 1 {
+            self.export_docx_pages(vec![1], self.shown_generation(), cx);
+            return;
+        }
         let selection: Vec<_> = self
             .rail
             .selection
@@ -1376,17 +1380,35 @@ mod tests {
             ));
             viewer.dismiss(window, cx);
 
-            // DOCX opens its page scope dialog (§7) instead of skipping directly to file picker.
+            // DOCX opens the scope dialog when multiple pages are present (default fixture has >1 page).
+            assert!(viewer.pages().len() > 1);
             viewer.open_output(Action::Reader(Command::ExportDocx), window, cx);
-            let Some(Dialog {
-                panel: Panel::Output(dialog),
-                ..
-            }) = &viewer.controls.dialog
-            else {
-                panic!("docx scope dialog should be open");
-            };
-            assert!(matches!(dialog.target, Target::Docx));
-            assert!(!viewer.controls.picking());
+            assert!(matches!(
+                viewer.controls.dialog,
+                Some(Dialog {
+                    panel: Panel::Output(ref d),
+                    ..
+                }) if matches!(d.target, Target::Docx)
+            ));
+            viewer.dismiss(window, cx);
+
+            // On a 1-page document (matching Stable), DOCX skips the scope modal and goes
+            // straight to the save picker.
+            let store_dir = crate::store::testing::scratch("docx-single-page");
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&store_dir).unwrap());
+            viewer.document.as_mut().unwrap().pages.truncate(1);
+            viewer.open_output(Action::Reader(Command::ExportDocx), window, cx);
+            assert!(
+                viewer.controls.dialog.is_none(),
+                "1-page DOCX export must not open a scope modal"
+            );
+            assert!(
+                viewer.controls.picking(),
+                "1-page DOCX export must go straight to the save picker"
+            );
+            viewer.controls.set_picker(false);
+            let _ = std::fs::remove_dir_all(store_dir);
         });
     }
 

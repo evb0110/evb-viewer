@@ -31,6 +31,8 @@ pub struct Print {
 enum Pdf {
     Original(snapshot::Snapshot),
     Generated(Output),
+    #[cfg(test)]
+    Test(PathBuf),
 }
 
 impl Pdf {
@@ -38,6 +40,8 @@ impl Pdf {
         match self {
             Self::Original(s) => &s.inputs[0],
             Self::Generated(output) => &output.path,
+            #[cfg(test)]
+            Self::Test(path) => path,
         }
     }
 }
@@ -90,6 +94,17 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    #[cfg(test)]
+    pub(crate) fn for_test(omitted: u32, warnings: Vec<Warning>) -> Self {
+        Self {
+            pdf: Pdf::Test(PathBuf::from("test.pdf")),
+            title: PathBuf::from("test.pdf"),
+            sheets: 1,
+            omitted,
+            warnings,
+        }
+    }
+
     pub fn deliver(
         self,
         printer: Option<String>,
