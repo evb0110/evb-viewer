@@ -567,6 +567,9 @@ pub struct DjvuPageSize {
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
+    /// Degrees from raw to upright pixels: 0, 90, 180 or 270.
+    #[serde(default)]
+    pub rotation: u16,
 }
 
 #[derive(Clone, Debug, Deserialize)]

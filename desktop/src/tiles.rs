@@ -634,9 +634,8 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// The next viewport tile request to send, if the policy allows one more in flight.
-    /// Viewport tiles (visible, then read-ahead) stay isolated from the thumbnail lane.
-    pub fn next_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
+    /// The next visible viewport tile request to send, if the policy allows one more in flight.
+    pub fn next_visible_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
         if self.in_flight.len() >= ledger.policy().in_flight {
             return None;
         }
@@ -644,7 +643,6 @@ impl<I> Tiles<I> {
             .plan
             .iter()
             .filter(|key| self.entries.get(*key).is_some_and(|e| !e.thumbnail))
-            .chain(&self.ahead)
             .find(|key| {
                 self.entries
                     .get(*key)
@@ -655,6 +653,34 @@ impl<I> Tiles<I> {
         self.in_flight.push_back((key.clone(), generation));
         self.counts.requests += 1;
         Some(key)
+    }
+
+    /// The next offscreen read-ahead viewport tile request to send, if the policy allows one more in flight.
+    pub fn next_ahead_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
+        if self.in_flight.len() >= ledger.policy().in_flight {
+            return None;
+        }
+        let key = self
+            .ahead
+            .iter()
+            .find(|key| {
+                self.entries
+                    .get(*key)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+            })?
+            .clone();
+        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.in_flight.push_back((key.clone(), generation));
+        self.counts.requests += 1;
+        Some(key)
+    }
+
+    /// The next viewport tile request to send, if the policy allows one more in flight.
+    /// Viewport tiles (visible, then read-ahead) stay isolated from the thumbnail lane.
+    #[cfg(test)]
+    pub fn next_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
+        self.next_visible_request(generation, ledger)
+            .or_else(|| self.next_ahead_request(generation, ledger))
     }
 
     /// Dispatches a fast-motion low-resolution preview (`priority`) through the
@@ -2918,6 +2944,53 @@ mod tests {
             "offscreen retained tile covering 0 viewport pixels must not hide ready whole-page thumbnail"
         );
 
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn visible_and_ahead_requests_split_so_text_layer_dispatches_before_read_ahead() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
+        let mut tiles = Tiles::<u32>::default();
+        let visible = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 1000,
+            raster: (512, 512),
+            rect: [0, 0, 512, 512],
+        };
+        let ahead = TileKey {
+            page: 2,
+            ..visible.clone()
+        };
+        tiles.plan_ahead(vec![visible.clone()], vec![ahead.clone()], &mut ledger);
+        // Priority 1: next_visible_request dispatches visible tile only, never ahead tile.
+        assert_eq!(
+            tiles.next_visible_request(1, &ledger),
+            Some(visible.clone())
+        );
+        assert_eq!(tiles.next_visible_request(2, &ledger), None);
+        assert_eq!(tiles.in_flight_len(), 1);
+        assert_eq!(tiles.wanted_in_flight(), 1);
+
+        // Once visible tile completes, wanted_in_flight() == 0 && missing() == 0 so
+        // send_requests dispatches page text BEFORE calling next_ahead_request().
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(visible.clone())
+        );
+        tiles.uploaded(&visible, 10u32);
+        tiles.painted(&visible, &mut ledger);
+        assert_eq!(tiles.wanted_in_flight(), 0);
+        assert_eq!(tiles.missing(), 0);
+        assert_eq!(tiles.next_visible_request(3, &ledger), None);
+        // After text settles, next_ahead_request dispatches offscreen page 2.
+        assert_eq!(tiles.next_ahead_request(4, &ledger), Some(ahead));
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
