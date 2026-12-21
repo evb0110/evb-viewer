@@ -943,17 +943,9 @@ impl Viewer {
                                 {
                                     doc.labels = catalog.page_labels(exact.len());
                                 }
-                                let changed = doc.pages != exact;
                                 let count = exact.len();
+                                let changed = viewer.apply_exact_pages(exact);
                                 if changed {
-                                    let centre = viewer.centre();
-                                    viewer.relayout_around(centre, |viewer| {
-                                        if let Some(doc) = viewer.document.as_mut() {
-                                            doc.pages = exact;
-                                            doc.pages_generation =
-                                                doc.pages_generation.wrapping_add(1);
-                                        }
-                                    });
                                     cx.notify();
                                 }
                                 viewer.record(json!({
@@ -1438,13 +1430,54 @@ impl Viewer {
         self.view_mode.row_bounds(self.page, self.pages().len())
     }
 
+    /// Available row height for per-row continuous Fit Height (Stable `c83d153aeb`,
+    /// `2267dd90d3`: active in continuous Fit Height regardless of `equalize_widths`).
+    fn per_row_fit_height(&self, viewport: (f64, f64)) -> Option<f64> {
+        if self.continuous && self.zoom == Zoom::FitHeight {
+            let available = viewport.1 - layout::GUTTER * 2.0;
+            (available.is_finite() && available > 0.0).then_some(available)
+        } else {
+            None
+        }
+    }
+
+    /// Replaces provisional page boxes with exact `readPageSizes` dimensions
+    /// without prematurely instantiating a `(0, 0)` geometry before first paint.
+    fn apply_exact_pages(&mut self, exact: Vec<PageBox>) -> bool {
+        let changed = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.pages.len() == exact.len() && doc.pages != exact);
+        if !changed {
+            return false;
+        }
+        if self.geometry.is_some() {
+            let centre = self.centre();
+            self.relayout_around(centre, |viewer| {
+                if let Some(doc) = viewer.document.as_mut() {
+                    doc.pages = exact;
+                    doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                }
+            });
+        } else if let Some(doc) = self.document.as_mut() {
+            doc.pages = exact;
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+        }
+        true
+    }
+
     /// The layout of the current state: every page in continuous mode, the
     /// current row alone (one page, or a facing pair) in paged mode.
     /// Reuses a cached `Arc<Geometry>` whenever inputs are unchanged (V-R12).
     fn layout(&self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let pages = self.pages();
         let (doc_id, pages_gen) = self.layout_identity();
-        let scale = self.scale(viewport);
+        let target_row_height = self.per_row_fit_height(viewport);
+        let scale = if target_row_height.is_some() {
+            1.0
+        } else {
+            self.scale(viewport)
+        };
         self.layout_cache.borrow_mut().geometry(
             doc_id,
             pages_gen,
@@ -1455,6 +1488,7 @@ impl Viewer {
             self.continuous,
             self.page,
             scale,
+            target_row_height,
             viewport,
             scale_factor,
             0.0,
@@ -1661,9 +1695,6 @@ impl Viewer {
             return false;
         }
         let (viewport_width, viewport_height) = self.viewport;
-        let next = layout::clamp_manual_zoom(
-            self.scale(self.viewport) * (viewport_width / width).min(viewport_height / height),
-        );
         let centre = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         let anchor = geometry.anchor_from_scroll(
             self.scroll,
@@ -1671,6 +1702,10 @@ impl Viewer {
                 centre.0 / viewport_width.max(1.0),
                 centre.1 / viewport_height.max(1.0),
             ),
+        );
+        let base_scale = geometry.scale_for_page(anchor.page, self.scale(self.viewport));
+        let next = layout::clamp_manual_zoom(
+            base_scale * (viewport_width / width).min(viewport_height / height),
         );
         let page = self.page_of(anchor.page.max(1) - 1);
         self.zoom = Zoom::Manual(next);
@@ -2193,6 +2228,7 @@ impl Viewer {
                 continue;
             };
             let grid = pixel_grid(rect.width, rect.height, sf);
+            let row_scale = geometry.scale_for_page(index + 1, base_scale);
             placed.push(Placed {
                 page,
                 origin: (
@@ -2200,7 +2236,7 @@ impl Viewer {
                     ((rect.top - scroll.top) * sf).round() as i64,
                 ),
                 raster: (grid.pixel_width, grid.pixel_height),
-                scale: base_scale * cache.page_scale(page) * sf,
+                scale: row_scale * cache.page_scale(page) * sf,
                 rotation: (page_box.rotation + self.rotation) % 360,
             });
         }
@@ -2401,7 +2437,7 @@ impl Viewer {
             placed.iter().map(|p| p.page).min(),
             placed.iter().map(|p| p.page).max(),
         ) {
-            let base_scale = self.scale(self.viewport) * sf;
+            let base_scale = self.scale(self.viewport);
             let cache = self.layout_cache.borrow();
             let targets: Vec<usize> = if dir_y < 0 {
                 (first.saturating_sub(budget_pages).max(1)..first)
@@ -2418,11 +2454,12 @@ impl Viewer {
                 };
                 let grid = pixel_grid(rect.width, rect.height, sf);
                 let origin_x = ((rect.left - self.scroll.left) * sf).round() as i64;
+                let row_scale = geometry.scale_for_page(self.geometry_page(page), base_scale);
                 let placed_page = Placed {
                     page,
                     origin: (origin_x, 0),
                     raster: (grid.pixel_width, grid.pixel_height),
-                    scale: base_scale * cache.page_scale(page),
+                    scale: row_scale * cache.page_scale(page) * sf,
                     rotation: (page_box.rotation + self.rotation) % 360,
                 };
                 let visible = [
@@ -3677,6 +3714,220 @@ mod tests {
             let p2_raw = placed.iter().find(|p| p.page == 2).unwrap();
             assert_eq!(p2_raw.raster.0, 1200);
             assert!((p2_raw.scale - 1.0).abs() < 1e-6);
+        });
+    }
+
+    #[gpui::test]
+    fn continuous_fit_height_fits_each_row_independently_and_never_teleports_on_2280_mixed_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let normal = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let wide = PageBox {
+                view_box: [0.0, 0.0, 4094.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let tall = PageBox {
+                view_box: [0.0, 0.0, 462.0, 1200.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let mut pages = vec![normal; 2280];
+            pages[499] = wide;
+            pages[1199] = wide;
+            pages[2275] = tall; // page 2276
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = pages;
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = true;
+            viewer.equalize_widths = false;
+            viewer.zoom = Zoom::FitHeight;
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1432.), px(790.)));
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer.jump(2275);
+            viewer.prepare(bounds, 1.0, false, cx);
+
+            let geom_before = viewer.geometry.clone().unwrap();
+            // Available height = 790 - 40 = 750 px. Both 650 pt page 2275 and
+            // 1200 pt page 2276 must fit 750 px independently (Stable c83d153aeb).
+            assert!(
+                (geom_before.page_rects[2274].height - 750.0).abs() < 1.0,
+                "page 2275 height should fit 750 px, got {}",
+                geom_before.page_rects[2274].height
+            );
+            assert!(
+                (geom_before.page_rects[2275].height - 750.0).abs() < 1.0,
+                "tall page 2276 must also fit 750 px in continuous Fit Height, got {}",
+                geom_before.page_rects[2275].height
+            );
+
+            // Scroll smoothly onto page 2276: page indicator advances to 2276
+            // without rebuilding layout or teleporting scroll.top.
+            let scroll_before = viewer.scroll.top;
+            viewer.scroll_by(0.0, 600.0);
+            let scrolled_target = viewer.scroll.top;
+            assert!((scrolled_target - (scroll_before + 600.0)).abs() < 1.0);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 2276);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(
+                (viewer.scroll.top - scrolled_target).abs() < 1.0,
+                "scrolling onto a taller page in continuous Fit Height must not teleport scroll (expected {scrolled_target}, got {})",
+                viewer.scroll.top
+            );
+            let geom_after = viewer.geometry.clone().unwrap();
+            assert!(
+                Arc::ptr_eq(&geom_before, &geom_after),
+                "continuous Fit Height must reuse Arc<Geometry> across page boundaries"
+            );
+
+            // Placed tiles use each page's own row scale.
+            let placed = viewer.place_at(&geom_after, viewer.scroll, 1.0);
+            let p2275 = placed.iter().find(|p| p.page == 2275).unwrap();
+            let p2276 = placed.iter().find(|p| p.page == 2276).unwrap();
+            assert!((p2275.scale - (750.0 / 650.0)).abs() < 1e-6);
+            assert!((p2276.scale - (750.0 / 1200.0)).abs() < 1e-6);
+
+            // Per-row continuous Fit Height remains active when equalizePageWidths is enabled (2267dd90d3).
+            viewer.set_equalize_widths(true);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geom_eq = viewer.geometry.clone().unwrap();
+            assert!((geom_eq.page_rects[2274].height - 750.0).abs() < 1.0);
+            assert!((geom_eq.page_rects[2275].height - 750.0).abs() < 1.0);
+        });
+    }
+
+    #[gpui::test]
+    fn fit_width_and_indicator_match_stable_on_2280_mixed_pages_start_and_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let normal = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let wide = PageBox {
+                view_box: [0.0, 0.0, 4094.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let tall = PageBox {
+                view_box: [0.0, 0.0, 462.0, 1200.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let mut pages = vec![normal; 2280];
+            pages[499] = wide;
+            pages[1199] = wide;
+            pages[2275] = tall;
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = pages;
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = true;
+            viewer.equalize_widths = false;
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1432.), px(790.)));
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer.jump(2275);
+            viewer.zoom_to(Zoom::Manual(1.15), viewer.centre());
+            viewer.prepare(bounds, 1.0, false, cx);
+
+            // Manual zoom 115%: neither Fit Width nor Fit Height may be highlighted.
+            let focus_manual = viewer.focus_state(window, cx);
+            assert!(!focus_manual.fit_width);
+            assert!(!focus_manual.fit_height);
+            assert!(!focus_manual.actual_size);
+            assert_eq!(viewer.zoom_label(), "115%");
+
+            // Continuous Fit Width without equalization matches Stable ADR 0006 (widest row -> 34%).
+            viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+            viewer.prepare(bounds, 1.0, false, cx);
+            let focus_fw = viewer.focus_state(window, cx);
+            assert!(focus_fw.fit_width);
+            assert!(!focus_fw.fit_height);
+            let expected_raw_fw = (1432.0 - 40.0) / 4094.0;
+            assert!((viewer.scale(viewer.viewport) - expected_raw_fw).abs() < 1e-6);
+            assert_eq!(viewer.zoom_label(), "34%");
+            viewer.jump(1);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - expected_raw_fw).abs() < 1e-6);
+
+            // Enabling equalizePageWidths clamps the 4094 pt outlier by 1/8 -> 511.75 pt (272%),
+            // filling the viewport at both start and end (matching Stable L06).
+            viewer.set_equalize_widths(true);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
+            assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
+            assert_eq!(viewer.zoom_label(), "272%");
+            viewer.jump(2275);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
+
+            // Paged mode fits the current page's width directly even with equalization off.
+            viewer.set_equalize_widths(false);
+            viewer.set_continuous(false);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - (1432.0 - 40.0) / 462.0).abs() < 1e-6);
+
+            // Fit Height highlights only Fit Height; manual zoom clears it.
+            viewer.zoom_to(Zoom::FitHeight, viewer.centre());
+            let focus_fh = viewer.focus_state(window, cx);
+            assert!(!focus_fh.fit_width);
+            assert!(focus_fh.fit_height);
+            viewer.zoom_to(Zoom::Manual(1.15), viewer.centre());
+            let focus_manual_again = viewer.focus_state(window, cx);
+            assert!(!focus_manual_again.fit_width);
+            assert!(!focus_manual_again.fit_height);
+        });
+    }
+
+    #[gpui::test]
+    fn exact_page_sizes_before_first_layout_preserves_restored_anchor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let provisional = PageBox {
+                view_box: [0.0, 0.0, 4094.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let normal = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let mut exact = vec![normal; 2280];
+            exact[0] = provisional;
+
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![provisional; 2280];
+            viewer.geometry = None;
+            viewer.viewport = (0.0, 0.0);
+            viewer.page = 2275;
+            viewer.zoom = Zoom::FitWidth;
+            viewer.equalize_widths = true;
+            viewer.tab.anchor = Some(layout::Anchor::page_start(2275));
+
+            // Exact sizes arrive before the first paint: must not construct a
+            // dummy (0, 0) Geometry or discard `tab.anchor`.
+            assert!(viewer.apply_exact_pages(exact));
+            assert!(viewer.geometry.is_none());
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1432.), px(790.)));
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 2275);
+            assert!(viewer.tab.anchor.is_none());
+            let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
+            assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
         });
     }
 }
