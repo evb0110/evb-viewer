@@ -1,7 +1,7 @@
 //! The focused input owns the text selection. Its child lays out the text
 //! during prepaint, before GPUI asks the input for its synthetic children.
 //! Publish that same geometry, in logical text order, once per active frame.
-use super::{Affinity, Field, LINE_HEIGHT, Layout, Mode, Piece, line_y};
+use super::{Affinity, Field, Layout, Mode, Piece, line_y};
 use crate::text_layout::Cluster;
 use accesskit::{
     Action, ActionData, Node, NodeId, Rect, Role, TextDirection, TextPosition, TextSelection,
@@ -103,7 +103,7 @@ impl Text {
         scale: f32,
     ) {
         self.prepared.set(Some(Frame {
-            runs: runs(&field.text, layout, bounds, first, scale),
+            runs: runs(&field.text, layout, bounds, first, scale, field.line_height),
             anchor: field.anchor,
             head: field.head,
             affinity: field.affinity,
@@ -156,11 +156,12 @@ fn runs<P>(
     bounds: Bounds<Pixels>,
     first: usize,
     scale: f32,
+    line_height: f32,
 ) -> Vec<Run> {
     let x = f32::from(bounds.left());
     let mut result = Vec::new();
     for (index, line) in layout.lines.iter().enumerate() {
-        let top = f32::from(bounds.top()) + line_y(index, first);
+        let top = f32::from(bounds.top()) + line_y(index, first, line_height);
         let newline = text.as_bytes().get(line.range.end) == Some(&b'\n');
         // An AccessKit run has exactly one direction. Don't make an RTL
         // selection span the intervening LTR text in a mixed paragraph.
@@ -233,7 +234,7 @@ fn runs<P>(
                 x0: f64::from((x + left) * scale),
                 x1: f64::from((x + right) * scale),
                 y0: f64::from(top * scale),
-                y1: f64::from((top + LINE_HEIGHT) * scale),
+                y1: f64::from((top + line_height) * scale),
             });
             result.push(Run {
                 line: index,
@@ -248,6 +249,7 @@ fn runs<P>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::LINE_HEIGHT;
     use super::*;
     use crate::text_layout::{self, BaseDirection, Shaped};
     use gpui::{point, px, size};
@@ -269,6 +271,7 @@ mod tests {
             Bounds::new(point(px(8.), px(60.)), size(px(width), px(70.))),
             first,
             2.,
+            LINE_HEIGHT,
         )
     }
 

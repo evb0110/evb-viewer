@@ -8,9 +8,11 @@
 - Each workspace window is wrapped in `ui::Root` (`ui::root(...)`); discover views through `ui::content::<V>(&root)` (`desktop/src/ui/mod.rs`).
 
 ## 2. Wrapper Shape
-- **Stateful controls** expose an owned `Entity<W>`, a constructor `W::new(.., cx) -> Entity<W>`, a free render helper (`ui::slider`, `ui::color_picker`), and `EventEmitter` events using the `XChanged` (live preview), `XCommitted` / `XReleased` (one undoable commit), and `XCancelled` (dismiss) naming (`desktop/src/ui/slider.rs`, `desktop/src/ui/color_picker.rs`).
+- **Stateful controls** expose an owned `Entity<W>`, a constructor `W::new(.., cx) -> Entity<W>`, a free render helper (`ui::slider`, `ui::color_picker`, `ui::select`, `ui::search_field`), and `EventEmitter` events using the `XChanged` (live preview), `XCommitted` / `XReleased` (one undoable commit), and `XCancelled` / `XCleared` (dismiss) naming (`desktop/src/ui/slider.rs`, `desktop/src/ui/color_picker.rs`, `desktop/src/ui/select.rs`, `desktop/src/ui/search_field.rs`).
+- **Stateless inline controls** (`ui::Switch`, `ui::SegmentedControl`, `ui::text_field`) implement `RenderOnce` over caller-owned state with an `on_change` callback (`desktop/src/ui/switch.rs`, `desktop/src/ui/segmented.rs`, `desktop/src/ui/search_field.rs`).
 - **Anchored overlays** expose `Entity<W>`, `W::new(cx)`, imperative `open(...)` / `close(...)`, `EventEmitter` events (`MenuChosen`, `MenuClosed`), and a single `*_layer` render function (`desktop/src/ui/menu.rs`).
 - **Stateless modal frames** implement `RenderOnce` and are built from caller-owned state each frame (`desktop/src/ui/dialog.rs`).
+- **Windows DLL safety:** never import `gpui_component::input` or `gpui_component::native_menu` (both pull `gdiplus.dll`, rejected by `desktop/scripts/windows-dll-policy.mjs`). Build text/search inputs on Next's native `Field` (`Field::with_inline_style()`) and dropdowns on GPUI `anchored` popovers (`ui::Select`, `ui::SearchField`).
 
 ## 3. Tokens
 - All colours, radii, spacing, type sizes, heights, shadows and opacities live in `desktop/src/ui/tokens.rs`, generated from Stable's `app/assets/css/main.css` by `node desktop/scripts/tokens.mjs`.
