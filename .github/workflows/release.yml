@@ -1393,15 +1393,62 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
-  finalize_next:
-    name: Verify and publish EVB Viewer Next
-    needs: [gate, package_native]
+  reserve_next_tag:
+    name: Reserve EVB Viewer Next tag
+    needs: [gate]
     if: >-
       ${{ success() && inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
-          needs.gate.outputs.drill == 'false' && needs.package_native.result == 'success' }}
+          needs.gate.outputs.drill == 'false' }}
+    runs-on: ubuntu-latest
+    environment: nightly
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Reserve the Next tag while target_sha is still main head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TAG" == "next-v${EVB_RELEASE_VERSION}" ]]
+          [[ "$TAG" =~ ^next-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.[0-9]{8}\.[1-9][0-9]*$ ]]
+          main_head="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq .object.sha)"
+          if [ "$main_head" != "$TARGET_SHA" ]; then
+            echo "::error::main moved from ${TARGET_SHA} to ${main_head} before ${TAG} could be reserved."
+            exit 1
+          fi
+          # next-v* does not match release.yml's v* push trigger, and tags created
+          # by the workflow token do not trigger workflows anyway. Reserving the
+          # tag while origin/main == TARGET_SHA avoids GitHub's 403 restriction on
+          # creating refs at commits whose .github/workflows/ differs from main tip.
+          gh api --method POST "repos/${GH_REPO}/git/refs" \
+            -f "ref=refs/tags/${TAG}" \
+            -f "sha=${TARGET_SHA}"
+          created_sha="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq .object.sha)"
+          if [ "$created_sha" != "$TARGET_SHA" ]; then
+            echo "::error::Reserved tag ${TAG} points to ${created_sha}, expected ${TARGET_SHA}."
+            exit 1
+          fi
+
+  finalize_next:
+    name: Verify and publish EVB Viewer Next
+    needs: [gate, reserve_next_tag, package_native]
+    if: >-
+      ${{ success() && inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
+          needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
+          needs.gate.outputs.drill == 'false' && needs.reserve_next_tag.result == 'success' &&
+          needs.package_native.result == 'success' }}
     runs-on: ubuntu-latest
     environment: nightly
     timeout-minutes: 20

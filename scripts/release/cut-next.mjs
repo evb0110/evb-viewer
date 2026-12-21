@@ -9,15 +9,20 @@ import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
 import { resolvePolicyModeAtCommit, waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
 import { selectReleaseGateRequirements } from '../ci/lanes.ts';
 
-/** @param {typeof run} execute @param {string} currentRun */
-function inventory(execute, currentRun) {
+/**
+ * @param {typeof run} execute
+ * @param {string} currentRun
+ * @param {string} [ignoredTag]
+ */
+function inventory(execute, currentRun, ignoredTag = '') {
     execute('git', ['fetch', '--tags', 'origin', 'main']);
     const { lastTag } = readLatestStableTag(execute);
     if (!lastTag) {
         throw new Error('No release version to base Next on');
     }
     const base = bumpReleaseVersion(releaseVersionParts(lastTag), 'patch');
-    const tags = execute('git', ['tag', '--list', 'next-v*']).split('\n');
+    const allTags = execute('git', ['tag', '--list', 'next-v*']).split('\n').filter(Boolean);
+    const tags = ignoredTag ? allTags.filter((tag) => tag !== ignoredTag) : allTags;
     // A draft may have no Git ref. Also reserve failed signing attempts, even if
     // no draft was created. Only the first dispatch can use a given version.
     const releases = execute('gh', [
@@ -44,7 +49,7 @@ function inventory(execute, currentRun) {
             used.add('next-' + tag);
         }
     }
-    return { base, lastTag, tags, used };
+    return { base, lastTag, allTags, tags, used };
 }
 
 /** @param {string} base @param {string} day @param {Iterable<string>} used */
@@ -73,15 +78,29 @@ export function nextVersion(base, day, used) {
     return tag.slice(1);
 }
 
-/** @param {{execute?: typeof run, date?: Date, candidate?: {sha: string, version: string, runId: string}}} [options] */
-export function planNext({ execute = run, date = new Date(), candidate } = {}) {
+/**
+ * @param {{
+ *   execute?: typeof run,
+ *   date?: Date,
+ *   candidate?: {sha: string, version: string, runId: string},
+ *   allowReservedTag?: boolean,
+ * }} [options]
+ */
+export function planNext({ execute = run, date = new Date(), candidate, allowReservedTag = false } = {}) {
     if (!candidate) {
         assertNoReleaseInFlight({ runCommand: execute });
     } else if (!/^[1-9]\d*$/u.test(candidate.runId) || !/^[a-f0-9]{40}$/u.test(candidate.sha)) {
         throw new Error('Expected a hosted Next candidate');
     }
-    const { base, lastTag, tags, used } = inventory(execute, candidate?.runId ?? '');
+    const candidateTag = candidate && allowReservedTag ? 'next-v' + candidate.version : '';
+    const { base, lastTag, allTags, tags, used } = inventory(execute, candidate?.runId ?? '', candidateTag);
     const sha = candidate?.sha ?? execute('git', ['rev-parse', 'origin/main']);
+    if (candidateTag && allTags.includes(candidateTag)) {
+        const taggedSha = execute('git', ['rev-parse', '--verify', candidateTag + '^{commit}']);
+        if (taggedSha !== sha) {
+            throw new Error(`Existing Next tag ${candidateTag} points to ${taggedSha}, expected ${sha}`);
+        }
+    }
     // The gate additionally pins the exact workflow head. During packaging
     // other commits can land on main without invalidating these signed bytes.
     execute('git', ['merge-base', '--is-ancestor', sha, 'origin/main']);
@@ -104,6 +123,7 @@ export function planNext({ execute = run, date = new Date(), candidate } = {}) {
 }
 
 const VALIDATE_JOB_NAME = 'Validate release target and credentials';
+const RESERVE_TAG_JOB_NAME = 'Reserve EVB Viewer Next tag';
 const BREAKPOINT_WORKFLOW = 'platform-breakpoint.yml';
 const BREAKPOINT_GATE_JOB_NAME = 'breakpoint_ok';
 const DEFAULT_WAIT_POLL_MS = 5_000;
@@ -225,9 +245,11 @@ export async function ensurePlatformBreakpointGreen({
 }
 
 /**
- * Polls `release.yml` until the dispatched Next run's validation gate
- * (`Validate release target and credentials`) completes, so callers know
- * the exact moment main can be unfrozen without burning a Nightly slot.
+ * Polls `release.yml` until both the dispatched Next run's validation gate
+ * (`Validate release target and credentials`) and tag reservation job
+ * (`Reserve EVB Viewer Next tag`) succeed, so callers know the exact moment
+ * main can be unfrozen (including workflow merges) without risking a 403 on
+ * `POST git/refs` at publish time.
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   version: string,
@@ -288,14 +310,21 @@ export async function waitForNextValidationGate({
                 throw new Error('Unexpected GitHub API response while reading Next release jobs');
             }
             const gateJob = jobs.find((item) => item.name === VALIDATE_JOB_NAME);
-            if (gateJob?.status === 'completed') {
-                if (gateJob.conclusion !== 'success') {
-                    throw new Error(`Next release run ${releaseRun.id} validation gate concluded '${gateJob.conclusion ?? 'unknown'}'.`);
+            if (gateJob?.status === 'completed' && gateJob.conclusion !== 'success') {
+                throw new Error(`Next release run ${releaseRun.id} validation gate concluded '${gateJob.conclusion ?? 'unknown'}'.`);
+            }
+            const reserveJob = jobs.find((item) => item.name === RESERVE_TAG_JOB_NAME);
+            if (gateJob?.status === 'completed' && gateJob.conclusion === 'success' && reserveJob?.status === 'completed') {
+                if (reserveJob.conclusion !== 'success') {
+                    throw new Error(
+                        `Next release run ${releaseRun.id} tag reservation job concluded '${reserveJob.conclusion ?? 'unknown'}'.`,
+                    );
                 }
                 return {
                     releaseRunId: releaseRun.id,
                     releaseUrl: releaseRun.html_url ?? '',
                     gateConclusion: 'success',
+                    tagReserved: true,
                 };
             }
         }
@@ -303,7 +332,7 @@ export async function waitForNextValidationGate({
         if (nowFn() - startedAt >= timeoutMs) {
             throw new Error(
                 releaseRun
-                    ? `Next release run ${releaseRun.id} validation gate did not complete within ${Math.round(timeoutMs / 60_000)}m.`
+                    ? `Next release run ${releaseRun.id} validation/tag-reservation gate did not complete within ${Math.round(timeoutMs / 60_000)}m.`
                     : `Dispatched Next release run for ${expectedTitle} (${sha}) did not appear within ${Math.round(timeoutMs / 60_000)}m.`,
             );
         }
@@ -427,7 +456,7 @@ export async function waitAndDispatchNext({
         sleepFn,
         stderr,
     });
-    stderr.write(`FREEZE OVER: ${plan.tag} validated on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
+    stderr.write(`FREEZE OVER: ${plan.tag} validated and reserved on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
     return { ...plan, ...breakpointInfo, dispatched: true, freezeOver: true, ...gate };
 }
 

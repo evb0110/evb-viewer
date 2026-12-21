@@ -587,6 +587,7 @@ describe('release policy', () => {
                 gate: IJob;
                 package: IJob;
                 package_native: IJob;
+                reserve_next_tag: IJob;
                 finalize_next: IJob;
                 package_android: IJob;
                 prepare_shared: IJob;
@@ -596,7 +597,14 @@ describe('release policy', () => {
         }>(parseYaml(source));
         expect(workflow.on.workflow_dispatch.inputs.native_drill).toMatchObject({ type: 'boolean', default: false });
         expect(workflow.on.workflow_dispatch.inputs.publish_next).toMatchObject({ type: 'boolean', default: false });
-        const { gate, package_native: native, package: shipping, finalize, finalize_next: next } = workflow.jobs;
+        const {
+            gate,
+            package_native: native,
+            package: shipping,
+            finalize,
+            reserve_next_tag: reserveNextTag,
+            finalize_next: next,
+        } = workflow.jobs;
         expect(native.permissions).toEqual({ contents: 'read' });
         expect(native.environment).toEqual('nightly');
         expect(workflow.jobs).not.toHaveProperty('prepare_predecessor');
@@ -622,12 +630,23 @@ describe('release policy', () => {
             "inputs.publish_next && !inputs.native_drill && !inputs.dry_run && needs.gate.outputs.desktop == 'native'",
         );
         expect(packages?.with?.path).toBe('native-nightly-assets/');
-        expect(next.needs).toEqual(['gate', 'package_native']);
+        expect(reserveNextTag.needs).toEqual(['gate']);
+        expect(reserveNextTag.permissions).toEqual({ actions: 'read', contents: 'write' });
+        expect(reserveNextTag.environment).toBe('nightly');
+        expect(reserveNextTag.if).toContain('inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android');
+        expect(reserveNextTag.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
+        expect(reserveNextTag.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
+        expect(reserveNextTag.if).toContain("needs.gate.outputs.drill == 'false'");
+        expect(reserveNextTag.steps[0]?.run).toContain('git/ref/heads/main');
+        expect(reserveNextTag.steps[0]?.run).toContain('git/refs');
+        expect(JSON.stringify(reserveNextTag)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
+        expect(next.needs).toEqual(['gate', 'reserve_next_tag', 'package_native']);
         expect(next.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(next.environment).toBe('nightly');
         expect(next.if).toContain('inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android');
         expect(next.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
         expect(next.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
+        expect(next.if).toContain("needs.reserve_next_tag.result == 'success'");
         expect(next.if).toContain("needs.package_native.result == 'success'");
         expect(next.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with).toMatchObject({
             'artifact-ids': '${{ steps.select.outputs.ids }}',

@@ -1,5 +1,6 @@
-// The only Next job with contents:write. No package install, signing secrets,
-// Electron release helpers, mirror writes or execution of downloaded files.
+// Publishes the Next prerelease after reserve_next_tag pins the tag at target_sha.
+// No package install, signing secrets, Electron release helpers, mirror writes or
+// execution of downloaded files.
 import assert from 'node:assert/strict';
 import { mkdir, readdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -50,9 +51,33 @@ export async function publishNext({ sha, version, tag }, root, execute = run) {
     const title = 'EVB Viewer Next ' + version;
     const notes = 'Opt-in preview for macOS, Windows and Linux. Installs alongside EVB Viewer and uses a separate profile and update feed.';
     const create = ['api', '--method', 'POST'];
-    // A new tag only. An interrupted attempt reserves its own version and
-    // leaves its draft intact. Never move a tag or overwrite a release.
-    execute('gh', [...create, api + '/git/refs', '-f', 'ref=' + ref, '-f', 'sha=' + sha]);
+    // Accept an existing tag only if it points at exact `sha` (created earlier by
+    // reserve_next_tag while target_sha was still main's head). Never move or
+    // recreate a tag, and never overwrite a release.
+    let existingTagSha = '';
+    try {
+        existingTagSha = execute('gh', ['api', api + '/git/ref/tags/' + tag, '--jq', '.object.sha']);
+    } catch (error) {
+        const detail =
+            error instanceof Error
+                ? [
+                      error.message,
+                      'stderr' in error ? String(error.stderr ?? '') : '',
+                      'stdout' in error ? String(error.stdout ?? '') : '',
+                  ].join('\n')
+                : String(error);
+        if (!/\b404\b|Not Found/iu.test(detail)) {
+            throw error;
+        }
+    }
+    if (existingTagSha) {
+        assert.equal(existingTagSha, sha, 'Existing Next tag points to a different commit');
+    } else {
+        // next-v* does not match release.yml's v* push trigger, and tags created by
+        // the workflow token do not trigger workflows anyway. An interrupted attempt
+        // reserves its own version and leaves its draft intact.
+        execute('gh', [...create, api + '/git/refs', '-f', 'ref=' + ref, '-f', 'sha=' + sha]);
+    }
     const id = execute('gh', [
         ...create,
         api + '/releases',
@@ -101,7 +126,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { GITHUB_SHA: sha, GITHUB_RUN_ID: runId, EVB_RELEASE_VERSION: version, RUNNER_TEMP: root } = process.env;
     assert.ok(sha && runId && version && root);
     assert.equal(run('git', ['rev-parse', 'HEAD']), sha);
-    const plan = planNext({ candidate: { sha, version, runId } });
+    const plan = planNext({ candidate: { sha, version, runId }, allowReservedTag: true });
     const result = await publishNext(plan, join(root, 'next-release'));
     console.log(JSON.stringify(result));
 }
