@@ -1,0 +1,1478 @@
+//! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): tool grid,
+//! Keep active / Pen tablet mode / whiteboard actions above Track A's
+//! `Viewer::notes_element(cx)` list, and the inline style inspector below it.
+//!
+//! All style calculations, steppers, sliders, colour pickers, and numeric
+//! editors are shared directly with `viewport/styles.rs` (single owner).
+use super::{
+    Viewer,
+    editor::{SWATCHES, Tool},
+    figures::Figure,
+    styles::{
+        Controls, DRAW_PRESETS, Property, Stepper, TURN_LEFT, TURN_RIGHT, Target, draw_preset,
+    },
+    tab::TabEvent,
+};
+use crate::{
+    shell::{
+        commands::Action,
+        settings::{PreferenceEdit, Settings},
+        theme::{KeyboardControl, Theme},
+    },
+    ui,
+};
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role,
+    SharedString, Window, div, prelude::*, px, svg,
+};
+use serde_json::json;
+
+/// Stable's 12 tools in exact `PdfAnnotationToolbar.vue` order: Select plus
+/// `ANNOTATION_MENU_TOOLS` (`app/utils/annotationMenuTools.ts`).
+const PANEL_TOOLS: [(&str, Option<Tool>, &str, &str); 12] = [
+    (
+        "annotation-tool-select",
+        None,
+        "annotations.select",
+        "ph:cursor",
+    ),
+    (
+        "annotation-tool-draw",
+        Some(Tool::Draw),
+        "annotations.draw",
+        "ph:pen-nib",
+    ),
+    (
+        "annotation-tool-text",
+        Some(Tool::Text),
+        "annotations.text",
+        "ph:text-t",
+    ),
+    (
+        "annotation-tool-note",
+        Some(Tool::Note),
+        "annotations.createNotes",
+        "ph:chat-circle-dots",
+    ),
+    (
+        "annotation-tool-highlight",
+        Some(Tool::Highlight),
+        "annotations.highlight",
+        "ph:highlighter",
+    ),
+    (
+        "annotation-tool-underline",
+        Some(Tool::Underline),
+        "annotations.underline",
+        "ph:text-underline",
+    ),
+    (
+        "annotation-tool-strikethrough",
+        Some(Tool::StrikeOut),
+        "annotations.strikethrough",
+        "ph:text-strikethrough",
+    ),
+    (
+        "annotation-tool-squiggly",
+        Some(Tool::Squiggly),
+        "annotations.squiggly",
+        "ph:wave-sine",
+    ),
+    (
+        "annotation-tool-rectangle",
+        Some(Tool::Shape(Figure::Rectangle)),
+        "annotations.rectangle",
+        "ph:rectangle",
+    ),
+    (
+        "annotation-tool-circle",
+        Some(Tool::Shape(Figure::Circle)),
+        "annotations.circle",
+        "ph:circle",
+    ),
+    (
+        "annotation-tool-line",
+        Some(Tool::Shape(Figure::Line)),
+        "annotations.line",
+        "ph:line-segment",
+    ),
+    (
+        "annotation-tool-arrow",
+        Some(Tool::Shape(Figure::Arrow)),
+        "annotations.arrow",
+        "ph:arrow-up-right",
+    ),
+];
+
+fn format_stepper_value(stepper: Stepper, value: f64, mixed: bool, mixed_label: &str) -> String {
+    if mixed {
+        mixed_label.to_owned()
+    } else if stepper.percent {
+        format!("{}%", (value * 100.).round())
+    } else if value.fract() == 0. {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+impl Viewer {
+    pub(super) fn annotations_panel(
+        &mut self,
+        sidebar_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.retain_tool_sliders();
+        let scroll = self
+            .tab
+            .sidebar
+            .as_ref()
+            .map(|s| s.annotations_scroll.clone())
+            .unwrap_or_default();
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let labels = active.strings.clone();
+
+        let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
+        let list = self.notes_element(cx);
+        let inspector = self.annotations_inspector_section(scale, theme, &labels, window, cx);
+
+        div()
+            .id("annotations-panel")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .gap_1()
+            .child(tools)
+            .child(
+                div()
+                    .debug_selector(|| "annotations-list-slot".into())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(108.0 * scale))
+                    .child(list),
+            )
+            .child(inspector)
+            .into_any_element()
+    }
+
+    fn annotations_tools_section(
+        &self,
+        sidebar_width: f32,
+        scale: f32,
+        theme: Theme,
+        labels: &crate::shell::catalog::Strings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let inner_width = (sidebar_width - 16.0 * scale).max(0.0);
+        // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
+        let cols = if inner_width <= 192.0 * scale { 4 } else { 6 };
+        let can_edit = self.editable() && !self.editor.blocked();
+        let current_tool = self.editor.tool;
+        let button_height = px(28.0 * scale);
+        let icon_size = px(15.0 * scale);
+
+        let mut rows = Vec::new();
+        for chunk in PANEL_TOOLS.chunks(cols) {
+            let mut row = div().flex().items_center().gap_1().w_full();
+            for &(id, tool, label_key, icon) in chunk {
+                let is_active = current_tool == tool;
+                let disabled = tool.is_some() && !can_edit;
+                let label = labels.text(label_key).to_owned();
+                let entity = cx.entity();
+                let btn = ui::IconButton::new(id, icon, label)
+                    .height(button_height)
+                    .icon_size(icon_size)
+                    .selected(is_active)
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |viewer, cx| {
+                            if let Some(t) = tool {
+                                viewer.arm(t, cx);
+                            } else {
+                                viewer.hand = false;
+                                viewer.drag = None;
+                                viewer.area_armed = false;
+                                viewer.editor.disarm();
+                                viewer.record(json!({"event": "tool", "tool": "None"}));
+                                cx.notify();
+                            }
+                        });
+                    });
+                row = row.child(div().flex_1().min_w_0().flex().justify_center().child(btn));
+            }
+            rows.push(row);
+        }
+
+        let tool_grid = div()
+            .id("annotation-tool-grid")
+            .role(Role::Group)
+            .aria_label(labels.text("annotations.annotations").to_owned())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows);
+
+        let keeps_every_tool = self.keep_every_tool(cx);
+        let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
+        let keep_active_disabled = current_tool == Some(Tool::Note) || keeps_every_tool;
+        let keep_active_next = !active.annotation_keep_active;
+        let keep_active_row = self.panel_checkbox(
+            "annotation-keep-active",
+            labels.text("annotations.keepActive").to_owned(),
+            None,
+            keep_active_checked,
+            keep_active_disabled,
+            scale,
+            theme,
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                if !keep_active_disabled {
+                    Settings::set_preference(
+                        PreferenceEdit::AnnotationKeepActive(keep_active_next),
+                        cx,
+                    );
+                    viewer.record(json!({
+                        "event": "annotation-keep-active",
+                        "enabled": keep_active_next,
+                    }));
+                    cx.notify();
+                }
+            }),
+        );
+
+        let pen_tablet_checked = active.pen_tablet_mode;
+        let pen_tablet_next = !pen_tablet_checked;
+        let pen_tablet_row = self.panel_checkbox(
+            "annotation-pen-tablet-mode",
+            labels.text("annotations.penTabletMode").to_owned(),
+            Some(
+                labels
+                    .text("annotations.penTabletModeDescription")
+                    .to_owned(),
+            ),
+            pen_tablet_checked,
+            false,
+            scale,
+            theme,
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                Settings::set_preference(PreferenceEdit::PenTabletMode(pen_tablet_next), cx);
+                viewer.record(json!({
+                    "event": "pen-tablet-mode",
+                    "enabled": pen_tablet_next,
+                }));
+                cx.notify();
+            }),
+        );
+
+        let mut whiteboard_actions = div().flex().flex_wrap().items_center().gap_1();
+        whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
+            "annotation-new-whiteboard",
+            "ph:chalkboard-simple",
+            labels.text("menu.newWhiteboard").to_owned(),
+            false,
+            scale,
+            theme,
+            cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.emit(TabEvent::Workspace(Action::NewWhiteboard));
+            }),
+        ));
+        if self.is_whiteboard() {
+            whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
+                "annotation-whiteboard-add-page",
+                "ph:plus",
+                labels.text("annotations.addWhiteboardPage").to_owned(),
+                !can_edit,
+                scale,
+                theme,
+                cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.add_whiteboard_page(cx);
+                }),
+            ));
+        }
+
+        div()
+            .debug_selector(|| "annotations-tools".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pb_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(tool_grid)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0 * scale))
+                    .child(keep_active_row)
+                    .child(pen_tablet_row)
+                    .child(whiteboard_actions),
+            )
+            .into_any_element()
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn panel_checkbox(
+        &self,
+        id: &'static str,
+        label: String,
+        tooltip_text: Option<String>,
+        checked: bool,
+        disabled: bool,
+        scale: f32,
+        theme: Theme,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        let box_size = px(14.0 * scale);
+        let check_size = px(10.0 * scale);
+        div()
+            .id(id)
+            .role(Role::CheckBox)
+            .aria_label(label.clone())
+            .aria_selected(checked)
+            .aria_toggled(if checked {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            })
+            .when_some(tooltip_text, |el, tip| {
+                el.tooltip_show_delay(ui::TOOLTIP_DELAY)
+                    .tooltip(ui::tooltip(tip, ""))
+            })
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .px_1()
+            .py(px(2.0 * scale))
+            .rounded_sm()
+            .text_xs()
+            .when(!disabled, |el| {
+                el.keyboard_control(theme)
+                    .cursor_pointer()
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+            })
+            .when(disabled, |el| {
+                el.opacity(0.5)
+                    .text_color(theme.muted)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                window.prevent_default()
+            })
+            .on_click(on_click)
+            .child(
+                div()
+                    .flex_none()
+                    .size(box_size)
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(if checked { theme.primary } else { theme.border })
+                    .when(checked, |b| b.bg(theme.primary))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |b| {
+                        b.child(
+                            svg()
+                                .path("ph:check")
+                                .size(check_size)
+                                .text_color(theme.page),
+                        )
+                    }),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .into_any_element()
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn panel_action_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: String,
+        disabled: bool,
+        scale: f32,
+        theme: Theme,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_xs()
+            .when(!disabled, |el| {
+                el.keyboard_control(theme)
+                    .cursor_pointer()
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+            })
+            .when(disabled, |el| {
+                el.opacity(0.45)
+                    .text_color(theme.muted)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                window.prevent_default()
+            })
+            .on_click(on_click)
+            .child(
+                svg()
+                    .path(icon)
+                    .flex_none()
+                    .size(px(13.0 * scale))
+                    .text_color(if disabled { theme.muted } else { theme.text }),
+            )
+            .child(label)
+            .into_any_element()
+    }
+
+    fn annotations_inspector_section(
+        &mut self,
+        scale: f32,
+        theme: Theme,
+        labels: &crate::shell::catalog::Strings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // When placing an image, the image strip owns rotation/apply/cancel until Track A (d).
+        let controls = if self.editor.image.is_some() {
+            None
+        } else {
+            self.style_controls(cx)
+        };
+        let heading_key = if matches!(
+            controls,
+            Some(Controls {
+                target: Target::Selected,
+                ..
+            })
+        ) {
+            "annotations.selectedProperties"
+        } else {
+            "annotations.toolDefaults"
+        };
+        let heading = labels.text(heading_key).to_owned();
+
+        let body = if self.editor.image.is_none()
+            && let Some(entry) = &self.editor.style_entry
+        {
+            entry.render(theme, cx).into_any_element()
+        } else if let Some(controls) = controls {
+            self.annotations_inspector_controls(controls, scale, theme, labels, window, cx)
+        } else {
+            let has_annotations = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .is_some_and(|edits| edits.live().next().is_some());
+            let idle_key = if has_annotations {
+                "annotations.styleDescription"
+            } else {
+                "annotations.styleDescriptionNoAnnotations"
+            };
+            div()
+                .id("annotation-inspector-idle")
+                .role(Role::Status)
+                .flex()
+                .items_start()
+                .gap_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted)
+                .child(
+                    svg()
+                        .path("ph:sliders-horizontal")
+                        .flex_none()
+                        .size(px(14.0 * scale))
+                        .mt(px(1.0))
+                        .text_color(theme.muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(labels.text(idle_key).to_owned()),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .id("annotation-inspector-region")
+            .debug_selector(|| "annotation-inspector".into())
+            .role(Role::Region)
+            .aria_label(heading.clone())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && viewer.cancel_tool_sliders(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(heading),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn annotations_inspector_controls(
+        &mut self,
+        controls: Controls,
+        scale: f32,
+        theme: Theme,
+        labels: &crate::shell::catalog::Strings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if controls.read_only {
+            return div()
+                .debug_selector(|| "annotation-read-only-notice".into())
+                .text_xs()
+                .text_color(theme.muted)
+                .child(labels.text("annotations.readOnlyBorderStyle").to_owned())
+                .into_any_element();
+        }
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        if controls.has_color {
+            let current = self.current_color(cx).map(str::to_owned);
+            let color_prefix = labels.text("annotationProperties.color").to_owned();
+            let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(3.0 * scale));
+            for color in SWATCHES {
+                let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
+                let picked = current
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(color));
+                let swatch_label = format!("{color_prefix} {color}");
+                swatch_row = swatch_row.child(
+                    div()
+                        .id(SharedString::from(format!("panel-swatch-{color}")))
+                        .role(Role::Button)
+                        .keyboard_swatch(theme)
+                        .aria_label(swatch_label.clone())
+                        .aria_selected(picked)
+                        .tooltip_show_delay(ui::TOOLTIP_DELAY)
+                        .tooltip(ui::tooltip(swatch_label, ""))
+                        .flex_none()
+                        .size(px(16.0 * scale))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(if picked { theme.text } else { theme.border })
+                        .bg(gpui::rgb(rgb))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.pick_color(color, cx);
+                        })),
+                );
+            }
+            swatch_row =
+                swatch_row.child(Self::custom_swatch(false, current.as_deref(), theme, cx));
+            rows.push(swatch_row.into_any_element());
+        }
+
+        let mixed_label = labels.text("annotations.mixedValues").to_owned();
+        let step_size = px(24.0 * scale);
+        let step_icon = px(12.0 * scale);
+
+        for &(stepper, current, setting) in &controls.steppers {
+            let name = labels
+                .text(stepper.label)
+                .trim_end_matches(", %")
+                .to_owned();
+            let entity = cx.entity();
+            if let Some(set) = setting {
+                // Tool default: label + value header over `-` [slider] `+` (`PdfAnnotationStyleEditor.vue`).
+                let slider = self.tool_slider(stepper, current.value, set, window, cx);
+                let live_value = {
+                    let v = f64::from(slider.read(cx).value(cx));
+                    if stepper.percent { v / 100. } else { v }
+                };
+                let shown = format_stepper_value(stepper, live_value, false, &mixed_label);
+                let less_id = stepper.less.0;
+                let more_id = stepper.more.0;
+                let less_entity = entity.clone();
+                let more_entity = entity;
+                let less_btn = ui::IconButton::new(
+                    SharedString::from(format!("panel-{less_id}")),
+                    "ph:minus",
+                    labels.text(stepper.less.1).to_owned(),
+                )
+                .size(step_size)
+                .icon_size(step_icon)
+                .disabled(live_value <= stepper.min + 1e-6)
+                .on_click(move |_, _, cx| {
+                    less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
+                });
+                let more_btn = ui::IconButton::new(
+                    SharedString::from(format!("panel-{more_id}")),
+                    "ph:plus",
+                    labels.text(stepper.more.1).to_owned(),
+                )
+                .size(step_size)
+                .icon_size(step_icon)
+                .disabled(live_value >= stepper.max - 1e-6)
+                .on_click(move |_, _, cx| {
+                    more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
+                });
+                rows.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0 * scale))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_xs()
+                                .child(div().text_color(theme.muted).child(name.clone()))
+                                .child(div().text_color(theme.text).child(shown)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(less_btn)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(ui::slider(&slider, name, cx)),
+                                )
+                                .child(more_btn),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                // Selected annotation: inline label, `-`, editable numeric button, `+`.
+                let shown =
+                    format_stepper_value(stepper, current.value, current.mixed, &mixed_label);
+                let less_id = stepper.less.0;
+                let more_id = stepper.more.0;
+                let less_entity = entity.clone();
+                let more_entity = entity;
+                let less_btn = ui::IconButton::new(
+                    SharedString::from(format!("panel-{less_id}")),
+                    "ph:minus",
+                    labels.text(stepper.less.1).to_owned(),
+                )
+                .size(step_size)
+                .icon_size(step_icon)
+                .disabled(!current.mixed && current.value <= stepper.min + 1e-6)
+                .on_click(move |_, _, cx| {
+                    less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
+                });
+                let more_btn = ui::IconButton::new(
+                    SharedString::from(format!("panel-{more_id}")),
+                    "ph:plus",
+                    labels.text(stepper.more.1).to_owned(),
+                )
+                .size(step_size)
+                .icon_size(step_icon)
+                .disabled(!current.mixed && current.value >= stepper.max - 1e-6)
+                .on_click(move |_, _, cx| {
+                    more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
+                });
+                let value_btn = div()
+                    .id(SharedString::from(format!("panel-{}", stepper.field)))
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .aria_label(name.clone())
+                    .cursor_text()
+                    .min_w(px(40.0 * scale))
+                    .px_1()
+                    .py(px(2.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.elevated)
+                    .text_xs()
+                    .text_color(if current.mixed {
+                        theme.muted
+                    } else {
+                        theme.text
+                    })
+                    .flex()
+                    .justify_center()
+                    .child(shown)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.edit_style_number(stepper, current, window, cx);
+                    }));
+                let mut block = div().flex().flex_col().gap_1().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .child(div().text_color(theme.muted).child(name))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(less_btn)
+                                .child(value_btn)
+                                .child(more_btn),
+                        ),
+                );
+                if let Some(hint_key) = stepper.hint {
+                    block = block.child(
+                        div()
+                            .debug_selector(|| "annotation-text-resize-hint".into())
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(labels.text(hint_key).to_owned()),
+                    );
+                }
+                rows.push(block.into_any_element());
+            }
+        }
+
+        if let Some(current) = &controls.fill {
+            let none = !current.mixed && current.value.is_none();
+            let selected = current.value.as_deref().filter(|_| !current.mixed);
+            let fill_label = labels.text("annotations.fillColor").to_owned();
+            let no_fill_label = labels.text("annotations.noFill").to_owned();
+            let well_tip = if current.mixed {
+                mixed_label.clone()
+            } else if none {
+                no_fill_label.clone()
+            } else {
+                selected.unwrap_or("").to_owned()
+            };
+            let initial_fill = selected.unwrap_or("").to_owned();
+            let rgb = selected.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let fill_well = div()
+                .id("annotation-fill-well")
+                .role(Role::Button)
+                .keyboard_swatch(theme)
+                .aria_label(fill_label.clone())
+                .tooltip_show_delay(ui::TOOLTIP_DELAY)
+                .tooltip(ui::tooltip(
+                    if well_tip.is_empty() {
+                        fill_label.clone()
+                    } else {
+                        format!("{fill_label}: {well_tip}")
+                    },
+                    "",
+                ))
+                .size(px(22.0 * scale))
+                .rounded_sm()
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when_some(rgb, |el, rgb| el.bg(gpui::rgb(rgb)))
+                .when(rgb.is_none(), |el| {
+                    el.bg(theme.elevated).child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(if current.mixed { "—" } else { "∅" }),
+                    )
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.open_style_color(Property::Fill, &initial_fill, window, cx);
+                }));
+            let no_fill_btn = div()
+                .id("panel-style-fill-none")
+                .role(Role::Button)
+                .keyboard_control(theme)
+                .aria_label(no_fill_label.clone())
+                .aria_selected(none)
+                .px_2()
+                .py(px(2.0 * scale))
+                .rounded_sm()
+                .border_1()
+                .border_color(if none { theme.primary } else { theme.border })
+                .when(none, |el| el.bg(theme.selected).text_color(theme.primary))
+                .when(!none, |el| {
+                    el.text_color(theme.text).hover(|s| s.bg(theme.hover))
+                })
+                .text_xs()
+                .cursor_pointer()
+                .child(no_fill_label)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
+
+            let mut fill_controls = div().flex().items_center().gap_1().child(fill_well);
+            if current.mixed {
+                fill_controls = fill_controls.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(mixed_label.clone()),
+                );
+            }
+            fill_controls = fill_controls.child(no_fill_btn);
+
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().text_color(theme.muted).child(fill_label))
+                    .child(fill_controls)
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(turn) = &controls.turn {
+            let shown = turn
+                .angle
+                .map(|n| format!("{n}°"))
+                .unwrap_or_else(|| mixed_label.clone());
+            let entity = cx.entity();
+            let ccw_entity = entity.clone();
+            let cw_entity = entity;
+            let ccw_btn = ui::IconButton::new(
+                "panel-style-turn-left",
+                "ph:arrow-counter-clockwise",
+                labels.text(TURN_LEFT.1).replace("{degrees}", "90"),
+            )
+            .size(step_size)
+            .icon_size(step_icon)
+            .disabled(!turn.fits)
+            .on_click(move |_, _, cx| {
+                ccw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_LEFT.0, cx));
+            });
+            let cw_btn = ui::IconButton::new(
+                "panel-style-turn-right",
+                "ph:arrow-clockwise",
+                labels.text(TURN_RIGHT.1).replace("{degrees}", "90"),
+            )
+            .size(step_size)
+            .icon_size(step_icon)
+            .disabled(!turn.fits)
+            .on_click(move |_, _, cx| {
+                cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));
+            });
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted)
+                            .child(labels.text("annotations.rotation").to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(ccw_btn)
+                            .child(
+                                div()
+                                    .min_w(px(32.0 * scale))
+                                    .flex()
+                                    .justify_center()
+                                    .text_color(theme.text)
+                                    .child(shown),
+                            )
+                            .child(cw_btn),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if matches!(controls.target, Target::Tool) && self.editor.tool == Some(Tool::Draw) {
+            let styles = &cx.global::<Settings>().active.annotation_styles;
+            let current_preset = draw_preset(styles.ink_thickness, styles.ink_opacity);
+            let pen_label = labels.text("annotations.penType").to_owned();
+            let options = DRAW_PRESETS
+                .into_iter()
+                .map(|(id, key, _, _)| ui::SegmentOption::new(id, labels.text(key).to_owned()))
+                .collect();
+            let entity = cx.entity();
+            let segmented = ui::SegmentedControl::new(
+                "annotation-draw-preset",
+                pen_label.clone(),
+                options,
+                current_preset,
+            )
+            .on_change(move |id, _, cx| {
+                entity.update(cx, |viewer, cx| viewer.apply_draw_preset(id, cx));
+            });
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(theme.muted).child(pen_label))
+                    .child(segmented)
+                    .into_any_element(),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0 * scale))
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::history::annotations::Kind;
+    use crate::shell::{
+        catalog::LANGUAGES,
+        settings::{PreferenceEdit, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, Settings},
+    };
+    use crate::viewport::{
+        editor::Tool,
+        figures::Figure,
+        styles::{Property, Target},
+        tab::{Panel, tests::editable_tab},
+    };
+    use gpui::{px, size};
+    use serde_json::json;
+    use std::fs;
+
+    #[gpui::test]
+    fn annotations_tab_renders_tools_list_and_inspector_and_reaches_all_in_320px_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-panel-layout", cx);
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Tools, opaque list slot, and inline inspector appear in Stable order.
+        let tools = cx
+            .debug_bounds("annotations-tools")
+            .expect("annotations tool grid must render above the list");
+        let list = cx
+            .debug_bounds("annotations-list-slot")
+            .expect("annotations list slot must render between tools and inspector");
+        let inspector = cx
+            .debug_bounds("annotation-inspector")
+            .expect("inline style inspector must render below the list");
+        assert!(tools.bottom() <= list.top() + px(1.0));
+        assert!(list.bottom() <= inspector.top() + px(1.0));
+        assert!(list.size.height > px(40.0));
+
+        // Narrowest (220 px) and default (272 px) sidebar widths in light and dark themes.
+        for dark in [false, true] {
+            for width in [SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_DEFAULT] {
+                cx.update(|_, cx| {
+                    Settings::set_preference(PreferenceEdit::Dark(dark), cx);
+                    Settings::set_preference(PreferenceEdit::SidebarWidth(width), cx);
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("annotations-tools").is_some());
+                assert!(cx.debug_bounds("annotations-list-slot").is_some());
+                assert!(cx.debug_bounds("annotation-inspector").is_some());
+            }
+        }
+
+        // In a 320 px high window, tools, list, and inspector all stay reachable by scrolling.
+        cx.simulate_resize(size(px(900.0), px(320.0)));
+        cx.run_until_parked();
+        let list_short = cx
+            .debug_bounds("annotations-list-slot")
+            .expect("list slot present in 320 px window");
+        assert!(
+            list_short.size.height >= px(100.0),
+            "list slot must keep a readable minimum height in a 320 px window, got {:?}",
+            list_short.size.height
+        );
+        let max_scroll_y = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .map(|s| s.annotations_scroll.max_offset().y)
+                .unwrap_or(px(0.0))
+        });
+        assert!(
+            max_scroll_y > px(0.0),
+            "320 px window must scroll the annotations panel so tools, list, and inspector remain reachable"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn arming_tool_from_annotations_panel_does_not_move_page_or_sidebar_and_keeps_image_and_text_strips(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-panel-no-shift", cx);
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let page_before = cx.read(|cx| view.read(cx).viewport);
+        let sidebar_before = cx
+            .debug_bounds("annotations-tools")
+            .expect("panel rendered");
+
+        // Arming Draw, Rectangle, Text, Highlight, Note must not shift the page or sidebar.
+        for tool in [
+            Tool::Draw,
+            Tool::Shape(Figure::Rectangle),
+            Tool::Text,
+            Tool::Highlight,
+            Tool::Note,
+        ] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| viewer.arm(tool, cx));
+            });
+            cx.run_until_parked();
+            let page_after = cx.read(|cx| view.read(cx).viewport);
+            let sidebar_after = cx
+                .debug_bounds("annotations-tools")
+                .expect("panel rendered");
+            assert_eq!(
+                page_after, page_before,
+                "arming {tool:?} from Annotations tab must not move the page"
+            );
+            assert_eq!(
+                sidebar_after.origin, sidebar_before.origin,
+                "arming {tool:?} from Annotations tab must not move the sidebar"
+            );
+            assert!(
+                cx.read(|cx| !view.read(cx).editor.tools_shown()),
+                "arming {tool:?} while Annotations tab is open must not open the top edit strip"
+            );
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    assert!(
+                        viewer.style_strip(window, cx).is_none(),
+                        "floating style strip must stay hidden while Annotations tab is open"
+                    );
+                });
+            });
+        }
+
+        // While placing an image with Annotations tab open, style_strip stays available until Track A (d).
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([255, 0, 0, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.place_image(png, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.style_strip(window, cx).is_some(),
+                    "image placement Apply/Cancel/Rotate strip must remain reachable while Annotations tab is open"
+                );
+                viewer.finish_image(false, cx);
+            });
+        });
+
+        // While composing a FreeText box with Annotations tab open, edit_header stays available until Track A (d).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft =
+                    crate::pilot_edit::NoteDraft::new(0, page, [0.1, 0.1, 0.4, 0.2], 14.0).unwrap();
+                viewer.edit_draft(draft, window, cx);
+                let focus = viewer.focus_state(window, cx);
+                assert!(
+                    viewer.edit_header(focus, cx).is_some(),
+                    "FreeText compose strip must remain reachable while Annotations tab is open"
+                );
+                viewer.cancel_note(window, cx);
+                let focus_after = viewer.focus_state(window, cx);
+                assert!(
+                    viewer.edit_header(focus_after, cx).is_none(),
+                    "closing FreeText compose must hide edit_header again when Annotations tab is open"
+                );
+            });
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotations_panel_labels_localize_in_german_and_russian(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("annotations-panel-i18n", cx);
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Draw, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        for code in ["de", "ru"] {
+            let lang_idx = LANGUAGES
+                .iter()
+                .position(|(c, _)| *c == code)
+                .expect("locale exists");
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::Locale(lang_idx), cx);
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_ne!(
+                    strings.text("annotations.keepActive"),
+                    "Keep active",
+                    "{code} keepActive must be localized"
+                );
+                assert_ne!(
+                    strings.text("annotations.toolDefaults"),
+                    "Tool defaults",
+                    "{code} toolDefaults must be localized"
+                );
+            });
+            assert!(
+                cx.debug_bounds("annotation-inspector").is_some(),
+                "inspector renders cleanly in {code}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn keep_active_persists_and_controls_tool_auto_reset(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("annotations-keep-active", cx);
+        cx.update(|_, cx| {
+            cx.set_global(Settings::load(Some(&dir)));
+            let viewer = view.read(cx);
+            assert!(!viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
+            assert!(!viewer.keep_tool_active(Tool::Text, cx));
+            assert!(!viewer.keep_tool_active(Tool::Note, cx));
+
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            let viewer = view.read(cx);
+            assert!(viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
+            assert!(viewer.keep_tool_active(Tool::Highlight, cx));
+            assert!(viewer.keep_tool_active(Tool::Text, cx));
+            // Stable: Keep active does not keep Note armed unless whiteboard or pen tablet mode.
+            assert!(!viewer.keep_tool_active(Tool::Note, cx));
+
+            Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
+            assert!(view.read(cx).keep_tool_active(Tool::Note, cx));
+        });
+        cx.run_until_parked();
+
+        let reloaded = Settings::load(Some(&dir));
+        assert!(reloaded.active.annotation_keep_active);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn inspector_covers_selection_kinds_single_undo_and_escape_restore(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-inspector-kinds", cx);
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Tool::Note has color controls in the inspector.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Note, cx);
+                let controls = viewer.style_controls(cx).expect("Note has tool defaults");
+                assert_eq!(controls.target, Target::Tool);
+                assert!(controls.has_color);
+                assert!(controls.steppers.is_empty());
+                viewer.editor.disarm();
+            });
+        });
+
+        // Create a rectangle, a text box, and a read-only annotation to test per-kind inspector controls.
+        let (rect_id, text_id, ro_id) = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let rect_id = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        json!({
+                            "tool": "rectangle",
+                            "rect": { "left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2 },
+                            "strokeColor": "#ef4444",
+                            "strokeWidth": 2.0,
+                            "opacity": 1.0,
+                            "fill": null,
+                        }),
+                    )
+                    .unwrap();
+                let text_id = edits
+                    .create(
+                        Kind::TextBox,
+                        0,
+                        json!({
+                            "rect": { "left": 0.4, "top": 0.1, "width": 0.25, "height": 0.1 },
+                            "text": "hello",
+                            "color": "#111827",
+                            "fontSize": 14.0,
+                            "rotation": 0.0,
+                        }),
+                    )
+                    .unwrap();
+                let ro_id = edits
+                    .create(
+                        Kind::TextBox,
+                        0,
+                        json!({
+                            "rect": { "left": 0.4, "top": 0.3, "width": 0.25, "height": 0.1 },
+                            "text": "locked",
+                            "color": "#111827",
+                            "fontSize": 14.0,
+                            "readOnly": true,
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                (rect_id, text_id, ro_id)
+            })
+        });
+
+        // Selected rectangle: color, stroke, opacity, fill.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(rect_id.clone()));
+                let controls = viewer.style_controls(cx).expect("rectangle controls");
+                assert_eq!(controls.target, Target::Selected);
+                assert!(!controls.read_only);
+                assert!(controls.has_color);
+                assert_eq!(controls.steppers.len(), 2);
+                assert!(controls.fill.is_some());
+            });
+        });
+
+        // Custom color picker Escape restores old color; committing creates one undo step.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_style_color(Property::Color, "#ef4444", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("#123456");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view.read(cx).edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get(&rect_id).unwrap().fields["strokeColor"],
+                "#ef4444",
+                "Escape on ColorPicker must restore original colour"
+            );
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_style_color(Property::Color, "#ef4444", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("#123456");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let edits = viewer.edit_snapshot().unwrap().1;
+                assert_eq!(
+                    edits.get(&rect_id).unwrap().fields["strokeColor"],
+                    "#123456"
+                );
+                // One undo step restores #ef4444 immediately.
+                viewer.history(false, cx);
+                let after_undo = viewer.edit_snapshot().unwrap().1;
+                assert_eq!(
+                    after_undo.get(&rect_id).unwrap().fields["strokeColor"],
+                    "#ef4444",
+                    "committed colour edit must be exactly one undo step"
+                );
+            });
+        });
+
+        // Selected TextBox shows text size + resize hint + rotation.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(text_id.clone()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("annotation-text-resize-hint").is_some(),
+            "selected TextBox must display annotations.textResizeHint"
+        );
+
+        // Selected readOnly entity shows readOnlyBorderStyle notice and no edit controls.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(ro_id.clone()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("annotation-read-only-notice").is_some(),
+            "read-only selection must show annotations.readOnlyBorderStyle notice"
+        );
+
+        // Numeric StyleEntry Escape restores original width; Enter commits as one undo step.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(rect_id.clone()));
+                let controls = viewer.style_controls(cx).expect("rect controls");
+                let (stepper, current, _) = controls.steppers[0];
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("9");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view.read(cx).edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get(&rect_id).unwrap().fields["strokeWidth"],
+                2.0,
+                "Escape on numeric style input must keep original strokeWidth"
+            );
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let controls = viewer.style_controls(cx).expect("rect controls");
+                let (stepper, current, _) = controls.steppers[0];
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("7.5");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let edits = viewer.edit_snapshot().unwrap().1;
+                assert_eq!(edits.get(&rect_id).unwrap().fields["strokeWidth"], 7.5);
+                viewer.history(false, cx);
+                let after_undo = viewer.edit_snapshot().unwrap().1;
+                assert_eq!(
+                    after_undo.get(&rect_id).unwrap().fields["strokeWidth"],
+                    2.0,
+                    "committed numeric style edit must be one undo step"
+                );
+            });
+        });
+
+        // Tool slider Escape during live preview restores persisted Settings value.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Draw, cx);
+                let controls = viewer.style_controls(cx).expect("draw controls");
+                let (stepper, current, setting) = controls.steppers[0];
+                let slider =
+                    viewer.tool_slider(stepper, current.value, setting.unwrap(), window, cx);
+                let saved = current.value as f32;
+                // Simulate uncommitted drag preview: mark changing and move slider without releasing.
+                slider.update(cx, |s, cx| s.set_value(12.0, window, cx));
+                if let Some(entry) = viewer.editor.sliders.first_mut() {
+                    entry.mark_changing_for_test();
+                }
+                assert!(viewer.cancel_tool_sliders(window, cx));
+                assert_eq!(
+                    slider.read(cx).value(cx),
+                    saved,
+                    "Escape during slider preview must restore saved default value"
+                );
+            });
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn add_whiteboard_page_routes_through_page_op_insert(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::{linked, logged};
+        let (linked, cx) = linked(cx, "whiteboard-add-page");
+        let (a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.document.as_mut().unwrap().grant =
+                    crate::application::grant::Grant::acquire(board).unwrap();
+                viewer.add_whiteboard_page(cx);
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["operation"], "insert");
+        assert_eq!(ops[0]["after"], 4);
+        assert_eq!(ops[0]["whiteboard"], true);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

@@ -284,6 +284,8 @@ pub(super) struct Sidebar {
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<Field>>,
     pub notes: Option<super::comments::NoteList>,
+    /// Scroll state for the outer Annotations panel container when short windows overflow.
+    pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -311,6 +313,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
             selected,
@@ -1760,7 +1763,7 @@ impl Viewer {
         });
         let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
-            self.notes_element(cx)
+            self.annotations_panel(effective_width, window, cx)
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();

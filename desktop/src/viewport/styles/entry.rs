@@ -6,7 +6,7 @@ use crate::field::{CancelSearch, CommitSearch, Field};
 use gpui::Focusable;
 
 #[derive(Clone, Copy)]
-enum Property {
+pub(in crate::viewport) enum Property {
     Color,
     Fill,
     Number(Stepper),
@@ -63,7 +63,7 @@ impl Viewer {
             .aria_selected(color.is_some())
             .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
             .tooltip(crate::ui::tooltip(swatch_label, ""))
-            .size(px(18.))
+            .size(px(16.))
             .flex_none()
             .flex()
             .items_center()
@@ -85,7 +85,7 @@ impl Viewer {
             .into_any_element()
     }
 
-    pub(super) fn edit_style_number(
+    pub(in crate::viewport) fn edit_style_number(
         &mut self,
         stepper: Stepper,
         current: Current<f64>,
@@ -127,7 +127,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn open_style_color(
+    pub(in crate::viewport) fn open_style_color(
         &mut self,
         property: Property,
         initial: &str,
@@ -212,7 +212,7 @@ impl StyleEntry {
         true
     }
 
-    pub(super) fn render(&self, theme: Theme, cx: &mut Context<Viewer>) -> gpui::Div {
+    pub(in crate::viewport) fn render(&self, theme: Theme, cx: &mut Context<Viewer>) -> gpui::Div {
         let labels = cx.global::<Settings>().active.strings.clone();
         let label = labels.text(self.property.label()).to_owned();
         match &self.control {
