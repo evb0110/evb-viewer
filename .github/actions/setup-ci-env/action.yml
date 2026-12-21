@@ -552,7 +552,7 @@ runs:
         workspaces: native -> target
         cache-all-crates: 'true'
         cache-directories: .tmp/rust-wasm-wrapper-flags
-        save-if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        save-if: ${{ inputs.wasm-fast-pr == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'

@@ -41,8 +41,6 @@ describe('prune-main-caches classification', () => {
             ),
         ).toBe('rust-wasm-pr:Linux-x64');
         expect(classifyMainRustCacheFamily('vitest-modules-unit-app-v1-Linux-X64-abc-123')).toBe('rolling:vitest-modules-unit-app-v1');
-        expect(classifyMainRustCacheFamily('wasm-pr-v1-Linux-abc-def')).toBe('rolling:wasm-pr-v1');
-        expect(classifyMainRustCacheFamily('wasm-simd-oracle-pr-v1-Linux-abc-def')).toBe('rolling:wasm-simd-oracle-pr-v1');
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-pc-windows-msvc-Windows_NT-arm64-3daeeec9-9d45c004')).toMatch(
             /^retired:/u,
         );
@@ -63,6 +61,8 @@ describe('prune-main-caches classification', () => {
         for (const key of [
             'wasm-v6-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-ffb28b57',
             'wasm-simd-oracle-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-2083514b',
+            'wasm-pr-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-ffb28b57',
+            'wasm-simd-oracle-pr-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-2083514b',
             'apt-debs-v2-Linux-X64-resolute-20261214.36.1-pdf-ffmpeg-47e6177f2c3f5052-5014569a',
             'toolchain-v1-Linux-X64-node-26.13.0-pnpm-none',
             'pnpm-store-v2-Linux-x64-642fc4d8058e8d73',

@@ -1903,6 +1903,11 @@ jobs:
             export CARGO_PROFILE_RELEASE_LTO=off
             export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
             export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+            {
+              echo "CARGO_PROFILE_RELEASE_LTO=off"
+              echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+              echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=2"
+            } >> "$GITHUB_ENV"
           fi
           node scripts/ensure-wasm-artifacts.mjs --restore-only
 
@@ -1930,17 +1935,10 @@ jobs:
 
       - name: Build the shared Android web bundle
         shell: bash
-        env:
-          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
         run: |
           if [[ "${EVB_CONSUME_WASM_TRANSFER:-}" == 1 ]]; then
             node scripts/build-android-web.mjs --consume-wasm-transfer
           else
-            if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
-              export CARGO_PROFILE_RELEASE_LTO=off
-              export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-              export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-            fi
             node scripts/build-android-web.mjs
           fi
 
