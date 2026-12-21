@@ -2,13 +2,15 @@
 //! shared document every linked view shows (M14). Only the real engine decides if a FreeText appearance
 //! can be saved.
 mod label;
+#[cfg(test)]
+mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
 use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
         catalog::Command,
-        commands::{Action, Focus},
+        commands::{Action, Focus, Origin},
         settings::Settings,
         status,
         theme::{KeyboardControl, Theme},
@@ -876,6 +878,29 @@ impl Viewer {
         self.publish(None, true, cx);
     }
 
+    fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
+        self.settle_close(false, cx);
+        self.record(json!({"event":"save-refused","code":error.code}));
+        let key = match error.code.as_str() {
+            "file-read-only" => "errors.save.fileReadOnly",
+            "permission-denied" => "errors.save.permissionDenied",
+            "file-busy" => "errors.save.fileBusy",
+            "conflict" => "errors.save.originalChanged",
+            "working-copy-missing" => "errors.save.workingCopyMissing",
+            "too-large" => "errors.save.tooLargeForEdit",
+            "validation" | "corrupt-xref" | "invalid-request" => "errors.save.validation",
+            "disk-full" => "errors.save.diskFull",
+            "revision" => "errors.save.documentChanged",
+            "io" => "errors.save.writeFailed",
+            "publication" => "errors.save.notCompleted",
+            _ => {
+                self.editor.feedback(error.message);
+                return;
+            }
+        };
+        self.editor.feedback_key(key);
+    }
+
     /// The `save-as` command: a destination from the picker, which proposes the current name.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         if self.editor.blocked() {
@@ -920,11 +945,7 @@ impl Viewer {
                         }
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => {
-                        viewer.settle_close(false, cx);
-                        viewer.editor.feedback(error.message);
-                        viewer.record(json!({"event":"save-refused","code":error.code}));
-                    }
+                    Err(error) => viewer.save_refused(error, cx),
                 }
                 cx.notify();
             });
@@ -979,8 +1000,7 @@ impl Viewer {
                 return;
             }
             Some(Err(error)) => {
-                self.settle_close(false, cx);
-                self.editor.feedback(error.message);
+                self.save_refused(error, cx);
                 cx.notify();
                 return;
             }
@@ -1017,17 +1037,7 @@ impl Viewer {
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
                     }
-                    Err(error) if error.code == "validation" => {
-                        viewer.settle_close(false, cx);
-                        viewer.editor.feedback_key("errors.save.validation");
-                        viewer.record(json!({"event":"save-refused","code":error.code}));
-                    }
-                    Err(error) => {
-                        // The close is abandoned: the edits and the document stay open.
-                        viewer.settle_close(false, cx);
-                        viewer.editor.feedback(error.message);
-                        viewer.record(json!({"event":"save-refused","code":error.code}));
-                    }
+                    Err(error) => viewer.save_refused(error, cx),
                 }
                 cx.notify();
             });
@@ -1060,6 +1070,81 @@ impl Viewer {
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border);
+        if let Some(key) = self
+            .editor
+            .notice
+            .filter(|key| key.starts_with("errors.save."))
+        {
+            let save_as = Action::Reader(Command::SaveAs);
+            let state = save_as.state(focus);
+            let offer = state.enabled
+                && matches!(
+                    key,
+                    "errors.save.originalChanged"
+                        | "errors.save.fileReadOnly"
+                        | "errors.save.permissionDenied"
+                        | "errors.save.fileBusy"
+                );
+            let view = cx.entity();
+            let row = base
+                .py_2()
+                .child(
+                    status::outcome("edit-status", message.clone(), true)
+                        .text_color(theme.warning)
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(message),
+                )
+                .on_children_prepainted(move |bounds, _, cx| {
+                    view.update(cx, |viewer, _| {
+                        viewer.edit_buttons = ["", "dismiss-save-refusal", "save-refusal-as"]
+                            .into_iter()
+                            .zip(bounds)
+                            .collect();
+                    });
+                })
+                .child(
+                    div()
+                        .id("dismiss-save-refusal")
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(labels.text("common.close").to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .child("×")
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.editor.feedback_key("");
+                            cx.notify();
+                        })),
+                );
+            return Some(
+                row.when(offer, |row| {
+                    let label = labels.text("toolbar.saveAs").to_owned();
+                    row.child(
+                        div()
+                            .id("save-refusal-as")
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(label.clone())
+                            .child(label)
+                            .flex_none()
+                            .cursor_pointer()
+                            .rounded_md()
+                            .bg(theme.selected)
+                            .px_2()
+                            .py_1()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                                viewer.dispatch(save_as, Origin::Toolbar, state.target, window, cx);
+                            })),
+                    )
+                })
+                .into_any_element(),
+            );
+        }
         let feedback = if self.editor.composing() && !self.editor.message.is_empty() {
             status::outcome("edit-status", message.clone(), true).text_color(theme.warning)
         } else {

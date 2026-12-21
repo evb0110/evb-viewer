@@ -26,6 +26,26 @@ fn cropped_markers_follow_intrinsic_rotation() {
 }
 
 #[test]
+fn save_codes_preserve_the_publication_failure() {
+    use std::io::ErrorKind;
+    for (kind, code) in [
+        (ErrorKind::ResourceBusy, "file-busy"),
+        (ErrorKind::PermissionDenied, "permission-denied"),
+        (ErrorKind::StorageFull, "disk-full"),
+        (ErrorKind::ReadOnlyFilesystem, "permission-denied"),
+    ] {
+        let refused = StoreError::publication(StoreError::Io(kind.into()), Some(false), None);
+        assert_eq!(store_error(refused).code, code);
+    }
+    let uncertain = StoreError::publication(
+        StoreError::Io(ErrorKind::PermissionDenied.into()),
+        None,
+        None,
+    );
+    assert_eq!(store_error(uncertain).code, "publication");
+}
+
+#[test]
 fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
     let mut session = PilotEdit::new("unused.pdf".into(), None);
     assert!(session.highlight(0, page(), &[]).is_err());
@@ -279,15 +299,15 @@ fn saved_references_become_display_deletes_after_undo() {
     assert_eq!(compact_reference("12R"), None);
 }
 
-#[test]
-fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
+const ORIGINAL: &[u8] = b"%PDF-1.7\n% source\n%%EOF\n";
+const DELTA: &[u8] = b"\n% materialized edit\n%%EOF\n";
+
+fn recovered_working_copy() -> (PathBuf, PilotEdit) {
     use crate::store::directory::MutationResult;
     use std::fs;
     let root = store::testing::scratch("recovered-publication");
     let source = root.join("source.pdf");
-    let original = b"%PDF-1.7\n% source\n%%EOF\n";
-    let delta = b"\n% materialized edit\n%%EOF\n";
-    fs::write(&source, original).unwrap();
+    fs::write(&source, ORIGINAL).unwrap();
     let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
     let mut directory = DocumentDirectory::create(
         &store,
@@ -298,27 +318,43 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     .unwrap();
     assert!(matches!(
         directory
-            .mutate(None, Mutation::new(Change::Append(delta)))
+            .mutate(None, Mutation::new(Change::Append(DELTA)))
             .unwrap(),
         MutationResult::Committed(_)
     ));
     drop(directory);
     let directory = DocumentDirectory::open(&store, "work").unwrap();
-    let (mut recovered, drafts) =
+    let (recovered, drafts) =
         PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
     assert!(recovered.dirty());
     assert!(drafts.is_empty());
     assert!(!recovered.history.dirty());
-    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+    (root, recovered)
+}
+
+#[test]
+fn a_missing_working_copy_names_the_loss_and_keeps_the_destination_untouched() {
+    let (root, mut recovered) = recovered_working_copy();
+    let path = recovered.working().unwrap().path.clone();
+    std::fs::remove_file(&path).unwrap();
+    let failure = recovered.save(None, "", &[]).unwrap_err();
+    assert_eq!(failure.code, "working-copy-missing");
+    assert!(recovered.dirty());
+    assert_eq!(std::fs::read(root.join("source.pdf")).unwrap(), ORIGINAL);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
+    let (root, mut recovered) = recovered_working_copy();
+    let source = root.join("source.pdf");
     assert_eq!(recovered.save(None, "", &[]).unwrap(), Saved::Done);
-    assert_eq!(
-        fs::read(&source).unwrap(),
-        [original.as_slice(), delta.as_slice()].concat()
-    );
+    assert_eq!(std::fs::read(&source).unwrap(), [ORIGINAL, DELTA].concat());
     assert!(!recovered.dirty());
     assert_eq!(recovered.save(None, "", &[]).unwrap_err().code, "unchanged");
     recovered.retire(false).unwrap();
-    fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

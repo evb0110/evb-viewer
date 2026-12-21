@@ -1501,6 +1501,19 @@ impl SaveTicket {
                 ),
                 Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
             };
+        // A leased working copy can disappear before either the writer or
+        // the store reads it. Check the file only on the refusal path.
+        let result = result.map_err(|error| {
+            if slot
+                .as_ref()
+                .and_then(DocumentDirectory::lease_current)
+                .is_some_and(|copy| matches!(copy.path.try_exists(), Ok(false)))
+            {
+                Error::new("working-copy-missing", error.message)
+            } else {
+                error
+            }
+        });
         SaveDone {
             pending,
             outcome,
@@ -1676,7 +1689,20 @@ fn publish(
                 kept_originals,
             )
         }
-        Err(error) => (unsaved(bindings), Err(store_error(error)), kept_originals),
+        Err(error) => {
+            let mut error = store_error(error);
+            // As in Stable, distinguish an unwritable file from its folder
+            // only after a denial. The store's probe never creates or truncates.
+            if error.code == "permission-denied"
+                && target_destination.as_deref().is_some_and(|path| {
+                    store::publication::assert_writable(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                })
+            {
+                error.code = "file-read-only".into();
+            }
+            (unsaved(bindings), Err(error), kept_originals)
+        }
     }
 }
 
@@ -1775,6 +1801,17 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
     Ok(bindings)
 }
 
+fn write_error_code(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind::*;
+    match error.kind() {
+        _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",
+        ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
+        PermissionDenied | ReadOnlyFilesystem => "permission-denied",
+        StorageFull | QuotaExceeded => "disk-full",
+        _ => "publication",
+    }
+}
+
 fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::SignedOriginal => Error::new(
@@ -1787,7 +1824,10 @@ fn store_error(error: StoreError) -> Error {
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
             Some(false) => Error::new(
-                "publication",
+                match &failure.cause {
+                    StoreError::Io(error) => write_error_code(error),
+                    _ => "publication",
+                },
                 format!(
                     "Nothing was written. Your edits are still open. {}",
                     failure.cause
