@@ -23,7 +23,7 @@ use crate::{
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
-    Window, prelude::*,
+    Subscription, Window, prelude::*,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -149,7 +149,7 @@ pub(super) struct Controls {
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
     /// Start page recent-files search input (C8, W10).
-    recent_search: Option<Entity<Field>>,
+    recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
 }
 
 impl Controls {

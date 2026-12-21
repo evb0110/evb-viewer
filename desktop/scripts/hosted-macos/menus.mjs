@@ -11,6 +11,7 @@ const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
     return {
         code,
         language: `${text['settings.language']} ${name}`,
+        languageLabel: text['settings.language'],
         languageName: name,
         file: text['menu.file'],
         edit: text['menu.edit'],

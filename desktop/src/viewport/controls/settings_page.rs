@@ -1,8 +1,9 @@
 //! Unified Start & Settings page shell (C8, W10, W25, inventory "Settings" & "Empty / welcome"),
 //! matching Stable's `PdfEmptyState.vue`, `SettingsPage.vue`, `SettingsContent.vue`, and
 //! `SettingsFormField.vue`: one left navigation rail shared by Recent Files, Combine Files and
-//! Settings, flat hairline-divided sections with serif display headings, and two-column
-//! label/control rows persisting through the single `Settings` writer.
+//! Settings, flat hairline-divided sections with serif display headings, two-column label/control
+//! rows, and Stable's shared `ui::` controls (`SearchField`, `SegmentedControl`, `Select`,
+//! `Switch`, `text_field`) persisting through the single `Settings` writer.
 use super::{Action, Origin, Viewer, status_bar::settings_page_vertical_insets};
 use crate::{
     application::update,
@@ -16,12 +17,12 @@ use crate::{
         },
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, tokens},
+    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, tokens},
     workspace::session,
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
-    SharedString, Window, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
+    SharedString, Subscription, Window, div, prelude::*, px, relative, rgba, svg,
 };
 
 /// Stable's default annotation color swatches (`app/constants/pdfColors.ts`).
@@ -85,34 +86,287 @@ pub(super) fn start_bg(dark: bool) -> Hsla {
     rgba(palette.start_bg).into()
 }
 
+fn can_edit_settings(cx: &App) -> bool {
+    cx.global::<Settings>().error.is_none() && update::accepting(cx)
+}
+
+fn scale_index(scale_id: &str) -> usize {
+    match scale_id {
+        "auto" => 0,
+        "compact" => 1,
+        "default" => 2,
+        "comfortable" => 3,
+        _ => 4,
+    }
+}
+
+fn language_options() -> Vec<SelectOption<usize>> {
+    LANGUAGES
+        .iter()
+        .enumerate()
+        .map(|(idx, (code, name))| SelectOption::new(idx, *name).icon(SelectIcon::LocaleFlag(code)))
+        .collect()
+}
+
+fn zoom_options(cx: &App) -> Vec<SelectOption<usize>> {
+    ZOOMS
+        .iter()
+        .enumerate()
+        .map(|(idx, preset)| {
+            let label = match *preset {
+                "fit-width" => text(cx, "zoom.fitWidth"),
+                "fit-height" => text(cx, "zoom.fitHeight"),
+                other => format!("{other}%"),
+            };
+            SelectOption::new(idx, label)
+        })
+        .collect()
+}
+
+fn view_mode_options(cx: &App) -> Vec<SelectOption<ViewMode>> {
+    ViewMode::ALL
+        .into_iter()
+        .map(|mode| {
+            let label = match mode {
+                ViewMode::Single => text(cx, "zoom.singlePage"),
+                ViewMode::Facing => text(cx, "zoom.facingPages"),
+                ViewMode::FacingFirstSingle => text(cx, "zoom.facingWithFirstSingle"),
+            };
+            SelectOption::new(mode, label)
+        })
+        .collect()
+}
+
+fn scroll_mode_options(cx: &App) -> Vec<SelectOption<bool>> {
+    vec![
+        SelectOption::new(true, text(cx, "settings.scrollContinuous")),
+        SelectOption::new(false, text(cx, "settings.scrollPageByPage")),
+    ]
+}
+
+fn tab_memory_options(cx: &App) -> Vec<SelectOption<TabMemoryPolicy>> {
+    TabMemoryPolicy::ALL
+        .into_iter()
+        .map(|policy| {
+            let label = match policy {
+                TabMemoryPolicy::Conservative => text(cx, "settings.tabMemoryConservative"),
+                TabMemoryPolicy::Aggressive => text(cx, "settings.tabMemoryAggressive"),
+            };
+            SelectOption::new(policy, label)
+        })
+        .collect()
+}
+
+fn pen_pressure_options(cx: &App) -> Vec<SelectOption<PenPressure>> {
+    PenPressure::ALL
+        .into_iter()
+        .map(|pressure| {
+            let label = match pressure {
+                PenPressure::Off => text(cx, "settings.penPressureOff"),
+                PenPressure::Normal => text(cx, "settings.penPressureNormal"),
+                PenPressure::Strong => text(cx, "settings.penPressureStrong"),
+            };
+            SelectOption::new(pressure, label)
+        })
+        .collect()
+}
+
+fn performance_mode_options(cx: &App) -> Vec<SelectOption<PerformanceMode>> {
+    PerformanceMode::ALL
+        .into_iter()
+        .map(|mode| {
+            let label = match mode {
+                PerformanceMode::Auto => text(cx, "settings.performanceModeAuto"),
+                PerformanceMode::Low => text(cx, "settings.performanceModeLow"),
+                PerformanceMode::Medium => text(cx, "settings.performanceModeMedium"),
+                PerformanceMode::High => text(cx, "settings.performanceModeHigh"),
+            };
+            SelectOption::new(mode, label).icon(SelectIcon::Icon("ph:gauge"))
+        })
+        .collect()
+}
+
 pub(super) struct SettingsPage {
-    pub search: Entity<Field>,
+    pub search: Entity<ui::SearchField>,
     pub author: Entity<Field>,
+    pub language: Entity<ui::Select<usize>>,
+    pub zoom: Entity<ui::Select<usize>>,
+    pub view_mode: Entity<ui::Select<ViewMode>>,
+    pub scroll_mode: Entity<ui::Select<bool>>,
+    pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
+    pub pen_pressure: Entity<ui::Select<PenPressure>>,
+    pub performance_mode: Entity<ui::Select<PerformanceMode>>,
     pub scroll: ScrollHandle,
+    synced_language: usize,
+    last_author: String,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsPage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Viewer>) -> Self {
-        let author_text = cx.global::<Settings>().active.author_name.clone();
+        let active = &cx.global::<Settings>().active;
+        let author_text = active.author_name.clone();
+        let lang_idx = active.strings.language;
+        let zoom_idx = active.zoom;
+        let view_mode_val = active.default_view_mode;
+        let scroll_mode_val = active.continuous;
+        let tab_memory_val = active.tab_memory_policy;
+        let pen_pressure_val = active.pen_pressure;
+        let performance_mode_val = active.performance_mode;
+
         let search_label = text(cx, "settings.search");
         let author_label = text(cx, "settings.author");
-        let search = cx.new(|cx| {
-            let mut field = Field::range(search_label, cx);
-            field.width = tokens::CONTENT_WIDTH_SM - 16.0;
-            field
-        });
+
+        let search = ui::SearchField::new("", search_label, cx);
         let author = cx.new(|cx| {
-            let mut field = Field::range(author_label, cx);
-            field.width = 280.0;
+            let mut field = Field::range(author_label, cx).with_inline_style();
             field.set_text(&author_text, window, cx);
             field
         });
+
+        let language = ui::Select::new(language_options(), Some(lang_idx), cx);
+        let zoom = ui::Select::new(zoom_options(cx), Some(zoom_idx), cx);
+        let view_mode = ui::Select::new(view_mode_options(cx), Some(view_mode_val), cx);
+        let scroll_mode = ui::Select::new(scroll_mode_options(cx), Some(scroll_mode_val), cx);
+        let tab_memory = ui::Select::new(tab_memory_options(cx), Some(tab_memory_val), cx);
+        let pen_pressure = ui::Select::new(pen_pressure_options(cx), Some(pen_pressure_val), cx);
+        let performance_mode =
+            ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe(&search, |_, _, _: &ui::SearchChanged, cx| {
+            cx.notify();
+        }));
+        subscriptions.push(cx.observe(&author, |viewer, _, cx| {
+            viewer.sync_author_name(cx);
+        }));
+        subscriptions.push(cx.subscribe(
+            &language,
+            |_, _, event: &ui::SelectChanged<usize>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::Locale(event.0), cx);
+                }
+            },
+        ));
+        subscriptions.push(
+            cx.subscribe(&zoom, |_, _, event: &ui::SelectChanged<usize>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::DefaultZoomPreset(event.0), cx);
+                }
+            }),
+        );
+        subscriptions.push(cx.subscribe(
+            &view_mode,
+            |_, _, event: &ui::SelectChanged<ViewMode>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::DefaultViewMode(event.0), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &scroll_mode,
+            |_, _, event: &ui::SelectChanged<bool>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::DefaultContinuousScroll(event.0), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &tab_memory,
+            |_, _, event: &ui::SelectChanged<TabMemoryPolicy>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::TabMemoryPolicy(event.0), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &pen_pressure,
+            |_, _, event: &ui::SelectChanged<PenPressure>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::PenPressure(event.0), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &performance_mode,
+            |_, _, event: &ui::SelectChanged<PerformanceMode>, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::PerformanceMode(event.0), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.observe_global::<Settings>(|viewer, cx| {
+            if let Some(page) = viewer.controls.settings_page.as_mut() {
+                page.sync_from_settings(cx);
+            }
+            cx.notify();
+        }));
+
         window.focus(&search.focus_handle(cx), cx);
         Self {
             search,
             author,
+            language,
+            zoom,
+            view_mode,
+            scroll_mode,
+            tab_memory,
+            pen_pressure,
+            performance_mode,
             scroll: ScrollHandle::new(),
+            synced_language: lang_idx,
+            last_author: author_text,
+            _subscriptions: subscriptions,
         }
+    }
+
+    /// Projects external `Settings` changes (locale switches, profile reload, etc.) into the
+    /// select entities without emitting `SelectChanged`.
+    fn sync_from_settings(&mut self, cx: &mut Context<Viewer>) {
+        let active = &cx.global::<Settings>().active;
+        let lang_idx = active.strings.language;
+        let zoom_idx = active.zoom;
+        let view_mode_val = active.default_view_mode;
+        let scroll_mode_val = active.continuous;
+        let tab_memory_val = active.tab_memory_policy;
+        let pen_pressure_val = active.pen_pressure;
+        let performance_mode_val = active.performance_mode;
+
+        if lang_idx != self.synced_language {
+            self.synced_language = lang_idx;
+            let next_zoom = zoom_options(cx);
+            let next_view = view_mode_options(cx);
+            let next_scroll = scroll_mode_options(cx);
+            let next_mem = tab_memory_options(cx);
+            let next_pen = pen_pressure_options(cx);
+            let next_perf = performance_mode_options(cx);
+            self.zoom.update(cx, |s, cx| s.set_options(next_zoom, cx));
+            self.view_mode
+                .update(cx, |s, cx| s.set_options(next_view, cx));
+            self.scroll_mode
+                .update(cx, |s, cx| s.set_options(next_scroll, cx));
+            self.tab_memory
+                .update(cx, |s, cx| s.set_options(next_mem, cx));
+            self.pen_pressure
+                .update(cx, |s, cx| s.set_options(next_pen, cx));
+            self.performance_mode
+                .update(cx, |s, cx| s.set_options(next_perf, cx));
+        }
+
+        self.language
+            .update(cx, |s, cx| s.set_selected(Some(lang_idx), cx));
+        self.zoom
+            .update(cx, |s, cx| s.set_selected(Some(zoom_idx), cx));
+        self.view_mode
+            .update(cx, |s, cx| s.set_selected(Some(view_mode_val), cx));
+        self.scroll_mode
+            .update(cx, |s, cx| s.set_selected(Some(scroll_mode_val), cx));
+        self.tab_memory
+            .update(cx, |s, cx| s.set_selected(Some(tab_memory_val), cx));
+        self.pen_pressure
+            .update(cx, |s, cx| s.set_selected(Some(pen_pressure_val), cx));
+        self.performance_mode
+            .update(cx, |s, cx| s.set_selected(Some(performance_mode_val), cx));
     }
 }
 
@@ -125,11 +379,9 @@ pub(super) fn matches_query(query: &str, haystacks: &[&str]) -> bool {
     haystacks.iter().any(|h| h.to_lowercase().contains(&q))
 }
 
-fn text(cx: &gpui::App, key: &'static str) -> String {
+fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
-
-type SwitchHandler = Box<dyn Fn(&mut Viewer, &ClickEvent, &mut Window, &mut Context<Viewer>)>;
 
 impl Viewer {
     pub(crate) fn is_settings_page(&self) -> bool {
@@ -148,6 +400,7 @@ impl Viewer {
     }
 
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_author_name(cx);
         if self.controls.settings_page.take().is_some() {
             window.focus(&self.focus, cx);
             self.record(serde_json::json!({"event": "settings-page", "open": false}));
@@ -155,12 +408,16 @@ impl Viewer {
         }
     }
 
-    fn commit_author_name(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.controls.settings_page else {
+    fn sync_author_name(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.controls.settings_page.as_mut() else {
             return;
         };
         let value = page.author.read(cx).text().to_owned();
-        if update::accepting(cx) {
+        if value == page.last_author {
+            return;
+        }
+        page.last_author = value.clone();
+        if can_edit_settings(cx) {
             Settings::set_preference(PreferenceEdit::AuthorName(value), cx);
         }
     }
@@ -202,6 +459,7 @@ impl Viewer {
             } else {
                 rail_item_fg
             };
+            let tip = label.clone();
             div()
                 .id(id)
                 .role(Role::Button)
@@ -242,6 +500,7 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(count.to_string())
                 }))
+                .tooltip(ui::tooltip(tip, ""))
         };
 
         let recent_btn = rail_item(
@@ -359,42 +618,12 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let query = page.search.read(cx).text().trim().to_owned();
-        let accepting = update::accepting(cx);
-        let editable = settings.error.is_none() && accepting;
+        let query = page.search.read(cx).text(cx).trim().to_owned();
+        let editable = can_edit_settings(cx);
         let t = |key: &'static str| text(cx, key);
         let layout = start_layout(f32::from(window.viewport_size().width), scale);
         let two_col = layout.two_column_rows;
         let display_font = ui::display_font(cx);
-
-        let choice_chip = |id: SharedString, label: String, selected: bool| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .aria_selected(selected)
-                .keyboard_control(theme)
-                .px(px(tokens::SPACE_5XL * scale))
-                .py(px(tokens::SPACE_MD * scale))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .border_1()
-                .border_color(if selected {
-                    theme.primary
-                } else {
-                    theme.border
-                })
-                .when(selected, |d| {
-                    d.bg(theme.selected)
-                        .text_color(theme.primary)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!selected, |d| {
-                    d.text_color(theme.text).hover(move |s| s.bg(theme.hover))
-                })
-                .cursor_pointer()
-                .child(label)
-        };
 
         // Two-column row matching Stable's `SettingsFormField.vue` & `.app-inspector-row`:
         // 34% label column on the left, full-width control + optional help text on the right.
@@ -403,16 +632,22 @@ impl Viewer {
                 .when(two_col, |d| {
                     d.w(relative(0.34))
                         .flex_none()
-                        .min_h(px(32.0 * scale))
+                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
                         .flex()
                         .items_center()
                 })
                 .min_w_0()
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .whitespace_normal()
-                .child(label);
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .whitespace_normal()
+                        .child(label),
+                );
             let control_col = div()
                 .flex()
                 .flex_col()
@@ -442,76 +677,11 @@ impl Viewer {
                 .into_any_element()
         };
 
-        // Toggle row matching Stable's `AppSwitch` rows (until Track E's `ui::Switch` lands):
+        // Switch row matching Stable's `AppSwitch size="sm"` rows (`ui::Switch`):
         // `offset = true` aligns into the right control column (General / Viewer Defaults);
         // `offset = false` sits flush-left with optional help text underneath (Save / Pen / Assistant).
-        let switch_row = |id: &'static str,
-                          label: String,
-                          description: Option<String>,
-                          checked: bool,
-                          offset: bool,
-                          on_toggle: SwitchHandler| {
-            let state_label = if checked {
-                t("scanCleanup.settingsBadges.values.enabled")
-            } else {
-                t("scanCleanup.settingsBadges.values.disabled")
-            };
-            let control = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(px(tokens::SPACE_XS * scale))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_3XL * scale))
-                        .child(
-                            div()
-                                .id(id)
-                                .role(Role::Switch)
-                                .aria_label(format!("{label}: {state_label}"))
-                                .aria_selected(checked)
-                                .keyboard_control(theme)
-                                .flex_none()
-                                .px(px(tokens::SPACE_5XL * scale))
-                                .py(px(tokens::SPACE_SM * scale))
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(if checked { theme.primary } else { theme.border })
-                                .when(checked, |d| d.bg(theme.primary).text_color(theme.chrome))
-                                .when(!checked, |d| {
-                                    d.bg(theme.chrome)
-                                        .text_color(theme.muted)
-                                        .hover(move |s| s.bg(theme.hover))
-                                })
-                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                                .cursor_pointer()
-                                .child(state_label)
-                                .on_click(cx.listener(move |viewer, ev, window, cx| {
-                                    on_toggle(viewer, ev, window, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .whitespace_normal()
-                                .child(label),
-                        ),
-                )
-                .children(description.map(|desc| {
-                    div()
-                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(desc)
-                }));
-
+        let switch_row = |control: ui::Switch, offset: bool| -> AnyElement {
+            let control = div().flex_1().min_w_0().child(control);
             if offset && two_col {
                 div()
                     .flex()
@@ -566,131 +736,92 @@ impl Viewer {
             &query,
             &[&general_title, &theme_label, &light_label, &dark_label],
         ) {
-            let control =
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(tokens::SPACE_SM * scale))
-                    .child(
-                        choice_chip("settings-theme-light".into(), light_label, !active.dark)
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                if editable {
-                                    Settings::set_preference(PreferenceEdit::Dark(false), cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        choice_chip("settings-theme-dark".into(), dark_label, active.dark)
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                if editable {
-                                    Settings::set_preference(PreferenceEdit::Dark(true), cx);
-                                }
-                            })),
-                    )
-                    .into_any_element();
+            let control = ui::SegmentedControl::new(
+                "settings-theme",
+                theme_label.clone(),
+                vec![
+                    SegmentOption::new(false, light_label).icon("ph:sun"),
+                    SegmentOption::new(true, dark_label).icon("ph:moon"),
+                ],
+                active.dark,
+            )
+            .disabled(!editable)
+            .on_change(move |dark, _, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::Dark(dark), cx);
+                }
+            })
+            .into_any_element();
             general_rows.push(form_row(theme_label, control, None));
         }
 
         let lang_label = t("settings.language");
         if matches_query(&query, &[&general_title, &lang_label]) {
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for (idx, (code, name)) in LANGUAGES.iter().enumerate() {
-                let selected = active.strings.language == idx;
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-lang-{code}")),
-                        (*name).to_owned(),
-                        selected,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::Locale(idx), cx);
-                        }
-                    })),
-                );
-            }
-            general_rows.push(form_row(lang_label, row.into_any_element(), None));
+            let control = ui::select(&page.language, "settings-language", lang_label.clone(), cx)
+                .disabled(!editable)
+                .into_any_element();
+            general_rows.push(form_row(lang_label, control, None));
         }
 
         let scale_label = t("settings.uiScale");
         if matches_query(&query, &[&general_title, &scale_label]) {
-            let current_scale_id = active.scale_id();
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for (idx, key) in UI_SCALE_KEYS.iter().enumerate() {
-                let id_str = match idx {
-                    0 => "auto",
-                    1 => "compact",
-                    2 => "default",
-                    3 => "comfortable",
-                    _ => "large",
-                };
-                let selected = current_scale_id == id_str;
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-scale-{id_str}")),
-                        t(key),
-                        selected,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::UiScale(idx), cx);
-                        }
-                    })),
-                );
-            }
-            general_rows.push(form_row(scale_label, row.into_any_element(), None));
+            let current_scale_idx = scale_index(active.scale_id());
+            let options = UI_SCALE_KEYS
+                .iter()
+                .enumerate()
+                .map(|(idx, key)| SegmentOption::new(idx, t(key)))
+                .collect();
+            let control = ui::SegmentedControl::new(
+                "settings-ui-scale",
+                scale_label.clone(),
+                options,
+                current_scale_idx,
+            )
+            .disabled(!editable)
+            .on_change(move |idx, _, cx| {
+                if can_edit_settings(cx) {
+                    Settings::set_preference(PreferenceEdit::UiScale(idx), cx);
+                }
+            })
+            .into_any_element();
+            general_rows.push(form_row(scale_label, control, None));
         }
 
         let title_bar_label = t("settings.systemTitleBar");
         if matches_query(&query, &[&general_title, &title_bar_label]) {
-            let next_val = !active.system_title_bar;
             general_rows.push(switch_row(
-                "settings-system-title-bar",
-                title_bar_label,
-                None,
-                active.system_title_bar,
+                ui::Switch::new("settings-system-title-bar", active.system_title_bar)
+                    .size(SwitchSize::Sm)
+                    .label(title_bar_label)
+                    .disabled(!editable)
+                    .on_change(move |checked, _, cx| {
+                        if can_edit_settings(cx) {
+                            Settings::set_preference(PreferenceEdit::SystemTitleBar(checked), cx);
+                        }
+                    }),
                 true,
-                Box::new(move |_, _, _, cx| {
-                    if editable {
-                        Settings::set_preference(PreferenceEdit::SystemTitleBar(next_val), cx);
-                    }
-                }),
             ));
         }
 
         let author_label = t("settings.author");
         let author_desc = t("settings.authorDescription");
         if matches_query(&query, &[&general_title, &author_label, &author_desc]) {
-            let apply_label = t("toolbar.save");
             let author_control = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(tokens::SPACE_3XL * scale))
+                .w_full()
+                .min_w_0()
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
-                    viewer.commit_author_name(cx);
+                    viewer.sync_author_name(cx);
                     cx.stop_propagation();
                 }))
-                .child(div().min_w_0().child(page.author.clone()))
                 .child(
-                    div()
-                        .id("settings-author-save")
-                        .role(Role::Button)
-                        .aria_label(apply_label.clone())
-                        .keyboard_control(theme)
-                        .px(px(tokens::SPACE_5XL * scale))
-                        .py(px(tokens::SPACE_MD * scale))
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.hover))
-                        .child(apply_label)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            viewer.commit_author_name(cx);
-                        })),
+                    ui::text_field(
+                        &page.author,
+                        "settings-author",
+                        t("settings.authorPlaceholder"),
+                        cx,
+                    )
+                    .icon(Some("ph:user"))
+                    .disabled(!editable),
                 )
                 .into_any_element();
             general_rows.push(form_row(author_label, author_control, Some(author_desc)));
@@ -710,128 +841,73 @@ impl Viewer {
 
         let zoom_label = t("settings.defaultZoom");
         if matches_query(&query, &[&viewer_title, &zoom_label]) {
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for (idx, preset) in ZOOMS.iter().enumerate() {
-                let label = match *preset {
-                    "fit-width" => t("zoom.fitWidth"),
-                    "fit-height" => t("zoom.fitHeight"),
-                    other => format!("{other}%"),
-                };
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-zoom-{preset}")),
-                        label,
-                        active.zoom == idx,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::DefaultZoomPreset(idx), cx);
-                        }
-                    })),
-                );
-            }
-            viewer_rows.push(form_row(zoom_label, row.into_any_element(), None));
+            let control = ui::select(&page.zoom, "settings-default-zoom", zoom_label.clone(), cx)
+                .disabled(!editable)
+                .into_any_element();
+            viewer_rows.push(form_row(zoom_label, control, None));
         }
 
         let view_mode_label = t("settings.defaultViewMode");
         if matches_query(&query, &[&viewer_title, &view_mode_label]) {
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for mode in ViewMode::ALL {
-                let label = match mode {
-                    ViewMode::Single => t("zoom.singlePage"),
-                    ViewMode::Facing => t("zoom.facingPages"),
-                    ViewMode::FacingFirstSingle => t("zoom.facingWithFirstSingle"),
-                };
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-view-mode-{}", mode.as_str())),
-                        label,
-                        active.default_view_mode == mode,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::DefaultViewMode(mode), cx);
-                        }
-                    })),
-                );
-            }
-            viewer_rows.push(form_row(view_mode_label, row.into_any_element(), None));
+            let control = ui::select(
+                &page.view_mode,
+                "settings-default-view-mode",
+                view_mode_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
+            viewer_rows.push(form_row(view_mode_label, control, None));
         }
 
         let scroll_label = t("settings.defaultScrollMode");
         if matches_query(&query, &[&viewer_title, &scroll_label]) {
-            let control = div()
-                .flex()
-                .flex_wrap()
-                .gap(px(tokens::SPACE_SM * scale))
-                .child(
-                    choice_chip(
-                        "settings-scroll-continuous".into(),
-                        t("settings.scrollContinuous"),
-                        active.continuous,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(
-                                PreferenceEdit::DefaultContinuousScroll(true),
-                                cx,
-                            );
-                        }
-                    })),
-                )
-                .child(
-                    choice_chip(
-                        "settings-scroll-paged".into(),
-                        t("settings.scrollPageByPage"),
-                        !active.continuous,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(
-                                PreferenceEdit::DefaultContinuousScroll(false),
-                                cx,
-                            );
-                        }
-                    })),
-                )
-                .into_any_element();
+            let control = ui::select(
+                &page.scroll_mode,
+                "settings-default-scroll-mode",
+                scroll_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
             viewer_rows.push(form_row(scroll_label, control, None));
         }
 
         let remember_label = t("settings.rememberDocumentView");
         if matches_query(&query, &[&viewer_title, &remember_label]) {
-            let next_val = !active.remember_view;
             viewer_rows.push(switch_row(
-                "settings-remember-view",
-                remember_label,
-                None,
-                active.remember_view,
+                ui::Switch::new("settings-remember-view", active.remember_view)
+                    .size(SwitchSize::Sm)
+                    .label(remember_label)
+                    .disabled(!editable)
+                    .on_change(move |checked, _, cx| {
+                        if can_edit_settings(cx) {
+                            Settings::set_preference(
+                                PreferenceEdit::RememberDocumentView(checked),
+                                cx,
+                            );
+                        }
+                    }),
                 true,
-                Box::new(move |_, _, _, cx| {
-                    if editable {
-                        Settings::set_preference(
-                            PreferenceEdit::RememberDocumentView(next_val),
-                            cx,
-                        );
-                    }
-                }),
             ));
         }
 
         let eq_label = t("zoom.equalizePageWidths");
         if matches_query(&query, &[&viewer_title, &eq_label]) {
-            let next_val = !active.equalize_page_widths;
             viewer_rows.push(switch_row(
-                "settings-equalize-widths",
-                eq_label,
-                None,
-                active.equalize_page_widths,
+                ui::Switch::new("settings-equalize-widths", active.equalize_page_widths)
+                    .size(SwitchSize::Sm)
+                    .label(eq_label)
+                    .disabled(!editable)
+                    .on_change(move |checked, _, cx| {
+                        if can_edit_settings(cx) {
+                            Settings::set_preference(
+                                PreferenceEdit::EqualizePageWidths(checked),
+                                cx,
+                            );
+                        }
+                    }),
                 true,
-                Box::new(move |_, _, _, cx| {
-                    if editable {
-                        Settings::set_preference(PreferenceEdit::EqualizePageWidths(next_val), cx);
-                    }
-                }),
             ));
         }
 
@@ -841,7 +917,7 @@ impl Viewer {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .min_h(px(32.0 * scale))
+                .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
                 .gap(px(tokens::SPACE_3XL * scale));
             for swatch in ANNOTATION_SWATCHES {
                 let selected = active.default_annotation_color.eq_ignore_ascii_case(swatch)
@@ -872,7 +948,7 @@ impl Viewer {
                         })
                         .cursor_pointer()
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            if editable {
+                            if can_edit_settings(cx) {
                                 Settings::set_preference(
                                     PreferenceEdit::DefaultAnnotationColor(swatch_str.clone()),
                                     cx,
@@ -886,26 +962,15 @@ impl Viewer {
 
         let mem_label = t("settings.tabMemoryPolicy");
         if matches_query(&query, &[&viewer_title, &mem_label]) {
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for policy in TabMemoryPolicy::ALL {
-                let label = match policy {
-                    TabMemoryPolicy::Conservative => t("settings.tabMemoryConservative"),
-                    TabMemoryPolicy::Aggressive => t("settings.tabMemoryAggressive"),
-                };
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-tab-mem-{}", policy.as_str())),
-                        label,
-                        active.tab_memory_policy == policy,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::TabMemoryPolicy(policy), cx);
-                        }
-                    })),
-                );
-            }
-            viewer_rows.push(form_row(mem_label, row.into_any_element(), None));
+            let control = ui::select(
+                &page.tab_memory,
+                "settings-tab-memory",
+                mem_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
+            viewer_rows.push(form_row(mem_label, control, None));
         }
 
         if !viewer_rows.is_empty() {
@@ -922,38 +987,44 @@ impl Viewer {
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
         if matches_query(&query, &[&save_title, &opt_label, &opt_desc]) {
-            let next_val = !active.optimize_pdf_on_save_as;
             save_rows.push(switch_row(
-                "settings-optimize-save-as",
-                opt_label,
-                Some(opt_desc),
-                active.optimize_pdf_on_save_as,
+                ui::Switch::new("settings-optimize-save-as", active.optimize_pdf_on_save_as)
+                    .size(SwitchSize::Sm)
+                    .label(opt_label)
+                    .description(opt_desc)
+                    .disabled(!editable)
+                    .on_change(move |checked, _, cx| {
+                        if can_edit_settings(cx) {
+                            Settings::set_preference(
+                                PreferenceEdit::OptimizePdfOnSaveAs(checked),
+                                cx,
+                            );
+                        }
+                    }),
                 false,
-                Box::new(move |_, _, _, cx| {
-                    if editable {
-                        Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(next_val), cx);
-                    }
-                }),
             ));
         }
         let unenc_label = t("settings.suppressUnencryptedSaveNotice");
         let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
         if matches_query(&query, &[&save_title, &unenc_label, &unenc_desc]) {
-            let next_val = !active.suppress_unencrypted_save_notice;
             save_rows.push(switch_row(
-                "settings-suppress-unencrypted",
-                unenc_label,
-                Some(unenc_desc),
-                active.suppress_unencrypted_save_notice,
-                false,
-                Box::new(move |_, _, _, cx| {
-                    if editable {
+                ui::Switch::new(
+                    "settings-suppress-unencrypted",
+                    active.suppress_unencrypted_save_notice,
+                )
+                .size(SwitchSize::Sm)
+                .label(unenc_label)
+                .description(unenc_desc)
+                .disabled(!editable)
+                .on_change(move |checked, _, cx| {
+                    if can_edit_settings(cx) {
                         Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(next_val),
+                            PreferenceEdit::SuppressUnencryptedSaveNotice(checked),
                             cx,
                         );
                     }
                 }),
+                false,
             ));
         }
         if !save_rows.is_empty() {
@@ -966,43 +1037,31 @@ impl Viewer {
         let pen_mode_label = t("annotations.penTabletMode");
         let pen_mode_desc = t("annotations.penTabletModeDescription");
         if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
-            let next_val = !active.pen_tablet_mode;
             pen_rows.push(switch_row(
-                "settings-pen-tablet-mode",
-                pen_mode_label,
-                Some(pen_mode_desc),
-                active.pen_tablet_mode,
+                ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
+                    .size(SwitchSize::Sm)
+                    .label(pen_mode_label)
+                    .description(pen_mode_desc)
+                    .disabled(!editable)
+                    .on_change(move |checked, _, cx| {
+                        if can_edit_settings(cx) {
+                            Settings::set_preference(PreferenceEdit::PenTabletMode(checked), cx);
+                        }
+                    }),
                 false,
-                Box::new(move |_, _, _, cx| {
-                    if editable {
-                        Settings::set_preference(PreferenceEdit::PenTabletMode(next_val), cx);
-                    }
-                }),
             ));
         }
         let pen_pressure_label = t("settings.penPressure");
         if matches_query(&query, &[&pen_title, &pen_pressure_label]) {
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for pressure in PenPressure::ALL {
-                let label = match pressure {
-                    PenPressure::Off => t("settings.penPressureOff"),
-                    PenPressure::Normal => t("settings.penPressureNormal"),
-                    PenPressure::Strong => t("settings.penPressureStrong"),
-                };
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-pen-pressure-{}", pressure.as_str())),
-                        label,
-                        active.pen_pressure == pressure,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::PenPressure(pressure), cx);
-                        }
-                    })),
-                );
-            }
-            pen_rows.push(form_row(pen_pressure_label, row.into_any_element(), None));
+            let control = ui::select(
+                &page.pen_pressure,
+                "settings-pen-pressure",
+                pen_pressure_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
+            pen_rows.push(form_row(pen_pressure_label, control, None));
         }
         if !pen_rows.is_empty() {
             sections.push(section_band("settings-section-pen", pen_title, pen_rows));
@@ -1014,27 +1073,14 @@ impl Viewer {
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
         if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
-            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
-            for mode in PerformanceMode::ALL {
-                let label = match mode {
-                    PerformanceMode::Auto => t("settings.performanceModeAuto"),
-                    PerformanceMode::Low => t("settings.performanceModeLow"),
-                    PerformanceMode::Medium => t("settings.performanceModeMedium"),
-                    PerformanceMode::High => t("settings.performanceModeHigh"),
-                };
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-perf-{}", mode.as_str())),
-                        label,
-                        active.performance_mode == mode,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::PerformanceMode(mode), cx);
-                        }
-                    })),
-                );
-            }
+            let control = ui::select(
+                &page.performance_mode,
+                "settings-performance-mode",
+                perf_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
             sections.push(section_band(
                 "settings-section-performance",
                 perf_title,
@@ -1045,7 +1091,7 @@ impl Viewer {
                         .whitespace_normal()
                         .child(perf_intro)
                         .into_any_element(),
-                    form_row(perf_label, row.into_any_element(), Some(perf_desc)),
+                    form_row(perf_label, control, Some(perf_desc)),
                 ],
             ));
         }
@@ -1108,35 +1154,35 @@ impl Viewer {
             &query,
             &[&asst_title, &asst_desc, &mcp_label, &mcp_desc, &guide_label],
         ) {
-            let next_asst = !active.assistant;
             let asst_rows = vec![
                 switch_row(
-                    "settings-assistant-panel",
-                    t("settings.assistantPanelToggle"),
-                    Some(asst_desc),
-                    active.assistant,
+                    ui::Switch::new("settings-assistant-panel", active.assistant)
+                        .size(SwitchSize::Sm)
+                        .label(t("settings.assistantPanelToggle"))
+                        .description(asst_desc)
+                        .disabled(!editable)
+                        .on_change(move |checked, _, cx| {
+                            if can_edit_settings(cx) {
+                                Settings::set_preference(
+                                    PreferenceEdit::AssistantPanelEnabled(checked),
+                                    cx,
+                                );
+                            }
+                        }),
                     false,
-                    Box::new(move |_, _, _, cx| {
-                        if editable {
-                            Settings::set_preference(
-                                PreferenceEdit::AssistantPanelEnabled(next_asst),
-                                cx,
-                            );
-                        }
-                    }),
                 ),
                 switch_row(
-                    "settings-agent-mcp",
-                    mcp_label,
-                    Some(mcp_desc),
-                    active.agent_mcp,
+                    ui::Switch::new("settings-agent-mcp", active.agent_mcp)
+                        .size(SwitchSize::Sm)
+                        .label(mcp_label)
+                        .description(mcp_desc)
+                        .disabled(!editable)
+                        .on_change(move |checked, _, cx| {
+                            if can_edit_settings(cx) {
+                                Settings::set_agent_mcp(checked, cx);
+                            }
+                        }),
                     false,
-                    Box::new(move |_, _, _, cx| {
-                        if editable {
-                            let next = !cx.global::<Settings>().active.agent_mcp;
-                            Settings::set_agent_mcp(next, cx);
-                        }
-                    }),
                 ),
                 div()
                     .pt(px(tokens::SPACE_SM * scale))
@@ -1204,7 +1250,6 @@ impl Viewer {
             ));
         }
 
-        let search_label = t("settings.search");
         let error_banner = settings.error.map(|key| {
             div()
                 .id("settings-page-error")
@@ -1228,11 +1273,15 @@ impl Viewer {
             .border_color(theme.border)
             .child(
                 div()
-                    .id("settings-search-wrap")
-                    .aria_label(search_label)
                     .w_full()
                     .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
-                    .child(page.search.clone()),
+                    .child(ui::search_field(
+                        &page.search,
+                        "settings-search",
+                        t("settings.search"),
+                        t("search.clearSearchLabel"),
+                        cx,
+                    )),
             );
 
         let mut bands = div()
@@ -1279,10 +1328,10 @@ impl Viewer {
                     .controls
                     .settings_page
                     .as_ref()
-                    .is_some_and(|p| !p.search.read(cx).text().is_empty());
+                    .is_some_and(|p| !p.search.read(cx).text(cx).is_empty());
                 if had_text {
                     if let Some(page) = &viewer.controls.settings_page {
-                        page.search.update(cx, Field::clear_text);
+                        page.search.update(cx, |s, cx| s.clear(window, cx));
                     }
                     cx.notify();
                 } else {
@@ -1344,7 +1393,7 @@ mod tests {
             assert!(viewer.is_settings_page());
             assert!(viewer.overlay(window, cx).is_some());
 
-            // Non-empty search clears cleanly via Field::clear_text; Escape closes back to Start page.
+            // SearchField updates and clears cleanly; Escape closes back to Start page.
             let search = viewer
                 .controls
                 .settings_page
@@ -1352,10 +1401,33 @@ mod tests {
                 .unwrap()
                 .search
                 .clone();
-            search.update(cx, |field, cx| field.set_text("dark", window, cx));
-            assert_eq!(search.read(cx).text(), "dark");
-            search.update(cx, Field::clear_text);
-            assert_eq!(search.read(cx).text(), "");
+            search.update(cx, |s, cx| s.set_text("dark", window, cx));
+            assert_eq!(search.read(cx).text(cx), "dark");
+            search.update(cx, |s, cx| s.clear(window, cx));
+            assert_eq!(search.read(cx).text(cx), "");
+
+            // Select entities sync when Settings changes externally.
+            let language = viewer
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .language
+                .clone();
+            let view_mode = viewer
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .view_mode
+                .clone();
+            Settings::set_preference(PreferenceEdit::Locale(3), cx);
+            Settings::set_preference(PreferenceEdit::DefaultViewMode(ViewMode::Facing), cx);
+            if let Some(page) = viewer.controls.settings_page.as_mut() {
+                page.sync_from_settings(cx);
+            }
+            assert_eq!(language.read(cx).selected(), Some(&3));
+            assert_eq!(view_mode.read(cx).selected(), Some(&ViewMode::Facing));
 
             let esc = gpui::KeyDownEvent {
                 keystroke: gpui::Keystroke::parse("escape").unwrap(),
@@ -1394,6 +1466,7 @@ mod tests {
             "settings.systemTitleBar",
             "settings.author",
             "settings.authorDescription",
+            "settings.authorPlaceholder",
             "settings.viewerDefaults",
             "settings.defaultZoom",
             "settings.defaultViewMode",
@@ -1447,6 +1520,7 @@ mod tests {
             "dialogs.combineFiles",
             "menu.combineFiles",
             "about.version",
+            "search.clearSearchLabel",
             "searchResults.noResults",
             "emptyState.start",
             "emptyState.openFileEllipsis",
