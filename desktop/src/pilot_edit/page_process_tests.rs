@@ -758,7 +758,9 @@ fn painted_labels(path: &Path) {
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
     ];
     for id in [5, 6] {
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{id} 0 R] >>"));
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{id} 0 R] >>"
+        ));
     }
     for i in 0..2 {
         objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (label-{i}) /Contents (Original label) /Rect [30 60 230 115] /DA (/F 18 Tf 0 g) /AP << /N 7 0 R >> >>", 3 + i));
@@ -766,7 +768,10 @@ fn painted_labels(path: &Path) {
     objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 200 55] /Resources << /Font << /F 8 0 R >> /Extra 9 0 R >> /Length {} >>\nstream\n{appearance}\nendstream", appearance.len()));
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>".into());
     let size = 600 * 1024;
-    objects.push(format!("<< /Length {size} >>\nstream\n{}\nendstream", "x".repeat(size)));
+    objects.push(format!(
+        "<< /Length {size} >>\nstream\n{}\nendstream",
+        "x".repeat(size)
+    ));
     write_pdf(path, objects);
 }
 
@@ -776,7 +781,11 @@ fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
     let mut doc = check_pdf("painted-labels", painted_labels);
     let pages = boxes(&doc);
     let render = |page: usize| {
-        let result = Command::new("pdftoppm").args(["-r", "72", "-f", &page.to_string(), "-singlefile"]).arg(&doc.source).output().unwrap();
+        let result = Command::new("pdftoppm")
+            .args(["-r", "72", "-f", &page.to_string(), "-singlefile"])
+            .arg(&doc.source)
+            .output()
+            .unwrap();
         assert!(result.status.success() && result.stdout.starts_with(b"P6"));
         result.stdout
     };
@@ -786,7 +795,9 @@ fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
         assert_eq!(entity.fields.contains_key("recoveryData"), i == 0);
         let mut draft = super::NoteDraft::editing(entity).unwrap();
         draft.text = "Changed label".into();
-        doc.edits.accept_note(PilotEdit::prepare_note(draft, *page).unwrap()).unwrap();
+        doc.edits
+            .accept_note(PilotEdit::prepare_note(draft, *page).unwrap())
+            .unwrap();
     }
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     for (i, original) in originals.iter().enumerate() {
@@ -795,20 +806,31 @@ fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
     assert!(doc.edits.undo() && doc.edits.undo());
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     for (i, original) in originals.iter().enumerate() {
-        assert!(&render(i + 1) == original, "original appearance on page {}", i + 1);
+        assert!(
+            &render(i + 1) == original,
+            "original appearance on page {}",
+            i + 1
+        );
     }
 }
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
-    let mut doc = check_pdf("long-label", |path| write_pdf(path, vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".into(),
-    ]));
+    let mut doc = check_pdf("long-label", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".into(),
+            ],
+        )
+    });
     let pages = boxes(&doc);
-    doc.edits.free_text(0, pages[0], [60., 660., 330., 696.], 22., "First").unwrap();
+    doc.edits
+        .free_text(0, pages[0], [60., 660., 330., 696.], 22., "First")
+        .unwrap();
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     let mut doc = check_pdf("long-label-reopened", |path| {
         fs::copy(&doc.source, path).unwrap();
@@ -816,8 +838,13 @@ fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     let original = doc.edits.live().next().unwrap().clone();
     assert_eq!(original.fields["fontSize"].as_f64(), Some(22.));
     let mut draft = super::NoteDraft::editing(&original).unwrap();
-    draft.text = (1..=8).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
-    doc.edits.accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap()).unwrap();
+    draft.text = (1..=8)
+        .map(|n| format!("Line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    doc.edits
+        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .unwrap();
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
     assert_eq!(saved.identity.pdf_ref, original.identity.pdf_ref);
@@ -830,4 +857,48 @@ fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     let undone = doc.edits.get(&original.identity.id).unwrap();
     assert_eq!(undone.fields["text"], "First");
     assert!((super::kinds::bounds(undone).unwrap().height - before.height).abs() < 1e-5);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {
+    use super::geometry::{Rect, label_page};
+    let mut doc = check("turned-labels", 2);
+    let pages = boxes(&doc);
+    for (i, rotation) in [270, 90].into_iter().enumerate() {
+        let page = pages[i];
+        let upright = label_page(page, rotation);
+        // Drag 180 points across the top of the turned page. Only the
+        // painted rectangle must be inside the page after the turn.
+        let displayed = Rect {
+            left: 0.05,
+            top: 0.05,
+            width: 0.9,
+            height: 0.12,
+        };
+        let mut draft =
+            super::NoteDraft::label(i as u32, displayed.label_in(upright, page), 18., rotation);
+        draft.text = "Turn test".into();
+        doc.edits
+            .accept_note(PilotEdit::prepare_note(draft, page).unwrap())
+            .unwrap();
+    }
+    let accessible = doc.edits.note_edits(&pages).added;
+    assert_eq!(accessible.len(), 2);
+    for note in accessible {
+        let [l, b, r, t] = note.rect;
+        assert!((r - l - 36.).abs() < 0.01 && (t - b - 180.).abs() < 0.01);
+    }
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 2);
+    for (i, rotation) in [270, 90].into_iter().enumerate() {
+        assert_eq!(saved[i].fields["rotation"], rotation);
+        assert_eq!(saved[i].fields["fontSize"].as_f64(), Some(18.));
+        let frame = super::kinds::bounds(&saved[i])
+            .unwrap()
+            .label_in(pages[i], label_page(pages[i], rotation));
+        assert!((frame.width * 200. - 180.).abs() < 0.01);
+        assert!((frame.left - 0.05).abs() < 1e-5 && (frame.top - 0.05).abs() < 1e-5);
+    }
 }

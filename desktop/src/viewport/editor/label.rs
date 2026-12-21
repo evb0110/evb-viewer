@@ -134,7 +134,8 @@ impl Viewer {
             label.layout(label.initial()),
             label.size,
             label.rotation,
-        ).colored(color);
+        )
+        .colored(color);
         self.open_draft(Ok(note), Some(label), window, cx)
     }
 
@@ -168,31 +169,52 @@ mod tests {
 
     #[gpui::test]
     fn horizontal_label_drag_uses_the_width_in_the_turned_view(cx: &mut gpui::TestAppContext) {
-        use crate::viewport::{editor::Tool, tab::tests::editable_tab};
         use crate::selection::layer::Placement;
+        use crate::viewport::{editor::Tool, tab::tests::editable_tab};
         let (dir, view, cx) = editable_tab("label-view-rotation", cx);
         for rotation in [90, 270, 0, 180] {
             for page_rotation in [0, 90] {
-                cx.update(|window, cx| view.update(cx, |viewer, cx| {
-                    viewer.rotation = rotation;
-                    let page = PageBox { view_box: [-15., 38., 597., 830.], user_unit: 1., rotation: page_rotation };
-                    let (matrix, w, h) = crate::layout::page_transform(
-                        page.view_box, 1., 1., (page_rotation + rotation) % 360,
-                    );
-                    let doc = viewer.document.as_mut().unwrap();
-                    doc.pages[0] = page;
-                    doc.text.place(std::iter::once(Placement {
-                        number: 1, view: page.view_box, matrix,
-                        bounds: gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(w as f32), px(h as f32))),
-                    }));
-                    viewer.arm(Tool::Text, cx);
-                    assert!(viewer.note_pointer(point(px(200.), px(200.)), window, cx));
-                    assert!(viewer.finish_label(point(px(380.), px(200.)), window, cx));
-                    let draft = viewer.editor.note_draft(cx).unwrap();
-                    let width = draft.marker().unwrap().width * page.turned_size(0).0;
-                    assert!((width - 180.).abs() < 0.01, "view {rotation}, page {page_rotation}, width {width}");
-                    viewer.cancel_note(window, cx);
-                }));
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.rotation = rotation;
+                        let page = PageBox {
+                            view_box: [-15., 38., 597., 830.],
+                            user_unit: 1.,
+                            rotation: page_rotation,
+                        };
+                        let (matrix, w, h) = crate::layout::page_transform(
+                            page.view_box,
+                            1.,
+                            1.,
+                            (page_rotation + rotation) % 360,
+                        );
+                        let doc = viewer.document.as_mut().unwrap();
+                        doc.pages[0] = page;
+                        doc.text.place(std::iter::once(Placement {
+                            number: 1,
+                            view: page.view_box,
+                            matrix,
+                            bounds: gpui::Bounds::new(
+                                point(px(0.), px(0.)),
+                                gpui::size(px(w as f32), px(h as f32)),
+                            ),
+                        }));
+                        viewer.arm(Tool::Text, cx);
+                        assert!(viewer.note_pointer(point(px(200.), px(200.)), window, cx));
+                        assert!(viewer.finish_label(point(px(380.), px(200.)), window, cx));
+                        let draft = viewer.editor.note_draft(cx).unwrap();
+                        let width = draft.marker().unwrap().width * page.turned_size(0).0;
+                        assert_eq!(
+                            draft.annotation().fields["rotation"],
+                            (360 - rotation) % 360
+                        );
+                        assert!(
+                            (width - 180.).abs() < 0.01,
+                            "view {rotation}, page {page_rotation}, width {width}"
+                        );
+                        viewer.cancel_note(window, cx);
+                    })
+                });
             }
         }
         let _ = std::fs::remove_dir_all(dir);

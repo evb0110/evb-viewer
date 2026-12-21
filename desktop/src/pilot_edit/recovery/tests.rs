@@ -712,3 +712,32 @@ fn valid_source_fields_stay_and_unknown_keys_go() {
         "page: null is the default page"
     );
 }
+
+#[test]
+fn a_turned_label_recovers_if_its_painted_frame_is_on_the_page() {
+    let edits = PilotEdit::new("unused.pdf".into(), None);
+    let page = page(0);
+    let turned = crate::pilot_edit::geometry::label_page(page, 270);
+    let displayed = Rect {
+        left: 0.05,
+        top: 0.05,
+        width: 0.9,
+        height: 0.12,
+    };
+    let mut draft = NoteDraft::label(0, displayed.label_in(turned, page), 12., 270);
+    draft.text = "Turned".into();
+    let notes = NoteDrafts::from([("tab".into(), draft)]);
+    let mut output = encode(&edits, &notes, "book", 2).unwrap();
+    let read = decode(&output, &directory(), &manifest(), "claimed", |_| {
+        Some(page)
+    })
+    .unwrap();
+    assert_eq!(read.notes, notes);
+    output["annotationRecovery"]["payload"]["drafts"][0]["geometry"]["left"] = (-1.).into();
+    assert!(
+        decode(&output, &directory(), &manifest(), "claimed", |_| Some(
+            page
+        ))
+        .is_err()
+    );
+}

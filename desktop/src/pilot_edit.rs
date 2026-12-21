@@ -39,8 +39,8 @@ mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
-mod original_labels;
 pub mod optimize;
+mod original_labels;
 pub use kinds::{
     AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_SCAN_PAGES,
 };
@@ -158,6 +158,23 @@ struct Slot {
     originals: std::sync::OnceLock<original_labels::Originals>,
 }
 
+impl Slot {
+    /// Each copy needs the original bytes and exclusive access to the file cursor.
+    fn opened_at(&self, revision: &str) -> Result<std::sync::MutexGuard<'_, File>, Error> {
+        use std::io::Seek;
+        let mut file = self
+            .opened
+            .as_ref()
+            .map(|file| file.lock().unwrap())
+            .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
+            .ok_or_else(|| {
+                Error::new("revision", "The source changed. Your edits are still open.")
+            })?;
+        file.rewind()?;
+        Ok(file)
+    }
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -270,10 +287,20 @@ impl NoteDraft {
         rect: [f64; 4],
         font_size: f64,
     ) -> Result<Self, Error> {
-        Ok(Self::label(page_index, geometry::Rect::from_pdf(page, rect)?, font_size, 0))
+        Ok(Self::label(
+            page_index,
+            geometry::Rect::from_pdf(page, rect)?,
+            font_size,
+            0,
+        ))
     }
 
-    pub(crate) fn label(page_index: u32, rect: geometry::Rect, font_size: f64, rotation: u16) -> Self {
+    pub(crate) fn label(
+        page_index: u32,
+        rect: geometry::Rect,
+        font_size: f64,
+        rotation: u16,
+    ) -> Self {
         Self {
             base: Arc::new(entity(
                 Kind::TextBox,
@@ -397,18 +424,8 @@ fn ensure_directory<'a>(
         let created = if moved {
             // The file was moved or deleted after it opened: its bytes are still the open handle's. The
             // edits go on a copy of them with no destination, so Save asks for Save As.
-            let opened = document
-                .opened
-                .as_ref()
-                .map(|file| file.lock().unwrap())
-                .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
-                .ok_or_else(changed)?;
-            let mut copy = |out: &mut File| {
-                use std::io::{Seek, SeekFrom};
-                let mut reader = &*opened;
-                reader.seek(SeekFrom::Start(0))?;
-                std::io::copy(&mut reader, out).map(drop)
-            };
+            let mut opened = document.opened_at(revision)?;
+            let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
             DocumentDirectory::create(
                 store,
                 Name::File(&name),
@@ -961,7 +978,10 @@ impl PilotEdit {
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.grew_from {
                 if kinds::bounds(current) != Some(before) {
-                    return Err(Error::new("changed", "The text box moved. Your draft was kept."));
+                    return Err(Error::new(
+                        "changed",
+                        "The text box moved. Your draft was kept.",
+                    ));
                 }
                 patch.insert("rect".into(), note.entity.fields["rect"].clone());
             }
@@ -1511,11 +1531,14 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
         let rotation = note.fields["rotation"].as_u64().unwrap_or(0) as u16;
         let upright = geometry::label_page(page, rotation);
         let mut rect = before.label_in(page, upright);
-        note.fields["rect"] = json!(geometry::Rect {
-            top: 0.,
-            height: 1.,
-            ..rect
-        }.label_in(upright, page));
+        note.fields["rect"] = json!(
+            geometry::Rect {
+                top: 0.,
+                height: 1.,
+                ..rect
+            }
+            .label_in(upright, page)
+        );
         let (_, full) = shape_label(&note, page)?;
         let lines = full["lineCount"]
             .as_u64()
@@ -2174,9 +2197,15 @@ pub(crate) fn read_image(path: &Path) -> Result<Vec<u8>, Error> {
 
 /// A FreeText note's PDF rectangle on its page.
 fn note_rect(entity: &Entity, pages: &[PageBox]) -> Option<[f64; 4]> {
-    let page = pages.get(entity.page_index as usize)?;
-    let rect: geometry::Rect = serde_json::from_value(entity.fields["rect"].clone()).ok()?;
-    rect.pdf(*page).ok()
+    let page = *pages.get(entity.page_index as usize)?;
+    let rect = kinds::bounds(entity)?;
+    let rotation = entity
+        .fields
+        .get("rotation")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let upright = geometry::label_page(page, rotation as u16);
+    rect.label_in(page, upright).pdf(upright).ok()
 }
 
 fn unique_name() -> String {
