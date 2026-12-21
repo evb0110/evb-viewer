@@ -41,6 +41,13 @@ Packaged desktop builds ship the full notice index and upstream license texts un
   - `subsetter` 0.2.6 (MIT OR Apache-2.0; upstream `NOTICE` attributes MIT-licensed code adapted from `ttf-parser` and `fonttools`, reproduced in `resources/third-party-notices/licenses/Hayro-and-Rust-PDF-Crates.txt`), `hayro-jpeg2000` 0.6.0 (Apache-2.0 OR MIT, locally patched at `native/hayro-jpeg2000`, with CC0-1.0 ICC profiles), `zune-jpeg` 0.5.16-rc4 / `zune-core` 0.5.4 (MIT), `unicode-linebreak` 0.1.5 (Apache-2.0), `zlib-rs` (Zlib), and ICU4X `yoke` / `zerofrom` crates (Unicode-3.0, `resources/third-party-notices/licenses/Unicode-3.0.txt`).
   - **wasi-libc and musl** ([WebAssembly/wasi-libc](https://github.com/WebAssembly/wasi-libc)): `crt1-reactor.o` and `libc.a` from the pinned Rust `wasm32-wasip1-threads` sysroot are statically linked into the threaded browser module `public/wasm/evb-engine-threads.wasm`. Licensed under Apache-2.0 WITH LLVM-exception, Apache-2.0, and MIT (`resources/third-party-notices/licenses/wasi-libc.txt`, `resources/third-party-notices/licenses/Apache-2.0.txt`), with `musl` portions under MIT (`resources/third-party-notices/licenses/musl.txt`).
 
+## Desktop Assistant and Chat UI
+
+- **T3 Code provider handling, model manifest, and chat UI** ([pingdotgg/t3code](https://github.com/pingdotgg/t3code), revision `1feecb371338c3fc3bbb3f0d859d837f5b0ed020`; MIT, Copyright (c) 2026 T3 Tools Inc.):
+  - `electron/features/agent/t3ModelManifest.json` is copied unchanged from upstream `apps/server/src/provider/model-manifest.json` and is also embedded in the native desktop assistant (`desktop/src/assistant/models.rs`).
+  - Provider instance discovery, shell environment setup, Codex/Claude/Pi runtime handling, MCP extension injection (`scripts/evb-pi-mcp-extension.mjs` and `desktop/src/assistant/mcp/contract.json`), native provider ordering (`desktop/src/assistant/providers/`), settings status, and chat UI components (rewritten in Vue under `app/modules/agent-panel/` and `app/modules/workspace-shell/agent/`) adapt logic from T3 Code while keeping EVB Viewer's own document tools, transport, lifecycle, and settings.
+  - License texts: `resources/third-party-notices/licenses/T3-Code-MIT.txt` and `public/licenses/THIRD-PARTY-NOTICES.txt`.
+
 ## Desktop Native Resources
 
 - On Windows, the Microsoft Visual C++ runtime DLLs are bundled unmodified beside each Windows native executable (`evb-engine.exe`, `evb-windows-job-launcher.exe`) that imports them, copied at packaging time from the build host's installed redistributable.

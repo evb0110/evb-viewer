@@ -10,8 +10,10 @@ PDFium/Foxit standard fonts, Adobe CMap resources, and CC0 ICC profiles;
 Vello/Linebender; Brotli; and ICU4X Unicode-3.0 crates), PDF page operations
 (including PDFium/Foxit fallback fonts, Tesseract glyphless pdf.ttf,
 zune-jpeg, and hayro-jpeg2000), adapted Mozilla PDF.js page layer
-CSS and font tables (Apache License 2.0), OCR, DjVu, bundled
-UI/annotation fonts, and packaged desktop workflows.
+CSS and font tables (Apache License 2.0), T3 Code bundled model manifest and
+adapted assistant provider handling and chat UI (pingdotgg/t3code, MIT License,
+Copyright (c) 2026 T3 Tools Inc.), OCR, DjVu, bundled UI/annotation fonts, and
+packaged desktop workflows.
 
 This software is based in part on the work of the Independent JPEG Group.
 
