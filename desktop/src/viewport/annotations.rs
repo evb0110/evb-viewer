@@ -22,6 +22,9 @@ pub(super) struct Carry {
     pub page_index: u32,
     pub start: [f64; 2],
     pub last: [f64; 2],
+    /// Keep the original press in window coordinates until the pointer
+    /// moves six logical pixels. Scrolling the page is not a drag.
+    press: Option<Point<Pixels>>,
     /// The press took the corner handle: the gesture resizes instead of moving.
     pub resize: bool,
 }
@@ -103,6 +106,7 @@ impl Viewer {
                 page_index,
                 start: at,
                 last: at,
+                press: Some(position),
                 resize: true,
             });
             return true;
@@ -129,6 +133,7 @@ impl Viewer {
                 page_index,
                 start: at,
                 last: at,
+                press: Some(position),
                 resize: false,
             });
         }
@@ -140,9 +145,17 @@ impl Viewer {
         let Some(carry) = self.editor.carry.as_mut() else {
             return false;
         };
-        let Some(doc) = &self.document else {
+        let Some(doc) = &mut self.document else {
             return false;
         };
+        if let Some(press) = carry.press {
+            let delta = position - press;
+            if f32::from(delta.x).hypot(f32::from(delta.y)) < 6. {
+                return true;
+            }
+            carry.press = None;
+            doc.refresh_slices(Some(&carry.id));
+        }
         let Some(page) = doc.pages.get(carry.page_index as usize).copied() else {
             return false;
         };
@@ -156,9 +169,20 @@ impl Viewer {
         true
     }
 
+    /// Remove the transient display edit both on drop and on cancellation.
+    pub(super) fn take_carry(&mut self) -> Option<Carry> {
+        let carry = self.editor.carry.take()?;
+        if carry.press.is_none()
+            && let Some(doc) = &mut self.document
+        {
+            doc.refresh_slices(None);
+        }
+        Some(carry)
+    }
+
     /// Ends a carry: the move joins the history as one command.
     pub(super) fn drop_carry(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(carry) = self.editor.carry.take() else {
+        let Some(carry) = self.take_carry() else {
             return false;
         };
         let (dx, dy) = carry.offset();
@@ -288,7 +312,11 @@ impl Viewer {
         let Some(edits) = &doc.edits else {
             return;
         };
-        let carry = self.editor.carry.as_ref();
+        let carry = self
+            .editor
+            .carry
+            .as_ref()
+            .filter(|carry| carry.press.is_none());
         for entity in edits.note_icons().chain(edits.overlays()) {
             if carry.is_some_and(|carry| carry.id == entity.identity.id) {
                 continue;

@@ -176,14 +176,14 @@ impl Document {
             self.labels = PageLabels::from_ranges(ranges, self.pages.len());
         }
         self.edits = Some(edits);
-        self.refresh_slices();
+        self.refresh_slices(None);
     }
 
-    fn refresh_slices(&mut self) {
+    fn refresh_slices(&mut self, hide: Option<&str>) {
         self.changed_pages = self
             .edits
             .iter()
-            .flat_map(PilotEdit::displays)
+            .flat_map(|edits| edits.displays(hide))
             .map(|(page, slice)| {
                 let digest = tiles::digest(slice.to_string().as_bytes());
                 (page, (slice, digest))
@@ -539,7 +539,7 @@ impl Viewer {
         .detach();
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
-                viewer.cancel_capture(cx);
+                viewer.cancel_pointer(cx);
             }
         })
         .detach();
@@ -829,7 +829,7 @@ impl Viewer {
             && let Some(edits) = &mut document.edits
             && edits.discard_preview(digest)
         {
-            document.refresh_slices();
+            document.refresh_slices(None);
             self.editor
                 .feedback("The note preview failed. Your note is still available to save.");
         }
@@ -1462,7 +1462,7 @@ impl Viewer {
             }
             return;
         }
-        if self.sketch_end(cx) || self.stroke_end(cx) || self.drop_carry(cx) {
+        if self.release_annotation(event.position, cx) {
             cx.notify();
             return;
         }
@@ -1552,6 +1552,10 @@ impl Viewer {
                 }
             }
         }
+        if key == "escape" && self.cancel_annotation() {
+            cx.notify();
+            return;
+        }
         if self.annotation_key(key, modifiers.shift, window, cx) {
             return;
         }
@@ -1565,7 +1569,7 @@ impl Viewer {
                 self.entry.pop();
             }
             "escape" => {
-                self.editor.reset_tools();
+                self.editor.disarm();
                 self.area_armed = false;
                 self.drag = None;
                 self.entry.clear();

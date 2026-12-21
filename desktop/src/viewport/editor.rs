@@ -221,6 +221,15 @@ impl Editor {
         }
     }
 
+    pub(super) fn disarm(&mut self) {
+        if !self.blocked() {
+            self.tool = None;
+            self.message.clear();
+            self.notice = None;
+            self.tools = false;
+        }
+    }
+
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;

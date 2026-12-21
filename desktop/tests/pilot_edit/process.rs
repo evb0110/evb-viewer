@@ -49,7 +49,7 @@ fn saved_undo_and_redo() {
     let preview = session.free_text(0, page, rect, 14., NOTE).unwrap();
     fs::write(root.join("preview.pdf"), preview).unwrap();
     assert!(session.dirty());
-    assert_eq!(session.displays().count(), 1);
+    assert_eq!(session.displays(None).count(), 1);
     let changed = root.join("changed.pdf");
     assert_eq!(
         session
@@ -90,7 +90,7 @@ fn saved_undo_and_redo() {
         assert!(!session.dirty());
         assert!(session.appearances().is_empty());
         assert_eq!(session.overlays().count(), 0);
-        assert_eq!(session.displays().count(), 0);
+        assert_eq!(session.displays(None).count(), 0);
         assert_eq!(fs::read(&source).unwrap(), original);
         assert_eq!(fs::read(&previous).unwrap(), before);
         let bytes = fs::read(&output).unwrap();
