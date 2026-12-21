@@ -21,7 +21,7 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 const WIDTH: f32 = 400.;
 
@@ -44,7 +44,8 @@ enum Tool {
 enum State {
     Loading,
     Ready {
-        page: Page,
+        /// Shared with every paragraph's observer: a page's text and layout are large.
+        page: Rc<Page>,
         fields: Vec<Entity<Field>>,
     },
     Empty,
@@ -62,7 +63,7 @@ pub(super) struct Review {
     message: Option<(&'static str, bool)>,
     applying: bool,
     /// The page whose corrections were applied, to carry its paragraph directions to the new reading.
-    applied: Option<Page>,
+    applied: Option<Rc<Page>>,
     _load: Option<Task<()>>,
     _changes: Vec<Subscription>,
 }
@@ -157,6 +158,7 @@ impl Viewer {
                         document.review.committed(&applied, Some(&page))
                     });
                 }
+                let page = Rc::new(page);
                 let fields = self.review_fields(&page, cx);
                 State::Ready { page, fields }
             }
@@ -178,7 +180,7 @@ impl Viewer {
     }
 
     /// One field per paragraph, holding the draft's text; each edit goes to the document's draft.
-    fn review_fields(&mut self, page: &Page, cx: &mut Context<Self>) -> Vec<Entity<Field>> {
+    fn review_fields(&mut self, page: &Rc<Page>, cx: &mut Context<Self>) -> Vec<Entity<Field>> {
         let draft = self.review_draft(page, cx);
         self.review._changes.clear();
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -383,7 +385,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn review_apply(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn review_apply(&mut self, page: Rc<Page>, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
