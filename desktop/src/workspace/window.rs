@@ -19,6 +19,7 @@ use super::{
     layout::{Direction, Node, Orientation},
     model::{Model, Pane, Removed, new_id},
     session,
+    tab_menu::{self, TabCommand},
 };
 use crate::{
     engine::Error,
@@ -33,10 +34,10 @@ use crate::{
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role,
-    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowId,
-    WindowOptions, canvas, div, prelude::*, px, relative, size,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
+    Render, Role, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, canvas, div, prelude::*, px, relative, size,
 };
 use serde_json::json;
 use std::{
@@ -151,6 +152,13 @@ pub(super) fn window_title(file_name: &str) -> String {
         kept.push_str(grapheme);
     }
     format!("{}…", kept.trim_end())
+}
+
+/// An open tab menu: the tab it was opened on, the view that shows it and its commands.
+struct OpenTabMenu {
+    tab: String,
+    surface: EntityId,
+    commands: Vec<TabCommand>,
 }
 
 /// A workspace window. Its root view is the component layer's `Root`
@@ -269,6 +277,7 @@ pub struct WorkspaceWindow {
     dragging: Option<String>,
     /// The title the platform window shows now.
     title: String,
+    tab_menu: Option<OpenTabMenu>,
     ready: Option<oneshot::Sender<()>>,
     _activation: Option<Subscription>,
     _restore_focus: Subscription,
@@ -397,6 +406,7 @@ impl WorkspaceWindow {
             dragging: None,
             // The first frame names the window.
             title: String::new(),
+            tab_menu: None,
             ready,
             _activation: Some(activation),
             // A button can disappear when its action succeeds (clear history,
@@ -545,12 +555,124 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn tab_menu(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.activate_tab(tab, window, cx)
-            && let Some(viewer) = self.active_viewer()
-        {
-            viewer.update(cx, |viewer, cx| viewer.tab_menu(window, cx));
+    /// Opens `tab`'s menu on its pane's shown view. Nothing changes until a command is chosen.
+    pub(super) fn tab_menu(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.model.pane_of(tab) else {
+            return;
+        };
+        let Some(surface) = pane
+            .active
+            .as_deref()
+            .and_then(|shown| self.interactive_viewer(shown))
+            .cloned()
+        else {
+            return;
+        };
+        let me = window.window_handle().window_id();
+        let context = tab_menu::Context {
+            index: pane.tabs.iter().position(|t| t == tab).unwrap_or_default(),
+            pane_tabs: pane.tabs.len(),
+            window_tabs: self.tabs.len(),
+            moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
+            can_split: self.model.can_split(),
+            has_file: self.tabs[tab].read(cx).file(cx).is_some(),
+            others: session::workspaces(cx)
+                .into_iter()
+                .filter(|other| other.window_id() != me)
+                .filter_map(|other| Some((other, other.read(cx).ok()?.title().to_owned())))
+                .collect(),
+        };
+        let settings = cx.global::<Settings>();
+        let (commands, rows): (Vec<_>, Vec<_>) =
+            tab_menu::commands(&context, &settings.active.strings)
+                .into_iter()
+                .unzip();
+        let mut title = self.tabs[tab].read(cx).title(cx);
+        if title.is_empty() {
+            title = settings.active.strings.text("tabs.newTab").to_owned();
         }
+        session::log(json!({"event": "tab-menu", "tab": tab, "rows": rows}), cx);
+        if surface.update(cx, |viewer, cx| {
+            viewer.show_choices(title, rows, window, cx)
+        }) {
+            self.tab_menu = Some(OpenTabMenu {
+                tab: tab.to_owned(),
+                surface: surface.entity_id(),
+                commands,
+            });
+        }
+    }
+
+    /// The chosen command acts on the tab the menu was opened on, in front (W17).
+    fn run_tab_command(
+        &mut self,
+        tab: &str,
+        command: TabCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tabs.contains_key(tab) {
+            return;
+        }
+        self.activate(tab, window, cx);
+        let pane_tabs = self
+            .model
+            .pane_of(tab)
+            .map(|pane| pane.tabs.clone())
+            .unwrap_or_default();
+        let index = pane_tabs.iter().position(|t| t == tab).unwrap_or_default();
+        match command {
+            TabCommand::NewTab => self.run(Action::NewTab, window, cx),
+            TabCommand::Close => self.close_tab(tab, window, cx),
+            TabCommand::CloseOthers | TabCommand::CloseToRight => {
+                let closing = pane_tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| match command {
+                        TabCommand::CloseOthers => *i != index,
+                        _ => *i > index,
+                    })
+                    .map(|(_, t)| t.clone())
+                    .collect::<Vec<_>>();
+                // An unsaved tab asks first and comes to the front to ask.
+                for other in closing {
+                    self.close_tab(&other, window, cx);
+                }
+            }
+            TabCommand::SplitRight | TabCommand::SplitDown => {
+                let direction = if command == TabCommand::SplitRight {
+                    Direction::Right
+                } else {
+                    Direction::Down
+                };
+                // A PDF gets a second view; anything else an empty pane (`splitEditorInto`).
+                let linked = self
+                    .tabs
+                    .get(tab)
+                    .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+                self.split(direction, linked, window, cx);
+            }
+            TabCommand::RevealInFolder => {
+                if let Some(path) = self.tabs.get(tab).and_then(|v| v.read(cx).file(cx)) {
+                    cx.reveal_path(&path);
+                }
+            }
+            TabCommand::CopyPath => {
+                if let Some(viewer) = self.tabs.get(tab).cloned() {
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.menu_command(Action::CopyPath, window, cx)
+                    });
+                }
+            }
+            TabCommand::MoveToNewWindow => self.transfer(tab, Target::NewWindow, window, cx),
+            TabCommand::MoveToWindow(handle) => {
+                self.transfer(tab, Target::Window(handle), window, cx)
+            }
+        }
+        session::log(
+            json!({"event": "tab-command", "tab": tab, "command": format!("{command:?}")}),
+            cx,
+        );
     }
 
     /// The name the platform and the Window menu give this window (W20).
@@ -864,6 +986,14 @@ impl WorkspaceWindow {
                 self.arrived(tab, ok, window, cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
+            TabEvent::Chosen(index) => {
+                let surface = self.tabs.get(tab).map(Entity::entity_id);
+                if let Some(menu) = self.tab_menu.take_if(|menu| Some(menu.surface) == surface)
+                    && let Some(&command) = menu.commands.get(*index)
+                {
+                    self.run_tab_command(&menu.tab, command, window, cx);
+                }
+            }
             TabEvent::Unlock(path) => {
                 let path = path.clone();
                 if let Some(viewer) = self.tabs.get(tab).cloned() {
@@ -1474,7 +1604,16 @@ impl WorkspaceWindow {
         written: Option<oneshot::Sender<bool>>,
         cx: &mut Context<Self>,
     ) {
-        if !self.checkpoint_due || !session::persists(cx) {
+        if !session::persists(cx) {
+            // A session without a store (a diagnostic run) keeps no checkpoint, so a receipt has
+            // nothing to wait for, as `checkpoints_written` answers. A tab move completes instead
+            // of rolling back on a write that never happens.
+            if let Some(written) = written {
+                let _ = written.send(true);
+            }
+            return;
+        }
+        if !self.checkpoint_due {
             return;
         }
         self.checkpoint_due = false;

@@ -129,6 +129,8 @@ pub enum TabEvent {
         ok: bool,
     },
     Workspace(Action),
+    /// The row chosen from a list the window showed here (`Viewer::show_choices`).
+    Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
     /// An explicit command such as Combine opens its result in front.

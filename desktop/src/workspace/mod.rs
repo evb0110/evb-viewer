@@ -7,6 +7,7 @@
 //! - `checkpoint`: the old app's `workspaces/<window>.json`, and the start-up claim.
 //! - `recent`: recent files and reading positions.
 //! - `window`: the window root, tab strips, splits, the close handshake and tab transfer.
+//! - `tab_menu`: a tab's context menu commands.
 //! - `session`: the owner across windows, start-up restore, activation, quit and the updater's hooks.
 pub mod actions;
 pub mod checkpoint;
@@ -17,4 +18,5 @@ pub mod model;
 pub mod navigation;
 pub mod recent;
 pub mod session;
+pub mod tab_menu;
 pub mod window;

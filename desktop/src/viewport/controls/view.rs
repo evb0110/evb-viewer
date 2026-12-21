@@ -909,6 +909,12 @@ impl Viewer {
                     .map(|action| (text(cx, action.descriptor().1), action.hint()))
                     .collect(),
             ),
+            Panel::Choices { rows, .. } => (
+                "",
+                rows.iter()
+                    .map(|row| (row.clone(), String::new()))
+                    .collect(),
+            ),
             Panel::Recent(entries) => {
                 let mut rows = entries
                     .iter()
@@ -960,7 +966,10 @@ impl Viewer {
                 unreachable!("rendered above")
             }
         };
-        let title = text(cx, title);
+        let title = match &dialog.panel {
+            Panel::Choices { title, .. } => title.clone(),
+            _ => text(cx, title),
+        };
         let mut panel = div()
             .id(&dialog.focus)
             .role(Role::Dialog)

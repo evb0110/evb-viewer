@@ -41,6 +41,12 @@ enum Panel {
         pages: Option<Targets>,
     },
     Recent(Vec<Entry>),
+    /// A list the window shows on this view's surface, such as a tab's menu (W17). The chosen row
+    /// goes back to the window as `TabEvent::Chosen`.
+    Choices {
+        title: String,
+        rows: Vec<String>,
+    },
     ClearRecent,
     Settings,
     Updates,
@@ -325,24 +331,36 @@ impl Viewer {
         );
     }
 
-    pub(crate) fn tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use Action::*;
-        let focus = self.focus_state(window, cx);
-        let actions: Vec<_> = [CopyPath, SplitRight, SplitDown, MoveTabToNewWindow, Close]
-            .into_iter()
-            .filter(|action| action.state(focus).enabled)
-            .collect();
-        if !actions.is_empty() {
-            self.show_panel(
-                Panel::Commands {
-                    actions,
-                    target: focus.document,
-                    pages: None,
-                },
-                window,
-                cx,
-            );
+    /// Shows the window's `rows` on this view's command list, unless a dialog or a running task owns
+    /// the view. The window's own list stays separate from this surface (W17).
+    pub(crate) fn show_choices(
+        &mut self,
+        title: String,
+        rows: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if rows.is_empty() || !self.accepts_input() {
+            return false;
         }
+        self.show_panel(Panel::Choices { title, rows }, window, cx);
+        true
+    }
+
+    /// The window's menu runs one of this view's own commands, as its menu row would.
+    pub(crate) fn menu_command(
+        &mut self,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.document.as_ref().map(|doc| doc.id);
+        self.dispatch(action, Origin::Menu, target, window, cx);
+    }
+
+    /// The file this view's document was opened from or last saved to.
+    pub(crate) fn file(&self, cx: &App) -> Option<PathBuf> {
+        self.saved_path(cx).map(std::path::Path::to_path_buf)
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -473,6 +491,7 @@ impl Viewer {
                     .map(|action| action.descriptor().0.to_owned())
                     .collect(),
             ),
+            Panel::Choices { rows, .. } => ("choices", rows.clone()),
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
             Panel::Numbering(_) => ("numbering", Vec::new()),
@@ -925,6 +944,13 @@ impl Viewer {
                 self.dismiss(window, cx);
                 self.dispatch_on(action, Origin::Menu, target, pages, window, cx);
             }
+            Panel::Choices { rows, .. } => {
+                if index >= rows.len() {
+                    return;
+                }
+                self.dismiss(window, cx);
+                cx.emit(super::TabEvent::Chosen(index));
+            }
         }
         cx.notify();
     }
@@ -970,6 +996,7 @@ impl Viewer {
                 Panel::Recent(entries) => entries.len() + 1,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Commands { actions, .. } => actions.len(),
+                Panel::Choices { rows, .. } => rows.len(),
                 Panel::Page(_) => return true,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Numbering(_) => return self.numbering_key(event, window, cx),
