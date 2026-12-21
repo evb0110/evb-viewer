@@ -3289,7 +3289,14 @@ mod tests {
 
     #[test]
     fn dense_trusted_foreground_on_a_pale_plate_stays_bilevel() {
-        let source = pale_photo_plate_fixture();
+        // The plate alone, without the fixture's dashed scanner edge: an outer
+        // acquisition zone owns that edge, and this test is about the plate.
+        let mut source = pale_photo_plate_fixture();
+        for y in 0..source.height() {
+            for x in 0..4 {
+                source.set(x, y, 240);
+            }
+        }
         assert!(has_pale_tonal_structure(&source));
         let mut trusted_foreground = BinaryImage::new(source.width(), source.height());
         for y in 0..source.height() {

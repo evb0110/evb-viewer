@@ -5,7 +5,9 @@
 //! input remove exactly the marks the plan measured, and a pinned cut replays
 //! its sealed endpoints instead of remeasuring the raw band.
 //!
-//! Ownership is a few narrow, Y-monotone ribbons on the upright source sheet.
+//! Ownership is a few Y-monotone ribbons on the upright source sheet: narrow
+//! ones along vertical acquisition marks, and at most one per side spanning
+//! that side's outer acquisition zone.
 //! Each ribbon is a run of knots `(y, left, right)`, each coordinate a u16
 //! fraction of the sheet's full extent, packed little-endian and base64
 //! encoded. The caller rasterizes ribbons on its own grid with conservative
@@ -16,10 +18,10 @@ use crate::OrthogonalRotation;
 use serde::{Deserialize, Serialize};
 
 pub const SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION: u32 = 1;
-pub const MAX_OWNERSHIP_RIBBONS: usize = 4;
+pub const MAX_OWNERSHIP_RIBBONS: usize = 8;
 pub const MAX_RIBBON_KNOTS: usize = 32;
 /// The serialized record's cap, ribbons and leaf boundaries included.
-pub const MAX_SOURCE_CLEANUP_GEOMETRY_BYTES: usize = 2048;
+pub const MAX_SOURCE_CLEANUP_GEOMETRY_BYTES: usize = 4096;
 const KNOT_BYTES: usize = 6;
 const UNIT: f64 = u16::MAX as f64;
 const BOUNDARY_EPSILON: f64 = 1e-6;
@@ -427,9 +429,11 @@ mod tests {
         assert!(record(vec![truncated])
             .validate(OrthogonalRotation::None, None)
             .is_err());
-        assert!(record(vec![encode_ribbon(&good); 5])
-            .validate(OrthogonalRotation::None, None)
-            .is_err());
+        assert!(
+            record(vec![encode_ribbon(&good); MAX_OWNERSHIP_RIBBONS + 1])
+                .validate(OrthogonalRotation::None, None)
+                .is_err()
+        );
         assert!(record(vec![encode_ribbon(&good)])
             .validate(OrthogonalRotation::Clockwise90, None)
             .is_err());

@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::source_geometry::{
-    SourceCleanupGeometry, SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+    SourceCleanupGeometry, MAX_OWNERSHIP_RIBBONS, SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
 use crate::OrthogonalRotation;
 
@@ -902,4 +902,128 @@ fn pale_paper_shading_beside_outer_rail_neither_vetoes_junction_nor_splits_ribbo
             "outer rail was left unowned at row {y}"
         );
     }
+}
+
+/// The leaf's own edge 12 mm in from the raster edge, broken as a bilevel
+/// scan breaks it.
+fn broken_leaf_edge(sheet: &mut Sheet, x: usize) -> Vec<usize> {
+    let rows: Vec<usize> = (60..740).step_by(9).collect();
+    for &y in &rows {
+        sheet.fill(x, y, 2, 6, 0);
+    }
+    rows
+}
+
+#[test]
+fn a_broken_leaf_edge_deep_in_the_outer_margin_is_owned_with_what_lies_beyond_it() {
+    let mut sheet = Sheet::new().text_blocks();
+    let rows = broken_leaf_edge(&mut sheet, 70);
+    let specks = [(20, 150), (35, 420), (50, 610)];
+    for (x, y) in specks {
+        sheet.fill(x, y, 2, 2, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for y in rows {
+        assert!(
+            mask.get(70, y + 2),
+            "edge fragment at row {y} stays in the page"
+        );
+    }
+    for (x, y) in specks {
+        assert!(mask.get(x, y), "speck beyond the edge at row {y} stays");
+    }
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+    assert!(!covers_any(&mask, 700, 80, 400, 640));
+}
+
+#[test]
+fn a_comb_column_with_fanned_leaf_edges_beside_it_is_owned_whole() {
+    let mut sheet = Sheet::new().text_blocks();
+    let dashes = comb_dashes(&mut sheet);
+    // The other leaves' edges fan out beside the comb as broken streaks.
+    let mut streaks = Vec::new();
+    for (index, x) in [52usize, 57, 63].into_iter().enumerate() {
+        for y in (30 + index * 7..760).step_by(23) {
+            let column = x + y / 250;
+            sheet.fill(column, y, 1, 15, 0);
+            streaks.push((column, y + 7));
+        }
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for &(x, y) in &dashes {
+        assert!(mask.get(x, y), "dash at row {y} stays in the page");
+    }
+    for &(x, y) in &streaks {
+        assert!(
+            mask.get(x, y),
+            "leaf edge streak at row {y} stays in the page"
+        );
+    }
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+}
+
+#[test]
+fn a_leaf_edge_along_the_tail_is_owned_and_the_text_above_it_is_not() {
+    let mut sheet = Sheet::new().text_blocks();
+    // The leaf's bottom edge 3 mm above the raster edge, broken, running the
+    // sheet's width.
+    let pieces: Vec<usize> = (4..1192).step_by(11).collect();
+    for &x in &pieces {
+        sheet.fill(x, HEIGHT - 18, 8, 2, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for x in pieces {
+        assert!(
+            mask.get(x + 3, HEIGHT - 17),
+            "tail edge at column {x} stays"
+        );
+    }
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+    assert!(!covers_any(&mask, 700, 80, 400, 640));
+}
+
+#[test]
+fn a_margin_rule_joined_to_its_cross_rules_stays_authored() {
+    let mut sheet = Sheet::new();
+    // A table's outer rule deep in the margin, its cross rules running in.
+    sheet.fill(60, 100, 2, 600, 0);
+    for y in (100..=700).step_by(100) {
+        sheet.fill(60, y, 440, 2, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(!covers_any(&mask, 60, 100, 2, 600));
+}
+
+#[test]
+fn a_marginal_note_cut_by_the_raster_edge_keeps_the_outer_zone_off() {
+    let mut sheet = Sheet::new().text_blocks();
+    broken_leaf_edge(&mut sheet, 70);
+    // A marginal note's glyphs, the first cut by the scan's edge.
+    for (x, width) in [(0usize, 5usize), (9, 7), (20, 6)] {
+        sheet.fill(x, 400, width, 11, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(!covers_any(&mask, 0, 400, 26, 11));
+}
+
+#[test]
+fn a_running_head_and_its_rule_near_the_head_stay_authored() {
+    let mut sheet = Sheet::new().text_blocks();
+    // A running head and folio over a head rule that spans the print, not
+    // the sheet, with clean paper below it.
+    let mut marks = Vec::new();
+    for glyph in 0..12 {
+        sheet.fill(100 + glyph * 11, 24, 7, 11, 0);
+        marks.push((103 + glyph * 11, 29));
+    }
+    for glyph in 0..3 {
+        sheet.fill(470 + glyph * 9, 24, 6, 11, 0);
+        marks.push((472 + glyph * 9, 29));
+    }
+    sheet.fill(100, 42, 997, 2, 0);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for (x, y) in marks {
+        assert!(!mask.get(x, y), "running head mark at column {x} was owned");
+    }
+    assert!(!covers_any(&mask, 100, 42, 997, 2));
 }

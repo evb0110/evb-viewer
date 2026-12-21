@@ -16,8 +16,8 @@ export const SCAN_CLEANUP_PRINT_LANDMARK_KINDS = [
     'head-center',
 ] as const satisfies readonly TScanCleanupPrintLandmarkKind[];
 export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION = 1;
-export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_MAX_BYTES = 2048;
-export const SCAN_CLEANUP_OWNERSHIP_MAX_RIBBONS = 4;
+export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_MAX_BYTES = 4096;
+export const SCAN_CLEANUP_OWNERSHIP_MAX_RIBBONS = 8;
 export const SCAN_CLEANUP_OWNERSHIP_MAX_KNOTS = 32;
 /** The largest physical displacement a horizontal anchor may ask for. */
 export const SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS = 14_400;
