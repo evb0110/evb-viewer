@@ -2533,6 +2533,153 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A window of inert PDFs with these names, drawn.
+fn window_of(
+    scratch: &str,
+    names: &[&str],
+    cx: &mut gpui::TestAppContext,
+) -> (PathBuf, WorkspaceHandle, gpui::VisualTestContext) {
+    let root = crate::store::testing::scratch(scratch);
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds = names
+            .iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            })
+            .collect();
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+    }
+    (root, handle, view)
+}
+
+#[gpui::test]
+fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("strip-drop", &["one.pdf", "two.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::NewPaneRight);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tab, pane) = handle
+        .update(&mut view, |w, _, _| {
+            let first = &w.agent_tabs().1[0];
+            (first.0.clone(), first.1.clone())
+        })
+        .unwrap();
+    let tab = view
+        .debug_bounds(Box::leak(format!("tab-{tab}").into_boxed_str()))
+        .unwrap();
+    let list = view
+        .debug_bounds(Box::leak(format!("tab-list-{pane}").into_boxed_str()))
+        .unwrap();
+    // On a tab, and on the strip's padding before the tabs.
+    let spots = [
+        tab.center(),
+        gpui::point(list.left() + gpui::px(2.), list.center().y),
+    ];
+    for (index, position) in spots.into_iter().enumerate() {
+        let path = root.join(format!("dropped-{index}.pdf"));
+        let mut paths = gpui::ExternalPaths(Default::default());
+        paths.0.push(path.clone());
+        view.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        view.simulate_event(gpui::FileDropEvent::Submit { position });
+        let queued = view.update(|_, cx| crate::application::queued_for_test(cx));
+        assert!(
+            queued.contains(&path),
+            "drop {index} at {position:?}: {queued:?}"
+        );
+    }
+    let active = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            tabs.iter()
+                .find(|tab| Some(tab.0) == active)
+                .map(|tab| tab.1.clone())
+        })
+        .unwrap();
+    assert_eq!(active, Some(pane), "the dropped-on pane takes the files");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext) {
+    let long = format!("{}.pdf", "A very long synthetic document name ".repeat(4));
+    let (root, handle, mut view) = window_of("tab-title", &["a.pdf", "b.pdf"], cx);
+    let shortened = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| {
+                let tabs: Vec<_> = w.agent_tabs().1.iter().map(|tab| tab.0.clone()).collect();
+                tabs.iter()
+                    .map(|tab| w.shortened_tab_for_test(tab))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    assert_eq!(shortened(&mut view), [false, false]);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let path = root.join(&long);
+            w.open_prepared(path, window, cx)
+        })
+        .unwrap();
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+    }
+    assert_eq!(shortened(&mut view).last(), Some(&true));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("new-tab-open", &["one.pdf"], cx);
+    let viewer = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    // A second view of this document.
+    view.update(|_, cx| {
+        viewer.update(cx, |viewer, cx| {
+            let seed = viewer.linked_seed(cx).unwrap();
+            cx.emit(crate::viewport::TabEvent::OpenView {
+                document: seed.shared,
+                path: None,
+                view: Box::new(seed.view.unwrap()),
+            });
+        })
+    });
+    view.run_until_parked();
+    // A recent file that is not open: a new tab takes it.
+    view.update(|_, cx| {
+        viewer.update(cx, |_, cx| {
+            cx.emit(crate::viewport::TabEvent::OpenInNewTab(
+                root.join("two.pdf"),
+            ));
+        })
+    });
+    view.run_until_parked();
+    let panes: Vec<String> = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs().1.iter().map(|tab| tab.1.clone()).collect()
+        })
+        .unwrap();
+    assert_eq!(panes.len(), 3);
+    assert!(panes.iter().all(|pane| *pane == panes[0]));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("tab-strip-into-view");

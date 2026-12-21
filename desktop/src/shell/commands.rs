@@ -501,6 +501,7 @@ impl Action {
             Action::PreviousPage => "PageUp".into(),
             Action::NextPage => "PageDown".into(),
             Reader(Settings) => mod_key(false, ","),
+            Reader(Fullscreen) if is_mac => "⌃⌘F".into(),
             Reader(Fullscreen) => "F11".into(),
             Reader(Save) => mod_key(false, "S"),
             Reader(SaveAs) => mod_key(true, "S"),
@@ -1047,6 +1048,9 @@ fn install_key_bindings(cx: &mut App) {
     // Bind primary (displayed) shortcuts first: GPUI's macOS menu builder picks
     // the earliest matching binding for an action as its displayed key equivalent.
     let mut bindings = vec![
+        // Before F11, so the macOS menu shows the system's fullscreen shortcut.
+        #[cfg(target_os = "macos")]
+        load_binding("cmd-ctrl-f", Fullscreen, context, cx),
         load_binding("ctrl-tab", NextTab, context, cx),
         load_binding("ctrl-shift-tab", PreviousTab, context, cx),
         load_binding(secondary!("b"), ToggleSidebar, context, cx),
@@ -1054,6 +1058,8 @@ fn install_key_bindings(cx: &mut App) {
         load_binding(secondary!("\\"), NewPaneRight, context, cx),
         load_binding(secondary!("q"), Quit, context, cx),
         load_binding("f11", Fullscreen, context, cx),
+        load_binding("f3", field::NextMatch, context, cx),
+        load_binding("shift-f3", field::PreviousMatch, context, cx),
         load_binding("f10", AppMenu, context, cx),
         load_binding(secondary!("o"), Open, context, cx),
         load_binding(secondary!("p"), Print, context, cx),
@@ -1368,6 +1374,24 @@ mod tests {
                 (secondary!("shift-d"), Action::PenTabletMode),
                 (secondary!("shift-b"), Action::NewWhiteboard),
             ];
+            for (keys, expected) in [
+                ("f3", &field::NextMatch as &dyn gpui::Action),
+                ("shift-f3", &field::PreviousMatch),
+            ] {
+                let stroke = Keystroke::parse(keys).unwrap();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[stroke], &workspace);
+                assert_eq!(bindings.len(), 1, "{keys} is bound once");
+                assert!(bindings[0].action().partial_eq(expected), "{keys}");
+            }
+            if cfg!(target_os = "macos") {
+                assert_eq!(
+                    resolve("cmd-ctrl-f", &workspace),
+                    Some(Action::Reader(Command::Fullscreen))
+                );
+            }
             for &(keys, expected) in cases {
                 assert_eq!(
                     resolve(keys, &workspace),

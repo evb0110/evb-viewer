@@ -458,7 +458,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn accepts_input(&self) -> bool {
+    pub(crate) fn accepts_input(&self) -> bool {
         !self.editor.busy()
             && !self.controls.picker
             && self.controls.dialog.is_none()

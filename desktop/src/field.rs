@@ -25,6 +25,8 @@ actions!(
         CancelZoom,
         CommitSearch,
         PreviousSearch,
+        NextMatch,
+        PreviousMatch,
         CancelSearch,
         Backspace,
         Delete,

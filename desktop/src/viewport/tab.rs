@@ -169,6 +169,18 @@ pub struct ViewState {
     scan: bool,
 }
 
+impl ViewState {
+    #[cfg(test)]
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+
+    pub(super) fn go_to(&mut self, anchor: Anchor) {
+        self.page = anchor.page;
+        self.anchor = Some(anchor);
+    }
+}
+
 fn zoom_mode(zoom: Zoom) -> &'static str {
     match zoom {
         Zoom::FitWidth => "fit-width",
@@ -256,6 +268,14 @@ pub enum TabEvent {
     Unlock(PathBuf),
     /// An explicit command such as Combine opens its result in front.
     OpenDocument(Entity<SharedDocument>),
+    /// Another view of this tab's document opens beside it, at `view`'s place.
+    OpenView {
+        document: Option<Entity<SharedDocument>>,
+        path: Option<PathBuf>,
+        view: Box<ViewState>,
+    },
+    /// A recent file opens in a new tab and this one stays.
+    OpenInNewTab(PathBuf),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -692,7 +712,7 @@ impl Viewer {
         view.history.follow(&place);
     }
 
-    fn capture_view(&self, history: bool) -> ViewState {
+    pub(super) fn capture_view(&self, history: bool) -> ViewState {
         ViewState {
             page: self.page,
             zoom: self.zoom,

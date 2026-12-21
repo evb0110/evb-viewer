@@ -51,7 +51,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
     time::Duration,
@@ -368,6 +368,8 @@ pub struct WorkspaceWindow {
     tab_bounds: HashMap<String, Bounds<Pixels>>,
     /// Per-tab focus handles for arrow/Home/End keyboard navigation along the strip.
     tab_focuses: HashMap<String, FocusHandle>,
+    /// Tabs whose painted title is cut short: hovering one shows the whole name.
+    shortened_tabs: HashSet<String>,
     /// Per-pane horizontal scroll handles for overflowing tab strips.
     tab_scrolls: HashMap<String, ScrollHandle>,
     /// Tab and pointer position where a middle-button press began (closed on matching release).
@@ -597,6 +599,7 @@ impl WorkspaceWindow {
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
             tab_focuses: HashMap::new(),
+            shortened_tabs: HashSet::new(),
             tab_scrolls: HashMap::new(),
             middle_press: None,
             empty_strip_down: None,
@@ -969,6 +972,11 @@ impl WorkspaceWindow {
     pub(super) fn tab_scroll_offset_for_test(&self, pane: &str) -> Option<(Pixels, Pixels)> {
         let scroll = self.tab_scrolls.get(pane)?;
         Some((scroll.offset().x, scroll.max_offset().x))
+    }
+
+    #[cfg(test)]
+    pub(super) fn shortened_tab_for_test(&self, tab: &str) -> bool {
+        self.shortened_tabs.contains(tab)
     }
 
     /// Opens `tab`'s menu on its pane's shown view, at the pointer `at`, else under the tab (Shift+F10).
@@ -1786,6 +1794,38 @@ impl WorkspaceWindow {
                 cx.notify();
             }
             TabEvent::OpenDocument(document) => self.open_shared(document.clone(), window, cx),
+            TabEvent::OpenView {
+                document,
+                path,
+                view,
+            } => {
+                let pane = self.model.pane_of(tab).map(|pane| pane.id.clone());
+                let seed = Seed {
+                    pane,
+                    ..Seed::of(TabSeed {
+                        shared: document.clone(),
+                        path: path.clone(),
+                        view: Some((**view).clone()),
+                        ..TabSeed::default()
+                    })
+                };
+                let id = self.add(seed, false, window, cx);
+                self.activate(&id, window, cx);
+            }
+            TabEvent::OpenInNewTab(path) => {
+                // An open file only comes to the front, so it needs no new tab.
+                let open = self
+                    .tabs
+                    .values()
+                    .any(|viewer| viewer.read(cx).file(cx).as_ref() == Some(path));
+                if !open {
+                    if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
+                        self.select_pane(&pane, cx);
+                    }
+                    self.run(Action::NewTab, window, cx);
+                }
+                session::open_recent(path.clone(), cx);
+            }
         }
     }
 
@@ -2363,6 +2403,7 @@ impl WorkspaceWindow {
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
+        self.shortened_tabs.remove(tab);
         self.tab_focuses.remove(tab);
         if self
             .middle_press
@@ -3207,18 +3248,59 @@ impl WorkspaceWindow {
                         cx.new(|_| dragged.clone())
                     })
                     .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .on_drop(cx.listener({
+                        let pane = pane.id.clone();
+                        move |workspace, paths: &gpui::ExternalPaths, window, cx| {
+                            workspace.open_dropped(paths, &pane, window, cx)
+                        }
+                    }))
                     .on_drop(
                         cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
                             workspace.drop_on_tab(&dragged.tab, &drop_target, window, cx)
                         }),
                     )
-                    .child(
+                    .when(self.shortened_tabs.contains(tab), |el| {
+                        el.tooltip(ui::tooltip(title.clone(), ""))
+                            .tooltip_show_delay(Duration::from_millis(800))
+                    })
+                    .child({
+                        let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
+                        let (workspace, tab) = (cx.entity(), tab.clone());
+                        let measured = text.clone();
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(format!("\u{2068}{title}\u{2069}")),
-                    )
+                            .child(text)
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let style = window.text_style();
+                                        let size = style.font_size.to_pixels(window.rem_size());
+                                        let run = style.to_run(measured.len());
+                                        let width = window
+                                            .text_system()
+                                            .shape_line(measured, size, &[run], None)
+                                            .width;
+                                        let shortened = width > bounds.size.width + px(0.5);
+                                        workspace.update(cx, |workspace, _| {
+                                            let changed = if shortened {
+                                                workspace.shortened_tabs.insert(tab)
+                                            } else {
+                                                workspace.shortened_tabs.remove(&tab)
+                                            };
+                                            if changed {
+                                                window.request_animation_frame();
+                                            }
+                                        });
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                    })
                     .when(working, |tab| {
                         tab.child(div().text_color(theme.primary).child("…"))
                     })
@@ -3455,6 +3537,12 @@ impl WorkspaceWindow {
                     }),
                 );
         }
+        let drop_pane = pane.id.clone();
+        strip = strip.on_drop(cx.listener(
+            move |workspace, paths: &gpui::ExternalPaths, window, cx| {
+                workspace.open_dropped(paths, &drop_pane, window, cx)
+            },
+        ));
         let strip_pane = pane.id.clone();
         strip = strip.on_drop(
             cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
@@ -3601,6 +3689,29 @@ impl WorkspaceWindow {
             self.model.move_to(moved, &pane, index);
         }
         self.moved(moved, window, cx);
+    }
+
+    /// Files dropped on a pane's strip open in that pane, as on its pages.
+    fn open_dropped(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model
+            .pane(pane)
+            .and_then(|pane| pane.active.as_deref())
+            .and_then(|tab| self.tabs.get(tab))
+            .is_some_and(|viewer| !viewer.read(cx).accepts_input())
+        {
+            return;
+        }
+        cx.stop_propagation();
+        self.select_pane(pane, cx);
+        window.activate_window();
+        crate::application::submit(paths.paths().to_vec(), cx);
     }
 
     /// A tab dropped on a strip's free space goes to the end of that pane.
