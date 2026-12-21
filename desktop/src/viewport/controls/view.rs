@@ -52,6 +52,15 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
     }
 }
 
+/// Vertical insets keeping the Start page strictly between the reader toolbar
+/// and status bar so recent-file rows scroll inside the card on short viewports.
+fn start_page_vertical_insets(scale: f32) -> (f32, f32) {
+    (
+        tokens::TOOLBAR_ROW_HEIGHT * scale,
+        tokens::STATUSBAR_HEIGHT * scale,
+    )
+}
+
 /// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
 /// breakpoints so Page, Zoom and More tools stay visible at minimum width
 /// while secondary clusters collapse progressively into `More tools`.
@@ -1523,6 +1532,7 @@ impl Viewer {
                 .id("recent-files")
                 .flex()
                 .flex_col()
+                .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(col_head);
@@ -1653,11 +1663,13 @@ impl Viewer {
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .min_h_0()
                 .child(list)
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_between()
                         .px_3()
@@ -1672,8 +1684,10 @@ impl Viewer {
         };
 
         div()
+            .id("start-recent-card")
             .flex()
             .flex_col()
+            .flex_shrink(1.0)
             .w_full()
             .min_h_0()
             .rounded_lg()
@@ -1714,11 +1728,15 @@ impl Viewer {
             let combine_label = text(cx, "menu.combineFiles");
             let whiteboard_label = text(cx, "menu.newWhiteboard");
             let recent = self.start_recent(theme, scale, cx);
+            let (top_inset, bottom_inset) = start_page_vertical_insets(scale);
             return Some(
                 div()
+                    .id("start-page")
                     .absolute()
                     .inset_0()
-                    .top(px(76.))
+                    .top(px(top_inset))
+                    .bottom(px(bottom_inset))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1730,12 +1748,20 @@ impl Viewer {
                             .w_full()
                             .max_w(px(680. * scale))
                             .max_h_full()
+                            .min_h_0()
+                            .overflow_hidden()
                             .p_4()
                             .items_center()
                             .text_color(theme.muted)
-                            .child(div().text_lg().child(text(cx, "status.noFileOpen")))
                             .child(
                                 div()
+                                    .flex_none()
+                                    .text_lg()
+                                    .child(text(cx, "status.noFileOpen")),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
@@ -2233,5 +2259,16 @@ mod tests {
         assert_eq!(recent_reveal_target(&abs_str, true), None);
         assert_eq!(recent_reveal_target("relative/sample.pdf", false), None);
         assert_eq!(recent_reveal_target("", false), None);
+    }
+
+    #[test]
+    fn start_page_insets_clear_toolbar_and_status_bar() {
+        let (top, bottom) = start_page_vertical_insets(1.0);
+        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT);
+        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT);
+        assert!(
+            bottom >= 30.0,
+            "Start page must leave bottom clearance for the status bar"
+        );
     }
 }
