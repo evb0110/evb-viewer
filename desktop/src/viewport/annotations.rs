@@ -1,4 +1,4 @@
-//! Annotations in the view (M17): one selected annotation, its move by pointer or arrow keys, Delete,
+//! Annotations in the view (M17): selection, movement by pointer or arrow keys, Delete,
 //! and the paint of what the engine does not draw yet. The engine paints saved annotations and FreeText
 //! previews; every other pending annotation is painted here from its canonical geometry until a Save
 //! writes its appearance, and the slice hides the saved object it replaces (see `PilotEdit::display`).
@@ -7,7 +7,7 @@ use crate::{
     history::annotations::{Entity, Kind},
     layout::PageBox,
     pilot_edit::{
-        NoteDraft,
+        AnnotationEdit, NoteDraft,
         geometry::{Rect, marker_point, pdf_point},
         kinds,
     },
@@ -72,6 +72,48 @@ impl Document {
 }
 
 impl Viewer {
+    pub(super) fn select_all_annotations(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editor.selected.is_empty() || self.editor.blocked() {
+            return false;
+        }
+        let Some(doc) = &mut self.document else {
+            return false;
+        };
+        let Some(edits) = &doc.edits else {
+            return false;
+        };
+        self.editor.selected = edits
+            .live()
+            .filter(|entity| entity.fields.get("readOnly") != Some(&Value::Bool(true)))
+            .map(|entity| entity.identity.id.clone())
+            .collect();
+        doc.text.clear();
+        self.input(
+            "select-all-annotations",
+            json!({"count": self.editor.selected.len()}),
+        );
+        cx.notify();
+        true
+    }
+
+    /// Modified presses on empty paper still extend text or zoom to an area.
+    pub(super) fn toggle_annotation(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editable() || self.editor.blocked() || self.editor.tool.is_some() {
+            return false;
+        }
+        let Some(id) = self.point_hit(position).and_then(|hit| hit.annotation) else {
+            return false;
+        };
+        self.editor.toggle(id);
+        self.document.as_mut().unwrap().text.clear();
+        cx.notify();
+        true
+    }
+
     /// Add a highlight at the selection and open its comment. The markup
     /// itself remains if the user closes the field without writing a note.
     pub(super) fn comment_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,7 +164,8 @@ impl Viewer {
         };
         let slop = doc.annotation_slop(page_index as usize + 1);
         // A press on the selected annotation's corner handle resizes it.
-        if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id))
+        if self.editor.selected.len() == 1
+            && let Some(entity) = self.editor.selected().and_then(|id| edits.get(id))
             && entity.page_index == page_index
             && kinds::resizable(entity)
             && let Some(bounds) = kinds::bounds(entity)
@@ -144,11 +187,14 @@ impl Viewer {
             return false;
         };
         let id = entity.identity.id.clone();
-        let movable = kinds::movable(entity);
+        let member = self.editor.selected.contains(&id);
+        let movable = kinds::movable(entity) || (member && entity.kind == Kind::TextMarkup);
         self.record(
             json!({"event":"annotation-selected","kind":entity.kind,"page":page_index + 1}),
         );
-        self.editor.select(Some(id.clone()));
+        if !member || clicks == 2 {
+            self.editor.select(Some(id.clone()));
+        }
         // A double click opens a note's or label's text. The reader's focusable ancestor receives this
         // mouse-down next: let the field keep keyboard focus.
         if clicks == 2 && self.edit_selected(window, cx) {
@@ -156,6 +202,7 @@ impl Viewer {
             return true;
         }
         if movable {
+            self.document.as_mut().unwrap().text.clear();
             self.editor.carry = Some(Carry {
                 id,
                 page_index,
@@ -182,7 +229,7 @@ impl Viewer {
                 return true;
             }
             carry.press = None;
-            doc.refresh_slices(Some(&carry.id));
+            doc.refresh_slices(Some(&self.editor.selected));
         }
         let Some(page) = doc.pages.get(carry.page_index as usize).copied() else {
             return false;
@@ -193,6 +240,19 @@ impl Viewer {
             .pdf_point_on(carry.page_index as usize + 1, position)
         {
             carry.last = marker_point(page, pdf);
+            if !carry.resize
+                && let Some(edits) = &doc.edits
+            {
+                let (dx, dy) = self
+                    .editor
+                    .selected
+                    .iter()
+                    .filter_map(|id| kinds::bounds(edits.get(id)?))
+                    .fold(carry.offset(), |delta, bounds| {
+                        kinds::clamp_delta(bounds, delta)
+                    });
+                carry.last = [carry.start[0] + dx, carry.start[1] + dy];
+            }
         }
         true
     }
@@ -235,15 +295,42 @@ impl Viewer {
             }
             return true;
         }
-        self.move_annotation(&carry.id, dx, dy, cx);
+        self.move_selection(|_| (dx, dy), cx);
         true
     }
 
-    fn move_annotation(&mut self, id: &str, dx: f64, dy: f64, cx: &mut Context<Self>) {
-        let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
+    fn move_selection(&mut self, delta: impl Fn(PageBox) -> (f64, f64), cx: &mut Context<Self>) {
+        let Some((doc, mut edits)) = self.edit_snapshot() else {
             return;
         };
-        match edits.move_by(id, dx, dy) {
+        // The same fraction of a keyboard step must fit on every page.
+        let mut fraction = 1f64;
+        let mut moves = Vec::new();
+        for id in &self.editor.selected {
+            let Some(entity) = edits.get(id) else {
+                continue;
+            };
+            let Some(bounds) = kinds::bounds(entity) else {
+                continue;
+            };
+            let (dx, dy) = delta(doc.pages[entity.page_index as usize]);
+            let (x, y) = kinds::clamp_delta(bounds, (dx, dy));
+            if dx != 0. {
+                fraction = fraction.min(x / dx);
+            }
+            if dy != 0. {
+                fraction = fraction.min(y / dy);
+            }
+            moves.push((id.as_str(), dx, dy));
+        }
+        if fraction <= 0. {
+            return;
+        }
+        match edits.change_selection(
+            moves
+                .into_iter()
+                .map(|(id, dx, dy)| (id, AnnotationEdit::Move(dx * fraction, dy * fraction))),
+        ) {
             Ok(true) => {
                 self.record(json!({"event":"annotation-moved"}));
                 self.commit_edits(edits, cx);
@@ -267,25 +354,28 @@ impl Viewer {
         let rect = kinds::bounds(entity)
             .map(|b| json!([b.left, b.top, b.width, b.height]))
             .unwrap_or(Value::Null);
-        json!({"id": entity.identity.id, "page": entity.page_index + 1, "rect": rect})
+        json!({"id": entity.identity.id, "page": entity.page_index + 1, "rect": rect, "count":self.editor.selected.len()})
     }
 
     pub(super) fn delete_annotation(&mut self, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
-        let Some(id) = self.editor.selected().map(str::to_owned) else {
-            return;
-        };
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return;
         };
-        match edits.remove(&id) {
-            Ok(()) => {
+        match edits.change_selection(
+            self.editor
+                .selected
+                .iter()
+                .map(|id| (id.as_str(), AnnotationEdit::Delete)),
+        ) {
+            Ok(true) => {
                 self.editor.select(None);
                 self.commit_edits(edits, cx);
                 self.record(json!({"event":"annotation-deleted"}));
             }
+            Ok(false) => {}
             Err(error) => self.editor.feedback(error.message),
         }
         cx.notify();
@@ -299,33 +389,22 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(id) = self.editor.selected().map(str::to_owned) else {
+        if self.editor.selected.is_empty() {
             return false;
-        };
-        let live = self
-            .document
-            .as_ref()
-            .and_then(|doc| Some((doc, doc.edits.as_ref()?.get(&id)?)))
-            .map(|(doc, entity)| {
-                (
-                    doc.pages.get(entity.page_index as usize).copied(),
-                    entity.kind,
-                )
-            });
-        let Some((page, _)) = live else {
-            self.editor.select(None);
-            return false;
-        };
+        }
         match key {
             "delete" | "backspace" => self.delete_annotation(cx),
             "escape" => self.editor.select(None),
             "enter" => {
                 self.edit_selected(window, cx);
             }
-            _ => match page.and_then(|page| nudge(page, key, shift)) {
-                Some((dx, dy)) => self.move_annotation(&id, dx, dy, cx),
-                None => return false,
-            },
+            "left" | "right" | "up" | "down" => {
+                let directions = ["right", "down", "left", "up"];
+                let index = directions.iter().position(|name| *name == key).unwrap();
+                let key = directions[(index + 4 - usize::from(self.rotation / 90)) % 4];
+                self.move_selection(|page| nudge(page, key, shift).unwrap(), cx);
+            }
+            _ => return false,
         }
         cx.notify();
         true
@@ -346,16 +425,21 @@ impl Viewer {
             .as_ref()
             .filter(|carry| carry.press.is_none());
         for entity in edits.note_icons().chain(edits.overlays()) {
-            if carry.is_some_and(|carry| carry.id == entity.identity.id) {
+            if carry.is_some() && self.editor.selected.contains(&entity.identity.id) {
                 continue;
             }
             if !paint_raster(window, doc, entity, &self.editor.rasters) {
                 paint_entity(window, doc, entity, 1.0);
             }
         }
-        if let Some(carry) = carry
-            && let Some(entity) = edits.get(&carry.id)
-        {
+        for id in &self.editor.selected {
+            let Some(entity) = edits.get(id) else {
+                continue;
+            };
+            let Some(carry) = carry else {
+                outline(window, doc, entity, self.editor.selected.len() == 1);
+                continue;
+            };
             let (dx, dy) = carry.offset();
             let mut moved = entity.clone();
             let patch = if carry.resize {
@@ -363,7 +447,7 @@ impl Viewer {
                     kinds::resized(entity, [b.left + b.width + dx, b.top + b.height + dy])
                 })
             } else {
-                kinds::moved(entity, dx, dy)
+                kinds::translated(entity, dx, dy)
             };
             if let Some(patch) = patch {
                 moved.fields.extend(patch);
@@ -371,9 +455,7 @@ impl Viewer {
             if !paint_raster(window, doc, &moved, &self.editor.rasters) {
                 paint_entity(window, doc, &moved, 0.7);
             }
-            outline(window, doc, &moved);
-        } else if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id)) {
-            outline(window, doc, entity);
+            outline(window, doc, &moved, self.editor.selected.len() == 1);
         }
         if let Some((number, rect)) = self.label_preview(window, cx)
             && let Some(placement) = doc.text.placement(number)
@@ -732,7 +814,7 @@ fn paint_raster(
 }
 
 /// The selection's frame around an annotation's bounds.
-fn outline(window: &mut Window, doc: &Document, entity: &Entity) {
+fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) {
     let (Some(placed), Some(bounds)) = (Placed::of(doc, entity), kinds::bounds(entity)) else {
         return;
     };
@@ -756,7 +838,7 @@ fn outline(window: &mut Window, doc: &Document, entity: &Entity) {
         window.paint_path(path, SELECTION);
     }
     // The corner handle of an annotation that resizes.
-    if kinds::resizable(entity) {
+    if handles && kinds::resizable(entity) {
         let (x, y) = (max_x + 3., max_y + 3.);
         let handle = [
             point(px(x - 5.), px(y - 5.)),

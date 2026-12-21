@@ -8,6 +8,122 @@ use std::fs;
 
 const ID: &str = "evb-shape:square";
 
+fn group(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> [Point<Pixels>; 2] {
+    cx.update(|_, cx| view.update(cx, |viewer, cx| {
+        let rows = [
+            json!({"kind":"shape", "identity":{"id":ID,"pdfRef":"15 0 R"}, "pageIndex":0,
+                "revision":1,"persistedRevision":1,"deleted":false,"tool":"rectangle",
+                "rect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2},
+                "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1}),
+            json!({"kind":"note","identity":{"id":"pin","pdfRef":"16 0 R"}, "pageIndex":0,
+                "revision":1,"persistedRevision":1,"deleted":false,"contents":"Host",
+                "position":{"left":0.58,"top":0.18,"width":0.04,"height":0.04},"color":"#00aa00","open":false}),
+            json!({"kind":"text-markup","identity":{"id":"marked","pdfRef":"24 0 R"}, "pageIndex":2,
+                "revision":1,"persistedRevision":1,"deleted":false,"subtype":"Highlight",
+                "quadPoints":[{"left":0.3,"top":0.1,"width":0.25,"height":0.02}],"color":"#ffff00","contents":"Third","opacity":0.4}),
+        ];
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        edits.import(rows.into_iter().map(|row| serde_json::from_value(row).unwrap()).collect(),"rev-1").unwrap();
+        viewer.commit_edits(edits,cx);
+        cx.notify();
+    }));
+    cx.run_until_parked();
+    [at(view, cx, 0.2, 0.2), at(view, cx, 0.6, 0.2)]
+}
+
+#[gpui::test]
+fn group_toggle_nudge_recolor_and_delete_are_single_commands(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::Action;
+    let (dir, view, cx) = editable_tab("multi-selection", cx);
+    let [p, q] = group(&view, cx);
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_click(
+        q,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    cx.simulate_keystrokes("shift-right");
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            for (id, left) in [(ID, 0.1), ("pin", 0.58)] {
+                let moved = crate::pilot_edit::kinds::bounds(edits.get(id).unwrap()).unwrap();
+                assert!(
+                    ((moved.left - left) * 612. - 10.).abs() < 1e-6,
+                    "{id} did not move ten points"
+                );
+            }
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
+            viewer.platform(Action::SelectAll, window, cx);
+            viewer.pick_color("#8b5cf6", cx);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            for (id, key) in [(ID, "strokeColor"), ("pin", "color"), ("marked", "color")] {
+                assert_eq!(edits.get(id).unwrap().fields[key], "#8b5cf6", "{id}");
+            }
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
+            viewer.delete_annotation(cx);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 0);
+            assert!(edits.undo() && !edits.dirty());
+            assert_eq!(edits.live().count(), 3);
+        })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn primary_click_toggles_and_drag_stops_the_group_at_the_first_edge(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("group-drag", cx);
+    let [p, q] = group(&view, cx);
+    let primary = Modifiers {
+        platform: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_click(q, primary);
+    let end = at(&view, cx, 0.9, 0.2);
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.read(|cx| {
+        let doc = view.read(cx).document.as_ref().unwrap();
+        assert_eq!(
+            doc.changed_pages[&1].0["edits"]["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    });
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            for (id, left) in [(ID, 0.48), ("pin", 0.96)] {
+                let moved = crate::pilot_edit::kinds::bounds(edits.get(id).unwrap()).unwrap();
+                assert!(
+                    (moved.left - left).abs() < 1e-6,
+                    "{id} moved to {}",
+                    moved.left
+                );
+            }
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
+        })
+    });
+    cx.simulate_click(q, primary);
+    cx.simulate_keystrokes("delete");
+    cx.read(|cx| {
+        let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+        assert!(edits.get(ID).is_none() && edits.get("pin").is_some());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn saved_square(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> Point<Pixels> {
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {

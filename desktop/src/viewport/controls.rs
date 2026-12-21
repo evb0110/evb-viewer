@@ -626,6 +626,7 @@ impl Viewer {
             SelectAll => {
                 // In the query field, Select All is the field's own.
                 if self.focus.is_focused(window)
+                    && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
                     && document.text.select_all()
                 {
