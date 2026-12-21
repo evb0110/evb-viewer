@@ -1,8 +1,10 @@
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { verifyAuthenticode } from '../../scripts/release/assert-windows-publisher.mjs';
-import { readSystemDllPattern, verifyWindowsPeDependencies } from '../../scripts/release/windows-pe-dependencies.mjs';
+import { verifyWindowsPeDependencies } from '../../scripts/release/windows-pe-dependencies.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { nativeSystemDllPattern } from './windows-dll-policy.mjs';
+
+export { nativeSystemDllPattern };
 
 export function windowsSigning(plan, env) {
     const publisher = plan.expected.windowsPublisher;
@@ -22,13 +24,6 @@ export function windowsSigning(plan, env) {
 function checkPublisher(file, plan) {
     const { SystemRoot, PATH, TEMP, TMP, PSModulePath } = process.env;
     verifyAuthenticode(file, plan.expected.windowsPublisher, { SystemRoot, PATH, TEMP, TMP, PSModulePath });
-}
-
-export function nativeSystemDllPattern() {
-    const base = readSystemDllPattern(fileURLToPath(new URL('../../scripts/win-system-dll-pattern.sh', import.meta.url)));
-    // M03 imports for DirectComposition, COM, ICU and UI Automation. All
-    // ship with the Windows 10 floor. Only the GPUI executable needs them.
-    return new RegExp(base.source + String.raw`|^(?:combase|dcomp|icuuc|uiautomationcore)\.dll$`, 'iu');
 }
 
 export function checkWindowsPayload(plan, payload) {
