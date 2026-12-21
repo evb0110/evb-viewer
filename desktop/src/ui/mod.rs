@@ -4,6 +4,7 @@
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
+pub mod markdown;
 pub mod menu;
 pub mod menu_bar;
 pub mod slider;
@@ -14,6 +15,7 @@ pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
+pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 pub use tooltip::tooltip;
