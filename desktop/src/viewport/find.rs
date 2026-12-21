@@ -206,6 +206,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switching_panels_hiding_the_sidebar_and_closing_the_tab_cancel_each_job_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::tab::Panel;
+        use std::sync::atomic::Ordering;
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            let next = viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision));
+            viewer.focus_search(window, cx);
+            let warm = next();
+            assert_eq!(
+                warm.is_some(),
+                crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            );
+            viewer.run_search("pending", cx);
+            let first = next().expect("explicit query");
+            if let Some(warm) = warm {
+                assert!(warm.load(Ordering::Relaxed));
+            }
+            viewer.show_sidebar_panel(Panel::Search, window, cx);
+            assert!(!first.load(Ordering::Relaxed) && next().is_none());
+            viewer.show_sidebar_panel(Panel::Pages, window, cx);
+            assert!(first.load(Ordering::Relaxed) && next().is_none());
+            viewer.show_sidebar_panel(Panel::Search, window, cx);
+            let second = next().expect("resume on returning to Search");
+            assert!(!second.load(Ordering::Relaxed) && next().is_none());
+            viewer.toggle_sidebar(window, cx);
+            assert!(second.load(Ordering::Relaxed) && next().is_none());
+            viewer.toggle_sidebar(window, cx);
+            let third = next().expect("resume when the sidebar reopens");
+            assert!(!third.load(Ordering::Relaxed) && next().is_none());
+            viewer.release(cx);
+            assert!(third.load(Ordering::Relaxed) && next().is_none());
+        });
+    }
+
+    #[gpui::test]
     fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
         cx: &mut gpui::TestAppContext,
     ) {

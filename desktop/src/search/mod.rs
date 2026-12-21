@@ -193,6 +193,18 @@ pub struct Pool {
 type Subscription = (Search, channel::UnboundedReceiver<Event>);
 
 impl Pool {
+    /// Stand in for the index thread so a view test can observe each
+    /// submitted job until it is cancelled, without running an engine.
+    #[cfg(test)]
+    pub fn observe_requests(
+        &mut self,
+        revision: &str,
+    ) -> impl Fn() -> Option<Arc<AtomicBool>> + use<> {
+        let (requests, inbox) = mpsc::channel();
+        self.current = Some((revision.to_owned(), requests));
+        move || inbox.try_recv().ok().map(|work| work.stop)
+    }
+
     pub fn subscribe(&mut self, source: Source, revision: &str) -> Result<Subscription, Error> {
         self.connect(source, revision, engine::engine_path()?)
     }

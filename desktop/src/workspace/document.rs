@@ -60,6 +60,8 @@ pub struct SharedDocument {
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
+    /// The working revision's search index is shared by its linked panes.
+    pub search: crate::search::Pool,
     /// The text review's drafts, by page (A25).
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
@@ -130,6 +132,7 @@ impl SharedDocument {
             total_pages: 0,
             inventory: None,
             ocr: Default::default(),
+            search: Default::default(),
             review: Default::default(),
             correcting: false,
             scan: Default::default(),
