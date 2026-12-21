@@ -14,6 +14,7 @@ use std::{
 const VERSION: u64 = 2;
 const MAX_SETTINGS: u64 = 4 << 20;
 const MAX_AUTHOR_NAME_LENGTH: usize = 256;
+pub const DEFAULT_ANNOTATION_COLOR: &str = "#ffd400";
 pub const LABELS: &[&str] = &[
     "settings.language",
     "settings.theme",
@@ -37,20 +38,445 @@ const SCALES: &[(&str, &str, f32)] = &[
 ];
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
+/// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+pub enum ViewMode {
+    #[default]
+    Single,
+    Facing,
+    FacingFirstSingle,
+}
+
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+impl ViewMode {
+    pub const ALL: [Self; 3] = [Self::Single, Self::Facing, Self::FacingFirstSingle];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Facing => "facing",
+            Self::FacingFirstSingle => "facing-first-single",
+        }
+    }
+
+    pub fn from_json_str(value: &str) -> Option<Self> {
+        match value {
+            "single" => Some(Self::Single),
+            "facing" => Some(Self::Facing),
+            "facing-first-single" => Some(Self::FacingFirstSingle),
+            _ => None,
+        }
+    }
+}
+
+/// `tabMemoryPolicy` (`packages/contracts/settings.ts`, handoff 4 for B2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+pub enum TabMemoryPolicy {
+    #[default]
+    Conservative,
+    Aggressive,
+}
+
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+impl TabMemoryPolicy {
+    pub const ALL: [Self; 2] = [Self::Conservative, Self::Aggressive];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Conservative => "conservative",
+            Self::Aggressive => "aggressive",
+        }
+    }
+
+    pub fn from_json_str(value: &str) -> Option<Self> {
+        match value {
+            "conservative" => Some(Self::Conservative),
+            "aggressive" => Some(Self::Aggressive),
+            _ => None,
+        }
+    }
+}
+
+/// `performanceMode` (`packages/contracts/settings.ts`, handoff 4 for B2/B4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+pub enum PerformanceMode {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+impl PerformanceMode {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Low, Self::Medium, Self::High];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn from_json_str(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
+/// `penPressure` (`packages/contracts/settings.ts`, handoff 4 for A7; pressure rendering stays
+/// out under D28, while storage preserves the Stable preference key).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+pub enum PenPressure {
+    #[default]
+    Off,
+    Normal,
+    Strong,
+}
+
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+impl PenPressure {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Normal, Self::Strong];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Normal => "normal",
+            Self::Strong => "strong",
+        }
+    }
+
+    pub fn from_json_str(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Off),
+            "normal" => Some(Self::Normal),
+            "strong" => Some(Self::Strong),
+            _ => None,
+        }
+    }
+}
+
+/// Normalizes a `#rrggbb` hex color string, falling back to `DEFAULT_ANNOTATION_COLOR`.
+pub fn normalize_annotation_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        trimmed.to_ascii_lowercase()
+    } else {
+        DEFAULT_ANNOTATION_COLOR.to_owned()
+    }
+}
+
+fn normalize_hex_color_opt(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    (bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit))
+        .then(|| trimmed.to_ascii_lowercase())
+}
+
+fn clamp_finite(value: Option<f64>, default: f64, min: f64, max: f64) -> f64 {
+    match value {
+        Some(v) if v.is_finite() => v.clamp(min, max),
+        _ => default,
+    }
+}
+
+/// Persisted annotation tool styles (`annotationStyles` in `settings.json`, ED-39 / handoff 4 for
+/// Track A). Defaults and ranges follow `app/constants/annotationDefaults.ts`.
+/// `highlight_color`, `underline_color`, `strikethrough_color`, `squiggly_color`, `ink_color`, and
+/// `shape_color` are `None` when unset (inheriting `default_annotation_color`).
+/// `shape_fill_color` is `None` for transparent.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code, reason = "C8 storage handoff for Track A (A4 ED-06/ED-39)")]
+pub struct AnnotationStyles {
+    pub highlight_color: Option<String>,
+    pub underline_color: Option<String>,
+    pub strikethrough_color: Option<String>,
+    pub squiggly_color: Option<String>,
+    pub ink_color: Option<String>,
+    pub shape_color: Option<String>,
+    pub note_color: String,
+    pub text_color: String,
+    pub shape_fill_color: Option<String>,
+    pub highlight_opacity: f64,
+    pub underline_opacity: f64,
+    pub strikethrough_opacity: f64,
+    pub squiggly_opacity: f64,
+    pub ink_opacity: f64,
+    pub shape_opacity: f64,
+    pub ink_thickness: f64,
+    pub text_size: f64,
+    pub shape_stroke_width: f64,
+}
+
+impl Default for AnnotationStyles {
+    fn default() -> Self {
+        Self {
+            highlight_color: None,
+            underline_color: None,
+            strikethrough_color: None,
+            squiggly_color: None,
+            ink_color: None,
+            shape_color: None,
+            note_color: "#f59e0b".to_owned(),
+            text_color: "#111827".to_owned(),
+            shape_fill_color: None,
+            highlight_opacity: 0.35,
+            underline_opacity: 0.8,
+            strikethrough_opacity: 0.7,
+            squiggly_opacity: 0.7,
+            ink_opacity: 0.9,
+            shape_opacity: 1.0,
+            ink_thickness: 1.0,
+            text_size: 22.0,
+            shape_stroke_width: 2.0,
+        }
+    }
+}
+
+impl AnnotationStyles {
+    pub fn normalized(self) -> Self {
+        let defaults = Self::default();
+        let opt = |c: Option<String>| c.and_then(|s| normalize_hex_color_opt(&s));
+        let fill = self
+            .shape_fill_color
+            .filter(|s| !s.trim().eq_ignore_ascii_case("transparent"))
+            .and_then(|s| normalize_hex_color_opt(&s));
+        Self {
+            highlight_color: opt(self.highlight_color),
+            underline_color: opt(self.underline_color),
+            strikethrough_color: opt(self.strikethrough_color),
+            squiggly_color: opt(self.squiggly_color),
+            ink_color: opt(self.ink_color),
+            shape_color: opt(self.shape_color),
+            note_color: normalize_hex_color_opt(&self.note_color).unwrap_or(defaults.note_color),
+            text_color: normalize_hex_color_opt(&self.text_color).unwrap_or(defaults.text_color),
+            shape_fill_color: fill,
+            highlight_opacity: clamp_finite(
+                Some(self.highlight_opacity),
+                defaults.highlight_opacity,
+                0.0,
+                1.0,
+            ),
+            underline_opacity: clamp_finite(
+                Some(self.underline_opacity),
+                defaults.underline_opacity,
+                0.0,
+                1.0,
+            ),
+            strikethrough_opacity: clamp_finite(
+                Some(self.strikethrough_opacity),
+                defaults.strikethrough_opacity,
+                0.0,
+                1.0,
+            ),
+            squiggly_opacity: clamp_finite(
+                Some(self.squiggly_opacity),
+                defaults.squiggly_opacity,
+                0.0,
+                1.0,
+            ),
+            ink_opacity: clamp_finite(Some(self.ink_opacity), defaults.ink_opacity, 0.0, 1.0),
+            shape_opacity: clamp_finite(Some(self.shape_opacity), defaults.shape_opacity, 0.0, 1.0),
+            ink_thickness: clamp_finite(
+                Some(self.ink_thickness),
+                defaults.ink_thickness,
+                1.0,
+                24.0,
+            ),
+            text_size: clamp_finite(Some(self.text_size), defaults.text_size, 8.0, 72.0),
+            shape_stroke_width: clamp_finite(
+                Some(self.shape_stroke_width),
+                defaults.shape_stroke_width,
+                1.0,
+                10.0,
+            ),
+        }
+    }
+
+    fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let defaults = Self::default();
+        let opt_color = |key: &str| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .and_then(normalize_hex_color_opt)
+        };
+        let fill_color = obj
+            .get("shapeFillColor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().eq_ignore_ascii_case("transparent"))
+            .and_then(normalize_hex_color_opt);
+        Self {
+            highlight_color: opt_color("highlightColor"),
+            underline_color: opt_color("underlineColor"),
+            strikethrough_color: opt_color("strikethroughColor"),
+            squiggly_color: opt_color("squigglyColor"),
+            ink_color: opt_color("inkColor"),
+            shape_color: opt_color("shapeColor"),
+            note_color: opt_color("noteColor").unwrap_or(defaults.note_color),
+            text_color: opt_color("textColor").unwrap_or(defaults.text_color),
+            shape_fill_color: fill_color,
+            highlight_opacity: clamp_finite(
+                obj.get("highlightOpacity").and_then(Value::as_f64),
+                defaults.highlight_opacity,
+                0.0,
+                1.0,
+            ),
+            underline_opacity: clamp_finite(
+                obj.get("underlineOpacity").and_then(Value::as_f64),
+                defaults.underline_opacity,
+                0.0,
+                1.0,
+            ),
+            strikethrough_opacity: clamp_finite(
+                obj.get("strikethroughOpacity").and_then(Value::as_f64),
+                defaults.strikethrough_opacity,
+                0.0,
+                1.0,
+            ),
+            squiggly_opacity: clamp_finite(
+                obj.get("squigglyOpacity").and_then(Value::as_f64),
+                defaults.squiggly_opacity,
+                0.0,
+                1.0,
+            ),
+            ink_opacity: clamp_finite(
+                obj.get("inkOpacity").and_then(Value::as_f64),
+                defaults.ink_opacity,
+                0.0,
+                1.0,
+            ),
+            shape_opacity: clamp_finite(
+                obj.get("shapeOpacity").and_then(Value::as_f64),
+                defaults.shape_opacity,
+                0.0,
+                1.0,
+            ),
+            ink_thickness: clamp_finite(
+                obj.get("inkThickness").and_then(Value::as_f64),
+                defaults.ink_thickness,
+                1.0,
+                24.0,
+            ),
+            text_size: clamp_finite(
+                obj.get("textSize").and_then(Value::as_f64),
+                defaults.text_size,
+                8.0,
+                72.0,
+            ),
+            shape_stroke_width: clamp_finite(
+                obj.get("shapeStrokeWidth").and_then(Value::as_f64),
+                defaults.shape_stroke_width,
+                1.0,
+                10.0,
+            ),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "highlightColor": self.highlight_color,
+            "underlineColor": self.underline_color,
+            "strikethroughColor": self.strikethrough_color,
+            "squigglyColor": self.squiggly_color,
+            "inkColor": self.ink_color,
+            "shapeColor": self.shape_color,
+            "noteColor": self.note_color,
+            "textColor": self.text_color,
+            "shapeFillColor": self.shape_fill_color,
+            "highlightOpacity": self.highlight_opacity,
+            "underlineOpacity": self.underline_opacity,
+            "strikethroughOpacity": self.strikethrough_opacity,
+            "squigglyOpacity": self.squiggly_opacity,
+            "inkOpacity": self.ink_opacity,
+            "shapeOpacity": self.shape_opacity,
+            "inkThickness": self.ink_thickness,
+            "textSize": self.text_size,
+            "shapeStrokeWidth": self.shape_stroke_width,
+        })
+    }
+}
+
 #[derive(Clone)]
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff fields read by Tracks A, B, C and C8 Settings page"
+)]
 pub struct Preferences {
     pub strings: Strings,
     pub dark: bool,
     pub continuous: bool,
     pub zoom: usize,
+    /// `defaultViewMode`: `"single"` | `"facing"` | `"facing-first-single"` (B3).
+    pub default_view_mode: ViewMode,
+    /// `equalizePageWidths`: scale mixed-size pages to a common width (B3).
+    pub equalize_page_widths: bool,
+    /// `defaultAnnotationColor`: lowercase `#rrggbb`, default `#ffd400` (A4).
+    pub default_annotation_color: String,
+    /// `annotationStyles`: persisted tool style defaults (A4 ED-06/ED-39).
+    pub annotation_styles: AnnotationStyles,
     /// `authorName`: default author stamped on new annotations, falling back to the OS user (W25).
     pub author_name: String,
     /// `rememberDocumentView`: a normal open starts where the reader left the same bytes (M14).
     pub remember_view: bool,
+    /// `systemTitleBar`: use OS window decorations instead of the drawn title bar (C2).
+    pub system_title_bar: bool,
+    /// `tabMemoryPolicy`: `"conservative"` | `"aggressive"` (B2).
+    pub tab_memory_policy: TabMemoryPolicy,
+    /// `performanceMode`: `"auto"` | `"low"` | `"medium"` | `"high"` (B2/B4).
+    pub performance_mode: PerformanceMode,
+    /// `optimizePdfOnSaveAs`: run Optimize policy on Save As (B5).
+    pub optimize_pdf_on_save_as: bool,
     /// `assistantPanelEnabled`: the in-app assistant (M23).
     pub assistant: bool,
     /// `agentMcpEnabled`: the external MCP server (M23).
     pub agent_mcp: bool,
+    /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
+    pub suppress_unencrypted_save_notice: bool,
+    /// `penTabletMode`: pen draws while mouse selects (A7).
+    pub pen_tablet_mode: bool,
+    /// `penPressure`: `"off"` | `"normal"` | `"strong"` (A7 storage).
+    pub pen_pressure: PenPressure,
     scale: usize,
 }
 
@@ -96,6 +522,10 @@ impl Preferences {
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(MAX_AUTHOR_NAME_LENGTH).collect())
             .unwrap_or_else(os_username);
+        let default_annotation_color = data["defaultAnnotationColor"]
+            .as_str()
+            .map(normalize_annotation_color)
+            .unwrap_or_else(|| DEFAULT_ANNOTATION_COLOR.to_owned());
         Self {
             strings: Strings::new(language(data["locale"].as_str().unwrap_or_default())),
             dark: data["theme"] == "dark",
@@ -104,10 +534,33 @@ impl Preferences {
                 .iter()
                 .position(|&id| data["defaultZoomPreset"] == id)
                 .unwrap_or(0),
+            default_view_mode: data["defaultViewMode"]
+                .as_str()
+                .and_then(ViewMode::from_json_str)
+                .unwrap_or_default(),
+            equalize_page_widths: data["equalizePageWidths"] == true,
+            default_annotation_color,
+            annotation_styles: AnnotationStyles::from_json(&data["annotationStyles"]),
             author_name,
             remember_view: data["rememberDocumentView"] == true,
+            system_title_bar: data["systemTitleBar"] == true,
+            tab_memory_policy: data["tabMemoryPolicy"]
+                .as_str()
+                .and_then(TabMemoryPolicy::from_json_str)
+                .unwrap_or_default(),
+            performance_mode: data["performanceMode"]
+                .as_str()
+                .and_then(PerformanceMode::from_json_str)
+                .unwrap_or_default(),
+            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: data["agentMcpEnabled"] == true,
+            suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
+            pen_tablet_mode: data["penTabletMode"] == true,
+            pen_pressure: data["penPressure"]
+                .as_str()
+                .and_then(PenPressure::from_json_str)
+                .unwrap_or_default(),
             scale: SCALES
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
@@ -117,6 +570,22 @@ impl Preferences {
 
     pub fn scale(&self) -> f32 {
         SCALES[self.scale].2
+    }
+
+    #[allow(
+        dead_code,
+        reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+    )]
+    pub fn scale_id(&self) -> &'static str {
+        SCALES[self.scale].0
+    }
+
+    #[allow(
+        dead_code,
+        reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+    )]
+    pub fn default_zoom_preset(&self) -> &'static str {
+        ZOOMS[self.zoom]
     }
 
     pub fn value(&self, row: usize) -> &str {
@@ -189,6 +658,36 @@ impl Preferences {
 
 #[derive(Clone)]
 pub struct UpdateEdit(pub ReleaseTag);
+
+/// Typed edits for every Stable preference Next keeps in `settings.json` (C8 storage PR,
+/// handoff 4). Excludes `suppressDefaultViewerPrompt`, `usageCountEnabled` (D29), and
+/// `clientDiagnosticsPreference` (W13, section 5).
+#[derive(Clone, Debug, PartialEq)]
+#[allow(
+    dead_code,
+    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+)]
+pub enum PreferenceEdit {
+    Locale(usize),
+    Dark(bool),
+    UiScale(usize),
+    DefaultZoomPreset(usize),
+    DefaultViewMode(ViewMode),
+    DefaultContinuousScroll(bool),
+    RememberDocumentView(bool),
+    EqualizePageWidths(bool),
+    DefaultAnnotationColor(String),
+    AnnotationStyles(Box<AnnotationStyles>),
+    AuthorName(String),
+    SystemTitleBar(bool),
+    TabMemoryPolicy(TabMemoryPolicy),
+    PerformanceMode(PerformanceMode),
+    OptimizePdfOnSaveAs(bool),
+    AssistantPanelEnabled(bool),
+    SuppressUnencryptedSaveNotice(bool),
+    PenTabletMode(bool),
+    PenPressure(PenPressure),
+}
 
 impl UpdateEdit {
     fn apply(&self, data: &mut Value) {
@@ -438,7 +937,7 @@ impl Settings {
 
     /// `suppressUnencryptedSaveNotice`: a Save of a protected PDF does not ask first (M18).
     pub fn suppresses_unencrypted_notice(&self) -> bool {
-        self.data["suppressUnencryptedSaveNotice"] == true
+        self.active.suppress_unencrypted_save_notice
     }
 
     /// The reader asked not to see the unencrypted-save notice again. A settings file that cannot be
@@ -448,10 +947,127 @@ impl Settings {
         if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice() {
             return;
         }
+        store.active.suppress_unencrypted_save_notice = true;
         Preferences::migrate(&mut store.data);
         store.data["suppressUnencryptedSaveNotice"] = true.into();
         store.pending = true;
         Self::flush(cx);
+    }
+
+    /// Updates a single preference key in `settings.json` and refreshes `active` (C8 storage PR,
+    /// handoff 4 for Tracks A, B, C and C8 Settings page). Leaves foreign keys untouched.
+    #[allow(
+        dead_code,
+        reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
+    )]
+    pub fn set_preference(edit: PreferenceEdit, cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if !store.writable {
+            return;
+        }
+        let mut rebuild_menus = false;
+        Preferences::migrate(&mut store.data);
+        match edit {
+            PreferenceEdit::Locale(index) => {
+                let index = index % LANGUAGES.len();
+                store.active.strings = Strings::new(index);
+                store.data["locale"] = LANGUAGES[index].0.into();
+                rebuild_menus = true;
+            }
+            PreferenceEdit::Dark(dark) => {
+                store.active.dark = dark;
+                store.data["theme"] = if dark { "dark" } else { "light" }.into();
+            }
+            PreferenceEdit::UiScale(index) => {
+                let index = index % SCALES.len();
+                store.active.scale = index;
+                store.data["uiScale"] = SCALES[index].0.into();
+            }
+            PreferenceEdit::DefaultZoomPreset(index) => {
+                let index = index % ZOOMS.len();
+                store.active.zoom = index;
+                store.data["defaultZoomPreset"] = ZOOMS[index].into();
+            }
+            PreferenceEdit::DefaultViewMode(mode) => {
+                store.active.default_view_mode = mode;
+                store.data["defaultViewMode"] = mode.as_str().into();
+            }
+            PreferenceEdit::DefaultContinuousScroll(continuous) => {
+                store.active.continuous = continuous;
+                store.data["defaultContinuousScroll"] = continuous.into();
+            }
+            PreferenceEdit::RememberDocumentView(remember) => {
+                store.active.remember_view = remember;
+                store.data["rememberDocumentView"] = remember.into();
+            }
+            PreferenceEdit::EqualizePageWidths(equalize) => {
+                store.active.equalize_page_widths = equalize;
+                store.data["equalizePageWidths"] = equalize.into();
+            }
+            PreferenceEdit::DefaultAnnotationColor(color) => {
+                let normalized = normalize_annotation_color(&color);
+                store.active.default_annotation_color = normalized.clone();
+                store.data["defaultAnnotationColor"] = normalized.into();
+            }
+            PreferenceEdit::AnnotationStyles(styles) => {
+                let normalized = styles.normalized();
+                store.data["annotationStyles"] = normalized.to_json();
+                store.active.annotation_styles = normalized;
+            }
+            PreferenceEdit::AuthorName(name) => {
+                let trimmed: String = name.trim().chars().take(MAX_AUTHOR_NAME_LENGTH).collect();
+                store.data["authorName"] = trimmed.clone().into();
+                store.active.author_name = if trimmed.is_empty() {
+                    os_username()
+                } else {
+                    trimmed
+                };
+            }
+            PreferenceEdit::SystemTitleBar(enabled) => {
+                store.active.system_title_bar = enabled;
+                store.data["systemTitleBar"] = enabled.into();
+            }
+            PreferenceEdit::TabMemoryPolicy(policy) => {
+                store.active.tab_memory_policy = policy;
+                store.data["tabMemoryPolicy"] = policy.as_str().into();
+            }
+            PreferenceEdit::PerformanceMode(mode) => {
+                store.active.performance_mode = mode;
+                store.data["performanceMode"] = mode.as_str().into();
+            }
+            PreferenceEdit::OptimizePdfOnSaveAs(enabled) => {
+                store.active.optimize_pdf_on_save_as = enabled;
+                store.data["optimizePdfOnSaveAs"] = enabled.into();
+            }
+            PreferenceEdit::AssistantPanelEnabled(enabled) => {
+                store.active.assistant = enabled;
+                store.data["assistantPanelEnabled"] = enabled.into();
+            }
+            PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
+                store.active.suppress_unencrypted_save_notice = suppress;
+                store.data["suppressUnencryptedSaveNotice"] = suppress.into();
+            }
+            PreferenceEdit::PenTabletMode(enabled) => {
+                store.active.pen_tablet_mode = enabled;
+                store.data["penTabletMode"] = enabled.into();
+            }
+            PreferenceEdit::PenPressure(pressure) => {
+                store.active.pen_pressure = pressure;
+                store.data["penPressure"] = pressure.as_str().into();
+            }
+        }
+        store.pending = true;
+        Self::flush(cx);
+        if rebuild_menus {
+            super::menus(cx);
+        }
+        cx.refresh_windows();
+    }
+
+    /// Convenience wrapper for persisting `annotationStyles` through the one `Settings` writer.
+    #[allow(dead_code, reason = "C8 storage handoff for Track A (A4 ED-06/ED-39)")]
+    pub fn set_annotation_styles(styles: AnnotationStyles, cx: &mut App) {
+        Self::set_preference(PreferenceEdit::AnnotationStyles(Box::new(styles)), cx);
     }
 
     /// The stored object, for readers of fields this projection does not own.
@@ -758,5 +1374,175 @@ mod tests {
 
         let blank = Preferences::from_json(&json!({"authorName": "   "}));
         assert_eq!(blank.author_name, os_username());
+    }
+
+    #[gpui::test]
+    fn all_kept_stable_preferences_round_trip_and_validate(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // Seed a file with foreign/deferred keys to verify they are preserved untouched.
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"version":2,"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"suppressDefaultViewerPrompt":true,"customFuture":{"k":1}}"#,
+        )
+        .unwrap();
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            let defaults = &cx.global::<Settings>().active;
+            assert_eq!(defaults.default_view_mode, ViewMode::Single);
+            assert!(!defaults.equalize_page_widths);
+            assert_eq!(defaults.default_annotation_color, DEFAULT_ANNOTATION_COLOR);
+            assert!(!defaults.system_title_bar);
+            assert_eq!(defaults.tab_memory_policy, TabMemoryPolicy::Conservative);
+            assert_eq!(defaults.performance_mode, PerformanceMode::Auto);
+            assert!(!defaults.optimize_pdf_on_save_as);
+            assert!(!defaults.pen_tablet_mode);
+            assert_eq!(defaults.pen_pressure, PenPressure::Off);
+            assert!(!defaults.suppress_unencrypted_save_notice);
+
+            Settings::set_preference(
+                PreferenceEdit::DefaultViewMode(ViewMode::FacingFirstSingle),
+                cx,
+            );
+            Settings::set_preference(PreferenceEdit::EqualizePageWidths(true), cx);
+            Settings::set_preference(
+                PreferenceEdit::DefaultAnnotationColor("  #1A2B3C  ".into()),
+                cx,
+            );
+            Settings::set_preference(PreferenceEdit::AuthorName("  Bob Scholar  ".into()), cx);
+            Settings::set_preference(PreferenceEdit::SystemTitleBar(true), cx);
+            Settings::set_preference(
+                PreferenceEdit::TabMemoryPolicy(TabMemoryPolicy::Aggressive),
+                cx,
+            );
+            Settings::set_preference(PreferenceEdit::PerformanceMode(PerformanceMode::High), cx);
+            Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(true), cx);
+            Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
+            Settings::set_preference(PreferenceEdit::PenPressure(PenPressure::Strong), cx);
+            Settings::set_preference(PreferenceEdit::SuppressUnencryptedSaveNotice(true), cx);
+        });
+        cx.run_until_parked();
+
+        let reloaded = Settings::load(Some(dir.path()));
+        let active = &reloaded.active;
+        assert_eq!(active.default_view_mode, ViewMode::FacingFirstSingle);
+        assert!(active.equalize_page_widths);
+        assert_eq!(active.default_annotation_color, "#1a2b3c");
+        assert_eq!(active.author_name, "Bob Scholar");
+        assert!(active.system_title_bar);
+        assert_eq!(active.tab_memory_policy, TabMemoryPolicy::Aggressive);
+        assert_eq!(active.performance_mode, PerformanceMode::High);
+        assert!(active.optimize_pdf_on_save_as);
+        assert!(active.pen_tablet_mode);
+        assert_eq!(active.pen_pressure, PenPressure::Strong);
+        assert!(active.suppress_unencrypted_save_notice);
+
+        // Verify exact Stable JSON key names and preservation of excluded/foreign keys.
+        assert_eq!(reloaded.data["defaultViewMode"], "facing-first-single");
+        assert_eq!(reloaded.data["equalizePageWidths"], true);
+        assert_eq!(reloaded.data["defaultAnnotationColor"], "#1a2b3c");
+        assert_eq!(reloaded.data["authorName"], "Bob Scholar");
+        assert_eq!(reloaded.data["systemTitleBar"], true);
+        assert_eq!(reloaded.data["tabMemoryPolicy"], "aggressive");
+        assert_eq!(reloaded.data["performanceMode"], "high");
+        assert_eq!(reloaded.data["optimizePdfOnSaveAs"], true);
+        assert_eq!(reloaded.data["penTabletMode"], true);
+        assert_eq!(reloaded.data["penPressure"], "strong");
+        assert_eq!(reloaded.data["suppressUnencryptedSaveNotice"], true);
+        assert_eq!(reloaded.data["clientDiagnosticsPreference"], "denied");
+        assert_eq!(reloaded.data["usageCountEnabled"], false);
+        assert_eq!(reloaded.data["suppressDefaultViewerPrompt"], true);
+        assert_eq!(reloaded.data["customFuture"]["k"], 1);
+
+        // Invalid annotation color falls back to DEFAULT_ANNOTATION_COLOR.
+        assert_eq!(
+            normalize_annotation_color("not-a-color"),
+            DEFAULT_ANNOTATION_COLOR
+        );
+        assert_eq!(normalize_annotation_color("#fff"), DEFAULT_ANNOTATION_COLOR);
+        let bad = Preferences::from_json(&json!({
+            "defaultViewMode": "bogus",
+            "tabMemoryPolicy": "bogus",
+            "performanceMode": "bogus",
+            "penPressure": "bogus",
+            "defaultAnnotationColor": "bogus",
+        }));
+        assert_eq!(bad.default_view_mode, ViewMode::Single);
+        assert_eq!(bad.tab_memory_policy, TabMemoryPolicy::Conservative);
+        assert_eq!(bad.performance_mode, PerformanceMode::Auto);
+        assert_eq!(bad.pen_pressure, PenPressure::Off);
+        assert_eq!(bad.default_annotation_color, DEFAULT_ANNOTATION_COLOR);
+    }
+
+    #[gpui::test]
+    fn annotation_styles_round_trip_clamp_and_normalize(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            let defaults = &cx.global::<Settings>().active.annotation_styles;
+            assert_eq!(defaults, &AnnotationStyles::default());
+            assert_eq!(defaults.highlight_color, None);
+            assert_eq!(defaults.shape_fill_color, None);
+            assert_eq!(defaults.note_color, "#f59e0b");
+            assert_eq!(defaults.text_color, "#111827");
+            assert_eq!(defaults.ink_thickness, 1.0);
+            assert_eq!(defaults.text_size, 22.0);
+            assert_eq!(defaults.shape_stroke_width, 2.0);
+
+            Settings::set_annotation_styles(
+                AnnotationStyles {
+                    highlight_color: Some("  #AABBCC ".into()),
+                    underline_color: Some("not-hex".into()),
+                    strikethrough_color: None,
+                    squiggly_color: Some("#16A34A".into()),
+                    ink_color: Some("#E11D48".into()),
+                    shape_color: None,
+                    note_color: "#F59E0B".into(),
+                    text_color: "invalid".into(),
+                    shape_fill_color: Some("transparent".into()),
+                    highlight_opacity: 2.5,
+                    underline_opacity: -0.2,
+                    strikethrough_opacity: f64::NAN,
+                    squiggly_opacity: 0.6,
+                    ink_opacity: 0.85,
+                    shape_opacity: 0.95,
+                    ink_thickness: 50.0,
+                    text_size: 4.0,
+                    shape_stroke_width: 15.0,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let reloaded = Settings::load(Some(dir.path()));
+        let styles = &reloaded.active.annotation_styles;
+        assert_eq!(styles.highlight_color.as_deref(), Some("#aabbcc"));
+        assert_eq!(styles.underline_color, None);
+        assert_eq!(styles.strikethrough_color, None);
+        assert_eq!(styles.squiggly_color.as_deref(), Some("#16a34a"));
+        assert_eq!(styles.ink_color.as_deref(), Some("#e11d48"));
+        assert_eq!(styles.shape_color, None);
+        assert_eq!(styles.note_color, "#f59e0b");
+        assert_eq!(styles.text_color, "#111827");
+        assert_eq!(styles.shape_fill_color, None);
+        assert_eq!(styles.highlight_opacity, 1.0);
+        assert_eq!(styles.underline_opacity, 0.0);
+        assert_eq!(styles.strikethrough_opacity, 0.7);
+        assert_eq!(styles.squiggly_opacity, 0.6);
+        assert_eq!(styles.ink_opacity, 0.85);
+        assert_eq!(styles.shape_opacity, 0.95);
+        assert_eq!(styles.ink_thickness, 24.0);
+        assert_eq!(styles.text_size, 8.0);
+        assert_eq!(styles.shape_stroke_width, 10.0);
+
+        // Verify camelCase keys on disk.
+        let on_disk = &reloaded.data["annotationStyles"];
+        assert_eq!(on_disk["highlightColor"], "#aabbcc");
+        assert!(on_disk["underlineColor"].is_null());
+        assert!(on_disk["shapeFillColor"].is_null());
+        assert_eq!(on_disk["inkThickness"], 24.0);
+        assert_eq!(on_disk["textSize"], 8.0);
+        assert_eq!(on_disk["shapeStrokeWidth"], 10.0);
     }
 }
