@@ -751,7 +751,7 @@ impl WorkspaceWindow {
         self.tabs.get(tab).filter(|_| !self.moving(tab))
     }
 
-    fn active_viewer(&self) -> Option<&Entity<Viewer>> {
+    pub(super) fn active_viewer(&self) -> Option<&Entity<Viewer>> {
         self.interactive_viewer(self.model.active_tab()?)
     }
 

@@ -178,8 +178,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
 
     // Pages menu (`electron/menu.ts::getPagesMenu`, PDF documents only).
     if focus.pdf {
-        let has_pages = focus.total_pages > 0;
-        let can_delete = focus.total_pages > 1 && focus.selected_page_count < focus.total_pages;
+        let can_operate_on_selection = focus.total_pages > 0 && focus.selected_page_count > 0;
+        let can_delete = can_operate_on_selection && focus.selected_page_count < focus.total_pages;
         menus.push(
             Menu::new(label("menu.pages")).items([
                 MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
@@ -188,19 +188,21 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                     label("menu.rotateClockwise"),
                     commands::RotatePagesClockwise,
                 )
-                .disabled(!has_pages || !enabled(Action::RotatePagesClockwise)),
+                .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesClockwise)),
                 MenuItem::action(
                     label("menu.rotateCounterclockwise"),
                     commands::RotatePagesCounterclockwise,
                 )
-                .disabled(!has_pages || !enabled(Action::RotatePagesCounterclockwise)),
+                .disabled(
+                    !can_operate_on_selection || !enabled(Action::RotatePagesCounterclockwise),
+                ),
                 MenuItem::action(label("toolbar.crop"), commands::Crop)
                     .disabled(!enabled(Action::Reader(Command::Crop))),
                 MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
                     .disabled(!enabled(Action::NumberPages)),
                 MenuItem::separator(),
                 MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
-                    .disabled(!has_pages || !enabled(Action::ExtractPages)),
+                    .disabled(!can_operate_on_selection || !enabled(Action::ExtractPages)),
                 MenuItem::separator(),
                 MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
                     .disabled(!can_delete || !enabled(Action::DeletePages)),
@@ -743,5 +745,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pages_menu_disables_selection_commands_when_nothing_selected() {
+        let strings = Strings::default();
+        let disabled_for = |selected: usize, total: usize, action: Action| -> bool {
+            let mut ctx = pdf_context(false);
+            ctx.focus.selected_page_count = selected;
+            ctx.focus.total_pages = total;
+            let menus = build(ctx, &strings);
+            let pages = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("menu.pages"))
+                .expect("Pages menu present");
+            let mut items = Vec::new();
+            collect_actions(std::slice::from_ref(pages), &mut items);
+            items
+                .iter()
+                .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(action))
+                .map(|(_, _, disabled)| *disabled)
+                .unwrap_or_else(|| panic!("missing {action:?} in Pages menu"))
+        };
+
+        assert!(!disabled_for(0, 3, Action::InsertPagesAfter));
+        assert!(disabled_for(0, 3, Action::RotatePagesClockwise));
+        assert!(disabled_for(0, 3, Action::RotatePagesCounterclockwise));
+        assert!(disabled_for(0, 3, Action::ExtractPages));
+        assert!(disabled_for(0, 3, Action::DeletePages));
+
+        assert!(!disabled_for(1, 3, Action::InsertPagesAfter));
+        assert!(!disabled_for(1, 3, Action::RotatePagesClockwise));
+        assert!(!disabled_for(1, 3, Action::RotatePagesCounterclockwise));
+        assert!(!disabled_for(1, 3, Action::ExtractPages));
+        assert!(!disabled_for(1, 3, Action::DeletePages));
+
+        assert!(!disabled_for(3, 3, Action::RotatePagesClockwise));
+        assert!(!disabled_for(3, 3, Action::RotatePagesCounterclockwise));
+        assert!(!disabled_for(3, 3, Action::ExtractPages));
+        assert!(disabled_for(3, 3, Action::DeletePages));
     }
 }
