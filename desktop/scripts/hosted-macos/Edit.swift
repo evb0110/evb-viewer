@@ -85,6 +85,23 @@ extension Viewer {
     }
   }
 
+  private func buttonPoint(_ id: String, in rest: Record) async throws -> CGPoint {
+    guard let buttons = rest["buttons"] as? [String: [Double]],
+      let rect = buttons[id], rect.count == 4,
+      let client = rest["clientSize"] as? [Double], client.count == 2
+    else {
+      throw Failure("missing button \(id)")
+    }
+    let frame = try await window().frame
+    let point = CGPoint(
+      x: frame.minX + rect[0] + rect[2] / 2,
+      y: frame.maxY - client[1] + rect[1] + rect[3] / 2)
+    try require(
+      frame.width == client[0] && frame.height >= client[1] && frame.contains(point),
+      "button \(id) outside window")
+    return point
+  }
+
   private func pagePoint(_ x: Double, _ y: Double, in rest: Record) async throws -> CGPoint {
     guard let pages = rest["pages"] as? [Record], let first = pages.first,
       let device = first["device"] as? [Double], device.count == 4,
@@ -129,22 +146,48 @@ extension Viewer {
     try await key(kVK_ANSI_H, shift: true)
     let highlight = try await event("highlight")
     let painted = try await event("rest", after: highlight.end)
+
+    // Sticky note (Cmd+Shift+N, PDF /Text): no appearance stream, accepts arbitrary Unicode.
     try await key(kVK_ANSI_N, shift: true)
-    let placing = try await event("rest", after: painted.end)
+    let stickyTool = try await event("tool", after: painted.end)
+    try require(stickyTool.item["tool"] as? String == "Some(Note)", "sticky note tool not armed")
+    let placingSticky = try await event("rest", after: stickyTool.end)
+    let stickyLocation = try await pagePoint(140, 550, in: placingSticky.item)
+    try await pointer(.mouseMoved, stickyLocation)
+    try await pointer(.leftMouseDown, stickyLocation)
+    try await pointer(.leftMouseUp, stickyLocation)
+    let stickyDraft = try await event("note-draft", after: placingSticky.end)
+    try await paste(unsupported)
+    try await key(kVK_Return)
+    let stickyAdded = try await event("note-added", after: stickyDraft.end)
+    try require(stickyAdded.item["kind"] as? String == "note", "sticky note kind")
+    let afterSticky = try await event("rest", after: stickyAdded.end)
+    try await key(kVK_ANSI_Z)
+    let stickyUndone = try await event("undo", after: afterSticky.end)
+    let readyForTextBox = try await event("rest", after: stickyUndone.end)
+
+    // FreeText (toolbar text-box): shapes embedded glyphs and refuses unsupported ones.
+    let textBox = try await buttonPoint("text-box", in: readyForTextBox.item)
+    try await pointer(.mouseMoved, textBox)
+    try await pointer(.leftMouseDown, textBox)
+    try await pointer(.leftMouseUp, textBox)
+    let textTool = try await event("tool", after: readyForTextBox.end)
+    try require(textTool.item["tool"] as? String == "Some(Text)", "text-box tool not armed")
+    let placing = try await event("rest", after: textTool.end)
     let location = try await pagePoint(140, 550, in: placing.item)
     try await pointer(.mouseMoved, location)
     try await pointer(.leftMouseDown, location)
     try await pointer(.leftMouseUp, location)
-    try await event("note-draft")
+    let textDraft = try await event("note-draft", after: placing.end)
     try await paste(unsupported)
     try await key(kVK_Return)
-    try await event("note-refused")
+    let refused = try await event("note-refused", after: textDraft.end)
     try await key(kVK_ANSI_A)
     try await copy(unsupported)
     _ = try await capture("refused")
     try await paste(note)
     try await key(kVK_Return)
-    let added = try await event("note-added")
+    let added = try await event("note-added", after: refused.end)
     try await event("rest", after: added.end)
     try await accessibleNote()
     _ = try await capture("live")

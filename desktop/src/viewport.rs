@@ -1996,10 +1996,14 @@ impl Viewer {
             return;
         };
         // A first tile can be white margin. Dismiss the marker after the
-        // visible plan has painted, at the same boundary as update readiness.
+        // visible plan has painted, and wait for that clean frame before
+        // logging rest or update readiness. `check_rest` runs during paint,
+        // where GPUI ignores `cx.notify()`, so returning while `rested` stays
+        // false keeps `busy()` true and triggers the dismissal repaint via
+        // `request_animation_frame()`.
         if matches!(self.status, Status::Presenting) {
             self.status = Status::Open;
-            cx.notify();
+            return;
         }
         self.rested = true;
         crate::application::update::page_ready(cx);

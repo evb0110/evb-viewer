@@ -41,7 +41,12 @@ import {
     type IVisualSample,
 } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import { matchCaptureToEnginePage, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
-import { memoryMethodForPlatform, sampleProcessTreeMemory, type IProcessTreeMemorySample } from '@scripts/diagnostics/processTreeMemory';
+import {
+    memoryMethodForPlatform,
+    nowEpochMs,
+    sampleProcessTreeMemory,
+    type IProcessTreeMemorySample,
+} from '@scripts/diagnostics/processTreeMemory';
 import { nativeAppUnderTest } from '@scripts/diagnostics/desktopBaselineNativeApp';
 import { measureDesktopCycles, measureDesktopTeardown } from '@scripts/diagnostics/desktopBaselineCycles';
 import {
@@ -205,7 +210,7 @@ function startBusyMemorySampler(rootPid: number) {
                 await gate.paused.promise;
                 continue;
             }
-            const startedAtEpochMs = Date.now();
+            const startedAtEpochMs = nowEpochMs();
             const sample = sampleProcessTreeMemory(rootPid);
             inFlight = sample;
             samples.push({ ...(await sample), startedAtEpochMs });
@@ -300,13 +305,13 @@ async function replayInputScript(
         }
         case 'P05': {
             for (const page of P05_JUMPS) {
-                const issuedAt = Date.now();
+                const issuedAt = nowEpochMs();
                 await app.goToPage(page);
                 const readyAt = (await app.waitForPageReady(page, PAGE_TIMEOUT_MS)) - app.clockOffsetMs;
                 await onJump(page, { startEpochMs: issuedAt, endEpochMs: readyAt });
                 await delay(500);
             }
-            return Date.now();
+            return nowEpochMs();
         }
         default:
             return assertNever(caseId);
@@ -377,12 +382,12 @@ async function measureRun(options: {
         const pageCount = await session.pageCount();
         const captureWindows: IWindow[] = [];
         const match = async (page: number) => {
-            const startEpochMs = Date.now();
+            const startEpochMs = nowEpochMs();
             try {
                 const capture = await session.capturePage(page);
                 return await matchCaptureToEnginePage({ capture, documentPath, page, pageCount, referenceCacheDir: options.referenceDir });
             } finally {
-                captureWindows.push({ startEpochMs, endEpochMs: Date.now() });
+                captureWindows.push({ startEpochMs, endEpochMs: nowEpochMs() });
             }
         };
         record.firstPageMatch = await match(1);
@@ -577,6 +582,24 @@ function readCases(value: string) {
     );
 }
 
+export function pairedHasFailure(results: readonly ReturnType<typeof comparePilotPairs>[]) {
+    return results.some(
+        (result) =>
+            result.failures.length > 0 ||
+            result.metrics.some((metric) => {
+                if (metric.status !== 'incomplete') {
+                    return false;
+                }
+                // Electron emits no DjVu first-page signal (P05): treat that one-sided pair as N/A
+                // while still failing if native missed any measured P05 startup sample.
+                if (result.caseId === 'P05' && metric.key === 'firstSignalMs') {
+                    return metric.raw.some((entry) => entry.e === null);
+                }
+                return true;
+            }),
+    );
+}
+
 async function main() {
     const { values } = parseArgs({
         options: {
@@ -646,7 +669,7 @@ async function main() {
             throw new Error('Paired measurements require one warm-up and five measured runs');
         }
         const results = await runDesktopPilot(outDir, target!, app, cases);
-        if (results.some((result) => result.failures.length || result.metrics.some((metric) => metric.status === 'incomplete'))) {
+        if (pairedHasFailure(results)) {
             process.exitCode = 1;
         }
         return;

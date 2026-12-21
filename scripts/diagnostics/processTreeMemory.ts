@@ -11,6 +11,17 @@ import { collectDescendantPidsUnix } from '@scripts/electron-run/electronRunProc
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * High-resolution epoch timestamp on the same `performance.timeOrigin + performance.now()`
+ * clock used for native pilot calibration, falling back to `Date.now()` when fake timers
+ * move wall-clock time away from `performance.timeOrigin`.
+ */
+export function nowEpochMs(): number {
+    const wall = Date.now();
+    const hiRes = performance.timeOrigin + performance.now();
+    return Math.abs(hiRes - wall) <= 10 ? hiRes : wall;
+}
+
 /** The ledger's per-system measure (section 6.3): one number per sample, whole process tree. */
 export type TMemoryMethod = 'footprint' | 'pss' | 'private-working-set';
 
@@ -42,7 +53,7 @@ async function sampleFootprint(rootPid: number): Promise<IProcessTreeMemorySampl
         // `footprint` over several PIDs counts shared pages once in its total.
         await execFileAsync('footprint', ['--noCategories', '-f', 'bytes', '-j', jsonPath, ...pids.map(String)]);
         const report = v.parse(footprintSchema, JSON.parse(await readFile(jsonPath, 'utf8')));
-        return { atEpochMs: Date.now(), bytes: report['total footprint'], privateCommitBytes: null, pids };
+        return { atEpochMs: nowEpochMs(), bytes: report['total footprint'], privateCommitBytes: null, pids };
     } finally {
         await rm(directory, { recursive: true, force: true });
     }
@@ -62,7 +73,7 @@ async function readPssBytes(pid: number) {
 async function samplePss(rootPid: number): Promise<IProcessTreeMemorySample> {
     const pids = [rootPid, ...collectDescendantPidsUnix(rootPid)];
     const sizes = await Promise.all(pids.map(readPssBytes));
-    return { atEpochMs: Date.now(), bytes: sizes.reduce((total, size) => total + size, 0), privateCommitBytes: null, pids };
+    return { atEpochMs: nowEpochMs(), bytes: sizes.reduce((total, size) => total + size, 0), privateCommitBytes: null, pids };
 }
 
 const windowsSampleSchema = v.object({
@@ -103,7 +114,7 @@ async function runPowerShell(script: string, args: string[]) {
 async function samplePrivateWorkingSet(rootPid: number): Promise<IProcessTreeMemorySample> {
     const report = v.parse(windowsSampleSchema, JSON.parse(await runPowerShell(`& { ${WINDOWS_SAMPLE_SCRIPT} }`, [String(rootPid)])));
     return {
-        atEpochMs: Date.now(),
+        atEpochMs: nowEpochMs(),
         bytes: sumBy(report.processes, (process) => process.WorkingSetPrivate),
         privateCommitBytes: sumBy(report.processes, (process) => process.PrivateBytes),
         pids: report.pids,
