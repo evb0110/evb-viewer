@@ -45,7 +45,7 @@ use futures::channel::oneshot;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, Role, Styled, Subscription, Window, WindowBounds, WindowHandle, WindowId,
+    Render, Role, ScrollHandle, Styled, Subscription, Window, WindowBounds, WindowHandle, WindowId,
     WindowOptions, canvas, div, prelude::*, px, relative, size, svg,
 };
 use serde_json::json;
@@ -365,6 +365,10 @@ pub struct WorkspaceWindow {
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
+    /// Per-pane horizontal scroll handles for overflowing tab strips.
+    tab_scrolls: HashMap<String, ScrollHandle>,
+    /// Each pane's shown tab as last placed in its strip, to follow it when it moves.
+    tab_shown: HashMap<String, (String, [Pixels; 3])>,
     /// Each pane's split-view trigger button as last painted.
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
@@ -563,6 +567,8 @@ impl WorkspaceWindow {
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
+            tab_scrolls: HashMap::new(),
+            tab_shown: HashMap::new(),
             pane_split_bounds: HashMap::new(),
             split_menu,
             split_direction: Direction::Right,
@@ -792,12 +798,58 @@ impl WorkspaceWindow {
 
     fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.model.activate(tab);
+        // Choosing the shown tab again also brings it back into view.
+        if let Some(pane) = self.model.pane_of(tab) {
+            self.tab_shown.remove(&pane.id);
+        }
         self.record_activation(tab);
         self.focus_active(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
+        cx.notify();
+    }
+
+    /// Scrolls the shown tab into view when it is chosen and when its layout changes: the strip
+    /// narrowed, or tabs before it did. Scrolling the strip by hand changes neither.
+    fn follow_shown_tab(
+        &mut self,
+        pane: &str,
+        tab: &str,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let Some(scroll) = self.tab_scrolls.get(pane) else {
+            return;
+        };
+        let Some(index) = self
+            .model
+            .pane_of(tab)
+            .and_then(|pane| pane.tabs.iter().position(|id| id == tab))
+        else {
+            return;
+        };
+        if cx.has_active_drag() {
+            return;
+        }
+        let list = scroll.bounds();
+        let start = bounds.left() - list.left() - scroll.offset().x;
+        let placed = (
+            tab.to_owned(),
+            [list.size.width, start, bounds.size.width].map(|length| length.round()),
+        );
+        if self.tab_shown.get(pane) != Some(&placed) {
+            scroll.scroll_to_item(index);
+            self.tab_shown.insert(pane.to_owned(), placed);
+            window.request_animation_frame();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn scroll_tabs_for_test(&mut self, pane: &str, x: Pixels, cx: &mut Context<Self>) {
+        self.tab_scrolls[pane].set_offset(gpui::point(x, px(0.)));
         cx.notify();
     }
 
@@ -2752,6 +2804,7 @@ impl WorkspaceWindow {
         let only = pane.tabs.len() == 1;
         let mut list = div()
             .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
+            .debug_selector(|| format!("tab-list-{}", pane.id))
             .role(Role::TabList)
             .aria_label(strings.text("tabs.tabListLabel").to_owned())
             .flex()
@@ -2759,6 +2812,9 @@ impl WorkspaceWindow {
             .min_w_0()
             .items_stretch()
             .overflow_x_scroll()
+            .when_some(self.tab_scrolls.get(&pane.id), |el, scroll| {
+                el.track_scroll(scroll)
+            })
             .pl(px(tokens::SPACE_3XL * scale))
             .pt(px(tokens::SPACE_3XS * scale));
         let mut previous_shown = true;
@@ -2974,10 +3030,14 @@ impl WorkspaceWindow {
                     .relative()
                     .child({
                         let (workspace, tab) = (cx.entity(), tab.clone());
+                        let pane = pane.id.clone();
                         canvas(
-                            move |bounds, _, cx| {
-                                workspace.update(cx, |workspace, _| {
-                                    workspace.tab_bounds.insert(tab.clone(), bounds)
+                            move |bounds, window, cx| {
+                                workspace.update(cx, |workspace, cx| {
+                                    workspace.tab_bounds.insert(tab.clone(), bounds);
+                                    if shown {
+                                        workspace.follow_shown_tab(&pane, &tab, bounds, window, cx);
+                                    }
                                 });
                             },
                             |_, _, _, _| {},
@@ -3490,6 +3550,13 @@ impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
+        self.tab_scrolls
+            .retain(|pane_id, _| self.model.pane(pane_id).is_some());
+        self.tab_shown
+            .retain(|pane_id, _| self.model.pane(pane_id).is_some());
+        for pane in &self.model.panes {
+            self.tab_scrolls.entry(pane.id.clone()).or_default();
+        }
         if !cx.has_active_drag() {
             self.split_preview = None;
         }
