@@ -106,6 +106,9 @@ function missingMit(pkg) {
         notice = 'Copyright (c) 2018 Visly Inc.\nCopyright (c) 2026 Taffy Authors';
     } else if (pkg.name === 'zed-xim-ctext' || pkg.name === 'zed-xim-parser') {
         notice = 'Copyright (c) 2020 Riey';
+    } else if (pkg.repository === 'https://github.com/longbridge/rust-i18n') {
+        // The repository LICENSE at the same revision, as shipped in rust-i18n itself.
+        notice = 'Copyright (c) 2021 Longbridge';
     } else if (pkg.name === 'seahash') {
         notice = 'SeaHash authors (Cargo.toml): ticki and Tom Almeida';
     } else if (['plotters', 'plotters-svg', 'plotters-backend'].includes(pkg.name)) {
@@ -131,6 +134,7 @@ const terms = {
     'CC0-1.0': /CC0 1\.0 Universal/iu,
     'CDLA-Permissive-2.0': /Community Data License Agreement - Permissive - Version 2\.0/iu,
     NCSA: /University of Illinois\/NCSA/u,
+    '0BSD': /BSD Zero Clause License.*permission to use, copy, modify, and\/or distribute/iu,
 };
 
 const extra = {

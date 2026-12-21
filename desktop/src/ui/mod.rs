@@ -1,3 +1,180 @@
-//! The component layer (D32): Stable's design tokens and the theme built on
-//! them. Feature code reads colours through `shell::theme::Theme`.
+//! The component layer (D32): Stable's design tokens, the theme built on
+//! them and the only code that calls `gpui-component`. Feature code reads
+//! colours through `shell::theme::Theme` and never names the library.
 pub mod tokens;
+
+use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
+use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
+use gpui_component::theme::{Theme, ThemeMode};
+
+/// The library's window root. Its overlays (dialogs, popovers, toasts) need
+/// it as each window's root view.
+pub type Root = gpui_component::Root;
+
+/// Install once, before any window opens and before the app binds its keys.
+pub fn install(cx: &mut App) {
+    let before = cx.key_bindings().borrow().bindings().count();
+    gpui_component::init(cx);
+    // The library binds Tab, Copy and Shift+F10 for the whole window (its
+    // `Root` context, or none) and its inspector in debug builds. Next's
+    // workspace owns window-wide keys, so only bindings scoped to a library
+    // component remain; they act only inside that component.
+    let kept: Vec<KeyBinding> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .enumerate()
+        .filter(|(index, binding)| *index < before || !window_wide(binding))
+        .map(|(_, binding)| binding.clone())
+        .collect();
+    cx.clear_key_bindings();
+    cx.bind_keys(kept);
+    sync(cx);
+    cx.observe_global::<Settings>(sync).detach();
+}
+
+fn window_wide(binding: &KeyBinding) -> bool {
+    binding
+        .predicate()
+        .is_none_or(|context| context.to_string() == "Root")
+}
+
+/// Wrap a window's content view in the library root.
+pub fn root(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Root>) -> Root {
+    Root::new(view, window, cx)
+}
+
+/// The content view a window's root wraps, if it is a `V`.
+pub fn content<V: 'static>(root: &Root) -> Option<Entity<V>> {
+    root.view().clone().downcast::<V>().ok()
+}
+
+/// The library's mode, locale and colours follow Next's settings.
+fn sync(cx: &mut App) {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return;
+    };
+    let dark = settings.active.dark;
+    let locale = LANGUAGES[settings.active.strings.language].0;
+    if *gpui_component::locale() != *locale {
+        gpui_component::set_locale(locale);
+    }
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    if Theme::global(cx).mode != mode {
+        Theme::change(mode, None, cx);
+    }
+    let colors = Colors::new(dark);
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let hsla = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
+    Theme::update(cx, |theme| {
+        theme.background = colors.chrome;
+        theme.foreground = colors.text;
+        theme.border = colors.border;
+        theme.input = colors.strong_border;
+        theme.ring = colors.primary;
+        theme.caret = colors.strong;
+        theme.primary = colors.primary;
+        theme.primary_hover = hsla(palette.primary_hover);
+        theme.primary_active = hsla(palette.primary_hover);
+        theme.primary_foreground = hsla(palette.primary_fg);
+        theme.muted = hsla(palette.bg_muted);
+        theme.muted_foreground = colors.muted;
+        theme.accent = colors.hover;
+        theme.accent_foreground = colors.text;
+        theme.secondary = hsla(palette.bg_muted);
+        theme.secondary_hover = colors.hover;
+        theme.secondary_foreground = colors.text;
+        theme.popover = colors.overlay;
+        theme.popover_foreground = colors.text;
+        theme.overlay = colors.scrim;
+        theme.danger = colors.error;
+        theme.warning = hsla(palette.warning);
+        theme.info = colors.info;
+        theme.success = colors.success;
+        theme.selection = colors.accent_soft;
+        theme.list_hover = colors.hover;
+        theme.list_active = colors.selected;
+        theme.title_bar = colors.tab_bar;
+        theme.tab_bar = colors.tab_bar;
+        theme.sidebar = hsla(palette.sidebar_bg);
+        theme.sidebar_border = hsla(palette.sidebar_border);
+        theme.scrollbar_thumb = hsla(palette.scrollbar_thumb);
+        theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
+        theme.link = colors.primary;
+        theme.window_border = colors.border;
+        theme.radius = px(tokens::CONTROL_RADIUS);
+        theme.radius_lg = px(tokens::RADIUS_3XL);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Action, BorrowAppContext, KeyBinding, TestAppContext};
+
+    gpui::actions!(next, [Probe]);
+
+    fn bound(cx: &App, keys: &'static str, context: &str) -> Vec<String> {
+        let keystrokes: Vec<_> = keys
+            .split(' ')
+            .map(|k| gpui::Keystroke::parse(k).unwrap())
+            .collect();
+        let context = [gpui::KeyContext::parse(context).unwrap()];
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_input(&keystrokes, &context)
+            .0
+            .iter()
+            .map(|binding| binding.action().name().to_owned())
+            .collect()
+    }
+
+    /// The library never takes a window-wide key from Next's dispatch; its
+    /// component keys stay inside its components.
+    #[gpui::test]
+    fn library_keys_leave_next_window_keys_alone(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("ctrl-b", Probe, None)]);
+            install(cx);
+            assert_eq!(bound(cx, "ctrl-b", "Workspace"), [Probe.name()]);
+            for keys in [
+                "tab",
+                "shift-tab",
+                "ctrl-c",
+                "cmd-c",
+                "shift-f10",
+                "ctrl-shift-i",
+                "cmd-alt-i",
+            ] {
+                assert_eq!(bound(cx, keys, "Root"), Vec::<String>::new(), "{keys}");
+            }
+            assert!(!bound(cx, "escape", "Dialog").is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn the_library_follows_the_theme_and_locale(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut settings = Settings::load(None);
+            settings.active.dark = true;
+            cx.set_global(settings);
+            install(cx);
+            let theme = Theme::global(cx);
+            assert!(theme.mode.is_dark());
+            assert_eq!(theme.background, Colors::new(true).chrome);
+            assert_eq!(theme.foreground, Colors::new(true).text);
+        });
+        cx.update(|cx| cx.update_global::<Settings, _>(|settings, _| settings.active.dark = false));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let theme = Theme::global(cx);
+            assert!(!theme.mode.is_dark());
+            assert_eq!(theme.background, Colors::new(false).chrome);
+            assert_eq!(&*gpui_component::locale(), "en");
+        });
+    }
+}

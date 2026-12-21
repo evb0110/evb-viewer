@@ -39,6 +39,8 @@ futures = "0.3"
 getrandom = "0.3.4"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+# D32: the component layer, used only through src/ui/. Never enable gpui-fast.
+gpui-component = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
