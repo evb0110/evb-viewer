@@ -60,11 +60,11 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     edits.shaped.insert(id.clone(), print);
     let request = kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap();
     assert!(!edits.discard_preview("superseded"));
-    assert_eq!(edits.displays().count(), 1);
+    assert_eq!(edits.displays(None).count(), 1);
     assert_eq!(edits.overlays().count(), 0, "the engine paints the preview");
     assert!(edits.discard_preview("current"));
     assert!(edits.appearances().is_empty());
-    assert_eq!(edits.displays().count(), 0);
+    assert_eq!(edits.displays(None).count(), 0);
     assert_eq!(edits.overlays().count(), 1, "the view outlines it instead");
     assert!(edits.dirty());
     assert!(edits.undo());
@@ -203,7 +203,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     edits.import(entities, "1").unwrap();
     assert!(edits.ready());
     assert!(!edits.dirty());
-    assert_eq!(edits.displays().count(), 0);
+    assert_eq!(edits.displays(None).count(), 0);
     let icons = |edits: &PilotEdit| {
         edits
             .note_icons()
@@ -219,7 +219,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     assert!(edits.undo());
     assert!(edits.move_by("evb-shape:anno_s1", 0.1, 0.).unwrap());
     edits.remove("evb-shape:anno_ink").unwrap();
-    let (page_number, slice) = edits.displays().next().unwrap();
+    let (page_number, slice) = edits.displays(None).next().unwrap();
     assert_eq!(page_number, 1);
     assert_eq!(
         slice["edits"]["entries"],

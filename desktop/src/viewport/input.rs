@@ -1,6 +1,9 @@
 use super::*;
 use crate::selection::layer::LinkTarget;
 
+#[cfg(test)]
+mod gesture_tests;
+
 /// A point in the currently painted page. The context menu captures the
 /// revision with its page targets when it opens.
 pub(super) struct PointHit {
@@ -12,6 +15,34 @@ pub(super) struct PointHit {
 }
 
 impl Viewer {
+    pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
+        self.cancel_capture(cx);
+        self.cancel_annotation();
+        self.drag = None;
+        if let Some(doc) = &mut self.document {
+            doc.text.end();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_annotation(&mut self) -> bool {
+        self.take_carry().is_some()
+            || self.editor.stroke.take().is_some()
+            || self.editor.sketch.take().is_some()
+    }
+
+    /// Re-sample against the placement at release, including a wheel scroll
+    /// since the last pointer move.
+    pub(super) fn release_annotation(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        (self.sketch_to(position) && self.sketch_end(cx))
+            || (self.stroke_to(position) && self.stroke_end(cx))
+            || (self.carry_to(position) && self.drop_carry(cx))
+    }
+
     pub(super) fn point_hit(&self, position: Point<Pixels>) -> Option<PointHit> {
         let doc = self.document.as_ref()?;
         let (page, page_point) = doc.text.pdf_point(position)?;
@@ -130,11 +161,16 @@ impl Viewer {
                 }
                 return;
             }
-            if event.dragging()
-                && (viewer.sketch_to(event.position)
+            // When capture ended just before mouse-up, the first move
+            // without the button is our release. A later up is a no-op.
+            let editing = if event.dragging() {
+                viewer.sketch_to(event.position)
                     || viewer.stroke_to(event.position)
-                    || viewer.carry_to(event.position))
-            {
+                    || viewer.carry_to(event.position)
+            } else {
+                viewer.release_annotation(event.position, cx)
+            };
+            if editing {
                 cx.notify();
                 return;
             }

@@ -1061,14 +1061,21 @@ impl PilotEdit {
 
     /// Only the page that owns an annotation may receive its edit slice.
     /// The view engine resolves saved objects against this open revision.
-    pub fn displays(&self) -> impl Iterator<Item = (u32, Value)> + '_ {
+    pub fn displays<'a>(
+        &'a self,
+        hide: Option<&'a str>,
+    ) -> impl Iterator<Item = (u32, Value)> + 'a {
         self.removed()
             .map(|(page_index, _)| page_index)
             .chain(self.pending().map(|entity| entity.page_index))
+            .chain(
+                hide.and_then(|id| self.get(id))
+                    .map(|entity| entity.page_index),
+            )
             .map(|page_index| page_index + 1)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter_map(|page| self.display(page).map(|slice| (page, slice)))
+            .filter_map(move |page| self.display(page, hide).map(|slice| (page, slice)))
     }
 
     /// Every FreeText preview the slices name. A view interns them all, whichever page it renders.
@@ -1136,23 +1143,25 @@ impl PilotEdit {
 
     /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
-    fn display(&self, page: u32) -> Option<Value> {
+    /// A drag hides the original and its preview in this view alone.
+    fn display(&self, page: u32, hide: Option<&str>) -> Option<Value> {
         let mut entries: Vec<Value> = self
             .removed()
             .filter(|(page_index, _)| page_index + 1 == page)
             .map(|(_, reference)| json!({"action":"delete", "id":reference}))
             .collect();
         let mut documents: Vec<String> = Vec::new();
-        for entity in self
-            .pending()
-            .filter(|entity| entity.page_index + 1 == page)
-        {
+        for entity in self.live().filter(|entity| entity.page_index + 1 == page) {
+            let hidden = Some(entity.identity.id.as_str()) == hide;
+            if !entity.is_dirty() && !hidden {
+                continue;
+            }
             let saved = entity
                 .identity
                 .pdf_ref
                 .as_deref()
                 .and_then(compact_reference);
-            let preview = (entity.kind == Kind::TextBox)
+            let preview = (entity.kind == Kind::TextBox && !hidden)
                 .then(|| self.preview(entity))
                 .flatten();
             let Some(pdf) = preview else {

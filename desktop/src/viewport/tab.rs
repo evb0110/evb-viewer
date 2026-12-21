@@ -1033,7 +1033,7 @@ impl Document {
             Some(edits) => self.set_edits(edits),
             None => {
                 self.edits = None;
-                self.refresh_slices();
+                self.refresh_slices(None);
             }
         }
     }
