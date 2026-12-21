@@ -141,6 +141,42 @@ const DEFAULT_PUBLISH_TIMEOUT_MS = 90 * 60_000;
 const DEFAULT_BREAKPOINT_TIMEOUT_MS = 25 * 60_000;
 
 /**
+ * Lists open PRs targeting `main` that touch `.github/` and have auto-merge
+ * enabled, so `cut-next.mjs --wait-and-dispatch` can warn the operator before
+ * dispatch (already-green PRs will not re-run the `Publication Policy` guard).
+ * Never mutates PR state.
+ * @param {{ runCommand?: typeof run | undefined }} [options]
+ * @returns {Array<{number: number, url: string}>}
+ */
+export function findOpenGithubAutoMergePrs({ runCommand = run } = {}) {
+    const payload = runCommand('gh', [
+        'pr',
+        'list',
+        '--state',
+        'open',
+        '--base',
+        'main',
+        '--limit',
+        '100',
+        '--json',
+        'number,url,autoMergeRequest,files',
+    ]);
+    const prs = JSON.parse(payload);
+    if (!Array.isArray(prs)) {
+        return [];
+    }
+    return prs
+        .filter(
+            (pr) =>
+                pr &&
+                pr.autoMergeRequest != null &&
+                Array.isArray(pr.files) &&
+                pr.files.some((/** @type {{path?: unknown}} */ file) => typeof file?.path === 'string' && file.path.startsWith('.github/')),
+        )
+        .map((pr) => ({ number: Number(pr.number), url: String(pr.url ?? '') }));
+}
+
+/**
  * Checks whether a live (non-drill) EVB Viewer Next `release.yml` run on `main`
  * is currently active. Reuses `ACTIVE_RELEASE_RUN_STATUSES` and `listWorkflowRuns`
  * from `cut-release.mjs` so PR CI can block `.github/` merges during Next
@@ -587,6 +623,20 @@ export async function waitAndDispatchNext({
     const plan = planNext({ execute, date });
     if (plan.sha !== sha) {
         throw new Error(`origin/main moved from ${sha} to ${plan.sha} during planning; aborting before dispatch.`);
+    }
+
+    /** @type {Array<{number: number, url: string}>} */
+    let githubAutoMergePrs = [];
+    try {
+        githubAutoMergePrs = findOpenGithubAutoMergePrs({ runCommand: execute });
+    } catch {
+        // Advisory warning only; never block dispatch on a PR-listing hiccup.
+    }
+    if (githubAutoMergePrs.length > 0) {
+        const list = githubAutoMergePrs.map((pr) => (pr.url ? `#${pr.number} (${pr.url})` : `#${pr.number}`)).join(', ');
+        stderr.write(
+            `WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before publish): ${list}\n`,
+        );
     }
 
     execute('gh', [

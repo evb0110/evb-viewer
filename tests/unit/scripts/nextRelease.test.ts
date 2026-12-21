@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
-import { assertNoNextReleaseInFlight, nextVersion, planNext, waitAndDispatchNext } from '@scripts/release/cut-next.mjs';
+import {
+    assertNoNextReleaseInFlight,
+    findOpenGithubAutoMergePrs,
+    nextVersion,
+    planNext,
+    waitAndDispatchNext,
+} from '@scripts/release/cut-next.mjs';
 import { nativeInstallerNames, nativeMatrix, stageNativeLeg } from '@scripts/release/nativeArtifacts';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
 import { publishNext } from '@scripts/release/publish-next.mjs';
@@ -307,6 +313,28 @@ describe('EVB Viewer Next delivery', () => {
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
             }
+            if (line.startsWith('gh pr list --state open --base main')) {
+                return JSON.stringify([
+                    {
+                        number: 2810,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2812,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
+                        autoMergeRequest: null,
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2813,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: 'desktop/src/main.rs' }],
+                    },
+                ]);
+            }
             if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
                 breakpointPolls++;
                 return JSON.stringify({
@@ -469,6 +497,28 @@ describe('EVB Viewer Next delivery', () => {
         );
         expect(appMergesIdx).toBeGreaterThanOrEqual(0);
         expect(freezeOverIdx).toBeGreaterThan(appMergesIdx);
+        expect(joinedStderr).toContain(
+            'WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before publish): #2810 (https://github.com/evb0110/evb-viewer/pull/2810)',
+        );
+        expect(joinedStderr).not.toContain('#2812');
+        expect(joinedStderr).not.toContain('#2813');
+
+        // Verify findOpenGithubAutoMergePrs filters strictly to open .github/ PRs with auto-merge enabled.
+        expect(
+            findOpenGithubAutoMergePrs({
+                runCommand: () =>
+                    JSON.stringify([
+                        {
+                            number: 1,
+                            url: 'https://example/1',
+                            autoMergeRequest: { enabledAt: 'x' },
+                            files: [{ path: '.github/actions/a' }],
+                        },
+                        { number: 2, url: 'https://example/2', autoMergeRequest: null, files: [{ path: '.github/workflows/ci.yml' }] },
+                        { number: 3, url: 'https://example/3', autoMergeRequest: { enabledAt: 'x' }, files: [{ path: 'docs/x.md' }] },
+                    ]),
+            }),
+        ).toEqual([{ number: 1, url: 'https://example/1' }]);
 
         // Also verify waitAndDispatchNext throws and never prints APP MERGES OK or FREEZE OVER if Reserve EVB Viewer Next tag fails.
         const failedReserveStderr: string[] = [];
@@ -662,6 +712,28 @@ describe('EVB Viewer Next delivery', () => {
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
             }
+            if (line.startsWith('gh pr list --state open --base main')) {
+                return JSON.stringify([
+                    {
+                        number: 2810,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2812,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
+                        autoMergeRequest: null,
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2813,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: 'desktop/src/main.rs' }],
+                    },
+                ]);
+            }
             if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
                 return JSON.stringify({
                     workflow_runs: [
@@ -751,6 +823,28 @@ describe('EVB Viewer Next delivery', () => {
             }
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
+            }
+            if (line.startsWith('gh pr list --state open --base main')) {
+                return JSON.stringify([
+                    {
+                        number: 2810,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2812,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
+                        autoMergeRequest: null,
+                        files: [{ path: '.github/workflows/ci.yml' }],
+                    },
+                    {
+                        number: 2813,
+                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
+                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
+                        files: [{ path: 'desktop/src/main.rs' }],
+                    },
+                ]);
             }
             if (line.includes('workflows/release.yml/runs?per_page=20')) {
                 return JSON.stringify({ workflow_runs: [] });

@@ -149,6 +149,10 @@ checkout. Leave `tag` blank and all other switches off. The Next cut uses a
    `403 Resource not accessible by integration`. Because GitHub's exact rule is narrower
    than "any workflow diff", freezing all of `.github/` until publish is the safe superset,
    reinforced on PRs by the `Publication Policy` check (`cut-next.mjs --assert-no-next-release-in-flight`).
+   The PR guard only catches `.github/` PRs whose CI runs during the freeze; already-green
+   auto-merge PRs must be paused by whoever cuts the release (`cut-next.mjs --wait-and-dispatch`
+   prints a warning listing any open `.github/` PRs with auto-merge enabled before dispatch without
+   modifying them).
 
 Record the run ID before retrying any interrupted request. To run the full cut with
 minimum freeze time and without weakening the exact-SHA gate, run
