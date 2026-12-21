@@ -1417,12 +1417,21 @@ impl Viewer {
     }
 
     fn start_recent(&mut self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+        let search_label = text(cx, "emptyState.searchRecentFiles");
+        let clear_label = text(cx, "search.clearSearchLabel");
         let search = self
             .controls
             .recent_search
-            .get_or_insert_with(|| cx.new(|cx| crate::field::Field::search("", cx)))
+            .get_or_insert_with(|| {
+                let entity = crate::ui::SearchField::new("", search_label.clone(), cx);
+                let sub = cx.subscribe(&entity, |_, _, _: &crate::ui::SearchChanged, cx| {
+                    cx.notify();
+                });
+                (entity, sub)
+            })
+            .0
             .clone();
-        let query = search.read(cx).text().to_owned();
+        let query = search.read(cx).text(cx).to_owned();
         let entries = session::recent_entries(cx);
         let load_failed = session::recent_load_failed(cx);
         let filtered = crate::workspace::recent::filter_entries(entries, &query);
@@ -1431,7 +1440,6 @@ impl Viewer {
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
-        let search_label = text(cx, "emptyState.searchRecentFiles");
         let header = div()
             .flex()
             .flex_none()
@@ -1460,11 +1468,14 @@ impl Viewer {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .id("recent-search-wrap")
-                            .aria_label(search_label)
-                            .w(px(200. * scale))
-                            .child(search),
+                        crate::ui::search_field(
+                            &search,
+                            "recent-search",
+                            search_label,
+                            clear_label,
+                            cx,
+                        )
+                        .width(px(220. * scale)),
                     )
                     .when(!entries.is_empty(), |row| {
                         row.child(
