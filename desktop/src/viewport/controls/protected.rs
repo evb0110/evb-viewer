@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px,
+    SharedString, Window, div, prelude::*,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -507,12 +507,11 @@ impl Viewer {
     pub(super) fn protected_overlay(
         &self,
         dialog: &Dialog,
-        window: &Window,
+        _: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
         let (title, description, rows, note): (
             String,
             String,
@@ -554,104 +553,77 @@ impl Viewer {
             ),
             _ => return div().into_any_element(),
         };
-        let mut list = div()
-            .id("protected-rows")
-            .role(Role::Group)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .track_focus(&dialog.focus);
-        for (index, (label, value)) in rows.into_iter().enumerate() {
-            let selected = index == dialog.selected;
+        let entity = cx.entity();
+        let row = |index: usize| {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| {
+                    if let Some(dialog) = &mut viewer.controls.dialog {
+                        dialog.selected = index;
+                    }
+                    viewer.activate_row(index, 1, window, cx)
+                })
+            }
+        };
+        let mut rows = rows.into_iter();
+        let (field_label, value) = rows.next().unwrap_or_default();
+        // The field (or the option) stays a row the keys reach; Cancel and the action are buttons.
+        let selected = dialog.selected == FIELD;
+        let announced = if matches!(dialog.panel, Panel::Password(_)) {
             // A password is announced by its length alone.
-            let announced = if matches!(dialog.panel, Panel::Password(_)) && index == FIELD {
-                label.clone()
-            } else {
-                format!("{label} {value}")
-            };
-            list = list.child(
-                div()
-                    .id(("protected-row", index))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(announced))
-                    .aria_selected(selected)
-                    .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .rounded_md()
-                    .px_2()
-                    .py_2()
-                    .gap_3()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.selected))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .child(div().min_w_0().whitespace_normal().child(label))
-                    .child(div().text_color(theme.primary).child(value))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        if let Some(dialog) = &mut viewer.controls.dialog {
-                            dialog.selected = index;
-                        }
-                        viewer.activate_row(index, 1, window, cx)
-                    })),
-            );
-        }
-        let mut panel = div()
-            .id(&dialog.focus)
-            .role(Role::Dialog)
-            .aria_label(SharedString::from(title.clone()))
+            field_label.clone()
+        } else {
+            format!("{field_label} {value}")
+        };
+        let field = div()
+            .id(("protected-row", FIELD))
+            .role(Role::Button)
+            .aria_label(SharedString::from(announced))
+            .aria_selected(selected)
+            .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
             .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .shadow_lg()
-            .gap_2()
-            .p_3()
-            .text_size(px(14. * scale))
-            .w(px(
-                (440. * scale).min(f32::from(window.viewport_size().width) - 24.)
-            ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_lg().child(title))
-            .child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(theme.muted)
-                    .child(description),
-            )
-            .child(list);
-        if let Some(note) = note {
-            panel = panel.child(
+            .justify_between()
+            .items_center()
+            .rounded_md()
+            .px_2()
+            .py_2()
+            .gap_3()
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.selected))
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                window.prevent_default()
+            })
+            .child(div().min_w_0().whitespace_normal().child(field_label))
+            .child(div().text_color(theme.primary).child(value))
+            .on_click({
+                let press = row(FIELD);
+                move |_: &ClickEvent, window, cx| press(window, cx)
+            });
+        let (cancel, _) = rows.next().unwrap_or_default();
+        let (action, _) = rows.next().unwrap_or_default();
+        let dismiss = {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            }
+        };
+        crate::ui::Dialog::new(&dialog.focus, title)
+            .description(description)
+            .keyboard(false)
+            .selected(dialog.selected.checked_sub(1))
+            .on_dismiss(text(cx, "common.close"), dismiss)
+            .child(field)
+            .children(note.map(|note| {
                 div()
                     .id("password-error")
                     .role(Role::Alert)
                     .aria_label(SharedString::from(note.clone()))
                     .text_color(theme.warning)
                     .whitespace_normal()
-                    .child(note),
-            );
-        }
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.dismiss(window, cx);
-                }),
-            )
-            .child(panel)
+                    .child(note)
+            }))
+            .button(crate::ui::DialogButton::secondary(cancel, row(1)))
+            .button(crate::ui::DialogButton::primary(action, row(2)))
             .into_any_element()
     }
 }

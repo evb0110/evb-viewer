@@ -1901,68 +1901,101 @@ impl Viewer {
             }
         };
         let title = text(cx, title);
-        let mut panel = div()
-            .id(&dialog.focus)
-            .role(Role::Dialog)
-            .aria_label(title.clone())
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .shadow_lg()
-            .gap_2()
-            .p_3()
-            .text_size(px(14. * scale))
-            .w(px(
-                (440. * scale).min(f32::from(window.viewport_size().width) - 24.)
-            ))
-            .max_h(window.viewport_size().height - px(24.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                // A long title wraps inside the panel; the close control keeps its place (M24).
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .on_children_prepainted({
-                        let entity = cx.entity();
-                        move |bounds, _, cx| {
-                            entity.update(cx, |viewer, _| {
-                                for (name, bounds) in
-                                    ["dialog-title", "dialog-close"].into_iter().zip(bounds)
-                                {
-                                    viewer.sidebar_bounds.insert(name, bounds);
-                                }
-                            });
-                        }
+        let entity = cx.entity();
+        let dismiss = {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            }
+        };
+        let row = |index: usize| {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| viewer.activate_row(index, 1, window, cx))
+            }
+        };
+        // The view's keys drive the selection (`shell_key`), so the Close question keeps E018's
+        // deferred Undo and Redo.
+        let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
+            .keyboard(false)
+            .on_dismiss(text(cx, "common.close"), dismiss)
+            .on_bounds({
+                let entity = entity.clone();
+                // The diagnostic log names the open dialog's bounds (M24 fit checks).
+                move |bounds, cx| {
+                    entity.update(cx, |viewer, _| {
+                        viewer.sidebar_bounds.insert("reader-dialog", bounds);
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_lg()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("dialog-close")
-                            .role(Role::Button)
-                            .aria_label(text(cx, "common.close"))
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.selected))
-                            .child("×")
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.dismiss(window, cx)
-                            })),
-                    ),
-            );
+                }
+            });
+        match &dialog.panel {
+            // A question: Stable's AppModal with its description and footer buttons.
+            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
+                let clear = matches!(dialog.panel, Panel::ClearRecent);
+                modal = modal
+                    .description(text(
+                        cx,
+                        if clear {
+                            "emptyState.clearHistoryConfirmDescription"
+                        } else {
+                            "tabs.confirmCloseWindowDirtyDescription"
+                        },
+                    ))
+                    .selected(Some(dialog.selected));
+                for (index, (label, _)) in rows.into_iter().enumerate() {
+                    let button = match (clear, index) {
+                        (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
+                        (true, _) | (false, 2) => {
+                            crate::ui::DialogButton::danger(label, row(index))
+                        }
+                        _ => crate::ui::DialogButton::primary(label, row(index)),
+                    };
+                    modal = modal.button(button);
+                }
+                return Some(modal.into_any_element());
+            }
+            Panel::Page(field) => {
+                let valid = self.entry_target(field.read(cx)).is_some();
+                let commit = {
+                    let entity = entity.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        entity.update(cx, |viewer, cx| viewer.commit_page(window, cx))
+                    }
+                };
+                // The field keeps Enter and Escape; Tab reaches the button.
+                let select = {
+                    let entity = entity.clone();
+                    move |index: usize, _: &mut Window, cx: &mut App| {
+                        entity.update(cx, |viewer, cx| {
+                            if let Some(dialog) = &mut viewer.controls.dialog {
+                                dialog.selected = index;
+                            }
+                            cx.notify();
+                        })
+                    }
+                };
+                return Some(
+                    modal
+                        .keyboard(true)
+                        .width(crate::ui::tokens::MENU_MIN_WIDTH * 3.)
+                        .on_select(select)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(field.clone())
+                                .child(format!("/ {}", self.pages().len())),
+                        )
+                        .button(
+                            crate::ui::DialogButton::primary(text(cx, "annotations.page"), commit)
+                                .disabled(!valid),
+                        )
+                        .into_any_element(),
+                );
+            }
+            _ => {}
+        }
         if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
             && prepared.omitted > 0
         {
@@ -1970,7 +2003,7 @@ impl Viewer {
                 "print.omittedAnnotationsDescription",
                 prepared.omitted as usize,
             );
-            panel = panel.child(
+            modal = modal.child(
                 div()
                     .id("print-warning")
                     .role(Role::Alert)
@@ -2006,154 +2039,76 @@ impl Viewer {
                         .child(div().h_full().w(fill).bg(theme.primary)),
                 );
             }
-            panel = panel.child(status_box);
+            modal = modal.child(status_box);
         }
-        if matches!(
-            dialog.panel,
-            Panel::ConfirmClose { .. } | Panel::ClearRecent
-        ) {
-            let description = if matches!(dialog.panel, Panel::ClearRecent) {
-                "emptyState.clearHistoryConfirmDescription"
-            } else {
-                "tabs.confirmCloseWindowDirtyDescription"
-            };
-            panel = panel.child(
-                div()
-                    .text_color(theme.muted)
-                    .whitespace_normal()
-                    .child(text(cx, description)),
-            );
-        }
-        match &dialog.panel {
-            Panel::Page(field) => {
-                let valid = self.entry_target(field.read(cx)).is_some();
-                panel = panel.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(field.clone())
-                        .child(format!("/ {}", self.pages().len()))
-                        .child(
-                            div()
-                                .id("jump")
-                                .role(Role::Button)
-                                .aria_label(text(cx, "annotations.page"))
-                                .cursor_pointer()
-                                .text_color(theme.primary)
-                                .when(!valid, |s| s.opacity(0.45))
-                                .child("→")
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                    viewer.commit_page(window, cx)
-                                })),
-                        ),
-                );
-            }
-            _ => {
-                let mut list = div()
-                    .id("commands")
-                    .role(Role::Group)
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&dialog.scroll)
-                    .track_focus(&dialog.focus);
-                for (index, (label, value)) in rows.into_iter().enumerate() {
-                    let selected = index == dialog.selected;
-                    let disabled = matches!(dialog.panel, Panel::Updates)
-                        && update::Command::ALL
-                            .get(index)
-                            .is_some_and(|command| !command.enabled(cx));
-                    let row = div()
-                        .id(("choice", index))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(format!("{label} {value}")))
-                        .aria_selected(selected)
-                        .when(disabled, |s| {
-                            s.opacity(0.45)
-                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                                .aria_description(text(
-                                    cx,
-                                    "scanCleanup.settingsBadges.values.disabled",
-                                ))
-                        })
-                        .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                        .flex()
-                        .flex_none()
-                        .justify_between()
-                        .items_center()
-                        .rounded_md()
-                        .px_2()
-                        .py_2()
-                        .gap_3()
-                        .when(!disabled, |s| {
-                            s.cursor_pointer().hover(move |s| s.bg(theme.selected))
-                        })
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default()
-                        })
-                        .child(div().min_w_0().whitespace_normal().child(label))
-                        .child(
-                            div()
-                                .text_color(theme.primary)
-                                .min_w_0()
-                                .whitespace_normal()
-                                .child(value),
-                        )
-                        .when(!disabled, |s| {
-                            s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                                viewer.activate_row(index, 1, window, cx)
-                            }))
-                        })
-                        .when(!disabled && window.is_a11y_active(), |s| {
-                            // GPUI's default Click hits the centre of the row,
-                            // which may be outside this scrollable dialog.
-                            let focus = dialog.focus.clone();
-                            let activate = cx.listener(move |viewer, _: &(), window, cx| {
-                                if focus.is_focused(window) {
-                                    viewer.activate_row(index, 1, window, cx);
-                                }
-                            });
-                            s.on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
-                                activate(&(), window, cx)
-                            })
-                        });
-                    list = list.child(row);
-                }
-                panel = panel.child(list);
-            }
-        }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.scrim)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        viewer.dismiss(window, cx);
-                    }),
-                )
-                .child(panel)
-                // The diagnostic log names the open dialog's bounds (M24 fit checks).
-                .on_children_prepainted({
-                    let entity = cx.entity();
-                    move |bounds, _, cx| {
-                        if let Some(panel) = bounds.first().copied() {
-                            entity.update(cx, |viewer, _| {
-                                viewer.sidebar_bounds.insert("reader-dialog", panel);
-                            });
-                        }
-                    }
+        // A list of choices (Updates, the print queues): rows the keys walk, inside the dialog.
+        let mut list = div()
+            .id("commands")
+            .role(Role::Group)
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .track_scroll(&dialog.scroll);
+        for (index, (label, value)) in rows.into_iter().enumerate() {
+            let selected = index == dialog.selected;
+            let disabled = matches!(dialog.panel, Panel::Updates)
+                && update::Command::ALL
+                    .get(index)
+                    .is_some_and(|command| !command.enabled(cx));
+            let row = div()
+                .id(("choice", index))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{label} {value}")))
+                .aria_selected(selected)
+                .when(disabled, |s| {
+                    s.opacity(0.45)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        .aria_description(text(cx, "scanCleanup.settingsBadges.values.disabled"))
                 })
-                .into_any_element(),
-        )
+                .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                .flex()
+                .flex_none()
+                .justify_between()
+                .items_center()
+                .rounded_md()
+                .px_2()
+                .py_2()
+                .gap_3()
+                .when(!disabled, |s| {
+                    s.cursor_pointer().hover(move |s| s.bg(theme.selected))
+                })
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                    window.prevent_default()
+                })
+                .child(div().min_w_0().whitespace_normal().child(label))
+                .child(
+                    div()
+                        .text_color(theme.primary)
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(value),
+                )
+                .when(!disabled, |s| {
+                    s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.activate_row(index, 1, window, cx)
+                    }))
+                })
+                .when(!disabled && window.is_a11y_active(), |s| {
+                    // GPUI's default Click hits the centre of the row,
+                    // which may be outside this scrollable dialog.
+                    let focus = dialog.focus.clone();
+                    let activate = cx.listener(move |viewer, _: &(), window, cx| {
+                        if focus.is_focused(window) {
+                            viewer.activate_row(index, 1, window, cx);
+                        }
+                    });
+                    s.on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                        activate(&(), window, cx)
+                    })
+                });
+            list = list.child(row);
+        }
+        Some(modal.child(list).into_any_element())
     }
 }
 
