@@ -14,11 +14,14 @@
 use super::{
     job::{Basis, Records, Summary},
     preferences,
-    settings::Options,
+    settings::{Options, PageOverride},
 };
 use crate::jobs::Stop;
 use futures::channel::oneshot;
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Review edits kept for undo, as the text review keeps 100.
 const UNDO_LIMIT: usize = 100;
@@ -59,6 +62,118 @@ pub enum RunEnd {
     Failed(&'static str),
 }
 
+/// A cleanup run queued while detection is in flight (PR-S04).
+pub struct QueuedRun {
+    pub pages: Option<Vec<u32>>,
+    pub source: gpui::WeakEntity<crate::viewport::Viewer>,
+    pub generation: u64,
+    pub detection: String,
+    pub total_pages: u32,
+}
+
+/// Sparse diff recorded for one undoable edit (PR-S06): replaying it touches only the document
+/// fields and exact page entries that edit changed, leaving later edits on other pages intact.
+#[derive(Clone, Debug, PartialEq)]
+struct EditDelta {
+    /// Non-`page_overrides` options snapshot before/after, present only if a document-level field changed.
+    document: Option<(Options, Options)>,
+    /// `(page, before, after)` for each page whose entry in `page_overrides` changed.
+    pages: Vec<(u32, Option<PageOverride>, Option<PageOverride>)>,
+}
+
+impl EditDelta {
+    fn from_pair(before: &Options, after: &Options) -> Option<Self> {
+        let mut doc_before = before.clone();
+        doc_before.page_overrides.clear();
+        let mut doc_after = after.clone();
+        doc_after.page_overrides.clear();
+        let document = (doc_before != doc_after).then_some((doc_before, doc_after));
+
+        let mut all_pages = BTreeSet::new();
+        all_pages.extend(before.page_overrides.keys().copied());
+        all_pages.extend(after.page_overrides.keys().copied());
+        let pages: Vec<_> = all_pages
+            .into_iter()
+            .filter_map(|page| {
+                let prev = before.page_overrides.get(&page).cloned();
+                let next = after.page_overrides.get(&page).cloned();
+                (prev != next).then_some((page, prev, next))
+            })
+            .collect();
+
+        if document.is_none() && pages.is_empty() {
+            return None;
+        }
+        Some(Self { document, pages })
+    }
+
+    fn apply_document(target: &mut Options, source: &Options) {
+        let kept = std::mem::take(&mut target.page_overrides);
+        *target = source.clone();
+        target.page_overrides = kept;
+    }
+
+    fn undo(&self, target: &mut Options) {
+        if let Some((before, _)) = &self.document {
+            Self::apply_document(target, before);
+        }
+        for (page, prev, _) in &self.pages {
+            match prev {
+                Some(override_val) => {
+                    target.page_overrides.insert(*page, override_val.clone());
+                }
+                None => {
+                    target.page_overrides.remove(page);
+                }
+            }
+        }
+    }
+
+    fn redo(&self, target: &mut Options) {
+        if let Some((_, after)) = &self.document {
+            Self::apply_document(target, after);
+        }
+        for (page, _, next) in &self.pages {
+            match next {
+                Some(override_val) => {
+                    target.page_overrides.insert(*page, override_val.clone());
+                }
+                None => {
+                    target.page_overrides.remove(page);
+                }
+            }
+        }
+    }
+
+    fn rebase_on_loaded(&mut self, loaded: &Options) {
+        if let Some((before, after)) = &mut self.document {
+            let mut loaded_doc = loaded.clone();
+            loaded_doc.page_overrides.clear();
+            *before = preferences::merge_edits(&loaded_doc, before);
+            *after = preferences::merge_edits(&loaded_doc, after);
+        }
+        for (page, prev, next) in &mut self.pages {
+            let loaded_page = loaded.page_overrides.get(page).cloned();
+            let merge_opt = |edited: &Option<PageOverride>| -> Option<PageOverride> {
+                match (&loaded_page, edited) {
+                    (None, None) => None,
+                    (Some(l), None) => Some(l.clone()),
+                    (_, Some(e)) => {
+                        let mut tmp = Options {
+                            page_overrides: BTreeMap::from([(*page, e.clone())]),
+                            ..Options::default()
+                        };
+                        tmp = preferences::merge_edits(loaded, &tmp);
+                        tmp.page_overrides.get(page).cloned()
+                    }
+                }
+            };
+            *prev = merge_opt(prev);
+            *next = merge_opt(next);
+        }
+    }
+}
+
 /// The initiating view has first claim. Keep it weak so closing a view can still stop a run.
 pub struct PendingOutput {
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
@@ -78,8 +193,8 @@ pub enum LoadState {
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
-    undo: Vec<Options>,
-    redo: Vec<Options>,
+    undo: Vec<EditDelta>,
+    redo: Vec<EditDelta>,
     /// The last finished detection. Read it through `current`.
     records: Option<Arc<Records>>,
     pub detecting: Option<Detecting>,
@@ -87,7 +202,11 @@ pub struct Review {
     ended: Option<(Basis, String, Ended)>,
     serial: u64,
     pub run: Option<Running>,
+    /// A cleanup run waiting for detection to finish before starting (PR-S04).
+    pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
+    /// Pages whose matched-size finding was explicitly acknowledged ("Keep this size", PR-S05).
+    pub acknowledged_size_pages: BTreeSet<u32>,
     /// A finished cleanup's output, until a view of this document hands it to its window.
     pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
@@ -115,10 +234,13 @@ impl Review {
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
         edit(&mut self.options);
-        if self.options == before {
+        let Some(delta) = EditDelta::from_pair(&before, &self.options) else {
             return false;
+        };
+        if before.match_page_size != self.options.match_page_size {
+            self.acknowledged_size_pages.clear();
         }
-        self.undo.push(before);
+        self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
         }
@@ -135,18 +257,20 @@ impl Review {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(before) = self.undo.pop() else {
+        let Some(delta) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(std::mem::replace(&mut self.options, before));
+        delta.undo(&mut self.options);
+        self.redo.push(delta);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(after) = self.redo.pop() else {
+        let Some(delta) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(std::mem::replace(&mut self.options, after));
+        delta.redo(&mut self.options);
+        self.undo.push(delta);
         true
     }
 
@@ -157,14 +281,14 @@ impl Review {
     }
 
     /// Merges the stored choices that finished loading with any edits made meanwhile, and rebases
-    /// the in-memory undo/redo snapshots so Undo returns to the loaded choices instead of defaults.
+    /// the in-memory undo/redo deltas so Undo returns to the loaded choices instead of defaults.
     pub fn apply_loaded(&mut self, loaded: Options) {
         self.options = preferences::merge_edits(&loaded, &self.options);
-        for snapshot in &mut self.undo {
-            *snapshot = preferences::merge_edits(&loaded, snapshot);
+        for delta in &mut self.undo {
+            delta.rebase_on_loaded(&loaded);
         }
-        for snapshot in &mut self.redo {
-            *snapshot = preferences::merge_edits(&loaded, snapshot);
+        for delta in &mut self.redo {
+            delta.rebase_on_loaded(&loaded);
         }
     }
 
@@ -242,10 +366,30 @@ impl Review {
         }
         let detecting = self.detecting.take().expect("checked above");
         match result {
-            Ok(records) => self.records = Some(Arc::new(records)),
+            Ok(records) => {
+                self.records = Some(Arc::new(records));
+                self.acknowledged_size_pages.clear();
+            }
             Err(ended) => self.ended = Some((detecting.basis, detecting.detection, ended)),
         }
         true
+    }
+
+    pub fn queue_run(&mut self, queued: QueuedRun) {
+        self.queued_run = Some(queued);
+        self.ran = None;
+    }
+
+    pub fn has_queued_run(&self) -> bool {
+        self.queued_run.is_some()
+    }
+
+    pub fn cancel_queued_run(&mut self) -> bool {
+        self.queued_run.take().is_some()
+    }
+
+    pub fn acknowledge_size_page(&mut self, page: u32) -> bool {
+        self.acknowledged_size_pages.insert(page)
     }
 
     /// Stops the running detection. It settles as stopped, so it waits to be asked again.
@@ -264,6 +408,7 @@ impl Review {
     /// Starts tracking a cleanup of `total` pages; it needs the records of the current choices.
     pub fn begin_run(&mut self, total: u32) -> &Running {
         self.serial += 1;
+        self.queued_run = None;
         self.ran = None;
         self.run.insert(Running {
             serial: self.serial,
@@ -294,6 +439,7 @@ impl Review {
     }
 
     pub fn stop_run(&mut self) {
+        self.queued_run = None;
         if let Some(run) = &self.run {
             run.stop.stop();
         }
@@ -379,5 +525,39 @@ mod tests {
             })
         });
         assert!(!review.wants_detection(0));
+    }
+
+    #[test]
+    fn sparse_undo_replays_only_pages_changed_by_that_edit() {
+        let mut review = Review::default();
+        assert!(review.edit(|o| o.edit_page(2, |p| p.rotate_to(90))));
+        assert!(review.edit(|o| o.edit_pages([4, 5], |p| p.excluded = true)));
+        // Simulate an external/other-view change to page 3 after the edit.
+        review.options.edit_page(3, |p| {
+            p.layout_override = super::super::settings::PageLayout::Spread
+        });
+
+        assert!(review.undo());
+        assert!(
+            !review.options.page(4).excluded && !review.options.page(5).excluded,
+            "bulk edit on pages 4 and 5 is undone together"
+        );
+        assert_eq!(
+            review.options.page(2).rotation_degrees,
+            90,
+            "earlier edit on page 2 stays"
+        );
+        assert_eq!(
+            review.options.page(3).layout_override,
+            super::super::settings::PageLayout::Spread,
+            "untouched page 3 is not clobbered by undo"
+        );
+
+        assert!(review.redo());
+        assert!(review.options.page(4).excluded && review.options.page(5).excluded);
+        assert_eq!(
+            review.options.page(3).layout_override,
+            super::super::settings::PageLayout::Spread
+        );
     }
 }

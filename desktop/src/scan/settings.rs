@@ -259,6 +259,10 @@ impl Default for PageOverride {
 }
 
 impl PageOverride {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Turns the page; geometry measured on the old turn no longer applies and is dropped, as the
     /// codecs refuse a box or a cut whose rotation differs from the page's.
     pub fn rotate_to(&mut self, degrees: u16) {
@@ -268,6 +272,7 @@ impl PageOverride {
         }
         self.rotation_degrees = degrees;
         self.manual_split = None;
+        self.manual_skew_degrees = None;
         self.manual_content_boxes = PerHalf::default();
     }
 
@@ -311,7 +316,10 @@ pub struct Options {
     pub auto_dewarp_depth: Option<f64>,
     pub reading_order: ReadingOrder,
     pub skip_blank_pages: bool,
-    /// Keyed by page number. A page equal to the defaults has no entry.
+    /// Document-wide page override defaults inherited by every page without its own entry (`pageOverrideDefaults`).
+    #[serde(default, skip_serializing_if = "PageOverride::is_default")]
+    pub page_override_defaults: PageOverride,
+    /// Keyed by page number. A page equal to the inherited defaults has no entry.
     pub page_overrides: BTreeMap<u32, PageOverride>,
 }
 
@@ -333,24 +341,44 @@ impl Default for Options {
             auto_dewarp_depth: None,
             reading_order: ReadingOrder::Ltr,
             skip_blank_pages: false,
+            page_override_defaults: PageOverride::default(),
             page_overrides: BTreeMap::new(),
         }
     }
 }
 
+/// Scope for copying one page's settings across the document (`TScanCleanupApplyScope`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyScope {
+    #[default]
+    All,
+    Selected,
+    FromHere,
+    EveryOther,
+}
+
+impl CopyScope {
+    pub const ALL: &[Self] = &[Self::All, Self::Selected, Self::FromHere, Self::EveryOther];
+}
+
 impl Options {
-    /// `getScanCleanupPageOverride` without document-wide page defaults.
+    /// `getScanCleanupPageOverride` with document-wide `page_override_defaults`.
     pub fn page(&self, page: u32) -> PageOverride {
-        self.page_overrides.get(&page).cloned().unwrap_or_default()
+        self.page_overrides
+            .get(&page)
+            .cloned()
+            .unwrap_or_else(|| self.page_override_defaults.clone())
     }
 
-    /// `setScanCleanupPageOverride`: a page equal to the defaults keeps no entry, and its margins are
-    /// kept only where they differ from the document's.
+    /// `setScanCleanupPageOverride`: a page equal to the inherited defaults keeps no entry, and its
+    /// margins are kept only where they differ from the document's (when defaults do not override them).
     pub fn set_page(&mut self, page: u32, mut value: PageOverride) {
-        if value.margins_mm == Some(self.margins_mm) {
+        if value.margins_mm == Some(self.margins_mm)
+            && self.page_override_defaults.margins_mm.is_none()
+        {
             value.margins_mm = None;
         }
-        if value == PageOverride::default() {
+        if value == self.page_override_defaults {
             self.page_overrides.remove(&page);
         } else {
             self.page_overrides.insert(page, value);
@@ -363,6 +391,79 @@ impl Options {
         self.set_page(page, value);
     }
 
+    /// Applies one per-page edit to every page in `pages`.
+    pub fn edit_pages(
+        &mut self,
+        pages: impl IntoIterator<Item = u32>,
+        mut edit: impl FnMut(&mut PageOverride),
+    ) {
+        for page in pages {
+            self.edit_page(page, &mut edit);
+        }
+    }
+
+    /// Applies one per-page edit to every page in the document via `page_override_defaults`,
+    /// updating existing sparse overrides in place and pruning entries that now match the defaults.
+    pub fn edit_all_pages(&mut self, mut edit: impl FnMut(&mut PageOverride)) {
+        let mut defaults = self.page_override_defaults.clone();
+        edit(&mut defaults);
+        if defaults.margins_mm == Some(self.margins_mm) {
+            defaults.margins_mm = None;
+        }
+        let existing: Vec<u32> = self.page_overrides.keys().copied().collect();
+        self.page_override_defaults = defaults;
+        for page in existing {
+            let mut value = self.page(page);
+            edit(&mut value);
+            self.set_page(page, value);
+        }
+    }
+
+    /// Copies `leader`'s effective settings to `scope` (`applyLeaderOverrides`).
+    pub fn copy_page_to_scope(
+        &mut self,
+        leader: u32,
+        total_pages: u32,
+        selected: &[u32],
+        scope: CopyScope,
+    ) {
+        let mut source = self.page(leader);
+        if source.margins_mm == Some(self.margins_mm) {
+            source.margins_mm = None;
+        }
+        match scope {
+            CopyScope::All => {
+                self.page_override_defaults = source;
+                self.page_overrides.clear();
+            }
+            CopyScope::Selected => {
+                for &page in selected {
+                    if (1..=total_pages).contains(&page) {
+                        self.set_page(page, source.clone());
+                    }
+                }
+            }
+            CopyScope::FromHere => {
+                for page in leader.clamp(1, total_pages.max(1))..=total_pages {
+                    self.set_page(page, source.clone());
+                }
+            }
+            CopyScope::EveryOther => {
+                let start = if leader % 2 == 1 { 1 } else { 2 };
+                for page in (start..=total_pages).step_by(2) {
+                    self.set_page(page, source.clone());
+                }
+            }
+        }
+    }
+
+    /// Resets `pages` so they inherit `page_override_defaults` again.
+    pub fn reset_pages(&mut self, pages: impl IntoIterator<Item = u32>) {
+        for page in pages {
+            self.page_overrides.remove(&page);
+        }
+    }
+
     /// The engine's `settings`: what Electron's `toPlainScanCleanupOptions` serializes.
     pub fn engine_settings(&self) -> Value {
         serde_json::to_value(self).expect("scan cleanup options serialize")
@@ -370,7 +471,7 @@ impl Options {
 
     /// `createScanCleanupDetectionSignature`: equal for two option sets detection measures alike.
     pub fn detection_signature(&self) -> String {
-        let defaults = PageOverride::default().detection_signature();
+        let defaults = self.page_override_defaults.detection_signature();
         let pages: Vec<(u32, Value)> = self
             .page_overrides
             .iter()
@@ -397,7 +498,7 @@ impl Options {
 
     /// `createScanCleanupPlacementAnchorCalibrationSignature`.
     pub fn calibration_signature(&self) -> String {
-        let defaults = PageOverride::default().calibration_signature();
+        let defaults = self.page_override_defaults.calibration_signature();
         let pages: Vec<(u32, Value)> = self
             .page_overrides
             .iter()
@@ -532,6 +633,7 @@ mod tests {
                 x_normalized: 0.4,
                 rotation_degrees: 0,
             }),
+            manual_skew_degrees: Some(2.5),
             ..Default::default()
         };
         page.manual_content_boxes.left = Some(Rect {
@@ -543,6 +645,62 @@ mod tests {
         });
         page.rotate_to(180);
         assert_eq!(page.rotation_degrees, 180);
-        assert!(page.manual_split.is_none() && page.manual_content_boxes.is_empty());
+        assert!(
+            page.manual_split.is_none()
+                && page.manual_skew_degrees.is_none()
+                && page.manual_content_boxes.is_empty()
+        );
+    }
+
+    #[test]
+    fn copy_page_to_all_sets_page_override_defaults_and_changes_detection_signature() {
+        let mut options = Options::default();
+        options.edit_page(2, |page| {
+            page.rotate_to(90);
+            page.layout_override = PageLayout::Spread;
+        });
+        options.edit_page(4, |page| page.excluded = true);
+        let before_sig = options.detection_signature();
+
+        options.copy_page_to_scope(2, 6, &[2], CopyScope::All);
+        assert!(options.page_overrides.is_empty());
+        assert_eq!(options.page_override_defaults.rotation_degrees, 90);
+        assert_eq!(
+            options.page_override_defaults.layout_override,
+            PageLayout::Spread
+        );
+        assert_eq!(options.page(1).rotation_degrees, 90);
+        assert_eq!(options.page(5).layout_override, PageLayout::Spread);
+        assert_ne!(options.detection_signature(), before_sig);
+        let serialized = options.engine_settings();
+        assert_eq!(serialized["pageOverrideDefaults"]["rotationDegrees"], 90);
+    }
+
+    #[test]
+    fn copy_page_to_selected_from_here_and_every_other_populates_exact_pages() {
+        let mut options = Options::default();
+        options.edit_page(2, |page| page.layout_override = PageLayout::Single);
+        options.copy_page_to_scope(2, 6, &[2, 4, 5], CopyScope::Selected);
+        assert_eq!(options.page(1).layout_override, PageLayout::Auto);
+        assert_eq!(options.page(4).layout_override, PageLayout::Single);
+        assert_eq!(options.page(5).layout_override, PageLayout::Single);
+        assert_eq!(options.page(6).layout_override, PageLayout::Auto);
+
+        let mut from_here = Options::default();
+        from_here.edit_page(3, |page| page.excluded = true);
+        from_here.copy_page_to_scope(3, 5, &[3], CopyScope::FromHere);
+        assert!(!from_here.page(2).excluded);
+        assert!(
+            from_here.page(3).excluded && from_here.page(4).excluded && from_here.page(5).excluded
+        );
+
+        let mut every_other = Options::default();
+        every_other.edit_page(2, |page| page.rotate_to(180));
+        every_other.copy_page_to_scope(2, 6, &[2], CopyScope::EveryOther);
+        assert_eq!(every_other.page(1).rotation_degrees, 0);
+        assert_eq!(every_other.page(2).rotation_degrees, 180);
+        assert_eq!(every_other.page(3).rotation_degrees, 0);
+        assert_eq!(every_other.page(4).rotation_degrees, 180);
+        assert_eq!(every_other.page(6).rotation_degrees, 180);
     }
 }
