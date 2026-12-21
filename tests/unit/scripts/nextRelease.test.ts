@@ -14,14 +14,25 @@ const date = new Date('2026-12-21T00:01:00Z');
 const version = '0.1.636-nightly.20261220.2';
 const tag = 'next-v' + version;
 
-function repository(gates = 'success') {
+function repository(gates = 'success', options: { nextTags?: string[]; tagShas?: Record<string, string>; releases?: string[] } = {}) {
+    const nextTags = options.nextTags ?? [];
+    const tagShas = options.tagShas ?? {};
+    const releases = options.releases ?? ['next-v0.1.636-nightly.20261220.1'];
     return (command: string, args: string[]) => {
         const line = [command, ...args].join(' ');
         if (line.startsWith('git tag --list next-')) {
-            return '';
+            return nextTags.join('\n');
         }
         if (line.startsWith('git tag --list v')) {
             return 'v0.1.635\nv' + version;
+        }
+        if (line.startsWith('git rev-parse --verify ')) {
+            const ref = args[2] ?? '';
+            const tagName = ref.replace(/\^\{commit\}$/u, '');
+            if (tagName in tagShas) {
+                return tagShas[tagName]!;
+            }
+            return sha;
         }
         if (line.startsWith('git rev-parse')) {
             return sha;
@@ -30,7 +41,7 @@ function repository(gates = 'success') {
             return '';
         }
         if (line.includes('/releases?per_page')) {
-            return 'next-v0.1.636-nightly.20261220.1';
+            return releases.join('\n');
         }
         if (line.includes('workflows/release.yml/runs')) {
             return '90\tv' + version + '\n91\tv' + version;
@@ -75,8 +86,10 @@ async function stage(root: string) {
     }
 }
 
-function github(fault = '') {
+function github(fault = '', options: { initialTagSha?: string | null } = {}) {
     const files: Array<{ name: string; size: number; digest: string; state: string }> = [];
+    let tagSha: string | null = options.initialTagSha ?? null;
+    let tagCreates = 0;
     let created = false;
     let draft = true;
     let reads = 0;
@@ -85,6 +98,8 @@ function github(fault = '') {
         if (args.includes('repos/{owner}/{repo}/git/refs')) {
             expect(args).toContain('ref=refs/tags/' + tag);
             expect(args).toContain('sha=' + sha);
+            tagCreates++;
+            tagSha = sha;
             return '';
         }
         if (args.includes('repos/{owner}/{repo}/releases')) {
@@ -124,7 +139,14 @@ function github(fault = '') {
             return '';
         }
         if (args.includes('repos/{owner}/{repo}/git/ref/tags/' + tag)) {
-            return fault === 'ref' ? '0'.repeat(40) : sha;
+            if (created && fault === 'ref') {
+                return '0'.repeat(40);
+            }
+            if (tagSha === null) {
+                const err = new Error('gh: Not Found (HTTP 404)');
+                throw err;
+            }
+            return tagSha;
         }
         expect(args).toContain('repos/{owner}/{repo}/releases/101');
         reads++;
@@ -134,7 +156,7 @@ function github(fault = '') {
         }
         return JSON.stringify({ draft, prerelease: fault !== 'visibility', tag_name: tag, assets });
     };
-    return { execute, state: () => ({ created, draft, reads }) };
+    return { execute, state: () => ({ created, draft, reads, tagCreates }) };
 }
 
 describe('EVB Viewer Next delivery', () => {
@@ -150,6 +172,42 @@ describe('EVB Viewer Next delivery', () => {
         expect(() => planNext({ date, candidate: { ...candidate, version: '0.1.636-nightly.20261222.1' }, execute: repository() })).toThrow(
             /date/u,
         );
+        // A tag left behind by a failed packaging run reserves its slot for planning and gate validation.
+        expect(nextVersion('0.1.636', '20261220', ['next-v0.1.636-nightly.20261220.1', 'next-v0.1.636-nightly.20261220.2'])).toBe(
+            '0.1.636-nightly.20261220.3',
+        );
+        expect(() => planNext({ date, candidate, execute: repository('success', { nextTags: [tag], tagShas: { [tag]: sha } }) })).toThrow(
+            /reserved/u,
+        );
+        // publish-next.mjs allows its own reserved tag only when it points at exact candidate.sha with no existing release.
+        expect(
+            planNext({
+                date,
+                candidate,
+                allowReservedTag: true,
+                execute: repository('success', { nextTags: [tag], tagShas: { [tag]: sha } }),
+            }),
+        ).toEqual({ tag, version, sha, ci: 85 });
+        expect(() =>
+            planNext({
+                date,
+                candidate,
+                allowReservedTag: true,
+                execute: repository('success', { nextTags: [tag], tagShas: { [tag]: 'b'.repeat(40) } }),
+            }),
+        ).toThrow(/points to/u);
+        expect(() =>
+            planNext({
+                date,
+                candidate,
+                allowReservedTag: true,
+                execute: repository('success', {
+                    nextTags: [tag],
+                    tagShas: { [tag]: sha },
+                    releases: ['next-v0.1.636-nightly.20261220.1', tag],
+                }),
+            }),
+        ).toThrow(/reserved/u);
     });
 
     it('refuses cross-architecture feeds, wrong bytes and unbound inputs before contacting GitHub', async ({ onTestFinished }) => {
@@ -178,14 +236,43 @@ describe('EVB Viewer Next delivery', () => {
             const publication = publishNext({ tag, sha, version }, root, service.execute);
             if (fault) {
                 await expect(publication).rejects.toThrow(/Next (?:release|tag)/u);
-                expect(service.state()).toEqual({ created: true, draft: true, reads: 1 });
+                expect(service.state()).toEqual({ created: true, draft: true, reads: 1, tagCreates: 1 });
             } else {
                 const result = await publication;
                 expect(result.files).toHaveLength(9);
-                expect(service.state()).toEqual({ created: true, draft: false, reads: 2 });
+                expect(service.state()).toEqual({ created: true, draft: false, reads: 2, tagCreates: 1 });
             }
         },
     );
+
+    it('handles absent, same-SHA reserved, and mismatched-SHA existing tags in publishNext', async ({ onTestFinished }) => {
+        const rootAbsent = mkdtempSync(join(tmpdir(), 'next-tag-absent-'));
+        const rootSame = mkdtempSync(join(tmpdir(), 'next-tag-same-'));
+        const rootWrong = mkdtempSync(join(tmpdir(), 'next-tag-wrong-'));
+        onTestFinished(() => {
+            rmSync(rootAbsent, { force: true, recursive: true });
+            rmSync(rootSame, { force: true, recursive: true });
+            rmSync(rootWrong, { force: true, recursive: true });
+        });
+        await Promise.all([stage(rootAbsent), stage(rootSame), stage(rootWrong)]);
+
+        // 1. Tag absent -> creates tag via POST git/refs and publishes.
+        const absentService = github('', { initialTagSha: null });
+        const absentResult = await publishNext({ tag, sha, version }, rootAbsent, absentService.execute);
+        expect(absentResult.files).toHaveLength(9);
+        expect(absentService.state()).toEqual({ created: true, draft: false, reads: 2, tagCreates: 1 });
+
+        // 2. Tag already reserved at exact same SHA -> skips POST git/refs and publishes.
+        const sameService = github('', { initialTagSha: sha });
+        const sameResult = await publishNext({ tag, sha, version }, rootSame, sameService.execute);
+        expect(sameResult.files).toHaveLength(9);
+        expect(sameService.state()).toEqual({ created: true, draft: false, reads: 2, tagCreates: 0 });
+
+        // 3. Tag already present at a different SHA -> fails before POST git/refs and before creating any release.
+        const wrongService = github('', { initialTagSha: 'f'.repeat(40) });
+        await expect(publishNext({ tag, sha, version }, rootWrong, wrongService.execute)).rejects.toThrow(/different commit/u);
+        expect(wrongService.state()).toEqual({ created: false, draft: true, reads: 0, tagCreates: 0 });
+    });
 
     it('waits for exact-SHA green CI and platform-breakpoint, dispatches release.yml immediately, and reports freezeOver after gate passes', async () => {
         const expectedVersion = '0.1.636-nightly.20261221.1';
@@ -294,6 +381,15 @@ describe('EVB Viewer Next delivery', () => {
                             status: gatePolls >= 2 ? 'completed' : 'in_progress',
                             conclusion: gatePolls >= 2 ? 'success' : null,
                         },
+                        ...(gatePolls >= 2
+                            ? [
+                                  {
+                                      name: 'Reserve EVB Viewer Next tag',
+                                      status: gatePolls >= 3 ? 'completed' : 'in_progress',
+                                      conclusion: gatePolls >= 3 ? 'success' : null,
+                                  },
+                              ]
+                            : []),
                     ],
                 });
             }
@@ -327,6 +423,7 @@ describe('EVB Viewer Next delivery', () => {
             '-f',
             'version=' + expectedVersion,
         ]);
+        expect(gatePolls).toBe(3);
         expect(result).toEqual({
             sha,
             version: expectedVersion,
@@ -340,8 +437,47 @@ describe('EVB Viewer Next delivery', () => {
             releaseRunId: 777,
             releaseUrl: 'https://example/777',
             gateConclusion: 'success',
+            tagReserved: true,
         });
-        expect(stderrLines.join('')).toContain('FREEZE OVER: next-v' + expectedVersion);
+        expect(stderrLines.join('')).toContain('FREEZE OVER: next-v' + expectedVersion + ' validated and reserved');
+
+        // Also verify waitAndDispatchNext throws and never prints FREEZE OVER if Reserve EVB Viewer Next tag fails.
+        const failedReserveStderr: string[] = [];
+        let failedReservePolls = 0;
+        const failedReserveExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.includes('/777/jobs?')) {
+                failedReservePolls++;
+                return JSON.stringify({
+                    jobs: [
+                        { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
+                        {
+                            name: 'Reserve EVB Viewer Next tag',
+                            status: failedReservePolls >= 2 ? 'completed' : 'in_progress',
+                            conclusion: failedReservePolls >= 2 ? 'failure' : null,
+                        },
+                    ],
+                });
+            }
+            return execute(command, args);
+        };
+        dispatchedArgs = null;
+        breakpointDispatched = false;
+        ciPolls = 0;
+        breakpointPolls = 0;
+        await expect(
+            waitAndDispatchNext({
+                execute: failedReserveExecute,
+                date,
+                pollIntervalMs: 5_000,
+                nowFn: () => now,
+                sleepFn: async (ms) => {
+                    now += ms;
+                },
+                stderr: { write: (chunk) => failedReserveStderr.push(chunk) },
+            }),
+        ).rejects.toThrow(/tag reservation job concluded 'failure'/u);
+        expect(failedReserveStderr.join('')).not.toContain('FREEZE OVER');
     });
 
     it('reuses a green exact-SHA platform-breakpoint run and aborts release dispatch if breakpoint fails', async () => {
