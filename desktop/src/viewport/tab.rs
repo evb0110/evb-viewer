@@ -949,7 +949,7 @@ impl Viewer {
         }
         // A search answered for the old pages; it runs again on the new ones (row 4 of 3.6).
         let rerun = (!matches!(moved, Ok(None)))
-            .then(|| self.found().map(|found| found.query_text().to_owned()))
+            .then(|| self.found().map(|found| found.rerun()))
             .flatten();
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
@@ -1016,8 +1016,8 @@ impl Viewer {
                     viewer.tab.generation = generation;
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
-                    if let Some(query) = &rerun {
-                        viewer.run_search(query, cx);
+                    if let Some((query, ordinal)) = rerun {
+                        viewer.search_from(query, ordinal, cx);
                     }
                     // A change made while this one was read: read it too.
                     if viewer

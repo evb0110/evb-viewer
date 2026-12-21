@@ -256,15 +256,18 @@ mod tests {
         // both a return to the first and a fallback to the last.
         let answer = |view: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
             let found = view.found().unwrap();
-            let results = (0..3)
+            let Offset::At(first) = found.offset else {
+                unreachable!()
+            };
+            let results = (first..(first + search::RESULT_LIMIT).min(503))
                 .map(|index| Hit {
                     page_number: 1,
-                    page_match_index: 500 + index,
-                    match_index: 500 + index,
-                    start_offset: 3000 + 6 * index,
-                    end_offset: 3005 + 6 * index,
+                    page_match_index: index,
+                    match_index: index,
+                    start_offset: 6 * index,
+                    end_offset: 5 + 6 * index,
                     excerpt: Excerpt {
-                        matched: format!("Seek{index}"),
+                        matched: format!("Seek{}", index % 10),
                         before: String::new(),
                         after: String::new(),
                         prefix: false,
@@ -278,7 +281,7 @@ mod tests {
                     generation: found.generation,
                     window: search::Window {
                         results,
-                        truncated: false,
+                        truncated: first == 0,
                         page_count: 4,
                     },
                     elapsed: Default::default(),
@@ -318,7 +321,10 @@ mod tests {
                 }
                 view.run_search(&regex.text, cx);
                 answer(view, cx);
-                view.select_match(1, cx);
+                view.select_match(499, cx);
+                view.step_match(true, cx);
+                answer(view, cx);
+                view.step_match(true, cx);
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
             });
             shared.update(cx, |doc, cx| {
@@ -408,8 +414,12 @@ pub(super) struct Found {
 }
 
 impl Found {
-    pub fn query_text(&self) -> &str {
-        &self.query.text
+    pub(super) fn rerun(&self) -> (Query, Option<usize>) {
+        let ordinal = self
+            .current
+            .and_then(|i| self.results.get(i))
+            .map(|hit| hit.match_index);
+        (self.query.clone(), ordinal)
     }
 
     fn request(&self) -> Request {
@@ -508,18 +518,21 @@ impl Viewer {
         }
     }
 
-    /// Only a visible Search tab keeps a subscription. A pending window
-    /// resumes at its own offset when the reader returns to this pane.
-    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = &mut self.document else {
-            return;
-        };
-        if !self
-            .tab
+    fn search_visible(&self) -> bool {
+        self.tab
             .sidebar
             .as_ref()
             .is_some_and(|sidebar| sidebar.open && sidebar.panel == super::tab::Panel::Search)
-        {
+    }
+
+    /// Only a visible Search tab keeps a subscription. A pending window
+    /// resumes at its own offset when the reader returns to this pane.
+    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
+        let visible = self.search_visible();
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        if !visible {
             document.search = None;
             return;
         }
@@ -583,15 +596,32 @@ impl Viewer {
 
     /// Enter in the query field: a new search from the first match.
     pub(super) fn run_search(&mut self, query: &str, cx: &mut Context<Self>) {
-        let text = resolve(query);
-        let Some(document) = self.document.as_ref().map(|d| d.id) else {
-            return;
-        };
         let options = self
             .found()
             .map(|found| found.query.clone())
             .unwrap_or_default();
-        let query = Query { text, ..options };
+        self.search_from(
+            Query {
+                text: resolve(query),
+                ..options
+            },
+            None,
+            cx,
+        );
+    }
+
+    /// The stored query is already resolved. Resolving it again would strip
+    /// literal whitespace that the reader preserved with quotes.
+    pub(super) fn search_from(
+        &mut self,
+        query: Query,
+        ordinal: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.document.as_ref().map(|d| d.id) else {
+            return;
+        };
+        let offset = Offset::At(ordinal.unwrap_or(0) / search::RESULT_LIMIT * search::RESULT_LIMIT);
         let generation = self.found().map_or(1, |found| found.generation + 1);
         let error = if query.text.is_empty() {
             None
@@ -612,8 +642,8 @@ impl Viewer {
             truncated: false,
             total: None,
             current: None,
-            want: Want::First,
-            offset: Offset::At(0),
+            want: ordinal.map_or(Want::First, Want::Ordinal),
+            offset,
             searching: !query.text.is_empty() && error.is_none(),
             progress: None,
             error,
@@ -629,12 +659,12 @@ impl Viewer {
             "search",
             json!({"query": query.text, "generation": generation}),
         );
-        if searching {
+        if searching && self.search_visible() {
             if let Some(worker) = self.search_worker(cx) {
                 worker.query(Request {
                     generation,
                     query,
-                    offset: Offset::At(0),
+                    offset,
                 });
             }
         } else if let Some((worker, _)) = self.document.as_ref().and_then(|d| d.search.as_ref()) {
