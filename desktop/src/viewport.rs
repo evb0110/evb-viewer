@@ -2348,65 +2348,7 @@ impl Render for Viewer {
                     }
                 }
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                    if let Some(doc) = &mut viewer.document
-                        && doc.text.leave_link().is_some()
-                    {
-                        cx.notify();
-                    }
-                    if viewer.capture.active() {
-                        window.focus(&viewer.focus, cx);
-                        viewer.capture.down(event.position);
-                        cx.notify();
-                        return;
-                    }
-                    if viewer.document.is_some() && viewer.scrollbar_down(event.position) {
-                        window.focus(&viewer.focus, cx);
-                        cx.notify();
-                        return;
-                    }
-                    if viewer.note_pointer(event.position, window, cx) {
-                        // The reader's focusable ancestor receives this mouse-down
-                        // next. Let the newly opened field keep keyboard focus.
-                        window.prevent_default();
-                        return;
-                    }
-                    window.focus(&viewer.focus, cx);
-                    if viewer.document.is_none() {
-                        return;
-                    }
-                    // The wheel's zoom modifier drags out an area (#2510).
-                    let modifier = if cfg!(target_os = "macos") {
-                        event.modifiers.platform
-                    } else {
-                        event.modifiers.control
-                    };
-                    if viewer.area_armed || modifier {
-                        viewer.input("area-start", json!({}));
-                        viewer.drag = Some(Drag::Area(event.position, event.position));
-                    } else if viewer.hand {
-                        viewer.wheel.fence();
-                        viewer.input("pan-start", json!({}));
-                        viewer.drag = Some(Drag::Pan(event.position));
-                    } else if viewer.sketch_from(event.position) {
-                        viewer.input("sketch-start", json!({}));
-                    } else if viewer.stroke_from(event.position) {
-                        viewer.input("stroke-start", json!({}));
-                    } else if viewer.annotation_pointer(
-                        event.position,
-                        event.click_count,
-                        window,
-                        cx,
-                    ) {
-                        viewer.input("annotation-carry", json!({}));
-                    } else {
-                        viewer.press_text(event);
-                    }
-                    cx.notify();
-                }),
-            )
+            .map(|area| Self::primary_pointer(area, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
@@ -2419,44 +2361,6 @@ impl Render for Viewer {
                     viewer.page_menu(page, window, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                if viewer.capture.active() {
-                    if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                if event.dragging()
-                    && (viewer.sketch_to(event.position)
-                        || viewer.stroke_to(event.position)
-                        || viewer.carry_to(event.position))
-                {
-                    cx.notify();
-                    return;
-                }
-                match viewer.drag {
-                    Some(Drag::Thumb(grab)) if event.dragging() => {
-                        viewer.drag_thumb(event.position.y, grab);
-                        cx.notify();
-                    }
-                    Some(Drag::Pan(last)) if event.dragging() => {
-                        let delta = event.position - last;
-                        viewer.scroll_by(
-                            -f64::from(f32::from(delta.x)),
-                            -f64::from(f32::from(delta.y)),
-                        );
-                        viewer.drag = Some(Drag::Pan(event.position));
-                        cx.notify();
-                    }
-                    Some(Drag::Area(start, _)) => {
-                        viewer.drag = Some(Drag::Area(start, event.position));
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
             .relative()
             .flex_1()
             .min_w_0()
