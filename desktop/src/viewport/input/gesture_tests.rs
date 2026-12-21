@@ -402,6 +402,105 @@ fn tablet_mode(view: &Entity<Viewer>, cx: &mut VisualTestContext, tool: Tool) {
 }
 
 #[gpui::test]
+fn tablet_eraser_and_barrel_sweep_shapes_as_one_undo_without_a_menu(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    use gpui::MouseButton::{Middle, Right};
+    for (source, button, tool) in [
+        (Source::Eraser, Left, Tool::Note),
+        (Source::Pen, Right, Tool::Draw),
+        (Source::Pen, Middle, Tool::Shape(Figure::Line)),
+    ] {
+        let (dir, view, cx) = editable_tab("tablet-sweep", cx);
+        group(&view, cx);
+        let ink = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let id = edits
+                    .ink(0, &[vec![[0.42, 0.1], [0.42, 0.3]]], "#123456", 2., 1.)
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                id
+            })
+        });
+        tablet_mode(&view, cx, tool);
+        let start = at(&view, cx, 0.06, 0.2);
+        let end = at(&view, cx, 0.66, 0.2);
+        PointerSample::new(source).dispatch(|| {
+            cx.simulate_mouse_down(start, button, Modifiers::none());
+            cx.simulate_mouse_move(end, button, Modifiers::none());
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.controls.menu_open(cx));
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(doc.edits.as_ref().unwrap().live().count(), 4);
+            assert_eq!(
+                doc.changed_pages
+                    .get(&1)
+                    .map(|(slice, _)| &slice["edits"]["entries"]),
+                Some(&json!([{"action":"delete","id":"15R"}])),
+                "the saved square is hidden only in this view until lift"
+            );
+        });
+        PointerSample::new(Source::Touch).dispatch(|| {
+            cx.simulate_mouse_up(end, Left, Modifiers::none());
+        });
+        cx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 4));
+        PointerSample::new(source).dispatch(|| {
+            if button == Middle {
+                cx.simulate_mouse_move(end, None, Modifiers::none());
+            }
+            cx.simulate_mouse_up(end, button, Modifiers::none());
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.editor.tool, Some(tool));
+            assert!(!viewer.controls.menu_open(cx));
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 2);
+            assert!(edits.get("pin").is_some() && edits.get("marked").is_some());
+            assert!(edits.undo());
+            assert!(edits.get(ID).is_some() && edits.get(&ink).is_some());
+            assert!(edits.undo() && !edits.dirty());
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[gpui::test]
+fn tablet_eraser_keeps_a_hollow_centre_and_escape_restores_the_preview(
+    cx: &mut gpui::TestAppContext,
+) {
+    use evb_pointer::{PointerSample, Source};
+    let (dir, view, cx) = editable_tab("tablet-cancel", cx);
+    let centre = saved_square(&view, cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let eraser = || PointerSample::new(Source::Eraser);
+    eraser().dispatch(|| cx.simulate_click(centre, Modifiers::none()));
+    clean(&view, cx);
+    let edge = at(&view, cx, 0.3, 0.2);
+    eraser().dispatch(|| cx.simulate_mouse_down(centre, Left, Modifiers::none()));
+    let mut sweep = eraser();
+    sweep.coalesced.push([edge.x.into(), edge.y.into()]);
+    sweep.dispatch(|| cx.simulate_mouse_move(centre, Left, Modifiers::none()));
+    cx.read(|cx| {
+        assert!(
+            view.read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .changed_pages
+                .contains_key(&1)
+        )
+    });
+    cx.simulate_keystrokes("escape");
+    eraser().dispatch(|| cx.simulate_mouse_up(centre, Left, Modifiers::none()));
+    clean(&view, cx);
+    cx.read(|cx| assert_eq!(view.read(cx).editor.tool, Some(Tool::Draw)));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
     cx: &mut gpui::TestAppContext,
 ) {
