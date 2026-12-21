@@ -1688,6 +1688,12 @@ describe('changed-area classifier', () => {
                 }
             }
             expect(String(jobs.publication_policy?.steps[0]?.with?.['sparse-checkout'] ?? '').trim()).toBe('scripts');
+            const freezeGuardStep = jobs.publication_policy?.steps.find(
+                (step) => step.name === 'Enforce .github/ freeze during live release publication',
+            );
+            expect(freezeGuardStep?.if).toBe("${{ github.event_name == 'pull_request' }}");
+            expect(freezeGuardStep?.run).toContain('git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/');
+            expect(freezeGuardStep?.run).toContain('node scripts/release/live-release-freeze.mjs');
             expect(String(jobs.changed_areas?.steps[0]?.with?.['sparse-checkout'] ?? '')).toContain('!/app/');
             expect(String(jobs.gates_ok?.steps[0]?.with?.['sparse-checkout'] ?? '')).not.toMatch(/(?:^|\n)\s*(?:app|electron|landing)\b/u);
 
@@ -4665,19 +4671,36 @@ exit 1
             expect(ciDoc.jobs.gates_ok?.needs).not.toContain('yield_superseded_main');
         });
 
-        it('keeps scripts/ci/classify-changed-areas.mjs free of imports outside scripts/ so sparse gates_ok checkouts resolve', () => {
-            const source = readFileSync(classifierPath, 'utf8');
-            const staticImports = [...source.matchAll(/^\s*import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]/gm)].map((match) => match[1] ?? '');
+        it('keeps sparse-checkout scripts free of transitive imports outside scripts/', () => {
             const scriptsRoot = resolve(process.cwd(), 'scripts');
-            for (const specifier of staticImports) {
-                if (specifier.startsWith('node:')) {
+            const entrypoints = [
+                classifierPath,
+                resolve(process.cwd(), 'scripts/check-publication-policy.mjs'),
+                resolve(process.cwd(), 'scripts/release/live-release-freeze.mjs'),
+            ];
+            const visited = new Set<string>();
+            const queue = [...entrypoints];
+            while (queue.length > 0) {
+                const filePath = queue.shift()!;
+                if (visited.has(filePath)) {
                     continue;
                 }
-                const resolvedTarget = resolve(dirname(classifierPath), specifier);
-                expect(
-                    resolvedTarget.startsWith(`${scriptsRoot}/`),
-                    `classify-changed-areas.mjs must only statically import modules inside scripts/ (found ${specifier})`,
-                ).toBe(true);
+                visited.add(filePath);
+                const source = readFileSync(filePath, 'utf8');
+                const specifiers = [...source.matchAll(/^\s*(?:import|export)\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]/gm)].map(
+                    (match) => match[1] ?? '',
+                );
+                for (const specifier of specifiers) {
+                    if (specifier.startsWith('node:')) {
+                        continue;
+                    }
+                    const resolvedTarget = resolve(dirname(filePath), specifier);
+                    expect(
+                        resolvedTarget.startsWith(`${scriptsRoot}/`),
+                        `${filePath} must only statically import modules inside scripts/ (found ${specifier})`,
+                    ).toBe(true);
+                    queue.push(resolvedTarget);
+                }
             }
         });
     });

@@ -1,4 +1,4 @@
-import { errorMessage, run, sleep } from './shared.mjs';
+import { errorMessage, run, sleep } from './command-runner.mjs';
 
 const DEFAULT_START_TIMEOUT_MS = 5 * 60 * 1000;
 const POLL_INTERVAL_MS = 5 * 1000;
