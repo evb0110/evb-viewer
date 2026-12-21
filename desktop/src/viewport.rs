@@ -1844,6 +1844,9 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.pen_down() && evb_pointer::current().source != self.editor.pointer {
+            return;
+        }
         if self.capture.active() {
             if let Some(area) = self.capture.drag_to(event.position) {
                 self.capture_area(area, window, cx);
@@ -3192,7 +3195,11 @@ impl Render for Viewer {
             )
             .bg(theme.canvas)
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
-                if !viewer.capture.active() {
+                // AppKit uses Touch for trackpad momentum.
+                let palm = !cfg!(target_os = "macos")
+                    && event.source == gpui::ScrollSource::Touch
+                    && viewer.editor.pen_down();
+                if !viewer.capture.active() && !palm {
                     viewer.on_wheel(event, cx);
                 }
             }))
@@ -3200,6 +3207,7 @@ impl Render for Viewer {
             // pointer moves, and trackpad fingers need not move it.
             .capture_pinch(cx.listener(|viewer, event: &PinchEvent, window, cx| {
                 if !viewer.capture.active()
+                    && !viewer.editor.pen_down()
                     && viewer
                         .page_hitbox
                         .as_ref()

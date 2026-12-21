@@ -160,6 +160,8 @@ pub(super) struct Editor {
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,
+    /// The device that started the current annotation gesture.
+    pub(super) pointer: evb_pointer::Source,
     pub(super) stroke: Option<Stroke>,
     /// A figure being dragged out with a shape tool.
     pub(super) sketch: Option<super::figures::Sketch>,
@@ -181,6 +183,16 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn pen_down(&self) -> bool {
+        matches!(
+            self.pointer,
+            evb_pointer::Source::Pen | evb_pointer::Source::Eraser
+        ) && (self.stroke.is_some()
+            || self.sketch.is_some()
+            || self.placing.is_some()
+            || self.carry.is_some())
+    }
+
     pub(super) fn composing(&self) -> bool {
         self.draft.is_some()
     }
@@ -636,11 +648,14 @@ impl Viewer {
             return false;
         };
         let page = doc.pages[stroke.page_index as usize];
-        stroke.extend(
-            doc.text
-                .pdf_point_on(stroke.page_index as usize + 1, position)
-                .map(|pdf| crate::pilot_edit::geometry::marker_point(page, pdf)),
-        );
+        let sample = evb_pointer::current();
+        for [x, y] in sample.positions([position.x.into(), position.y.into()]) {
+            stroke.extend(
+                doc.text
+                    .pdf_point_on(stroke.page_index as usize + 1, gpui::point(px(x), px(y)))
+                    .map(|pdf| crate::pilot_edit::geometry::marker_point(page, pdf)),
+            );
+        }
         true
     }
 
