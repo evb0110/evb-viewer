@@ -600,19 +600,23 @@ impl Viewer {
             .child(field);
         let Some(rows) = rows else {
             self.clear_note_bounds();
+            let show_loading = self.notes_loading.active(true, cx);
             return div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(header)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(strings.text("common.loading").to_owned()),
-                )
+                .when(show_loading, |panel| {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted)
+                            .child(strings.text("common.loading").to_owned()),
+                    )
+                })
                 .into_any_element();
         };
+        self.notes_loading.active(false, cx);
         if rows.is_empty() {
             self.clear_note_bounds();
             let (title, hint) = if normalized_query.is_empty() {

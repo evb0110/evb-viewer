@@ -61,6 +61,9 @@ pub struct TabSeed {
     pub shared: Option<Entity<SharedDocument>>,
     pub view: Option<ViewState>,
     pub note: Option<NoteDraft>,
+    /// Cloned visible painted tiles from the source pane (split or tab move)
+    /// so Frame 1 shows real content with zero blank flash or opening indicator.
+    pub stand_ins: Vec<(crate::tiles::TileKey, std::sync::Arc<gpui::RenderImage>)>,
 }
 
 pub use crate::shell::settings::TabMemoryPolicy;
@@ -357,6 +360,7 @@ impl Viewer {
             shared,
             view,
             note,
+            stand_ins,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         let path = match &shared {
@@ -400,6 +404,16 @@ impl Viewer {
         if let Some(result) = initial {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
+            if !stand_ins.is_empty()
+                && let Some(doc) = viewer.document.as_mut()
+                && doc
+                    .tiles
+                    .seed_stand_ins(stand_ins, doc.id, &mut viewer.ledger)
+                    > 0
+            {
+                viewer.status = Status::Open;
+                viewer.opening_delay.clear();
+            }
         } else if let Some(path) = path {
             // A newly generated PDF already has a complete working revision. Its first
             // view owns that output even if the reader cannot open it. Restored and
@@ -671,10 +685,12 @@ impl Viewer {
         };
         Some(TabSeed {
             tab_id: Some(self.tab.id.clone()),
+            initial: self.opened_clone().map(Ok),
             path,
             shared,
             view,
             note: self.editor.note_draft(cx),
+            stand_ins: self.clone_visible_stand_ins(),
             ..TabSeed::default()
         })
     }
@@ -683,8 +699,10 @@ impl Viewer {
     pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();
         Some(TabSeed {
+            initial: self.opened_clone().map(Ok),
             shared: Some(shared),
             view: Some(self.capture_view(false)),
+            stand_ins: self.clone_visible_stand_ins(),
             ..TabSeed::default()
         })
     }
@@ -2004,6 +2022,7 @@ pub(super) mod tests {
             revision: Arc::from("rev-1"),
             pages: pages.clone(),
             pages_generation: 0,
+            reader: reader.clone(),
             session: client,
             text: Layer::default(),
             tiles: Tiles::default(),
@@ -2015,7 +2034,6 @@ pub(super) mod tests {
             edits,
             changed_pages: Default::default(),
             _pump: Task::ready(()),
-            _sizes_task: None,
             preview_cache: None,
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
@@ -2550,6 +2568,7 @@ pub(super) mod tests {
                     revision: Arc::from("rev-1"),
                     pages: pages.clone(),
                     pages_generation: 0,
+                    reader: reader.clone(),
                     session: client,
                     text: Layer::default(),
                     tiles: Tiles::default(),
@@ -2561,7 +2580,6 @@ pub(super) mod tests {
                     edits: None,
                     changed_pages: Default::default(),
                     _pump: Task::ready(()),
-                    _sizes_task: None,
                     preview_cache: None,
                     preview_cached_pages: std::collections::HashSet::new(),
                     preview_cached_jpegs: std::collections::HashMap::new(),
@@ -2582,16 +2600,36 @@ pub(super) mod tests {
             }
         });
 
-        // Initial draw plans the visible tiles while the opening modal is shown.
+        // Initial draw (< 300 ms) plans the visible tiles without flashing the
+        // opening indicator so fast opens never show it; drain the first-layout
+        // chrome-sync frame that updates the toolbar zoom label from "–".
         cx.refresh().unwrap();
+        let _ = cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
         let viewer = cx.update(|_, cx| host.read(cx).viewer.clone());
         assert!(
+            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
+            "fast open (< 300 ms) must not flash the opening indicator"
+        );
+
+        // Once 300 ms elapse while tiles are still missing, the indicator reveals.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.opening_delay
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
             cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_some())),
-            "opening indicator must show while tiles are still missing"
+            "slow open (>= 300 ms) must show the opening indicator while tiles are missing"
         );
 
         // Fulfill every planned tile and notify for the frame that draws the page.
+        // The indicator must clear in that EXACT same frame so it is never drawn
+        // on top of the painted page.
+        let paints_before_ready = paints.load(Ordering::Relaxed);
         cx.update(|_, cx| {
             viewer.update(cx, |viewer, cx| {
                 let mut generation = 1u64;
@@ -2614,34 +2652,17 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
 
-        // Frame N painted the tiles under the opening indicator. It must have flipped
-        // status to Open without emitting "rest" yet, and scheduled a next-frame repaint
-        // outside DrawPhase::Paint without advancing the clock or waiting for navigation_tick.
+        assert!(
+            paints.load(Ordering::Relaxed) > paints_before_ready,
+            "the ready page frame must paint immediately"
+        );
         assert!(
             cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
-            "opening indicator state should already clear after the visible tiles paint"
-        );
-        assert!(
-            !cx.update(|_, cx| viewer.read(cx).rested),
-            "rest must not be logged on the frame that still painted the opening modal"
-        );
-        let paints_before_dismiss = paints.load(Ordering::Relaxed);
-        let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
-        assert!(
-            scheduled >= 1,
-            "Presenting -> Open must schedule a next-frame repaint outside DrawPhase::Paint"
-        );
-        cx.run_until_parked();
-
-        // Frame N+1 draws cleanly without the opening modal, emits rest, and stops animating.
-        assert_eq!(
-            paints.load(Ordering::Relaxed),
-            paints_before_dismiss + 1,
-            "the clean frame without the opening modal must actually paint immediately"
+            "opening indicator must be dismissed on the exact frame the page paints"
         );
         assert!(
             cx.update(|_, cx| viewer.read(cx).rested),
-            "rest should fire on the clean frame after the opening modal is gone"
+            "rest should fire on the clean frame without an extra overlap frame"
         );
         let logged = fs::read_to_string(&log_path).unwrap_or_default();
         assert_eq!(

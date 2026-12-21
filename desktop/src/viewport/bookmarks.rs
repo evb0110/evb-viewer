@@ -1469,18 +1469,27 @@ impl Viewer {
         let collapsed = sidebar.outline.collapsed.clone();
 
         let Some((shown, active_paths, is_djvu)) = synced else {
-            let message = match self.outline_source() {
-                OutlineSource::Pdf { ready: true, .. } => "bookmarks.unavailable",
-                _ => "bookmarks.loading",
+            let unavailable = matches!(
+                self.outline_source(),
+                OutlineSource::Pdf { ready: true, .. }
+            );
+            let show_loading = self.bookmarks_loading.active(!unavailable, cx);
+            let message = if unavailable {
+                Some("bookmarks.unavailable")
+            } else if show_loading {
+                Some("bookmarks.loading")
+            } else {
+                None
             };
             return div()
                 .id("bookmarks-empty")
                 .role(Role::Status)
                 .text_sm()
                 .text_color(theme.muted)
-                .child(strings.text(message).to_owned())
+                .children(message.map(|key| strings.text(key).to_owned()))
                 .into_any_element();
         };
+        self.bookmarks_loading.active(false, cx);
 
         let editable = !is_djvu && self.editable();
         let icon_button =

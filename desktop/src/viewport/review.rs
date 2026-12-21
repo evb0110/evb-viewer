@@ -634,6 +634,9 @@ impl Viewer {
                     .child(message),
             );
         }
+        let loading_visible = self
+            .review_loading
+            .active(matches!(self.review.state, State::Loading), cx);
         let body = match (&self.review.state, &draft) {
             (State::Ready { fields, .. }, Some((_, draft))) => {
                 let mut list = div()
@@ -694,16 +697,16 @@ impl Viewer {
             }
             (state, _) => {
                 let key = match state {
-                    State::Loading => "common.loading",
-                    State::Unavailable => "textReview.unavailable",
-                    _ => "errors.ocr.noText",
+                    State::Loading => loading_visible.then_some("common.loading"),
+                    State::Unavailable => Some("textReview.unavailable"),
+                    _ => Some("errors.ocr.noText"),
                 };
                 div()
                     .id("review-empty")
                     .role(Role::Status)
                     .text_sm()
                     .text_color(theme.muted)
-                    .child(text(cx, key))
+                    .children(key.map(|k| text(cx, k)))
                     .into_any_element()
             }
         };
