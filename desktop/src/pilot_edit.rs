@@ -1172,6 +1172,8 @@ impl PilotEdit {
         if permit.strong_count() == 0 || !self.imported {
             return Ok(());
         }
+        // A real-app drill holds a draft write in flight while the system ends the session (W42).
+        crate::store::drill::delay_at("drafts");
         let pending = self.history.dirty() || !notes.is_empty();
         if slot.is_none() && !pending {
             return Ok(());
