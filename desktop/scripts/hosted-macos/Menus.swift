@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 
 private struct Titles: Decodable {
   let code, language, languageLabel, languageName, file, view, window, recent, close, settings: String
-  let edit, selectAll, pages, annotate, scanAndOcr, numberPages, applicationMenu: String
+  let edit, selectAll, pages, annotate, scanAndOcr, numberPages, prefix, applicationMenu: String
 }
 
 // A language or history change replaces the entire menu bar, including its
@@ -109,17 +109,35 @@ extension Viewer {
   // E168. Send the first new character immediately after AppKit's Select All.
   // No focus probe or wait is allowed to serialize the two actions.
   private func checkPrefix(_ titles: Titles) async throws {
-    // The application menu is anchored under its button; Number Pages is in its Pages submenu.
+    // The application menu is anchored under its button; Number Pages is in its Pages submenu
+    // and expands inline inside the Pages sidebar (#2868).
     try await pressButton(titles.applicationMenu)
     try await pressButton(titles.pages, role: "AXMenuItem")
     try await pressButton(titles.numberPages, role: "AXMenuItem")
-    _ = try await ready("numbering panel") {
+    let prefixField = try await ready("numbering prefix field \(titles.prefix)") {
       descendant(self.app) { node in
         attribute(node, "AXRole") as? String == "AXTextField"
+          && ["AXTitle", "AXDescription"].contains {
+            (attribute(node, $0) as? String)?.trimmingCharacters(in: .whitespaces)
+              == titles.prefix
+          }
       }
     }
-    for _ in 0..<3 { try sendKey(kVK_DownArrow) }
-    _ = try await ready("focused prefix") { field(self.app) == "" ? true : nil }
+    guard let center = controlCenter(prefixField) else {
+      throw Failure("missing bounds for numbering prefix field \(titles.prefix)")
+    }
+    try await pointer(.leftMouseDown, center)
+    try await pointer(.leftMouseUp, center)
+    _ = try await ready("focused prefix") {
+      guard let input = focusedTextInput(self.app),
+        ["AXTitle", "AXDescription"].contains(where: {
+          (attribute(input, $0) as? String)?.trimmingCharacters(in: .whitespaces)
+            == titles.prefix
+        }),
+        attribute(input, "AXValue") as? String == ""
+      else { return nil as Bool? }
+      return true
+    }
     try sendKey(kVK_ANSI_A, flags: .maskShift)
     for key in [kVK_ANSI_C, kVK_ANSI_C, kVK_ANSI_E, kVK_ANSI_P, kVK_ANSI_T, kVK_ANSI_E,
                 kVK_ANSI_D, kVK_ANSI_Minus] {
@@ -141,7 +159,6 @@ extension Viewer {
     try await checkCaret("Late-", at: 5)
     _ = try await capture("menu-prefix")
     let start = try records().count
-    try sendKey(kVK_Return)
     try sendKey(kVK_Return)
     _ = try await ready("applied prefix") {
       try self.records().dropFirst(start).first {

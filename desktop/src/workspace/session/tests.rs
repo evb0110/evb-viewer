@@ -2804,3 +2804,135 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("hidden-tab-stall");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("sample.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    let (pdf_tab, pdf_viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let first = &w.agent_tabs().1[0];
+            (first.0.clone(), first.3.clone())
+        })
+        .unwrap();
+
+    // The PDF tab starts visible and at rest.
+    view.update(|_, cx| {
+        pdf_viewer.update(cx, |v, _| v.set_rested_for_test(true));
+    });
+
+    // Opening Settings from the active PDF tab (as AppKit Cmd+, / menu bar does)
+    // opens a separate Settings tab and backgrounds the PDF tab.
+    view.update(|window, cx| {
+        pdf_viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::Settings),
+                crate::shell::commands::Origin::Platform,
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+
+    let (active_tab, settings_viewer, tab_count) = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            let active_id = active.cloned();
+            let settings_v = active_id
+                .as_deref()
+                .and_then(|id| tabs.iter().find(|t| t.0 == id).map(|t| t.3.clone()));
+            (active_id, settings_v, tabs.len())
+        })
+        .unwrap();
+    assert_eq!(tab_count, 2, "Settings must open in a separate tab");
+    assert_ne!(
+        active_tab.as_deref(),
+        Some(pdf_tab.as_str()),
+        "Settings tab must become active, hiding the PDF tab"
+    );
+
+    // 1. Opening Settings must not clear `rested` on the untouched PDF tab.
+    let rested_after_settings = view.read(|cx| pdf_viewer.read(cx).rested_for_test());
+    assert!(
+        rested_after_settings,
+        "workspace-forwarded Settings command must not mark the PDF tab unrested"
+    );
+
+    // 2. Even if a hidden tab IS unrested (e.g. switched away before rest or
+    //    `release_if_hidden` cleared `rested`), it must never report a stall
+    //    after >4 seconds in the background.
+    view.update(|_, cx| {
+        pdf_viewer.update(cx, |v, _| {
+            v.set_rested_for_test(false);
+            v.backdate_last_input_for_test(std::time::Duration::from_secs(6));
+        });
+    });
+    let hidden_stall = view.read(|cx| {
+        pdf_viewer
+            .read(cx)
+            .should_log_stall(std::time::Instant::now())
+    });
+    assert!(
+        !hidden_stall,
+        "a hidden background tab cannot render and must never emit a stall event"
+    );
+
+    // 3. Returning to the PDF tab resets its stall budget; after >4s visible and
+    //    still unrested, a genuinely stuck visible tab DOES still report a stall.
+    let settings_viewer = settings_viewer.expect("settings viewer");
+    view.update(|window, cx| {
+        settings_viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Close,
+                crate::shell::commands::Origin::Platform,
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+    let immediate_stall = view.read(|cx| {
+        pdf_viewer
+            .read(cx)
+            .should_log_stall(std::time::Instant::now())
+    });
+    assert!(
+        !immediate_stall,
+        "returning from a hidden tab must start a fresh stall window instead of stalling immediately"
+    );
+    view.update(|_, cx| {
+        pdf_viewer.update(cx, |v, _| {
+            v.backdate_last_input_for_test(std::time::Duration::from_secs(6));
+        });
+    });
+    let visible_stall = view.read(|cx| {
+        pdf_viewer
+            .read(cx)
+            .should_log_stall(std::time::Instant::now())
+    });
+    assert!(
+        visible_stall,
+        "a genuinely stuck visible document tab must still emit a stall event after 4 seconds"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -661,6 +661,10 @@ pub struct Viewer {
     export: export::Export,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
+    /// Whether this view is currently the active (shown) tab in its workspace pane.
+    /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
+    /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
+    pane_visible: bool,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// First layout in prepaint populated a previously-zero `viewport`, so one
@@ -751,6 +755,7 @@ impl Viewer {
             health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
+            pane_visible: true,
             ahead: Vec::new(),
             rail_overscan: Vec::new(),
             fast_motion_previews: Vec::new(),
@@ -822,9 +827,7 @@ impl Viewer {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |viewer, cx| {
-                    let stalled = !viewer.rested
-                        && viewer.document.is_some()
-                        && viewer.last_input.elapsed() > Duration::from_secs(4);
+                    let stalled = viewer.should_log_stall(Instant::now());
                     if lanes && stalled && logged != Some(viewer.last_input) {
                         logged = Some(viewer.last_input);
                         let line = viewer.stall_json();
@@ -842,6 +845,40 @@ impl Viewer {
         })
         .detach();
         viewer
+    }
+
+    pub(crate) fn set_pane_visible(&mut self, visible: bool) {
+        if self.pane_visible == visible {
+            return;
+        }
+        self.pane_visible = visible;
+        if visible && !self.rested {
+            // Reset the stall clock when a hidden tab returns to screen so time
+            // spent unrendered in the background does not count as a render stall.
+            self.last_input = Instant::now();
+        }
+    }
+
+    pub(crate) fn should_log_stall(&self, now: Instant) -> bool {
+        self.pane_visible
+            && !self.rested
+            && self.document.is_some()
+            && now.saturating_duration_since(self.last_input) > Duration::from_secs(4)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rested_for_test(&self) -> bool {
+        self.rested
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rested_for_test(&mut self, rested: bool) {
+        self.rested = rested;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_last_input_for_test(&mut self, age: Duration) {
+        self.last_input = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
     }
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
