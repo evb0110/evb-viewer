@@ -1,0 +1,67 @@
+//! The active GPUI pointer event. Native backends call `dispatch` around
+//! their synchronous input callback. GPUI's ordinary mouse events and
+//! keyboard modifiers keep their original meaning.
+use std::cell::RefCell;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Source {
+    #[default]
+    Mouse,
+    Pen,
+    Eraser,
+    Touch,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointerSample {
+    pub source: Source,
+    /// Normalized contact pressure and tilt in degrees when reported.
+    pub pressure: Option<f32>,
+    pub tilt: Option<[f32; 2]>,
+    /// Logical window coordinates for this pointer only, oldest first.
+    pub coalesced: Vec<[f32; 2]>,
+}
+
+thread_local! {
+    static CURRENT: RefCell<PointerSample> = RefCell::new(PointerSample::default());
+}
+
+/// Outside a native callback there is no tablet data.
+pub fn current() -> PointerSample {
+    CURRENT.with_borrow(Clone::clone)
+}
+
+impl PointerSample {
+    pub fn new(source: Source) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+
+    /// Some platforms include the terminal position in their history.
+    /// Others send it separately with the mouse event.
+    pub fn positions(&self, end: [f32; 2]) -> impl Iterator<Item = [f32; 2]> {
+        self.coalesced
+            .iter()
+            .copied()
+            .chain((self.coalesced.last() != Some(&end)).then_some(end))
+    }
+
+    pub fn dispatch<T>(self, callback: impl FnOnce() -> T) -> T {
+        // Release the borrow before entering GPUI. A nested event may be
+        // dispatched on this thread while a handler is still running.
+        struct Restore(PointerSample);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.set(std::mem::take(&mut self.0));
+            }
+        }
+        let _restore = Restore(CURRENT.replace(self));
+        callback()
+    }
+}
+
+#[cfg(test)]
+mod tests;
