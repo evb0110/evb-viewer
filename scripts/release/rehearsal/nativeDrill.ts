@@ -1,12 +1,39 @@
 /** Build on a protected hosted runner. The workflow owns artifact upload. */
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as v from 'valibot';
 import { stageNativeLeg, type INativeBuild } from '../nativeArtifacts';
 import { verifyNativeFeed } from '../nativeFeed';
 import { requireSigningRunner } from './hostedRunner';
+
+/**
+ * Redacts signing credentials and flag arguments from package failure
+ * diagnostics before printing them to hosted release job logs.
+ */
+export function scrubPackageDiagnostics(text: string, secrets: readonly (string | undefined)[] = []): string {
+    let scrubbed = text.trim();
+    const uniqueSecrets = new Set<string>();
+    for (const value of secrets) {
+        if (typeof value === 'string' && value.length >= 4) {
+            uniqueSecrets.add(value);
+        }
+    }
+    const values = [...uniqueSecrets].sort((left, right) => right.length - left.length);
+    for (const secret of values) {
+        scrubbed = scrubbed.replaceAll(secret, '[REDACTED]');
+    }
+    scrubbed = scrubbed
+        .replace(
+            /(\b(?:WIN_CSC_LINK|WIN_CSC_KEY_PASSWORD|MAC_CSC_LINK|MAC_CSC_KEY_PASSWORD|CSC_LINK|CSC_KEY_PASSWORD|APPLE_API_KEY|APPLE_API_KEY_ID|APPLE_API_ISSUER|GH_TOKEN|GITHUB_TOKEN)\s*=\s*)(\S+)/giu,
+            '$1[REDACTED]',
+        )
+        .replace(/((?:^|\s)(?:\/p|-p|--password|--key|--key-id|--issuer)\s+)("[^"]*"|'[^']*'|\S+)/giu, '$1[REDACTED]')
+        .replace(/[A-Za-z0-9+/]{64,}={0,2}/gu, '[REDACTED]');
+    return scrubbed;
+}
 
 const platform = v.parse(v.picklist(['darwin', 'linux', 'win32']), process.platform);
 const arch = v.parse(v.picklist(['x64', 'arm64']), process.arch);
@@ -52,9 +79,12 @@ function takeSigningEnvironment() {
     return signing;
 }
 
-async function run(script: string, args: string[], env: NodeJS.ProcessEnv) {
-    // Only the unsigned Linux packager can forward its diagnostics. Windows
-    // and macOS package tools can echo signing arguments on failure.
+async function run(script: string, args: string[], env: NodeJS.ProcessEnv, secrets: readonly (string | undefined)[] = []) {
+    // Only the unsigned Linux packager can forward raw child stdio. Windows
+    // and macOS package tools can echo signing arguments on failure, so
+    // package.mjs writes plain error messages to EVB_PACKAGE_DIAGNOSTICS_FILE
+    // and we scrub any secret values before logging on failure.
+    const diagnosticsFile = env.EVB_PACKAGE_DIAGNOSTICS_FILE;
     const child = spawn(process.execPath, ['desktop/scripts/' + script, ...args], {
         env,
         stdio: script === 'build-payload.mjs' || platform === 'linux' ? 'inherit' : 'ignore',
@@ -62,7 +92,20 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv) {
     });
     const [status, signal] = await once(child, 'close');
     if (status !== 0) {
-        throw new Error('Native packaging failed in ' + script + ' (' + String(status ?? signal) + ')');
+        let detail = '';
+        if (diagnosticsFile && platform !== 'linux') {
+            try {
+                const raw = await readFile(diagnosticsFile, 'utf8');
+                detail = scrubPackageDiagnostics(raw, [...secrets, process.env.GH_TOKEN, process.env.GITHUB_TOKEN]);
+                if (detail) {
+                    process.stderr.write(`${script} failed:\n${detail}\n`);
+                }
+            } catch {
+                // No diagnostics file written before exit.
+            }
+        }
+        const summary = detail ? ': ' + (detail.split(/\r?\n/u)[0] ?? detail) : '';
+        throw new Error('Native packaging failed in ' + script + ' (' + String(status ?? signal) + ')' + summary);
     }
 }
 
@@ -71,7 +114,18 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
     console.log('Building native payload', build.version);
     await run('build-payload.mjs', args, { ...process.env, ...feedEnv });
     console.log('Packaging native payload', build.version);
-    await run('package.mjs', [...args, '--out', out], { ...process.env, ...signing });
+    const diagnosticsFile = out + '-diagnostics.txt';
+    const signingValues = Object.values(signing);
+    try {
+        await run(
+            'package.mjs',
+            [...args, '--out', out],
+            { ...process.env, ...signing, EVB_PACKAGE_DIAGNOSTICS_FILE: diagnosticsFile },
+            signingValues,
+        );
+    } finally {
+        await rm(diagnosticsFile, { force: true });
+    }
     await stageNativeLeg(target, build, join(out, 'installers'), stage);
     await verifyNativeFeed(target, build.version, stage);
 }
@@ -110,18 +164,24 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
     }
 }
 
-const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? 'nightly' : 'rehearsal';
-const commit = validateCheckout(identity);
-const signing = takeSigningEnvironment();
-const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);
-const directory = await mkdtemp(join(temp, 'evb-native-'));
-try {
-    if (identity === 'nightly') {
-        const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
-        await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
-    } else {
-        await rehearse(directory, commit, signing);
+async function main() {
+    const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? 'nightly' : 'rehearsal';
+    const commit = validateCheckout(identity);
+    const signing = takeSigningEnvironment();
+    const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);
+    const directory = await mkdtemp(join(temp, 'evb-native-'));
+    try {
+        if (identity === 'nightly') {
+            const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
+            await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
+        } else {
+            await rehearse(directory, commit, signing);
+        }
+    } finally {
+        await rm(directory, { recursive: true, force: true, maxRetries: 3 });
     }
-} finally {
-    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    await main();
 }

@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const targetIndex = process.argv.indexOf('--target');
@@ -118,6 +119,8 @@ function runtimeLibraries() {
         .filter((name) => name !== undefined);
 }
 const libraries = [...new Set(runtimeLibraries())].sort();
+const checkWindowsDlls = !treeOnly && target.includes('windows');
+const rejectedWindowsDlls = checkWindowsDlls ? findRejectedWindowsDlls(libraries) : [];
 
 const leafOptLevel = process.env.EVB_DESKTOP_RELEASE_OPT_LEVEL;
 const ciFastProfile =
@@ -145,6 +148,12 @@ const report = [
     `- D09 reader, codec and OCR check: ${forbiddenPackages.length + forbiddenMarkers.length === 0 ? 'pass' : 'FAIL'}`,
     ...forbiddenPackages.map((name) => `  - forbidden package: ${name}`),
     ...forbiddenMarkers.map((marker) => `  - forbidden marker in binary: ${marker}`),
+    ...(checkWindowsDlls
+        ? [
+              `- Windows system DLL allowlist check: ${rejectedWindowsDlls.length === 0 ? 'pass' : 'FAIL'}`,
+              ...rejectedWindowsDlls.map((name) => `  - rejected DLL: ${name}`),
+          ]
+        : []),
     '',
     `## Duplicate dependencies (${duplicates.length})`,
     '',
@@ -156,6 +165,11 @@ process.stdout.write(report);
 if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
 }
-if (forbiddenPackages.length + forbiddenMarkers.length > 0) {
+if (rejectedWindowsDlls.length > 0) {
+    process.stderr.write(
+        `Error: Rejected Windows DLL import(s) not allowed by nativeSystemDllPattern(): ${rejectedWindowsDlls.join(', ')}\n`,
+    );
+}
+if (forbiddenPackages.length + forbiddenMarkers.length + rejectedWindowsDlls.length > 0) {
     process.exitCode = 1;
 }
