@@ -145,6 +145,7 @@ fn mouse_sample() -> PointerSample {
 #[cfg(test)]
 mod pen_tests {
     use super::*;
+    use std::prelude::v1::test;
     use windows::Win32::UI::Input::{IMDT_MOUSE, IMDT_TOUCHPAD};
 
     fn pen(x: i32, flags: u32) -> POINTER_PEN_INFO {
@@ -2098,6 +2099,7 @@ fn resolve_hidden_titlebar_hit_test(
 #[cfg(test)]
 mod hit_test_tests {
     use super::*;
+    use std::prelude::v1::test;
 
     #[test]
     fn caption_buttons_win_over_top_resize_band() {

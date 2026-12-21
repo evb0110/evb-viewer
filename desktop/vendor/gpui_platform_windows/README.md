@@ -23,6 +23,8 @@ buttons stays clickable and Windows 11 snap layouts trigger on `HTMAXBUTTON`,
 while free title-row drag space (`HTCAPTION`) still yields to the top resize
 band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 
+Both test modules import Rust's built-in `test` attribute explicitly to
+avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with
 `cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests`.
 Remove each patch, and the local notice entry with the last one, when the
