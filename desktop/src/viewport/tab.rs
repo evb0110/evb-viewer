@@ -838,6 +838,7 @@ impl Viewer {
         let Some(target) = self.tab.history.step(key, step, live, total) else {
             return;
         };
+        self.wheel.fence();
         self.page = target.page;
         let geometry = self.layout(self.viewport, self.scale_factor);
         let anchor = Anchor {
@@ -1388,6 +1389,15 @@ pub(super) mod tests {
             assert_eq!(edits.get(&id).unwrap().fields["contents"], typed);
             assert!(edits.can_undo());
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    pub(in crate::viewport) fn with_reader(
+        cx: &mut TestAppContext,
+        check: impl FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>),
+    ) {
+        let (dir, view, cx) = editable_tab("reader", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| check(viewer, window, cx)));
         let _ = fs::remove_dir_all(dir);
     }
 

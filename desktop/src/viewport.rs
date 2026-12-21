@@ -409,6 +409,7 @@ pub struct Viewer {
     origin: (f32, f32),
     generation: u64,
     planned: Vec<TileKey>,
+    wheel: wheel::Stream,
     zoom_settles: Option<Instant>,
     zoom_timer: Option<Task<()>>,
     /// The page area in the frame on screen, which a pinch must be over.
@@ -483,6 +484,7 @@ impl Viewer {
             origin: (0.0, TOOLBAR),
             generation: 0,
             planned: Vec::new(),
+            wheel: wheel::Stream::default(),
             zoom_settles: None,
             zoom_timer: None,
             page_hitbox: None,
@@ -1154,6 +1156,13 @@ impl Viewer {
     }
 
     fn jump(&mut self, page: usize) {
+        self.wheel.fence();
+        self.position_page(page);
+    }
+
+    /// Shared placement for commands, layout and paged wheel turns. Only
+    /// commands take ownership away from the current gesture.
+    fn position_page(&mut self, page: usize) {
         let count = self.pages().len();
         if count == 0 {
             return;
@@ -1169,6 +1178,7 @@ impl Viewer {
     /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
     /// the view; Back returns from it.
     fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        self.wheel.fence();
         let count = self.pages().len();
         if count == 0 {
             return;
@@ -1222,10 +1232,15 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
+        self.wheel.fence();
+        self.step_row(forward);
+    }
+
+    fn step_row(&mut self, forward: bool) {
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         if let Some(page) = if forward { next } else { previous } {
             self.entry.clear();
-            self.jump(page);
+            self.position_page(page);
         }
     }
 
@@ -1276,27 +1291,36 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
+        self.wheel.fence();
+        self.cancel_reveal();
+        self.scroll_delta(dx, dy, None);
+    }
+
+    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, bool)>) {
         let Some(geometry) = &self.geometry else {
             return;
         };
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        let top = self.scroll.top + dy;
         if !self.continuous {
-            // Single mode turns the page at either end.
-            let count = self.pages().len();
             let (first, last) = self.row();
-            if dy > 0.0 && self.scroll.top >= max_top && last < count {
-                self.turn(true);
+            let forward = dy > 0.0 && self.scroll.top >= max_top && last < self.pages().len();
+            let backward = dy < 0.0 && self.scroll.top <= 0.0 && first > 1;
+            if forward || backward {
+                if wheel.is_some_and(|(now, discrete)| !self.wheel.turn(now, dy, discrete)) {
+                    return;
+                }
+                self.step_row(forward);
+                if backward {
+                    let geometry = self.layout(self.viewport, self.scale_factor);
+                    self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+                }
                 return;
             }
-            if dy < 0.0 && self.scroll.top <= 0.0 && first > 1 {
-                self.turn(false);
-                let geometry = self.layout(self.viewport, self.scale_factor);
-                self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
-                return;
+            if dy != 0.0 {
+                self.wheel.interior();
             }
         }
-        self.scroll.top = top.clamp(0.0, max_top);
+        self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
         self.rested = false;
@@ -1309,10 +1333,15 @@ impl Viewer {
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
-        self.input("wheel", json!({"dx": dx, "dy": dy, "zoom": intent.zooms()}));
-        if self.geometry.is_none() {
+        let now = Instant::now();
+        if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
+        self.cancel_reveal();
+        self.input(
+            "wheel",
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.motion().coasting}),
+        );
         match intent {
             wheel::Intent::Zoom { rate } => self.zoom_by(
                 (dy * rate).exp(),
@@ -1327,7 +1356,7 @@ impl Viewer {
                 } else {
                     (-dx, -dy)
                 };
-                self.scroll_by(dx, dy);
+                self.scroll_delta(dx, dy, Some((now, !event.delta.precise())));
             }
         }
         cx.notify();
@@ -1343,6 +1372,8 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
+            self.wheel.zoom(Instant::now());
+            self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
         }
@@ -1548,7 +1579,7 @@ impl Viewer {
         if self.geometry.is_none() {
             self.viewport = viewport;
             self.scale_factor = scale_factor;
-            self.jump(self.page);
+            self.position_page(self.page);
             // A restored, moved or linked view starts at its semantic anchor.
             if let Some(anchor) = self.tab.anchor.take() {
                 let geometry = self.layout(viewport, scale_factor);
@@ -1568,7 +1599,7 @@ impl Viewer {
             if self.zoom == Zoom::FitHeight {
                 // A07: the current row stays wholly framed as the chrome
                 // above or below the pages changes height.
-                self.jump(self.page);
+                self.position_page(self.page);
             }
         }
         let geometry = self.layout(viewport, scale_factor);
@@ -2360,6 +2391,7 @@ impl Render for Viewer {
                         viewer.input("area-start", json!({}));
                         viewer.drag = Some(Drag::Area(event.position, event.position));
                     } else if viewer.hand {
+                        viewer.wheel.fence();
                         viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
                     } else if viewer.sketch_from(event.position) {

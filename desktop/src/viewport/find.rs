@@ -136,6 +136,44 @@ mod tests {
         );
         assert_eq!(&text[matched], "café كتاب");
     }
+    #[gpui::test]
+    fn a_command_tail_keeps_the_reveal_but_the_readers_scroll_cancels_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent, TouchPhase, point};
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            viewer.run_search("", cx);
+            viewer.found_mut().unwrap().results.push(super::Hit {
+                page_number: 1,
+                page_match_index: 0,
+                match_index: 0,
+                start_offset: 0,
+                end_offset: 3,
+                excerpt: Excerpt {
+                    prefix: false,
+                    suffix: false,
+                    before: String::new(),
+                    matched: "hit".into(),
+                    after: String::new(),
+                },
+            });
+            let mut event = ScrollEvent {
+                delta: ScrollDelta::Lines(point(0., -1.)),
+                ..Default::default()
+            };
+            viewer.on_wheel(&event, cx);
+            viewer.select_match(0, cx);
+            let landing = viewer.scroll;
+            viewer.on_wheel(&event, cx);
+            assert!(viewer.found().unwrap().reveal);
+            assert_eq!(viewer.scroll, landing, "same-page hit fences the tail too");
+            event.touch_phase = TouchPhase::Started;
+            viewer.on_wheel(&event, cx);
+            assert!(!viewer.found().unwrap().reveal);
+            assert_eq!(viewer.found().unwrap().current, Some(0));
+        });
+    }
 }
 
 /// Which match of an arriving window becomes current.
@@ -241,6 +279,12 @@ impl Viewer {
 
     fn found_mut(&mut self) -> Option<&mut Found> {
         self.tab.sidebar.as_mut()?.found.as_mut()
+    }
+
+    pub(super) fn cancel_reveal(&mut self) {
+        if let Some(found) = self.found_mut() {
+            found.reveal = false;
+        }
     }
 
     /// Starts the document's search worker on first use.
@@ -403,6 +447,7 @@ impl Viewer {
         let ordinal = hit.match_index;
         found.current = Some(index);
         found.reveal = true;
+        self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
         if let Some(sidebar) = &mut self.tab.sidebar {
