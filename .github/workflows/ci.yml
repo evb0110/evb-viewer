@@ -1269,6 +1269,7 @@ jobs:
           needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
           if [ "$needs_desktop_integration" = "false" ]; then
             if ((${#crates[@]} == 0)); then
+              cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
               cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
               cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
             else
@@ -1282,6 +1283,7 @@ jobs:
                 fi
               done
               if [ "$run_desktop" = "true" ]; then
+                cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
                 cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
               fi
               if ((${#other_pkg_args[@]} > 0)); then
@@ -1302,6 +1304,10 @@ jobs:
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc' }}
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' && matrix.mode == 'full' }}
+        run: rm -rf "target/$TARGET/debug/build/evb-desktop"
 
   # Runs in parallel with desktop_native on main, platform-sensitive PRs, and
   # neutral PRs carrying the `windows-exe` / `all-desktop-os` label or
@@ -1397,6 +1403,10 @@ jobs:
           path: desktop/target/x86_64-pc-windows-msvc/release/evb-viewer-next.exe
           if-no-files-found: error
           retention-days: 14
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: rm -rf "target/$TARGET/release/build/evb-desktop" "target/$TARGET/release/evb-viewer-next"*
 
   # The one desktop production build of a run: the strict build, held to the
   # warning allowlist, of the renderer the packaged app loads, the Nitro server

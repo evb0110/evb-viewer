@@ -336,6 +336,7 @@ jobs:
           cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
           cargo clippy --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
           cargo test --locked --offline --target "$TARGET" --workspace --no-run
+          rm -rf "target/$TARGET/debug/build/evb-desktop"
 
   warm_desktop_win_release:
     name: Warm Desktop Windows Release Cache
@@ -412,3 +413,4 @@ jobs:
         run: |
           cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
           cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next --config 'profile.release.package.evb-desktop.opt-level=1'
+          rm -rf "target/$TARGET/release/build/evb-desktop" "target/$TARGET/release/evb-viewer-next"*
