@@ -2905,37 +2905,39 @@ impl WorkspaceWindow {
                     })
                     .child(
                         div()
-                            .id(gpui::SharedString::from(format!("close-{close_id}")))
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .aria_label(strings.text("tabs.closeTab").to_owned())
                             .absolute()
                             .right(px(tokens::SPACE_3XL * scale))
                             .top(px((row
                                 - tokens::SPACE_3XS * scale
                                 - tokens::TAB_CLOSE_SIZE * scale)
                                 / 2.))
-                            .size(close_size)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(tokens::RADIUS_XS))
                             .when(!shown && !unsaved, |close| {
                                 close
                                     .invisible()
                                     .group_hover(group.clone(), |s| s.visible())
                             })
-                            .hover(move |s| s.bg(theme.subtle_hover))
-                            .children(mark)
-                            .child(close_icon)
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                workspace.close_tab(&close_id, window, cx)
-                            })),
+                            .child(
+                                ui::IconButton::custom(
+                                    gpui::SharedString::from(format!("close-{close_id}")),
+                                    strings.text("tabs.closeTab").to_owned(),
+                                    div()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .children(mark)
+                                        .child(close_icon),
+                                )
+                                .size(close_size)
+                                .radius(px(tokens::RADIUS_XS))
+                                .hover_bg(theme.subtle_hover)
+                                .on_click(cx.listener(
+                                    move |workspace, _: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        workspace.close_tab(&close_id, window, cx)
+                                    },
+                                )),
+                            ),
                     )
                     .relative()
                     .child({
@@ -2955,34 +2957,31 @@ impl WorkspaceWindow {
         }
         let pane_id = pane.id.clone();
         let new_tab = div()
-            .id(gpui::SharedString::from(format!("new-tab-{}", pane.id)))
-            .role(Role::Button)
-            .keyboard_control(theme)
-            .aria_label(strings.text("tabs.newTab").to_owned())
             .occlude()
-            .flex()
             .flex_none()
-            .items_center()
-            .justify_center()
             .self_center()
-            .w(px(tokens::TAB_NEW_WIDTH * scale))
-            .h(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
             .mx(px(tokens::SPACE_SM * scale))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .cursor_pointer()
-            .text_color(theme.dimmed)
-            .hover(move |s| s.bg(theme.subtle_hover).text_color(theme.text))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
-                svg()
-                    .path("ph:plus")
-                    .size(px(14. * scale))
-                    .text_color(theme.dimmed),
-            )
-            .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                workspace.model.activate_pane(&pane_id);
-                workspace.run(Action::NewTab, window, cx)
-            }));
+                ui::IconButton::new(
+                    gpui::SharedString::from(format!("new-tab-{}", pane.id)),
+                    "ph:plus",
+                    strings.text("tabs.newTab").to_owned(),
+                )
+                .shortcut(Action::NewTab.hint())
+                .width(px(tokens::TAB_NEW_WIDTH * scale))
+                .height(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
+                .icon_size(px(14. * scale))
+                .radius(px(tokens::CONTROL_RADIUS))
+                .icon_color(theme.dimmed)
+                .hover_bg(theme.subtle_hover)
+                .hover_fg(theme.text)
+                .on_click(cx.listener(
+                    move |workspace, _: &ClickEvent, window, cx| {
+                        workspace.model.activate_pane(&pane_id);
+                        workspace.run(Action::NewTab, window, cx)
+                    },
+                )),
+            );
         let can_split = self.model.can_split();
         let can_join = self.model.panes.len() > 1;
         let split_disabled =
@@ -2994,43 +2993,46 @@ impl WorkspaceWindow {
         let split_bounds_pane = pane.id.clone();
         let split_workspace = cx.entity();
         let action_size = (row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale).max(0.);
+        let split_btn = ui::IconButton::new(
+            gpui::SharedString::from(format!("pane-split-{}", pane.id)),
+            "ph:square-split-horizontal",
+            split_label,
+        )
+        .size(px(action_size))
+        .icon_size(px(14. * scale))
+        .radius(px(tokens::CONTROL_RADIUS))
+        .icon_color(if split_open {
+            theme.primary
+        } else {
+            theme.dimmed
+        })
+        .bg(if split_open {
+            theme.subtle_hover
+        } else {
+            gpui::transparent_black()
+        })
+        .hover_bg(theme.subtle_hover)
+        .hover_fg(theme.text)
+        .disabled(split_disabled)
+        .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+            if workspace.split_menu.read(cx).is_open()
+                && workspace.split_menu_pane.as_deref() == Some(split_pane_id.as_str())
+            {
+                workspace
+                    .split_menu
+                    .update(cx, |menu, cx| menu.close(window, cx));
+            } else {
+                workspace.open_split_menu(&split_pane_id, window, cx);
+            }
+        }));
         let split_trigger = div()
-            .id(gpui::SharedString::from(format!("pane-split-{}", pane.id)))
             .debug_selector(|| format!("pane-split-{}", pane.id))
-            .role(Role::Button)
-            .keyboard_control(theme)
-            .aria_label(split_label.clone())
             .occlude()
             .relative()
-            .flex()
             .flex_none()
-            .items_center()
-            .justify_center()
             .self_center()
-            .size(px(action_size))
             .mr(px(tokens::SPACE_SM * scale))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .when(split_open, |btn| {
-                btn.bg(theme.subtle_hover).text_color(theme.primary)
-            })
-            .when(!split_open, |btn| btn.text_color(theme.dimmed))
-            .when(split_disabled, |btn| btn.opacity(tokens::OPACITY_DISABLED))
-            .when(!split_disabled, |btn| {
-                btn.cursor_pointer()
-                    .hover(move |s| s.bg(theme.subtle_hover).text_color(theme.text))
-            })
-            .tooltip(ui::tooltip(split_label, ""))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(
-                svg()
-                    .path("ph:square-split-horizontal")
-                    .size(px(14. * scale))
-                    .text_color(if split_open {
-                        theme.primary
-                    } else {
-                        theme.dimmed
-                    }),
-            )
+            .child(split_btn)
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -3044,20 +3046,7 @@ impl WorkspaceWindow {
                 )
                 .absolute()
                 .size_full(),
-            )
-            .when(!split_disabled, |btn| {
-                btn.on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                    if workspace.split_menu.read(cx).is_open()
-                        && workspace.split_menu_pane.as_deref() == Some(split_pane_id.as_str())
-                    {
-                        workspace
-                            .split_menu
-                            .update(cx, |menu, cx| menu.close(window, cx));
-                    } else {
-                        workspace.open_split_menu(&split_pane_id, window, cx);
-                    }
-                }))
-            });
+            );
 
         // End-of-title-row sidebar toggle reusing Track E's `toggle-sidebar` command (#2742).
         let sidebar_toggle = (top && right_edge).then(|| {
@@ -3072,46 +3061,26 @@ impl WorkspaceWindow {
             let active = state.selected;
             let enabled = state.enabled;
             div()
-                .id("title-row-sidebar-toggle")
                 .debug_selector(|| "title-row-sidebar-toggle".to_owned())
-                .role(Role::Button)
-                .keyboard_control(theme)
-                .aria_label(label.clone())
-                .when(!shortcut.is_empty(), |btn| {
-                    btn.aria_keyshortcuts(shortcut.clone())
-                })
-                .aria_selected(active)
                 .occlude()
-                .flex()
                 .flex_none()
-                .items_center()
-                .justify_center()
                 .self_center()
-                .size(px(action_size))
                 .mr(px(tokens::SPACE_SM * scale))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .when(active, |btn| {
-                    btn.bg(theme.selected).text_color(theme.primary)
-                })
-                .when(!active, |btn| btn.text_color(theme.dimmed))
-                .when(!enabled, |btn| btn.opacity(tokens::OPACITY_DISABLED))
-                .when(enabled, |btn| {
-                    btn.cursor_pointer()
-                        .hover(move |s| s.bg(theme.subtle_hover).text_color(theme.text))
-                })
-                .tooltip(ui::tooltip(label, shortcut))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .child(
-                    svg()
-                        .path("ph:sidebar-simple")
-                        .size(px(14. * scale))
-                        .text_color(if active { theme.primary } else { theme.dimmed }),
+                    ui::IconButton::new("title-row-sidebar-toggle", "ph:sidebar-simple", label)
+                        .shortcut(shortcut)
+                        .selected(active)
+                        .disabled(!enabled)
+                        .size(px(action_size))
+                        .icon_size(px(14. * scale))
+                        .radius(px(tokens::CONTROL_RADIUS))
+                        .icon_color(if active { theme.primary } else { theme.dimmed })
+                        .hover_bg(theme.subtle_hover)
+                        .hover_fg(theme.text)
+                        .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                            workspace.dispatch_viewer_action(action, Origin::Toolbar, window, cx);
+                        })),
                 )
-                .when(enabled, |btn| {
-                    btn.on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                        workspace.dispatch_viewer_action(action, Origin::Toolbar, window, cx);
-                    }))
-                })
         });
 
         let mut strip = div()

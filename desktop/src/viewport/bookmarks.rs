@@ -17,11 +17,11 @@
 use super::{Source, Viewer};
 use crate::{
     field::{self, Field},
-    shell::{icons, settings::Settings, theme::Theme},
+    shell::{settings::Settings, theme::Theme},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*, px, svg,
+    ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
 use serde_json::{Value, json};
@@ -1485,32 +1485,14 @@ impl Viewer {
         let editable = !is_djvu && self.editable();
         let icon_button =
             |id: &'static str, key: &'static str, icon_name: &'static str, enabled: bool| {
-                let glyph = match icons::svg(icon_name) {
-                    Some(data) => svg()
-                        .data(data)
-                        .size(px(15. * scale))
-                        .text_color(theme.text)
-                        .into_any_element(),
-                    None => div().into_any_element(),
-                };
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(strings.text(key).to_owned())
-                    .w(px(26. * scale))
-                    .h(px(26. * scale))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .border_1()
+                crate::ui::IconButton::new(id, icon_name, strings.text(key).to_owned())
+                    .size(px(26. * scale))
+                    .icon_size(px(15. * scale))
+                    .radius(px(crate::ui::tokens::RADIUS_MD))
+                    .icon_color(theme.text)
                     .border_color(theme.border)
-                    .when(!enabled, |b| b.opacity(0.45))
-                    .when(enabled, |b| {
-                        b.cursor_pointer().hover(move |s| s.bg(theme.selected))
-                    })
-                    .child(glyph)
+                    .hover_bg(theme.selected)
+                    .disabled(!enabled)
             };
         let text_button = |id: &'static str, key: &'static str, enabled: bool| {
             div()
@@ -1623,7 +1605,7 @@ impl Viewer {
                     )
                     .child(
                         icon_button("bookmark-edit-mode", edit_mode_key, "ph:pen-nib", editable)
-                            .aria_selected(edit_mode)
+                            .selected(edit_mode)
                             .when(edit_mode, |b| {
                                 b.bg(theme.selected).border_color(theme.primary)
                             })

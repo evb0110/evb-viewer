@@ -191,6 +191,18 @@ impl FieldFrame {
         self.disabled = disabled;
         self
     }
+
+    /// Adds a trailing clear (`ph:x`) button with localized `label` and `on_clear`
+    /// callback (shown whenever the underlying `Field` is non-empty and enabled).
+    pub fn clear_button(
+        mut self,
+        label: impl Into<SharedString>,
+        on_clear: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.clear_label = Some(label.into());
+        self.on_clear = Some(Rc::new(on_clear));
+        self
+    }
 }
 
 impl RenderOnce for FieldFrame {
@@ -283,7 +295,9 @@ impl RenderOnce for FieldFrame {
                 div()
                     .id((self.id, "clear"))
                     .role(Role::Button)
-                    .aria_label(clear_label)
+                    .aria_label(clear_label.clone())
+                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
+                    .tooltip(super::tooltip::tooltip(clear_label, ""))
                     .flex()
                     .items_center()
                     .justify_center()

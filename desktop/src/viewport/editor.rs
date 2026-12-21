@@ -1312,12 +1312,15 @@ impl Viewer {
             .children(SWATCHES.into_iter().map(|color| {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
                 let picked = current == Some(color);
+                let swatch_label = format!("{} {color}", labels.text("annotations.style"));
                 div()
                     .id(color)
                     .role(Role::Button)
                     .keyboard_swatch(theme)
-                    .aria_label(format!("{} {color}", labels.text("annotations.style")))
+                    .aria_label(swatch_label.clone())
                     .aria_selected(picked)
+                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
+                    .tooltip(crate::ui::tooltip(swatch_label, ""))
                     .flex_none()
                     .size(px(16.))
                     .rounded_full()
