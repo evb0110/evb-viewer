@@ -1,16 +1,16 @@
 //! Repeat the toolkit teardown measurement with two real document windows.
 //! Keep only weak window handles between phases so the observer cannot keep
 //! the closed viewer, its textures or its share of the process pool alive.
-use super::{Opened, Seed, WorkspaceWindow, session};
+use super::{Opened, Seed, WorkspaceHandle, session};
 use futures::channel::oneshot;
-use gpui::{AsyncApp, WindowHandle};
+use gpui::AsyncApp;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-type Reader = WindowHandle<WorkspaceWindow>;
+type Reader = WorkspaceHandle;
 const SETTLE: Duration = Duration::from_millis(1500);
 const HOLD: Duration = Duration::from_secs(4);
 

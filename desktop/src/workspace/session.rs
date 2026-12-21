@@ -20,7 +20,7 @@ use super::{
     close::{Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
-    window::{self, Seed, WorkspaceWindow},
+    window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
     engine::Error,
@@ -29,7 +29,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::channel::oneshot;
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, WindowHandle};
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -456,10 +456,10 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
     cx.global_mut::<Session>().front = Some(window);
 }
 
-pub fn workspaces(cx: &App) -> Vec<WindowHandle<WorkspaceWindow>> {
+pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
     cx.windows()
         .into_iter()
-        .filter_map(|w| w.downcast::<WorkspaceWindow>())
+        .filter_map(WorkspaceHandle::of)
         .collect()
 }
 
@@ -479,10 +479,10 @@ pub fn can_restart(cx: &App) -> bool {
 }
 
 /// The window activations open into: the active one, else the last in front, else any.
-pub fn front(cx: &App) -> Option<WindowHandle<WorkspaceWindow>> {
+pub fn front(cx: &App) -> Option<WorkspaceHandle> {
     let windows = workspaces(cx);
     cx.active_window()
-        .and_then(|w| w.downcast::<WorkspaceWindow>())
+        .and_then(WorkspaceHandle::of)
         .or_else(|| {
             let front = cx.global::<Session>().front?;
             windows

@@ -4,6 +4,7 @@ use gpui::AppContext;
 
 fn test_session(cx: &mut App) -> Options {
     cx.set_global(Settings::load(None));
+    crate::ui::install(cx);
     crate::application::install_test_workspace(cx);
     crate::assistant::runtime::install_with(None, true, vec![], cx);
     let options = Options {
@@ -63,7 +64,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
     });
     cx.run_until_parked();
     let source = cx.read(|cx| workspaces(cx)[0]);
-    let editor = |handle: WindowHandle<WorkspaceWindow>, cx: &mut gpui::TestAppContext| {
+    let editor = |handle: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
         handle
             .update(cx, |w, window, cx| {
                 let (active, tabs) = w.agent_tabs();
@@ -100,7 +101,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
             })
             .expect("destination checkpoint");
         for handle in [source, destination] {
-            cx.simulate_keystrokes(handle.into(), "x");
+            cx.simulate_keystrokes(handle.window(), "x");
             assert_eq!(
                 editor(handle, cx),
                 (false, draft.into()),
@@ -111,7 +112,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         cx.run_until_parked();
         let owner = if success { destination } else { source };
         assert_eq!(editor(owner, cx), (true, draft.into()));
-        cx.simulate_keystrokes(owner.into(), "y");
+        cx.simulate_keystrokes(owner.window(), "y");
         assert_eq!(editor(owner, cx), (true, format!("{draft}y")));
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -162,20 +163,20 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
     } else {
         "ctrl-shift-s"
     };
-    cx.simulate_keystrokes(handle.into(), save_as);
+    cx.simulate_keystrokes(handle.window(), save_as);
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
 
     // Dismiss and choose Save in the regular close prompt. Cancelling the
     // picker keeps the same tab until the reader explicitly discards it.
-    cx.simulate_keystrokes(handle.into(), "escape down enter");
+    cx.simulate_keystrokes(handle.window(), "escape down enter");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     assert!(cx.read(|cx| tab.read(cx).unsaved(cx)));
     std::fs::rename(&held, &working).unwrap();
-    cx.simulate_keystrokes(handle.into(), "escape up enter");
+    cx.simulate_keystrokes(handle.window(), "escape up enter");
     assert_eq!(
         handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
         1
@@ -234,7 +235,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    cx.simulate_keystrokes(handle.into(), "n");
+    cx.simulate_keystrokes(handle.window(), "n");
     write_queued(&writes, &checkpoints);
     // The window's checkpoint waits for its delay; the test clock does not advance.
     assert!(checkpoints.read_all().unwrap().is_empty());

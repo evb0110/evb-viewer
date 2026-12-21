@@ -343,6 +343,7 @@ pub fn run(
         dock::refresh();
         field::install(cx);
         cx.set_global(settings);
+        crate::ui::install(cx);
         if let Some(updates) = updates {
             update::install(updates, cx);
         }

@@ -10,10 +10,10 @@ use super::{
 };
 use crate::{
     viewport::agent::{Poll, Run, Wait},
-    workspace::{session, window::WorkspaceWindow},
+    workspace::{session, window::WorkspaceHandle},
 };
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{App, WindowHandle};
+use gpui::App;
 use serde_json::{Map, Value, json};
 use std::{
     path::PathBuf,
@@ -91,7 +91,7 @@ impl Bridge {
 }
 
 /// The window an external caller means: the given one, else the front one.
-fn target(window: Option<u64>, cx: &App) -> Result<WindowHandle<WorkspaceWindow>, String> {
+fn target(window: Option<u64>, cx: &App) -> Result<WorkspaceHandle, String> {
     let windows = session::workspaces(cx);
     match window {
         Some(id) => windows
@@ -105,10 +105,7 @@ fn target(window: Option<u64>, cx: &App) -> Result<WindowHandle<WorkspaceWindow>
 }
 
 /// Typed state of one window, with the engine revision each tab reads.
-pub fn view_of(
-    handle: WindowHandle<WorkspaceWindow>,
-    cx: &App,
-) -> Result<(WorkspaceView, Reads), String> {
+pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Reads), String> {
     let workspace = handle
         .read(cx)
         .map_err(|_| "The window has closed.".to_owned())?;
@@ -187,7 +184,7 @@ fn envelope(id: &str, tab: &str, value: Value, after: &WorkspaceView) -> Value {
 
 /// The answer of an action that ended, and the revision it committed if the document changed.
 fn settle(
-    handle: WindowHandle<WorkspaceWindow>,
+    handle: WorkspaceHandle,
     id: &str,
     before: &Guard,
     value: Value,

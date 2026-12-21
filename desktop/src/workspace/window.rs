@@ -28,14 +28,15 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    ui,
     viewport::{Opened, Options, TabEvent, TabSeed, ViewState, Viewer, WorkspaceContext},
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, Styled,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div,
-    prelude::*, px, relative, size,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role,
+    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowId,
+    WindowOptions, canvas, div, prelude::*, px, relative, size,
 };
 use serde_json::json;
 use std::{
@@ -126,16 +127,70 @@ pub fn seeds(
         .collect()
 }
 
+/// A workspace window. Its root view is the component layer's `Root`
+/// around a `WorkspaceWindow` (D32); the session finds and reaches every
+/// workspace through this handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WorkspaceHandle(WindowHandle<ui::Root>);
+
+impl WorkspaceHandle {
+    /// `window` when it is a workspace window. Only `open_window` below
+    /// gives a window the library root, so the root's type is enough, and
+    /// a window being updated (whose root cannot be read) still qualifies.
+    pub fn of(window: AnyWindowHandle) -> Option<Self> {
+        window.downcast::<ui::Root>().map(Self)
+    }
+
+    pub fn window_id(&self) -> WindowId {
+        self.0.window_id()
+    }
+
+    #[cfg(test)]
+    pub fn window(&self) -> AnyWindowHandle {
+        self.0.into()
+    }
+
+    pub fn read<'a>(&self, cx: &'a App) -> gpui::Result<&'a WorkspaceWindow> {
+        Ok(workspace(self.0.read(cx)?).read(cx))
+    }
+
+    pub fn update<C: AppContext, R>(
+        &self,
+        cx: &mut C,
+        update: impl FnOnce(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) -> R,
+    ) -> gpui::Result<R> {
+        self.0.update(cx, |root, window, cx| {
+            workspace(root).update(cx, |workspace, cx| update(workspace, window, cx))
+        })
+    }
+}
+
+/// A root's view is fixed when its window opens.
+fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
+    ui::content(root).expect("a workspace window's root wraps its workspace")
+}
+
+/// Opens a workspace window whose root wraps the view `build` makes.
+fn open_window(
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow + 'static,
+) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
+    cx.open_window(window_options(cx), move |window, cx| {
+        let workspace = cx.new(|cx| build(window, cx));
+        cx.new(|cx| ui::root(workspace, window, cx))
+    })
+}
+
 struct Incoming {
     written: Option<oneshot::Receiver<bool>>,
-    source: WindowHandle<WorkspaceWindow>,
+    source: WorkspaceHandle,
     from: String,
 }
 
 #[derive(Clone, Copy)]
 pub enum Target {
     NewWindow,
-    Window(WindowHandle<WorkspaceWindow>),
+    Window(WorkspaceHandle),
 }
 
 #[derive(Clone)]
@@ -173,7 +228,7 @@ pub struct WorkspaceWindow {
     restoring: BTreeSet<String>,
     incoming: HashMap<String, Incoming>,
     outgoing: HashMap<String, Rc<()>>,
-    merge: Option<(WindowHandle<WorkspaceWindow>, VecDeque<String>)>,
+    merge: Option<(WorkspaceHandle, VecDeque<String>)>,
     notices: Vec<String>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     dragging: Option<String>,
@@ -201,8 +256,8 @@ fn window_options(cx: &App) -> WindowOptions {
 
 /// Opens a window with `seeds` as its tabs. `ready` fires once the window exists.
 pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()>>, cx: &mut App) {
-    let task = cx.open_window(window_options(cx), |window, cx| {
-        cx.new(|cx| WorkspaceWindow::new(options, Model::new(), seeds, ready, None, window, cx))
+    let task = open_window(cx, |window, cx| {
+        WorkspaceWindow::new(options, Model::new(), seeds, ready, None, window, cx)
     });
     cx.spawn(async move |cx| {
         if let Err(error) = task.await {
@@ -244,14 +299,11 @@ pub fn open_restored(
     )
     .unwrap_or_else(Model::new);
     let notices = workspace.not_reopened.clone().unwrap_or_default();
-    let task = cx.open_window(window_options(cx), |window, cx| {
-        cx.new(|cx| {
-            let mut workspace =
-                WorkspaceWindow::new(options, model, seeds, None, Some(id), window, cx);
-            workspace.not_reopened(notices, cx);
-            workspace.write_checkpoint_now(cx);
-            workspace
-        })
+    let task = open_window(cx, |window, cx| {
+        let mut workspace = WorkspaceWindow::new(options, model, seeds, None, Some(id), window, cx);
+        workspace.not_reopened(notices, cx);
+        workspace.write_checkpoint_now(cx);
+        workspace
     });
     // Do not route a file association until the restored windows are
     // addressable. A slow document inside one does not delay other files.
@@ -920,7 +972,7 @@ impl WorkspaceWindow {
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return;
         };
-        let Some(source) = window.window_handle().downcast::<WorkspaceWindow>() else {
+        let Some(source) = WorkspaceHandle::of(window.window_handle()) else {
             return;
         };
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
@@ -950,23 +1002,21 @@ impl WorkspaceWindow {
                 Target::NewWindow => {
                     let task = cx.update(|cx| {
                         let options = cx.global::<session::Session>().options.clone();
-                        cx.open_window(window_options(cx), move |window, cx| {
-                            cx.new(|cx| {
-                                let mut workspace = WorkspaceWindow::new(
-                                    options,
-                                    Model::new(),
-                                    Vec::new(),
-                                    None,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                                workspace.receive(seed, source, window, cx);
-                                workspace
-                            })
+                        open_window(cx, move |window, cx| {
+                            let mut workspace = WorkspaceWindow::new(
+                                options,
+                                Model::new(),
+                                Vec::new(),
+                                None,
+                                None,
+                                window,
+                                cx,
+                            );
+                            workspace.receive(seed, source, window, cx);
+                            workspace
                         })
                     });
-                    task.await.ok()
+                    task.await.ok().map(WorkspaceHandle)
                 }
                 Target::Window(handle) => handle
                     .update(cx, |workspace, window, cx| {
@@ -1001,7 +1051,7 @@ impl WorkspaceWindow {
     fn receive(
         &mut self,
         mut seed: Seed,
-        source: WindowHandle<WorkspaceWindow>,
+        source: WorkspaceHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1053,7 +1103,7 @@ impl WorkspaceWindow {
         let Some(receipt) = incoming.written.take() else {
             return;
         };
-        let Some(me) = window.window_handle().downcast::<WorkspaceWindow>() else {
+        let Some(me) = WorkspaceHandle::of(window.window_handle()) else {
             return;
         };
         let viewer = self.tabs[tab].entity_id();
@@ -1156,12 +1206,7 @@ impl WorkspaceWindow {
     }
 
     /// Moves every tab here into `target`, in layout order; this window closes after the last.
-    fn merge_into(
-        &mut self,
-        target: WindowHandle<WorkspaceWindow>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn merge_into(&mut self, target: WorkspaceHandle, window: &mut Window, cx: &mut Context<Self>) {
         if !self.outgoing.is_empty()
             || !self.incoming.is_empty()
             || target.window_id() == window.window_handle().window_id()
