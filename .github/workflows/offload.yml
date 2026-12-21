@@ -334,12 +334,15 @@ jobs:
           sparse-checkout: |
             /*
             !/*/
+            /.github/actions/setup-desktop-cargo-cache/
+            /.github/actions/save-desktop-cargo-cache/
             /desktop/
             /public/fonts/annotation/
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
             /electron/features/agent/t3ModelManifest.json
+            /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
             /scripts/lib/cli-error.mjs
@@ -351,12 +354,12 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Install Linux build libraries
+      - name: Install Linux build libraries and lld
         if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
 
       - name: Install the desktop toolchain
         run: |
@@ -364,13 +367,28 @@ jobs:
           rustup component add llvm-tools
           rustup target add "$TARGET"
 
-      - name: Restore Rust dependency cache (read-only)
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Enable fast linker (lld)
+        if: ${{ runner.os == 'Linux' || runner.os == 'Windows' }}
+        run: |
+          if [ "${RUNNER_OS:-}" = "Linux" ] && [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
+            if command -v ld.lld >/dev/null 2>&1; then
+              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            fi
+          elif [ "${RUNNER_OS:-}" = "Windows" ] && [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+            if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+              echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+            fi
+            if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Restore desktop Cargo dependency cache (read-only)
+        uses: ./.github/actions/setup-desktop-cargo-cache
         with:
-          workspaces: desktop -> target
-          shared-key: desktop-native-debug-v2-${{ env.TARGET }}
-          cache-all-crates: 'true'
-          save-if: 'false'
+          cache-name: ${{ runner.os == 'Linux' && 'desktop-test' || 'desktop-debug' }}
+          target: ${{ env.TARGET }}
+          profile: debug
 
       - name: Resolve locked dependencies offline
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked

@@ -9,15 +9,35 @@ import { describe, expect, it } from 'vitest';
 
 describe('prune-main-caches classification', () => {
     it('classifies anchored desktop-native, native Rust, WASM Rust, rolling, and retired main cache keys', () => {
-        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-debug-v2-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984')).toBe(
-            'desktop-native-debug-v2:x86_64-unknown-linux-gnu-Linux-x64',
+        expect(
+            classifyMainRustCacheFamily('desktop-cargo-v1-desktop-test-x86_64-unknown-linux-gnu-Linux-X64-95955320-2ea39984-aabbccdd'),
+        ).toBe('desktop-cargo-v1:desktop-test-x86_64-unknown-linux-gnu-linux-x64');
+        expect(
+            classifyMainRustCacheFamily('desktop-cargo-v1-desktop-clippy-x86_64-unknown-linux-gnu-Linux-X64-95955320-2ea39984-aabbccdd'),
+        ).toBe('desktop-cargo-v1:desktop-clippy-x86_64-unknown-linux-gnu-linux-x64');
+        expect(
+            classifyMainRustCacheFamily('desktop-cargo-v1-desktop-check-x86_64-pc-windows-msvc-Windows-X64-16ca5900-17e037c5-aabbccdd'),
+        ).toBe('desktop-cargo-v1:desktop-check-x86_64-pc-windows-msvc-windows-x64');
+        expect(
+            classifyMainRustCacheFamily('desktop-cargo-v1-desktop-debug-aarch64-apple-darwin-macOS-ARM64-5470a344-2ea39984-aabbccdd'),
+        ).toBe('desktop-cargo-v1:desktop-debug-aarch64-apple-darwin-macos-arm64');
+        expect(
+            classifyMainRustCacheFamily(
+                'desktop-cargo-v1-desktop-win-release-x86_64-pc-windows-msvc-Windows-X64-16ca5900-17e037c5-aabbccdd',
+            ),
+        ).toBe('desktop-cargo-v1:desktop-win-release-x86_64-pc-windows-msvc-windows-x64');
+        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-debug-v2-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984')).toMatch(
+            /^retired:/u,
         );
-        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-debug-v2-aarch64-apple-darwin-Darwin-arm64-5470a344-2ea39984')).toBe(
-            'desktop-native-debug-v2:aarch64-apple-darwin-Darwin-arm64',
+        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-debug-v2-aarch64-apple-darwin-Darwin-arm64-5470a344-2ea39984')).toMatch(
+            /^retired:/u,
         );
         expect(
             classifyMainRustCacheFamily('v0-rust-desktop-native-win-release-v2-x86_64-pc-windows-msvc-Windows_NT-x64-16ca5900-17e037c5'),
-        ).toBe('desktop-native-win-release-v2:x86_64-pc-windows-msvc-Windows_NT-x64');
+        ).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('apt-desktop-v1-Linux-X64-ubuntu-22.04-fontconfig-freetype-wayland-xkbcommon')).toMatch(
+            /^retired:/u,
+        );
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984')).toMatch(
             /^retired:/u,
         );
@@ -106,7 +126,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
             {
                 id: 100,
                 ref: MAIN_REF,
-                key: 'v0-rust-desktop-native-debug-v2-x86_64-unknown-linux-gnu-Linux-x64-95955320-9d45c004',
+                key: 'desktop-cargo-v1-desktop-test-x86_64-unknown-linux-gnu-Linux-X64-95955320-9d45c004-11111111',
                 version: 'ver-a',
                 size_in_bytes: 1_100_000_000,
                 created_at: '2026-12-20T05:00:00Z',
@@ -114,7 +134,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
             {
                 id: 101,
                 ref: MAIN_REF,
-                key: 'v0-rust-desktop-native-debug-v2-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984',
+                key: 'desktop-cargo-v1-desktop-test-x86_64-unknown-linux-gnu-Linux-X64-95955320-2ea39984-22222222',
                 version: 'ver-a',
                 size_in_bytes: 1_250_000_000,
                 created_at: '2026-12-20T07:00:00Z',
@@ -122,7 +142,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
             {
                 id: 102,
                 ref: MAIN_REF,
-                key: 'v0-rust-desktop-native-debug-v2-x86_64-unknown-linux-gnu-Linux-x64-95955320-11111111',
+                key: 'desktop-cargo-v1-desktop-test-x86_64-unknown-linux-gnu-Linux-X64-95955320-11111111-33333333',
                 version: 'ver-b',
                 size_in_bytes: 900_000_000,
                 created_at: '2026-12-20T04:00:00Z',
@@ -130,7 +150,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
             {
                 id: 103,
                 ref: 'refs/pull/2557/merge',
-                key: 'v0-rust-desktop-native-debug-v2-x86_64-unknown-linux-gnu-Linux-x64-95955320-aaaaaaaa',
+                key: 'desktop-cargo-v1-desktop-test-x86_64-unknown-linux-gnu-Linux-X64-95955320-aaaaaaaa-44444444',
                 version: 'ver-a',
                 size_in_bytes: 950_000_000,
                 created_at: '2026-12-20T03:00:00Z',

@@ -1911,7 +1911,7 @@ describe('changed-area classifier', () => {
             };
             const readFixture = (file: string) => (file in fixtureFiles ? fixtureFiles[file]! : null);
 
-            // Platform-neutral PR: Linux full + Windows check, no Windows exe by default.
+            // Platform-neutral PR: Linux tests + Linux clippy/fmt + Windows check in parallel, no Windows exe by default.
             const neutralPr = classifyChangedFiles(['desktop/src/assistant/chat.rs', 'desktop/tests/ui_state.rs'], {
                 ...RUST_PR,
                 event: 'pull_request',
@@ -1923,8 +1923,14 @@ describe('changed-area classifier', () => {
                 {
                     os: 'ubuntu-22.04',
                     target: 'x86_64-unknown-linux-gnu',
-                    mode: 'full',
-                    label: 'Desktop Native (x86_64-unknown-linux-gnu)',
+                    mode: 'tests',
+                    label: 'Desktop Native Tests (x86_64-unknown-linux-gnu)',
+                },
+                {
+                    os: 'ubuntu-22.04',
+                    target: 'x86_64-unknown-linux-gnu',
+                    mode: 'clippy',
+                    label: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
                 },
                 {
                     os: 'windows-2025',
@@ -1982,7 +1988,7 @@ describe('changed-area classifier', () => {
                 });
                 expect(fullPr.desktop_scope, sensitivePath).toBe('full');
                 expect(fullPr.desktop_windows_exe, sensitivePath).toBe(true);
-                expect(expandDesktopNativeMatrix(true, fullPr.desktop_scope)).toHaveLength(3);
+                expect(expandDesktopNativeMatrix(true, fullPr.desktop_scope)).toHaveLength(4);
             }
 
             // Under full mode, push to main and workflow_dispatch ALWAYS stay full 3-OS + Windows exe even for neutral files.
@@ -3840,13 +3846,46 @@ exit 1
                 expect(partialFocusModeRes.status, partialFocusModeRes.stderr).toBe(0);
                 expect(partialFocusModeRes.stdout.trim()).toBe(headSha);
 
-                // Full 3-OS + Windows Exe PR -> accepted as proved in full mode as well!
+                // Neutral PR with split Linux Tests + Clippy & Fmt + Windows Check:
+                // - In full mode: refused; in desktop-focus mode: accepted.
+                // - If only one of Tests or Clippy & Fmt passed: refused even in desktop-focus mode.
                 writeStub(
                     JSON.stringify({
                         jobs: [
                             { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
                             { name: 'gates_ok', conclusion: 'success' },
-                            { name: 'Desktop Native (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native Tests (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native Check (x86_64-pc-windows-msvc)', conclusion: 'success' },
+                        ],
+                    }),
+                );
+                const splitFocusModeRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'true' });
+                expect(splitFocusModeRes.status, splitFocusModeRes.stderr).toBe(0);
+                expect(splitFocusModeRes.stdout.trim()).toBe(headSha);
+
+                writeStub(
+                    JSON.stringify({
+                        jobs: [
+                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
+                            { name: 'gates_ok', conclusion: 'success' },
+                            { name: 'Desktop Native Tests (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native Check (x86_64-pc-windows-msvc)', conclusion: 'success' },
+                        ],
+                    }),
+                );
+                const missingClippyRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'true' });
+                expect(missingClippyRes.status, missingClippyRes.stderr).toBe(0);
+                expect(missingClippyRes.stdout.trim()).toBe(m1);
+
+                // Full 3-OS (split Linux + macOS + Windows) + Windows Exe PR -> accepted in full mode as well!
+                writeStub(
+                    JSON.stringify({
+                        jobs: [
+                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
+                            { name: 'gates_ok', conclusion: 'success' },
+                            { name: 'Desktop Native Tests (x86_64-unknown-linux-gnu)', conclusion: 'success' },
+                            { name: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)', conclusion: 'success' },
                             { name: 'Desktop Native (aarch64-apple-darwin)', conclusion: 'success' },
                             { name: 'Desktop Native (x86_64-pc-windows-msvc)', conclusion: 'success' },
                             { name: 'Desktop Native Windows Exe', conclusion: 'success' },
@@ -4419,7 +4458,8 @@ exit 1
                 expect(res.desktop_scope, event).toBe('neutral');
                 expect(res.desktop_windows_exe, event).toBe(false);
                 expect(expandDesktopNativeMatrix(true, res.desktop_scope).map((e) => e.label)).toEqual([
-                    'Desktop Native (x86_64-unknown-linux-gnu)',
+                    'Desktop Native Tests (x86_64-unknown-linux-gnu)',
+                    'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
                     'Desktop Native Check (x86_64-pc-windows-msvc)',
                 ]);
             }
@@ -4473,7 +4513,8 @@ exit 1
                 expect(ciSummary).toContain('CI Lane Selection');
                 expect(ciSummary).toContain('Running now');
                 expect(ciSummary).toContain('Deferred to later tiers');
-                expect(ciSummary).toContain('desktop_native_linux');
+                expect(ciSummary).toContain('desktop_native_linux_tests');
+                expect(ciSummary).toContain('desktop_native_linux_clippy');
                 expect(ciSummary).toContain('breakpoint');
                 expect(ciSummary).toContain('daily');
 

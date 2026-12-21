@@ -720,10 +720,14 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(offloadNode?.uses).toBe(ciNode?.uses);
         expect(offloadNode?.with).toEqual(ciNode?.with);
 
-        const ciRustCache = ciDoc.jobs.desktop_native.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
-        const offloadRustCache = offloadDoc.jobs.desktop_build.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
+        const ciRustCache = ciDoc.jobs.desktop_native.steps.find((step) => step.uses === './.github/actions/setup-desktop-cargo-cache');
+        const offloadRustCache = offloadDoc.jobs.desktop_build.steps.find(
+            (step) => step.uses === './.github/actions/setup-desktop-cargo-cache',
+        );
+        expect(ciRustCache).toBeDefined();
         expect(offloadRustCache?.uses).toBe(ciRustCache?.uses);
-        expect(offloadRustCache?.with?.workspaces).toBe(ciRustCache?.with?.workspaces);
+        expect(offloadRustCache?.with?.profile).toBe(ciRustCache?.with?.profile);
+        expect(offloadDoc.jobs.desktop_build.steps.some((step) => step.uses === './.github/actions/save-desktop-cargo-cache')).toBe(false);
 
         const uploadedNames = ciDoc.jobs.desktop_native_windows_exe.steps
             .filter((step) => step.uses?.startsWith('actions/upload-artifact@'))

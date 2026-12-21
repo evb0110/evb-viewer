@@ -31,7 +31,7 @@ export interface ICiWorkflowJobRef {
 export interface IDesktopMatrixSpec {
     readonly os: string;
     readonly target: string;
-    readonly mode: 'full' | 'check';
+    readonly mode: 'full' | 'check' | 'tests' | 'clippy';
     readonly label: string;
 }
 
@@ -216,17 +216,31 @@ export const CI_LANES = [
 
     // --- EVB Viewer Next (GPUI desktop) push vs breakpoint lanes ---
     {
-        id: 'desktop_native_linux',
+        id: 'desktop_native_linux_tests',
         workflows: [{ file: 'ci.yml', jobId: 'desktop_native' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'linux-x64',
-        reason: 'Fast Linux rustfmt, clippy, unit, integration, and D09 tree gate for EVB Viewer Next',
+        reason: 'Fast Linux unit and integration tests for EVB Viewer Next (runs in parallel with Clippy & Fmt)',
         matrix: {
             os: 'ubuntu-22.04',
             target: 'x86_64-unknown-linux-gnu',
-            mode: 'full',
-            label: 'Desktop Native (x86_64-unknown-linux-gnu)',
+            mode: 'tests',
+            label: 'Desktop Native Tests (x86_64-unknown-linux-gnu)',
+        },
+    },
+    {
+        id: 'desktop_native_linux_clippy',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_native' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: DESKTOP_NATIVE_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Fast Linux rustfmt, clippy, and D09 dependency tree gate for EVB Viewer Next (runs in parallel with Tests)',
+        matrix: {
+            os: 'ubuntu-22.04',
+            target: 'x86_64-unknown-linux-gnu',
+            mode: 'clippy',
+            label: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
         },
     },
     {
@@ -687,12 +701,17 @@ export function listDeclaredWorkflowJobIds(file: TCiWorkflowFile): string[] {
 }
 
 const DESKTOP_FULL_MATRIX_LANE_IDS = [
-    'desktop_native_linux',
+    'desktop_native_linux_tests',
+    'desktop_native_linux_clippy',
     'desktop_native_macos',
     'desktop_native_windows',
 ] as const satisfies readonly string[];
 
-const DESKTOP_NEUTRAL_MATRIX_LANE_IDS = ['desktop_native_linux', 'desktop_native_windows_check'] as const satisfies readonly string[];
+const DESKTOP_NEUTRAL_MATRIX_LANE_IDS = [
+    'desktop_native_linux_tests',
+    'desktop_native_linux_clippy',
+    'desktop_native_windows_check',
+] as const satisfies readonly string[];
 
 export function selectDesktopMatrixLanes(desktopSelected: boolean, desktopScope: TDesktopScope): IDesktopMatrixSpec[] {
     if (!desktopSelected || desktopScope === 'none') {
@@ -842,7 +861,7 @@ export function buildCiRunLaneSummary(options: {
                         tier: getLaneTier(match, options.mode),
                         why:
                             options.desktopScope === 'neutral'
-                                ? 'Platform-neutral desktop diff (Linux full + Windows compile check)'
+                                ? 'Platform-neutral desktop diff (Linux tests + clippy/fmt + Windows compile check in parallel)'
                                 : match.reason,
                     });
                 }

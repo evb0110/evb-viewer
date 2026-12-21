@@ -1,0 +1,76 @@
+name: Restore Desktop Cargo Cache
+description: Restores the lean desktop/ Cargo dependency cache keyed on the active 1.100 toolchain, using native Win32 bsdtar on Windows and content-verified mtimes.
+
+inputs:
+  cache-name:
+    description: Logical cache family name (desktop-test, desktop-clippy, desktop-check, desktop-debug, or desktop-win-release)
+    required: true
+  target:
+    description: Rust target triple (e.g. x86_64-unknown-linux-gnu)
+    required: true
+  profile:
+    description: Cargo profile directory (debug or release)
+    required: true
+
+outputs:
+  cache-key:
+    description: Exact cache key computed for this job
+    value: ${{ steps.keys.outputs.key }}
+  cache-hit:
+    description: Whether the exact cache key hit (true/false)
+    value: ${{ format('{0}{1}', steps.restore_unix.outputs.cache-hit, steps.restore_win.outputs.cache-hit) }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute desktop Cargo cache key
+      id: keys
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/desktop-cargo-cache.mjs key \
+          --repo-root "${{ github.workspace }}" \
+          --cache-name "${{ inputs.cache-name }}" \
+          --target "${{ inputs.target }}"
+
+    - name: Restore desktop Cargo cache (Unix)
+      if: ${{ runner.os != 'Windows' }}
+      id: restore_unix
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          desktop/target/${{ inputs.target }}/${{ inputs.profile }}
+          desktop/target/${{ inputs.profile }}
+          desktop/target/.evb-cache-mtimes.json
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+        key: ${{ steps.keys.outputs.key }}
+        restore-keys: |
+          ${{ steps.keys.outputs.restore-key }}-
+
+    - name: Restore desktop Cargo mtimes (Unix)
+      if: ${{ runner.os != 'Windows' && steps.restore_unix.outputs.cache-matched-key != '' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/desktop-cargo-cache.mjs restore-mtimes \
+          --repo-root "${{ github.workspace }}"
+
+    - name: Restore desktop Cargo tar bundle (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      id: restore_win
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/desktop-cargo-tar
+        key: ${{ steps.keys.outputs.key }}
+        restore-keys: |
+          ${{ steps.keys.outputs.restore-key }}-
+
+    - name: Unpack desktop Cargo cache with native Win32 tar (Windows)
+      if: ${{ runner.os == 'Windows' && steps.restore_win.outputs.cache-matched-key != '' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/desktop-cargo-cache.mjs unpack-windows \
+          --repo-root "${{ github.workspace }}" \
+          --tar-dir .cache/desktop-cargo-tar
