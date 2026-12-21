@@ -10,10 +10,11 @@ use crate::{
     layout::PageBox,
     pilot_edit::Margins,
     shell::{settings::Settings, theme::Theme},
+    ui::{self, DialogButton},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px, rgba,
+    SharedString, Window, div, prelude::*,
 };
 
 const MARGIN_KEYS: [&str; 4] = [
@@ -297,7 +298,7 @@ impl Viewer {
     pub(super) fn crop_overlay(
         &self,
         dialog: &Dialog,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Panel::Crop(crop) = &dialog.panel else {
@@ -308,7 +309,6 @@ impl Viewer {
         if !matches!(crop.stage, Stage::Edit) {
             return self.crop_selection(dialog, crop, theme, cx);
         }
-        let scale = settings.active.scale();
         let title = text(cx, "crop.dialogTitle");
         let points = text(cx, "crop.unitPoints");
         let mut rows: Vec<(String, String, bool)> = MARGIN_KEYS
@@ -324,15 +324,12 @@ impl Viewer {
             })
             .collect();
         rows.push((text(cx, "crop.applyTo"), crop.scope_label(cx), false));
-        rows.push((text(cx, "crop.apply"), String::new(), false));
-        rows.push((text(cx, "crop.removeCrop"), String::new(), false));
         let mut list = div()
             .id("crop-rows")
             .role(Role::Group)
             .flex()
             .flex_col()
-            .gap_1()
-            .track_focus(&dialog.focus);
+            .gap_1();
         for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             let step = |id: &'static str, glyph: &'static str, by: isize| {
@@ -394,33 +391,33 @@ impl Viewer {
                 }));
             list = list.child(row);
         }
-        let mut panel = div()
-            .id(&dialog.focus)
-            .role(Role::Dialog)
-            .aria_label(SharedString::from(title.clone()))
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .shadow_lg()
-            .gap_2()
-            .p_3()
-            .text_size(px(14. * scale))
-            .w(px(
-                (440. * scale).min(f32::from(window.viewport_size().width) - 24.)
+        let view = cx.entity();
+        let action = |index| {
+            let view = view.clone();
+            move |window: &mut Window, cx: &mut App| {
+                view.update(cx, |viewer, cx| viewer.crop_row(index, 1, window, cx))
+            }
+        };
+        let mut panel = ui::Dialog::new(&dialog.focus, title)
+            .description(text(cx, "crop.dialogDescription"))
+            .width(440.)
+            .keyboard(false)
+            .selected(dialog.selected.checked_sub(APPLY))
+            .child(list)
+            .button(DialogButton::primary(text(cx, "crop.apply"), action(APPLY)))
+            .button(DialogButton::secondary(
+                text(cx, "crop.removeCrop"),
+                action(REMOVE),
             ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_lg().child(title))
-            .child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(theme.muted)
-                    .child(text(cx, "crop.dialogDescription")),
-            )
-            .child(list);
+            .on_dismiss(text(cx, "common.close"), {
+                let view = view.clone();
+                move |window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            })
+            .on_bounds(move |bounds, cx| {
+                view.update(cx, |viewer, _| {
+                    viewer.sidebar_bounds.insert("reader-dialog", bounds);
+                })
+            });
         if crop.error {
             let message = if crop.pages().is_empty() {
                 text(cx, "crop.invalidRange").replace("{total}", &crop.sizes.len().to_string())
@@ -437,29 +434,14 @@ impl Viewer {
                     .child(message),
             );
         }
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x141c254f))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.dismiss(window, cx);
-                }),
-            )
-            .child(panel)
-            .into_any_element()
+        panel.into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::px;
 
     fn page(rotation: u16) -> PageBox {
         PageBox {
@@ -565,16 +547,13 @@ mod tests {
                 let (selected, crop) = viewer.crop_dialog().unwrap();
                 assert_eq!(*selected, 0);
                 assert_eq!(crop.value(0), 10.);
-                assert!(
-                    viewer
-                        .controls
-                        .dialog
-                        .as_ref()
-                        .unwrap()
-                        .focus
-                        .is_focused(window)
-                );
-                let frame = viewer.sidebar_bounds["reader-dialog"];
+                let dialog = viewer.controls.dialog.as_ref().unwrap();
+                assert!(dialog.focus.is_focused(window));
+                let frame = viewer
+                    .sidebar_bounds
+                    .get("reader-dialog")
+                    .expect("Crop review bounds");
+                // Centre of the header's close button at the default UI scale.
                 frame.top_right() + point(px(-38.), px(30.))
             })
         });
