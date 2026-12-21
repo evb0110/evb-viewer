@@ -4570,24 +4570,36 @@ mod tests {
             let geom_man = viewer.geometry.as_ref().unwrap();
             assert!((geom_man.page_rects[4].width - 559.0 * 2.0).abs() <= 1.0);
 
-            // Annotation placement on the scaled outlier uses real PDF coordinates [0..4956, 0..7040].
+            // Selection/annotation coordinate mapping on the scaled outlier uses real PDF
+            // coordinates [0..4956, 0..7040] in both directions (screen -> PDF and PDF -> screen).
             let doc = viewer.document.as_ref().unwrap();
             let placement = doc
                 .text
                 .placement(5)
                 .expect("scaled outlier page 5 must have an active placement");
             assert_eq!(placement.view, [0.0, 0.0, 4956.0, 7040.0]);
+            let center = placement.bounds.center();
+            let (hit_page, hit_pdf) = doc
+                .text
+                .pdf_point(center)
+                .expect("screen center on scaled outlier page must map to real PDF coords");
+            assert_eq!(hit_page, 5);
+            assert!(
+                (hit_pdf[0] - 2478.0).abs() <= 5.0 && (hit_pdf[1] - 3520.0).abs() <= 5.0,
+                "screen center must map to real PDF center (2478, 3520), got {hit_pdf:?}"
+            );
             let draft =
                 crate::pilot_edit::NoteDraft::sticky(4, wrong_dpi, [2478.0, 3520.0], "#ffd400")
                     .expect("valid sticky note in real PDF coordinates");
             let anchor = doc
                 .note_anchor(&draft)
                 .expect("note anchor on scaled outlier page");
-            let center = placement.bounds.center();
+            // `note_anchor` returns the top-right corner of the 20-pt sticky icon at [2478, 3520].
+            let icon_w_px = (20.0 * 2.0 * (559.0 / 4956.0)) as f32;
             assert!(
-                (f32::from(anchor.x) - f32::from(center.x)).abs() <= 1.5
+                (f32::from(anchor.x) - (f32::from(center.x) + icon_w_px)).abs() <= 1.5
                     && (f32::from(anchor.y) - f32::from(center.y)).abs() <= 1.5,
-                "real PDF center (2478, 3520) must map to scaled screen center {center:?}, got {anchor:?}"
+                "real PDF sticky note top-right must map to scaled screen center+{icon_w_px}px, got {anchor:?} vs {center:?}"
             );
         });
     }
