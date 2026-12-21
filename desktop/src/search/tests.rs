@@ -109,6 +109,53 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
     ));
 }
 
+#[test]
+fn bad_search_input_returns_the_catalogue_key_before_indexing() {
+    use super::Query;
+    let regex = |text: &str| Query {
+        text: text.into(),
+        use_regex: true,
+        ..Query::default()
+    };
+    for invalid in ["[", r"\p{Unknown_Property}"] {
+        assert_eq!(
+            regex(invalid).admissible(),
+            Err("searchResults.invalidRegex")
+        );
+    }
+    for nested in ["(a+)+", "^(ab.*c){2,}$"] {
+        assert_eq!(
+            regex(nested).admissible(),
+            Err("searchResults.regexTooComplex")
+        );
+    }
+    assert_eq!(
+        regex(&"a".repeat(513)).admissible(),
+        Err("searchResults.queryTooLong")
+    );
+    assert_eq!(
+        Query {
+            text: "𐐀".repeat(1025),
+            ..Query::default()
+        }
+        .admissible(),
+        Err("searchResults.queryTooLong")
+    );
+    for text in ["[", "Жёлтый", "日本語"] {
+        assert!(
+            Query {
+                text: text.into(),
+                ..Query::default()
+            }
+            .admissible()
+            .is_ok()
+        );
+    }
+    for text in [r#"^"hello"$"#, r"\p{Greek}+", r"[+*]+", r"page \d+"] {
+        assert!(regex(text).admissible().is_ok());
+    }
+}
+
 #[derive(Deserialize)]
 struct Golden {
     pages: Vec<GoldenPage>,
