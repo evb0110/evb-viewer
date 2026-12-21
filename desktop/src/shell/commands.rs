@@ -1,7 +1,109 @@
 //! One snapshot drives menus, key dispatch, accessible actions and buttons.
 //! The interpreter recomputes it before execution; labels never identify a target.
 use super::catalog::Command;
-use gpui::KeyDownEvent;
+use crate::field;
+use crate::layout::ViewMode;
+use gpui::{App, KeyBinding, actions};
+
+// One GPUI action per app/reader/workspace command. Text-aware Edit commands
+// (`Cut`, `Copy`, `Paste`, `SelectAll`, `Undo`, `Redo`) reuse `field::*` so a
+// focused text field handles them before they bubble to the document viewer.
+actions!(
+    workspace,
+    [
+        Open,
+        Preferences,
+        Fullscreen,
+        Close,
+        CheckForUpdates,
+        About,
+        Acknowledgements,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Minimize,
+        CloseWindow,
+        BringAllToFront,
+        Save,
+        SaveAs,
+        Print,
+        PrintCurrentPage,
+        ExportDocx,
+        ExportImages,
+        ExportTiff,
+        ConvertDjvu,
+        RepairAndSave,
+        OptimizePdf,
+        CombineFiles,
+        Find,
+        PageNavigation,
+        PreviousPage,
+        NextPage,
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
+        FitWidth,
+        FitHeight,
+        ZoomToArea,
+        ContinuousScroll,
+        CycleViewMode,
+        ViewModeSingle,
+        ViewModeFacing,
+        ViewModeFacingFirstSingle,
+        RotateViewClockwise,
+        RotateViewCounterclockwise,
+        DragMode,
+        TextSelect,
+        CaptureRegion,
+        ToggleAnnotations,
+        QuickNote,
+        Highlight,
+        Underline,
+        StrikeOut,
+        Squiggly,
+        TextBox,
+        Draw,
+        Rectangle,
+        Circle,
+        Line,
+        Arrow,
+        InsertImage,
+        PasteImage,
+        DeleteAnnotation,
+        InsertPagesBefore,
+        InsertPagesAfter,
+        RotatePagesClockwise,
+        RotatePagesCounterclockwise,
+        Crop,
+        NumberPages,
+        ExtractPages,
+        DeletePages,
+        SetOpeningPage,
+        ResetOpeningPage,
+        ScanCleanup,
+        Ocr,
+        ToggleTextReview,
+        AppMenu,
+        NewTab,
+        NextTab,
+        PreviousTab,
+        NewPaneRight,
+        NewPaneDown,
+        SplitRight,
+        SplitDown,
+        MoveTabToNewWindow,
+        MergeWindows,
+        NavigateBack,
+        NavigateForward,
+        ToggleSidebar,
+        ToggleAssistant,
+        MaximizePane,
+        PenTabletMode,
+        NewWhiteboard,
+        Quit,
+        ClearRecent,
+    ]
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -11,6 +113,9 @@ pub enum Action {
     ZoomOut,
     RotateLeft,
     RotateRight,
+    ViewModeSingle,
+    ViewModeFacing,
+    ViewModeFacingFirstSingle,
     Highlight,
     /// Text markups over the selected text (M17).
     Underline,
@@ -32,6 +137,7 @@ pub enum Action {
     /// Deletes the selected annotation (M17).
     DeleteAnnotation,
     Close,
+    CloseWindow,
     Menu,
     OpenRecent,
     ClearRecent,
@@ -76,6 +182,10 @@ pub enum Action {
     SplitDown,
     MoveTabToNewWindow,
     MergeWindows,
+    ToggleAssistant,
+    MaximizePane,
+    PenTabletMode,
+    NewWhiteboard,
     Quit,
 }
 
@@ -106,8 +216,10 @@ pub struct Focus {
     pub modal: bool,
     pub fullscreen: bool,
     pub continuous: bool,
+    pub actual_size: bool,
     pub fit_width: bool,
     pub fit_height: bool,
+    pub view_mode: ViewMode,
     /// The hand tool pans instead of selecting text.
     pub hand: bool,
     /// Pages pair in rows (facing or facing with a single first page).
@@ -120,6 +232,10 @@ pub struct Focus {
     pub tabs: usize,
     pub other_windows: usize,
     pub can_split: bool,
+    pub can_maximize_pane: bool,
+    pub pane_maximized: bool,
+    pub assistant_enabled: bool,
+    pub pen_tablet_mode: bool,
     /// A tab of this window is moving.
     pub moving: bool,
     pub back: bool,
@@ -133,6 +249,7 @@ pub struct Focus {
     pub scan: bool,
     /// One export or print job is running in this view.
     pub exporting: bool,
+    pub exporting_docx: bool,
     /// The page the document opens on, zero-based, `None` for the default; `None` outside when the
     /// catalog could not read it (M18).
     pub opening: Option<Option<u32>>,
@@ -171,6 +288,13 @@ impl Action {
                 "menu.rotateViewClockwise",
                 "ph:arrow-clockwise",
             ),
+            Self::ViewModeSingle => ("view-mode-single", "menu.singlePage", ""),
+            Self::ViewModeFacing => ("view-mode-facing", "menu.facingPages", ""),
+            Self::ViewModeFacingFirstSingle => (
+                "view-mode-facing-first-single",
+                "menu.facingWithFirstSingle",
+                "",
+            ),
             Self::Highlight => ("highlight", "annotations.highlight", "ph:highlighter"),
             Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
             Self::Underline => ("underline", "annotations.underline", "ph:text-underline"),
@@ -189,6 +313,7 @@ impl Action {
             Self::Image => ("image", "annotations.imageLabel", "ph:image"),
             Self::PasteImage => ("paste-image", "menu.pasteImageFromClipboard", ""),
             Self::Close => ("close", "common.close", "ph:x"),
+            Self::CloseWindow => ("close-window", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::OpenRecent => ("open-recent", "menu.openRecent", ""),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", ""),
@@ -231,6 +356,10 @@ impl Action {
                 "",
             ),
             Self::MergeWindows => ("merge-window-into", "menu.mergeWindowInto", ""),
+            Self::ToggleAssistant => ("toggle-assistant", "menu.assistant", "ph:chat-circle-dots"),
+            Self::MaximizePane => ("maximize-pane", "menu.maximizePane", ""),
+            Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", ""),
+            Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", ""),
             Self::Quit => ("quit", "menu.quit", ""),
         }
     }
@@ -253,6 +382,17 @@ impl Action {
             Action::NewPaneRight => "\\",
             Action::NextTab => return "Ctrl+Tab".into(),
             Action::PreviousTab => return "Ctrl+Shift+Tab".into(),
+            Action::ToggleAssistant => "Shift+A",
+            Action::MaximizePane => {
+                return if cfg!(target_os = "macos") {
+                    "⇧⌘↩".into()
+                } else {
+                    "Ctrl+Shift+Enter".into()
+                };
+            }
+            Action::CloseWindow if !cfg!(target_os = "macos") => "Shift+W",
+            Action::PenTabletMode => "Shift+D",
+            Action::NewWhiteboard => "Shift+B",
             Action::Quit => "Q",
             Reader(OpenFile) => "O",
             Reader(Print) => "P",
@@ -264,9 +404,11 @@ impl Action {
             Reader(Save) => "S",
             Reader(SaveAs) => "Shift+S",
             Reader(QuickNote) => "Shift+N",
+            Reader(ExportDocx) => "Shift+E",
             Reader(Undo) => "Z",
-            Reader(Redo) => "Shift+Z",
-            Reader(Zoom) => "+",
+            Reader(Redo) if cfg!(target_os = "macos") => "Shift+Z",
+            Reader(Redo) => "Y",
+            Reader(Zoom) => "=",
             Action::ZoomOut => "−",
             Reader(ActualSize) => "0",
             Reader(FitWidth) => "1",
@@ -296,6 +438,7 @@ impl Action {
                 | Menu
                 | CopyPath
                 | Close
+                | CloseWindow
                 | OpenRecent
                 | ClearRecent
                 | NewTab
@@ -305,6 +448,10 @@ impl Action {
                 | NewPaneDown
                 | MoveTabToNewWindow
                 | MergeWindows
+                | MaximizePane
+                | ToggleAssistant
+                | PenTabletMode
+                | NewWhiteboard
                 | Quit
         )
     }
@@ -317,15 +464,23 @@ impl Action {
         let selected = match self {
             Reader(Fullscreen) => focus.fullscreen,
             Reader(ContinuousScroll) => focus.continuous,
+            Reader(ActualSize) => focus.actual_size,
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
             Reader(DragMode) => focus.hand,
             Reader(TextSelect) => !focus.hand,
             Reader(ViewMode) => focus.facing,
+            ViewModeSingle => focus.view_mode == crate::layout::ViewMode::Single,
+            ViewModeFacing => focus.view_mode == crate::layout::ViewMode::Facing,
+            ViewModeFacingFirstSingle => {
+                focus.view_mode == crate::layout::ViewMode::FacingFirstSingle
+            }
             ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
             Reader(ToggleTextReview) => focus.review,
             Reader(ScanCleanup) => focus.scan,
+            MaximizePane => focus.pane_maximized,
+            PenTabletMode => focus.pen_tablet_mode,
             Reader(QuickNote) | TextBox | Draw | Rectangle | Circle | Line | Arrow => {
                 focus.tool == Some(self)
             }
@@ -333,12 +488,15 @@ impl Action {
         };
         let (visible, available) = match self {
             Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
-            Close | OpenRecent | ClearRecent => (true, true),
+            Close | CloseWindow | OpenRecent | ClearRecent => (true, true),
             PreviousPage => (open, focus.has_previous_page && !focus.composing),
             NextPage => (open, focus.has_next_page && !focus.composing),
             // Zoom changes the view without ending the note or editing its text.
             Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut => (open, true),
             Reader(ContinuousScroll | PageNavigation | DragMode | ViewMode | TextSelect)
+            | ViewModeSingle
+            | ViewModeFacing
+            | ViewModeFacingFirstSingle
             | ZoomToArea
             | RotateLeft
             | RotateRight => (open, !focus.composing),
@@ -358,7 +516,9 @@ impl Action {
             Reader(Redo) => (focus.pdf, editing && focus.redo),
             // An unsaved output can be published even when the reader's first open failed.
             Reader(SaveAs) if !open && focus.dirty => (true, !focus.saving),
-            Reader(Save | SaveAs) => (focus.pdf, editing && focus.dirty && !focus.saving),
+            // C4 second review: Save As is enabled for a clean PDF as well as a dirty one.
+            Reader(SaveAs) => (focus.pdf, editing && !focus.saving),
+            Reader(Save) => (focus.pdf, editing && focus.dirty && !focus.saving),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop)
             | RotatePagesClockwise
@@ -395,17 +555,27 @@ impl Action {
                 focus.pdf,
                 !focus.composing && !focus.saving && !focus.exporting,
             ),
-            Reader(ExportDocx) => (focus.pdf, !focus.composing && !focus.exporting),
+            Reader(ExportDocx) => (
+                focus.pdf,
+                !focus.composing && (!focus.exporting || focus.exporting_docx),
+            ),
             Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
                 !focus.composing && !focus.exporting && !focus.saving,
             ),
             // A22 (M21): its output is a new document; the source stays as it is.
             Reader(ScanCleanup) => (focus.pdf, !focus.composing || focus.scan),
-            NewTab | Quit => (true, true),
+            NewTab | Quit | PenTabletMode => (true, true),
+            // Whiteboard UI lands in C9 (Track D); keep the command wired and disabled until then.
+            NewWhiteboard => (true, false),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
+            ToggleAssistant => (
+                focus.assistant_enabled,
+                focus.assistant_enabled && !focus.composing,
+            ),
+            MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
             MoveTabToNewWindow => (true, open && focus.tabs > 1 && !focus.moving),
             MergeWindows => (true, focus.other_windows > 0 && !focus.moving),
@@ -422,80 +592,375 @@ impl Action {
         }
     }
 
-    pub fn shortcut(event: &KeyDownEvent) -> Option<Self> {
-        use Action::*;
-        use Command::*;
-        let stroke = &event.keystroke;
-        let m = stroke.modifiers;
-        let key = stroke.key.as_str();
-        // Ctrl+Tab cycles tabs on every platform (`resolveCtrlTabShortcutAction`).
-        if key == "tab" && m.control && !m.alt && !m.platform && !m.function {
-            return Some(if m.shift { PreviousTab } else { NextTab });
-        }
-        // Back and Forward: Alt+Left and Alt+Right off macOS; AltGr (Ctrl+Alt) is not one.
-        if !cfg!(target_os = "macos")
-            && m.alt
-            && !m.control
-            && !m.platform
-            && !m.shift
-            && !m.function
-            && !event.is_held
-        {
-            match key {
-                "left" => return Some(Reader(NavigateBack)),
-                "right" => return Some(Reader(NavigateForward)),
-                _ => {}
+    /// The single GPUI action that both menus and key bindings dispatch for this command.
+    #[cfg(test)]
+    pub fn gpui_action(self) -> Option<Box<dyn gpui::Action>> {
+        let action: Box<dyn gpui::Action> = match self {
+            Self::Reader(Command::OpenFile) => Box::new(Open),
+            Self::Reader(Command::Settings) => Box::new(Preferences),
+            Self::Reader(Command::Fullscreen) => Box::new(Fullscreen),
+            Self::Reader(Command::Save) => Box::new(Save),
+            Self::Reader(Command::SaveAs) => Box::new(SaveAs),
+            Self::Reader(Command::Print) => Box::new(Print),
+            Self::Reader(Command::PrintCurrentPage) => Box::new(PrintCurrentPage),
+            Self::Reader(Command::ExportDocx) => Box::new(ExportDocx),
+            Self::Reader(Command::OptimizePdfForInteraction) => Box::new(OptimizePdf),
+            Self::Reader(Command::PageNavigation) => Box::new(PageNavigation),
+            Self::Reader(Command::Zoom) => Box::new(ZoomIn),
+            Self::Reader(Command::ActualSize) => Box::new(ActualSize),
+            Self::Reader(Command::FitWidth) => Box::new(FitWidth),
+            Self::Reader(Command::FitHeight) => Box::new(FitHeight),
+            Self::Reader(Command::ContinuousScroll) => Box::new(ContinuousScroll),
+            Self::Reader(Command::ViewMode) => Box::new(CycleViewMode),
+            Self::Reader(Command::DragMode) => Box::new(DragMode),
+            Self::Reader(Command::TextSelect) => Box::new(TextSelect),
+            Self::Reader(Command::CaptureRegion) => Box::new(CaptureRegion),
+            Self::Reader(Command::QuickNote) => Box::new(QuickNote),
+            Self::Reader(Command::Undo) => Box::new(field::Undo),
+            Self::Reader(Command::Redo) => Box::new(field::Redo),
+            Self::Reader(Command::Crop) => Box::new(Crop),
+            Self::Reader(Command::Ocr) => Box::new(Ocr),
+            Self::Reader(Command::ToggleTextReview) => Box::new(ToggleTextReview),
+            Self::Reader(Command::ScanCleanup) => Box::new(ScanCleanup),
+            Self::Reader(Command::NavigateBack) => Box::new(NavigateBack),
+            Self::Reader(Command::NavigateForward) => Box::new(NavigateForward),
+            Self::Reader(Command::ToggleSidebar) => Box::new(ToggleSidebar),
+            Self::PreviousPage => Box::new(PreviousPage),
+            Self::NextPage => Box::new(NextPage),
+            Self::ZoomOut => Box::new(ZoomOut),
+            Self::RotateLeft => Box::new(RotateViewCounterclockwise),
+            Self::RotateRight => Box::new(RotateViewClockwise),
+            Self::ViewModeSingle => Box::new(ViewModeSingle),
+            Self::ViewModeFacing => Box::new(ViewModeFacing),
+            Self::ViewModeFacingFirstSingle => Box::new(ViewModeFacingFirstSingle),
+            Self::Highlight => Box::new(Highlight),
+            Self::Underline => Box::new(Underline),
+            Self::StrikeOut => Box::new(StrikeOut),
+            Self::Squiggly => Box::new(Squiggly),
+            Self::TextBox => Box::new(TextBox),
+            Self::Draw => Box::new(Draw),
+            Self::Rectangle => Box::new(Rectangle),
+            Self::Circle => Box::new(Circle),
+            Self::Line => Box::new(Line),
+            Self::Arrow => Box::new(Arrow),
+            Self::Image => Box::new(InsertImage),
+            Self::PasteImage => Box::new(PasteImage),
+            Self::DeleteAnnotation => Box::new(DeleteAnnotation),
+            Self::Close => Box::new(Close),
+            Self::CloseWindow => Box::new(CloseWindow),
+            Self::Menu => Box::new(AppMenu),
+            Self::ClearRecent => Box::new(ClearRecent),
+            Self::Copy => Box::new(field::Copy),
+            Self::SelectAll => Box::new(field::SelectAll),
+            Self::Find => Box::new(Find),
+            Self::Edit => Box::new(ToggleAnnotations),
+            Self::ZoomToArea => Box::new(ZoomToArea),
+            Self::RotatePagesClockwise => Box::new(RotatePagesClockwise),
+            Self::RotatePagesCounterclockwise => Box::new(RotatePagesCounterclockwise),
+            Self::DeletePages => Box::new(DeletePages),
+            Self::ExtractPages => Box::new(ExtractPages),
+            Self::ExportImages => Box::new(ExportImages),
+            Self::ExportTiff => Box::new(ExportTiff),
+            Self::ConvertDjvu => Box::new(ConvertDjvu),
+            Self::InsertPagesBefore => Box::new(InsertPagesBefore),
+            Self::InsertPagesAfter => Box::new(InsertPagesAfter),
+            Self::NumberPages => Box::new(NumberPages),
+            Self::SetOpeningPage => Box::new(SetOpeningPage),
+            Self::ResetOpeningPage => Box::new(ResetOpeningPage),
+            Self::RepairAndSave => Box::new(RepairAndSave),
+            Self::CombineFiles => Box::new(CombineFiles),
+            Self::NewTab => Box::new(NewTab),
+            Self::NextTab => Box::new(NextTab),
+            Self::PreviousTab => Box::new(PreviousTab),
+            Self::NewPaneRight => Box::new(NewPaneRight),
+            Self::NewPaneDown => Box::new(NewPaneDown),
+            Self::SplitRight => Box::new(SplitRight),
+            Self::SplitDown => Box::new(SplitDown),
+            Self::MoveTabToNewWindow => Box::new(MoveTabToNewWindow),
+            Self::MergeWindows => Box::new(MergeWindows),
+            Self::ToggleAssistant => Box::new(ToggleAssistant),
+            Self::MaximizePane => Box::new(MaximizePane),
+            Self::PenTabletMode => Box::new(PenTabletMode),
+            Self::NewWhiteboard => Box::new(NewWhiteboard),
+            Self::Quit => Box::new(Quit),
+            Self::OpenRecent | Self::CopyPath | Self::MovePagesUp | Self::MovePagesDown => {
+                return None;
             }
-        }
-        if event.prefer_character_input || m.alt || m.function {
-            return None;
-        }
-        let primary = if cfg!(target_os = "macos") {
-            m.platform && !m.control
-        } else {
-            m.control && !m.platform
         };
-        let action = match (primary, m.shift, key) {
-            (true, false, "[") if cfg!(target_os = "macos") => Reader(NavigateBack),
-            (true, false, "]") if cfg!(target_os = "macos") => Reader(NavigateForward),
-            (true, false, "b") => Reader(ToggleSidebar),
-            (true, false, "t") => NewTab,
-            (true, false, "\\") => NewPaneRight,
-            (true, false, "q") => Quit,
-            (false, false, "f11") if !m.modified() => Reader(Fullscreen),
-            (false, false, "f10") if !m.modified() => Menu,
-            (true, false, "o") => Reader(OpenFile),
-            (true, false, "p") => Reader(Print),
-            (true, false, "g") => Reader(PageNavigation),
-            (true, false, ",") => Reader(Settings),
-            (true, false, "s") => Reader(Save),
-            (true, true, "s") => Reader(SaveAs),
-            (true, true, "h") => Highlight,
-            (true, true, "n") => Reader(QuickNote),
-            (true, true, "e") => Reader(ExportDocx),
-            (true, false, "c") => Copy,
-            // insertImageFromFile and pasteImageFromClipboard (`shortcuts.ts`); Ctrl+V pastes an image too.
-            (true, true, "i") => Image,
-            (true, true | false, "v") => PasteImage,
-            (true, false, "a") => SelectAll,
-            (true, false, "f") => Find,
-            (true, false, "w") => Close,
-            (true, false, "z") => Reader(Undo),
-            // Ctrl+Y as well, never Cmd+Y (`useTabsShellBindings.ts`).
-            (true, true, "z") => Reader(Redo),
-            (true, false, "y") if m.control => Reader(Redo),
-            (true, _, "=" | "+") => Reader(Zoom),
-            (true, false, "-") => ZoomOut,
-            (true, false, "0") => Reader(ActualSize),
-            (true, false, "1") => Reader(FitWidth),
-            (true, false, "2") => Reader(FitHeight),
-            _ => return None,
-        };
-        if event.is_held && !matches!(action, Reader(Zoom) | ZoomOut) {
-            return None;
-        }
         Some(action)
     }
+
+    /// Maps any GPUI command action back to its `Action`, so tests can assert
+    /// menu items and key bindings dispatch the exact same command.
+    #[cfg(test)]
+    pub fn from_gpui_action(action: &dyn gpui::Action) -> Option<Self> {
+        let any = action.as_any();
+        if any.is::<Open>() {
+            Some(Self::Reader(Command::OpenFile))
+        } else if any.is::<Preferences>() {
+            Some(Self::Reader(Command::Settings))
+        } else if any.is::<Fullscreen>() {
+            Some(Self::Reader(Command::Fullscreen))
+        } else if any.is::<Save>() {
+            Some(Self::Reader(Command::Save))
+        } else if any.is::<SaveAs>() {
+            Some(Self::Reader(Command::SaveAs))
+        } else if any.is::<Print>() {
+            Some(Self::Reader(Command::Print))
+        } else if any.is::<PrintCurrentPage>() {
+            Some(Self::Reader(Command::PrintCurrentPage))
+        } else if any.is::<ExportDocx>() {
+            Some(Self::Reader(Command::ExportDocx))
+        } else if any.is::<OptimizePdf>() {
+            Some(Self::Reader(Command::OptimizePdfForInteraction))
+        } else if any.is::<PageNavigation>() {
+            Some(Self::Reader(Command::PageNavigation))
+        } else if any.is::<ZoomIn>() {
+            Some(Self::Reader(Command::Zoom))
+        } else if any.is::<ActualSize>() {
+            Some(Self::Reader(Command::ActualSize))
+        } else if any.is::<FitWidth>() {
+            Some(Self::Reader(Command::FitWidth))
+        } else if any.is::<FitHeight>() {
+            Some(Self::Reader(Command::FitHeight))
+        } else if any.is::<ContinuousScroll>() {
+            Some(Self::Reader(Command::ContinuousScroll))
+        } else if any.is::<CycleViewMode>() {
+            Some(Self::Reader(Command::ViewMode))
+        } else if any.is::<DragMode>() {
+            Some(Self::Reader(Command::DragMode))
+        } else if any.is::<TextSelect>() {
+            Some(Self::Reader(Command::TextSelect))
+        } else if any.is::<CaptureRegion>() {
+            Some(Self::Reader(Command::CaptureRegion))
+        } else if any.is::<QuickNote>() {
+            Some(Self::Reader(Command::QuickNote))
+        } else if any.is::<field::Undo>() {
+            Some(Self::Reader(Command::Undo))
+        } else if any.is::<field::Redo>() {
+            Some(Self::Reader(Command::Redo))
+        } else if any.is::<Crop>() {
+            Some(Self::Reader(Command::Crop))
+        } else if any.is::<Ocr>() {
+            Some(Self::Reader(Command::Ocr))
+        } else if any.is::<ToggleTextReview>() {
+            Some(Self::Reader(Command::ToggleTextReview))
+        } else if any.is::<ScanCleanup>() {
+            Some(Self::Reader(Command::ScanCleanup))
+        } else if any.is::<NavigateBack>() {
+            Some(Self::Reader(Command::NavigateBack))
+        } else if any.is::<NavigateForward>() {
+            Some(Self::Reader(Command::NavigateForward))
+        } else if any.is::<ToggleSidebar>() {
+            Some(Self::Reader(Command::ToggleSidebar))
+        } else if any.is::<PreviousPage>() {
+            Some(Self::PreviousPage)
+        } else if any.is::<NextPage>() {
+            Some(Self::NextPage)
+        } else if any.is::<ZoomOut>() {
+            Some(Self::ZoomOut)
+        } else if any.is::<RotateViewCounterclockwise>() {
+            Some(Self::RotateLeft)
+        } else if any.is::<RotateViewClockwise>() {
+            Some(Self::RotateRight)
+        } else if any.is::<ViewModeSingle>() {
+            Some(Self::ViewModeSingle)
+        } else if any.is::<ViewModeFacing>() {
+            Some(Self::ViewModeFacing)
+        } else if any.is::<ViewModeFacingFirstSingle>() {
+            Some(Self::ViewModeFacingFirstSingle)
+        } else if any.is::<Highlight>() {
+            Some(Self::Highlight)
+        } else if any.is::<Underline>() {
+            Some(Self::Underline)
+        } else if any.is::<StrikeOut>() {
+            Some(Self::StrikeOut)
+        } else if any.is::<Squiggly>() {
+            Some(Self::Squiggly)
+        } else if any.is::<TextBox>() {
+            Some(Self::TextBox)
+        } else if any.is::<Draw>() {
+            Some(Self::Draw)
+        } else if any.is::<Rectangle>() {
+            Some(Self::Rectangle)
+        } else if any.is::<Circle>() {
+            Some(Self::Circle)
+        } else if any.is::<Line>() {
+            Some(Self::Line)
+        } else if any.is::<Arrow>() {
+            Some(Self::Arrow)
+        } else if any.is::<InsertImage>() {
+            Some(Self::Image)
+        } else if any.is::<PasteImage>() || any.is::<field::Paste>() {
+            Some(Self::PasteImage)
+        } else if any.is::<DeleteAnnotation>() {
+            Some(Self::DeleteAnnotation)
+        } else if any.is::<Close>() {
+            Some(Self::Close)
+        } else if any.is::<CloseWindow>() {
+            Some(Self::CloseWindow)
+        } else if any.is::<AppMenu>() {
+            Some(Self::Menu)
+        } else if any.is::<ClearRecent>() {
+            Some(Self::ClearRecent)
+        } else if any.is::<field::Copy>() {
+            Some(Self::Copy)
+        } else if any.is::<field::SelectAll>() {
+            Some(Self::SelectAll)
+        } else if any.is::<Find>() {
+            Some(Self::Find)
+        } else if any.is::<ToggleAnnotations>() {
+            Some(Self::Edit)
+        } else if any.is::<ZoomToArea>() {
+            Some(Self::ZoomToArea)
+        } else if any.is::<RotatePagesClockwise>() {
+            Some(Self::RotatePagesClockwise)
+        } else if any.is::<RotatePagesCounterclockwise>() {
+            Some(Self::RotatePagesCounterclockwise)
+        } else if any.is::<DeletePages>() {
+            Some(Self::DeletePages)
+        } else if any.is::<ExtractPages>() {
+            Some(Self::ExtractPages)
+        } else if any.is::<ExportImages>() {
+            Some(Self::ExportImages)
+        } else if any.is::<ExportTiff>() {
+            Some(Self::ExportTiff)
+        } else if any.is::<ConvertDjvu>() {
+            Some(Self::ConvertDjvu)
+        } else if any.is::<InsertPagesBefore>() {
+            Some(Self::InsertPagesBefore)
+        } else if any.is::<InsertPagesAfter>() {
+            Some(Self::InsertPagesAfter)
+        } else if any.is::<NumberPages>() {
+            Some(Self::NumberPages)
+        } else if any.is::<SetOpeningPage>() {
+            Some(Self::SetOpeningPage)
+        } else if any.is::<ResetOpeningPage>() {
+            Some(Self::ResetOpeningPage)
+        } else if any.is::<RepairAndSave>() {
+            Some(Self::RepairAndSave)
+        } else if any.is::<CombineFiles>() {
+            Some(Self::CombineFiles)
+        } else if any.is::<NewTab>() {
+            Some(Self::NewTab)
+        } else if any.is::<NextTab>() {
+            Some(Self::NextTab)
+        } else if any.is::<PreviousTab>() {
+            Some(Self::PreviousTab)
+        } else if any.is::<NewPaneRight>() {
+            Some(Self::NewPaneRight)
+        } else if any.is::<NewPaneDown>() {
+            Some(Self::NewPaneDown)
+        } else if any.is::<SplitRight>() {
+            Some(Self::SplitRight)
+        } else if any.is::<SplitDown>() {
+            Some(Self::SplitDown)
+        } else if any.is::<MoveTabToNewWindow>() {
+            Some(Self::MoveTabToNewWindow)
+        } else if any.is::<MergeWindows>() {
+            Some(Self::MergeWindows)
+        } else if any.is::<ToggleAssistant>() {
+            Some(Self::ToggleAssistant)
+        } else if any.is::<MaximizePane>() {
+            Some(Self::MaximizePane)
+        } else if any.is::<PenTabletMode>() {
+            Some(Self::PenTabletMode)
+        } else if any.is::<NewWhiteboard>() {
+            Some(Self::NewWhiteboard)
+        } else if any.is::<Quit>() {
+            Some(Self::Quit)
+        } else {
+            None
+        }
+    }
+}
+
+/// Binds every application shortcut in GPUI's keymap (`Workspace` context) so
+/// native menus display Stable's key equivalents and keyboard shortcuts take
+/// the exact same action dispatch path as menus (C4, W31, W32).
+pub fn bind_keys(cx: &mut App) {
+    let context = Some("Workspace");
+    macro_rules! secondary {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
+
+    // Bind primary (displayed) shortcuts first: GPUI's macOS menu builder picks
+    // the earliest matching binding for an action as its displayed key equivalent.
+    cx.bind_keys([
+        KeyBinding::new("ctrl-tab", NextTab, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
+        KeyBinding::new(secondary!("b"), ToggleSidebar, context),
+        KeyBinding::new(secondary!("t"), NewTab, context),
+        KeyBinding::new(secondary!("\\"), NewPaneRight, context),
+        KeyBinding::new(secondary!("q"), Quit, context),
+        KeyBinding::new("f11", Fullscreen, context),
+        KeyBinding::new("f10", AppMenu, context),
+        KeyBinding::new(secondary!("o"), Open, context),
+        KeyBinding::new(secondary!("p"), Print, context),
+        KeyBinding::new(secondary!("g"), PageNavigation, context),
+        KeyBinding::new(secondary!(","), Preferences, context),
+        KeyBinding::new(secondary!("s"), Save, context),
+        KeyBinding::new(secondary!("shift-s"), SaveAs, context),
+        KeyBinding::new(secondary!("shift-h"), Highlight, context),
+        KeyBinding::new(secondary!("shift-n"), QuickNote, context),
+        KeyBinding::new(secondary!("shift-e"), ExportDocx, context),
+        KeyBinding::new(secondary!("shift-i"), InsertImage, context),
+        KeyBinding::new(secondary!("shift-v"), PasteImage, context),
+        KeyBinding::new(secondary!("f"), Find, context),
+        KeyBinding::new(secondary!("w"), Close, context),
+        // Text-aware Edit shortcuts: bound here for document/viewer dispatch
+        // when no `TextField` is focused; `field::install` binds them in
+        // `TextField` and handles them first when a field has focus.
+        KeyBinding::new(secondary!("c"), field::Copy, context),
+        KeyBinding::new(secondary!("x"), field::Cut, context),
+        KeyBinding::new(secondary!("v"), field::Paste, context),
+        KeyBinding::new(secondary!("a"), field::SelectAll, context),
+        KeyBinding::new(secondary!("z"), field::Undo, context),
+        // Zoom: `=` is first so menus show `Cmd+=` / `Ctrl+=` as in Stable;
+        // `+` and `shift-=` also zoom in on layouts where `+` requires Shift.
+        KeyBinding::new(secondary!("="), ZoomIn, context),
+        KeyBinding::new(secondary!("+"), ZoomIn, context),
+        KeyBinding::new(secondary!("shift-="), ZoomIn, context),
+        KeyBinding::new(secondary!("-"), ZoomOut, context),
+        KeyBinding::new(secondary!("0"), ActualSize, context),
+        KeyBinding::new(secondary!("1"), FitWidth, context),
+        KeyBinding::new(secondary!("2"), FitHeight, context),
+        // W32 shortcuts.
+        KeyBinding::new(secondary!("shift-a"), ToggleAssistant, context),
+        KeyBinding::new(secondary!("shift-enter"), MaximizePane, context),
+        KeyBinding::new(secondary!("shift-d"), PenTabletMode, context),
+        KeyBinding::new(secondary!("shift-b"), NewWhiteboard, context),
+    ]);
+
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-[", NavigateBack, context),
+        KeyBinding::new("cmd-]", NavigateForward, context),
+        KeyBinding::new("cmd-shift-z", field::Redo, context),
+        KeyBinding::new("cmd-h", Hide, context),
+        KeyBinding::new("cmd-alt-h", HideOthers, context),
+        KeyBinding::new("cmd-m", Minimize, context),
+    ]);
+
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("alt-left", NavigateBack, context),
+        KeyBinding::new("alt-right", NavigateForward, context),
+        // Ctrl+Y is the primary Redo accelerator off macOS (menu display);
+        // Ctrl+Shift+Z also redoes, never Cmd+Y (`useTabsShellBindings.ts`).
+        KeyBinding::new("ctrl-y", field::Redo, context),
+        KeyBinding::new("ctrl-shift-z", field::Redo, context),
+        KeyBinding::new("ctrl-shift-w", CloseWindow, context),
+        // Preserve Alt+Left/Right for bookmark promote/demote inside the tree.
+        KeyBinding::new("alt-left", gpui::NoAction, Some("BookmarkTree")),
+        KeyBinding::new("alt-right", gpui::NoAction, Some("BookmarkTree")),
+    ]);
 }
 
 #[cfg(test)]
@@ -619,39 +1084,221 @@ mod tests {
     }
 
     #[test]
-    fn no_repeat_open_or_altgr_accelerator() {
-        let key = if cfg!(target_os = "macos") {
-            "cmd-o"
-        } else {
-            "ctrl-o"
+    fn save_as_is_enabled_for_a_clean_pdf_while_save_requires_dirty() {
+        use Command::*;
+        let clean_pdf = Focus {
+            document: Some(7),
+            pdf: true,
+            editable: true,
+            dirty: false,
+            saving: false,
+            ..Focus::default()
         };
-        let mut event = KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        assert_eq!(
-            Action::shortcut(&event),
-            Some(Action::Reader(Command::OpenFile))
+        assert!(!Action::Reader(Save).state(clean_pdf).enabled);
+        assert!(Action::Reader(SaveAs).state(clean_pdf).enabled);
+        assert!(
+            !Action::Reader(SaveAs)
+                .state(Focus {
+                    saving: true,
+                    ..clean_pdf
+                })
+                .enabled
         );
-        event.keystroke.key = "g".into();
-        assert_eq!(
-            Action::shortcut(&event),
-            Some(Action::Reader(Command::PageNavigation))
+        assert!(
+            !Action::Reader(SaveAs)
+                .state(Focus {
+                    pdf: false,
+                    ..clean_pdf
+                })
+                .enabled
         );
-        event.keystroke.modifiers.shift = true;
-        event.keystroke.key = "i".into();
-        assert_eq!(Action::shortcut(&event), Some(Action::Image));
-        event.keystroke.key = "v".into();
-        assert_eq!(Action::shortcut(&event), Some(Action::PasteImage));
-        event.keystroke.modifiers.shift = false;
-        assert_eq!(Action::shortcut(&event), Some(Action::PasteImage));
-        event.keystroke.key = "o".into();
-        event.is_held = true;
-        assert_eq!(Action::shortcut(&event), None);
-        event.is_held = false;
-        event.keystroke.modifiers.alt = true;
-        event.prefer_character_input = true;
-        assert_eq!(Action::shortcut(&event), None);
+    }
+
+    #[test]
+    fn every_appendix_a_command_roundtrips_through_its_gpui_action() {
+        for &command in Command::ALL {
+            let expected = Action::Reader(command);
+            let gpui_action = expected
+                .gpui_action()
+                .unwrap_or_else(|| panic!("missing GPUI action for {command:?}"));
+            assert_eq!(
+                Action::from_gpui_action(gpui_action.as_ref()),
+                Some(expected),
+                "roundtrip mismatch for {command:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn keymap_bindings_match_actions_and_isolate_altgr_and_bookmark_tree(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{KeyContext, Keystroke};
+        cx.update(|cx| {
+            crate::field::install(cx);
+            bind_keys(cx);
+            let workspace = [KeyContext::parse("Workspace").unwrap()];
+            let resolve = |keys: &'static str, context: &[KeyContext]| -> Option<Action> {
+                let stroke = Keystroke::parse(keys).unwrap();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[stroke], context);
+                bindings
+                    .last()
+                    .and_then(|binding| Action::from_gpui_action(binding.action()))
+            };
+            macro_rules! secondary {
+                ($key:literal) => {
+                    if cfg!(target_os = "macos") {
+                        concat!("cmd-", $key)
+                    } else {
+                        concat!("ctrl-", $key)
+                    }
+                };
+            }
+            let cases: &[(&'static str, Action)] = &[
+                (secondary!("o"), Action::Reader(Command::OpenFile)),
+                (secondary!("s"), Action::Reader(Command::Save)),
+                (secondary!("shift-s"), Action::Reader(Command::SaveAs)),
+                (secondary!("p"), Action::Reader(Command::Print)),
+                (secondary!("g"), Action::Reader(Command::PageNavigation)),
+                (secondary!(","), Action::Reader(Command::Settings)),
+                (secondary!("b"), Action::Reader(Command::ToggleSidebar)),
+                (secondary!("f"), Action::Find),
+                (secondary!("w"), Action::Close),
+                (secondary!("t"), Action::NewTab),
+                ("ctrl-tab", Action::NextTab),
+                ("ctrl-shift-tab", Action::PreviousTab),
+                (secondary!("\\"), Action::NewPaneRight),
+                (secondary!("q"), Action::Quit),
+                ("f11", Action::Reader(Command::Fullscreen)),
+                ("f10", Action::Menu),
+                (secondary!("z"), Action::Reader(Command::Undo)),
+                (
+                    if cfg!(target_os = "macos") {
+                        "cmd-shift-z"
+                    } else {
+                        "ctrl-y"
+                    },
+                    Action::Reader(Command::Redo),
+                ),
+                (secondary!("shift-z"), Action::Reader(Command::Redo)),
+                (secondary!("="), Action::Reader(Command::Zoom)),
+                (secondary!("+"), Action::Reader(Command::Zoom)),
+                (secondary!("-"), Action::ZoomOut),
+                (secondary!("0"), Action::Reader(Command::ActualSize)),
+                (secondary!("1"), Action::Reader(Command::FitWidth)),
+                (secondary!("2"), Action::Reader(Command::FitHeight)),
+                (secondary!("shift-e"), Action::Reader(Command::ExportDocx)),
+                (secondary!("shift-i"), Action::Image),
+                (secondary!("shift-v"), Action::PasteImage),
+                (secondary!("v"), Action::PasteImage),
+                (secondary!("c"), Action::Copy),
+                (secondary!("a"), Action::SelectAll),
+                (secondary!("shift-h"), Action::Highlight),
+                (secondary!("shift-n"), Action::Reader(Command::QuickNote)),
+                // W32 shortcuts.
+                (secondary!("shift-a"), Action::ToggleAssistant),
+                (secondary!("shift-enter"), Action::MaximizePane),
+                (secondary!("shift-d"), Action::PenTabletMode),
+                (secondary!("shift-b"), Action::NewWhiteboard),
+            ];
+            for &(keys, expected) in cases {
+                assert_eq!(
+                    resolve(keys, &workspace),
+                    Some(expected),
+                    "binding for {keys}"
+                );
+                // Menu action and keybinding resolve to the exact same command.
+                let menu_action = expected.gpui_action().unwrap();
+                assert_eq!(
+                    Action::from_gpui_action(menu_action.as_ref()),
+                    Some(expected)
+                );
+            }
+
+            if cfg!(target_os = "macos") {
+                assert_eq!(
+                    resolve("cmd-[", &workspace),
+                    Some(Action::Reader(Command::NavigateBack))
+                );
+                assert_eq!(
+                    resolve("cmd-]", &workspace),
+                    Some(Action::Reader(Command::NavigateForward))
+                );
+                // Cmd+Y must never trigger Redo on macOS (`useTabsShellBindings.ts`).
+                assert_eq!(resolve("cmd-y", &workspace), None);
+            } else {
+                assert_eq!(
+                    resolve("alt-left", &workspace),
+                    Some(Action::Reader(Command::NavigateBack))
+                );
+                assert_eq!(
+                    resolve("alt-right", &workspace),
+                    Some(Action::Reader(Command::NavigateForward))
+                );
+                assert_eq!(
+                    resolve("ctrl-shift-w", &workspace),
+                    Some(Action::CloseWindow)
+                );
+                // AltGr (Ctrl+Alt) must not match Alt+Left/Right.
+                assert_eq!(resolve("ctrl-alt-left", &workspace), None);
+                assert_eq!(resolve("ctrl-alt-right", &workspace), None);
+                // BookmarkTree reserves Alt+Left/Right for outline promote/demote.
+                let bookmark_tree = [
+                    KeyContext::parse("Workspace").unwrap(),
+                    KeyContext::parse("BookmarkTree").unwrap(),
+                ];
+                assert_eq!(resolve("alt-left", &bookmark_tree), None);
+                assert_eq!(resolve("alt-right", &bookmark_tree), None);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn russian_layout_physical_keys_dispatch_the_same_commands(cx: &mut gpui::TestAppContext) {
+        use gpui::{KeyContext, Keystroke, Modifiers};
+        cx.update(|cx| {
+            bind_keys(cx);
+            let workspace = [KeyContext::parse("Workspace").unwrap()];
+            let primary = if cfg!(target_os = "macos") {
+                Modifiers::command()
+            } else {
+                Modifiers::control()
+            };
+            // On Russian layouts, GPUI's platform key mappers set `key` to the
+            // physical Latin key (`guess_ascii` on Linux, `always_use_command_layout`
+            // on macOS, VK code on Windows) while `key_char` carries Cyrillic.
+            for (physical, cyrillic, expected) in [
+                ("o", "щ", Action::Reader(Command::OpenFile)),
+                ("s", "ы", Action::Reader(Command::Save)),
+                ("f", "а", Action::Find),
+                ("b", "и", Action::Reader(Command::ToggleSidebar)),
+                ("w", "ц", Action::Close),
+                ("t", "е", Action::NewTab),
+                ("z", "я", Action::Reader(Command::Undo)),
+                ("p", "з", Action::Reader(Command::Print)),
+                ("g", "п", Action::Reader(Command::PageNavigation)),
+            ] {
+                let stroke = Keystroke {
+                    modifiers: primary,
+                    key: physical.into(),
+                    key_char: Some(cyrillic.into()),
+                };
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[stroke], &workspace);
+                let resolved = bindings
+                    .last()
+                    .and_then(|binding| Action::from_gpui_action(binding.action()));
+                assert_eq!(
+                    resolved,
+                    Some(expected),
+                    "Russian physical key {physical} ({cyrillic})"
+                );
+            }
+        });
     }
 }

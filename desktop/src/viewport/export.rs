@@ -75,6 +75,10 @@ impl Viewer {
         self.export.running.is_some()
     }
 
+    pub(super) fn exporting_docx(&self) -> bool {
+        matches!(self.export.running, Some((Running::Docx(_), ..)))
+    }
+
     /// Asks where, then writes the DOCX of the document as the views show it.
     pub(super) fn export_docx(&mut self, cx: &mut Context<Self>) {
         if self.exporting() {

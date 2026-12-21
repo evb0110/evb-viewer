@@ -1312,7 +1312,7 @@ impl PilotEdit {
         pages: Arc<[PageBox]>,
         repair: bool,
     ) -> Result<SaveTicket, Error> {
-        if !repair && !self.dirty() {
+        if !repair && save_as.is_none() && !self.dirty() {
             return Err(Error::new(
                 "unchanged",
                 "There are no pending edits to save",

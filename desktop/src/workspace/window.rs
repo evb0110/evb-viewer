@@ -23,9 +23,11 @@ use super::{
 };
 use crate::{
     engine::Error,
+    field,
     shell::{
         self,
-        commands::Action,
+        catalog::Command,
+        commands::{self, Action, Origin},
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
@@ -303,6 +305,7 @@ pub struct WorkspaceWindow {
     /// The title the platform window shows now.
     title: String,
     tab_menu: Option<OpenTabMenu>,
+    maximized_pane: Option<String>,
     ready: Option<oneshot::Sender<()>>,
     _activation: Option<Subscription>,
     _restore_focus: Subscription,
@@ -433,6 +436,7 @@ impl WorkspaceWindow {
             // The first frame names the window.
             title: String::new(),
             tab_menu: None,
+            maximized_pane: None,
             ready,
             _activation: Some(activation),
             // A button can disappear when its action succeeds (clear history,
@@ -722,16 +726,54 @@ impl WorkspaceWindow {
         }
     }
 
+    fn reconcile_maximized_pane(&mut self) {
+        if self.model.panes.len() <= 1
+            || self
+                .maximized_pane
+                .as_deref()
+                .is_some_and(|pane| pane != self.model.active_pane)
+        {
+            self.maximized_pane = None;
+        }
+    }
+
     /// What the tab views need to know of the window for their command states.
-    fn sync_context(&self, cx: &mut Context<Self>) {
+    fn sync_context(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_maximized_pane();
         let context = WorkspaceContext {
             tabs: self.tabs.len(),
             can_split: self.model.can_split(),
             moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
+            can_maximize_pane: self.model.panes.len() > 1,
+            pane_maximized: self.maximized_pane.is_some(),
         };
         for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, _| viewer.set_context(context));
         }
+    }
+
+    pub(crate) fn dispatch_viewer_action(
+        &mut self,
+        action: Action,
+        source: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| {
+                viewer.run_action(action, source, window, cx)
+            });
+        }
+    }
+
+    fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .active_viewer()
+            .is_some_and(|viewer| !viewer.read(cx).accepts_workspace_action(action, window, cx))
+        {
+            return;
+        }
+        self.run(action, window, cx);
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
@@ -1098,6 +1140,29 @@ impl WorkspaceWindow {
                     .find(|w| w.window_id() != window.window_handle().window_id())
                 {
                     self.merge_into(target, window, cx);
+                }
+            }
+            Action::ToggleAssistant => {
+                crate::assistant::panel::toggle(
+                    self.model.active_tab().cloned(),
+                    self.active_viewer().cloned(),
+                    window,
+                    cx,
+                );
+            }
+            Action::MaximizePane => {
+                self.reconcile_maximized_pane();
+                if self.maximized_pane.is_some() {
+                    self.maximized_pane = None;
+                } else if self.model.panes.len() > 1 {
+                    self.maximized_pane = Some(self.model.active_pane.clone());
+                }
+                self.sync_context(cx);
+                cx.notify();
+            }
+            Action::CloseWindow => {
+                if self.try_close(window, cx) {
+                    window.remove_window();
                 }
             }
             Action::Quit => session::quit(cx),
@@ -2184,11 +2249,15 @@ impl WorkspaceWindow {
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_title(window, cx);
+        self.reconcile_maximized_pane();
         if !cx.has_active_drag() {
             self.split_preview = None;
         }
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let layout = self.model.layout.clone();
+        let layout = match &self.maximized_pane {
+            Some(pane) => Node::leaf(pane),
+            None => self.model.layout.clone(),
+        };
         let notices: Vec<AnyElement> = self
             .notices
             .iter()
@@ -2234,9 +2303,10 @@ impl Render for WorkspaceWindow {
                     .into_any_element()
             })
             .collect();
-        div()
+        let root = div()
             .id("workspace")
-            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
+            .key_context("Workspace")
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -2246,110 +2316,225 @@ impl Render for WorkspaceWindow {
                         window.focus_next(cx);
                     }
                     cx.stop_propagation();
-                } else if Action::shortcut(event).is_some()
-                    && let Some(viewer) = workspace.active_viewer()
-                    && viewer.update(cx, |viewer, cx| viewer.shell_key(event, window, cx))
-                {
-                    // Shortcuts that bubbled from outside the viewer (tab
-                    // strip, notices, collapsed assistant) use its commands.
-                    cx.stop_propagation();
                 }
             }))
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.chrome)
-            .text_color(theme.text)
-            .on_action(cx.listener(|w, _: &NewTab, window, cx| w.run(Action::NewTab, window, cx)))
-            .on_action(cx.listener(|w, _: &NextTab, window, cx| w.run(Action::NextTab, window, cx)))
-            .on_action(
-                cx.listener(|w, _: &PreviousTab, window, cx| {
-                    w.run(Action::PreviousTab, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|w, _: &NewPaneRight, window, cx| {
-                w.run(Action::NewPaneRight, window, cx)
-            }))
-            .on_action(
-                cx.listener(|w, _: &NewPaneDown, window, cx| {
-                    w.run(Action::NewPaneDown, window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|w, _: &SplitRight, window, cx| w.run(Action::SplitRight, window, cx)),
-            )
-            .on_action(
-                cx.listener(|w, _: &SplitDown, window, cx| w.run(Action::SplitDown, window, cx)),
-            )
-            .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
-                w.run(Action::MoveTabToNewWindow, window, cx)
-            }))
-            .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
-                let target = session::workspaces(cx)
-                    .into_iter()
-                    .find(|h| h.window_id().as_u64() == action.window);
-                if let (Some(target), Some(tab)) = (target, w.model.active_tab().cloned()) {
-                    w.transfer(&tab, Target::Window(target), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
-                let target = session::workspaces(cx)
-                    .into_iter()
-                    .find(|h| h.window_id().as_u64() == action.window);
-                if let Some(target) = target {
-                    w.merge_into(target, window, cx);
-                }
-            }))
-            .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
-                let Some(split) = workspace.dragging.clone() else {
-                    return;
-                };
-                if !event.dragging() {
-                    workspace.dragging = None;
-                    workspace.schedule_checkpoint(cx);
-                    return;
-                }
-                if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
-                    let ratio = match orientation {
-                        Orientation::Horizontal => {
-                            (event.position.x - bounds.origin.x) / bounds.size.width
-                        }
-                        Orientation::Vertical => {
-                            (event.position.y - bounds.origin.y) / bounds.size.height
-                        }
-                    };
-                    workspace.model.layout.set_ratio(&split, f64::from(ratio));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|workspace, _, _, cx| {
-                    if workspace.dragging.take().is_some() {
-                        workspace.schedule_checkpoint(cx);
+            .text_color(theme.text);
+
+        macro_rules! on_viewer_actions {
+            ($el:expr, $( $act:ty => $cmd:expr ),* $(,)?) => {{
+                let mut el = $el;
+                $(
+                    el = el.on_action(cx.listener(|w, _: &$act, window, cx| {
+                        w.dispatch_viewer_action($cmd, Origin::Platform, window, cx);
+                    }));
+                )*
+                el
+            }};
+        }
+
+        let root = on_viewer_actions!(
+            root,
+            commands::Open => Action::Reader(Command::OpenFile),
+            commands::Preferences => Action::Reader(Command::Settings),
+            commands::Fullscreen => Action::Reader(Command::Fullscreen),
+            commands::Close => Action::Close,
+            commands::ClearRecent => Action::ClearRecent,
+            commands::Save => Action::Reader(Command::Save),
+            commands::SaveAs => Action::Reader(Command::SaveAs),
+            commands::Print => Action::Reader(Command::Print),
+            commands::PrintCurrentPage => Action::Reader(Command::PrintCurrentPage),
+            commands::ExportDocx => Action::Reader(Command::ExportDocx),
+            commands::ExportImages => Action::ExportImages,
+            commands::ExportTiff => Action::ExportTiff,
+            commands::ConvertDjvu => Action::ConvertDjvu,
+            commands::RepairAndSave => Action::RepairAndSave,
+            commands::OptimizePdf => Action::Reader(Command::OptimizePdfForInteraction),
+            commands::CombineFiles => Action::CombineFiles,
+            commands::Find => Action::Find,
+            commands::PageNavigation => Action::Reader(Command::PageNavigation),
+            commands::PreviousPage => Action::PreviousPage,
+            commands::NextPage => Action::NextPage,
+            commands::ZoomIn => Action::Reader(Command::Zoom),
+            commands::ZoomOut => Action::ZoomOut,
+            commands::ActualSize => Action::Reader(Command::ActualSize),
+            commands::FitWidth => Action::Reader(Command::FitWidth),
+            commands::FitHeight => Action::Reader(Command::FitHeight),
+            commands::ZoomToArea => Action::ZoomToArea,
+            commands::ContinuousScroll => Action::Reader(Command::ContinuousScroll),
+            commands::CycleViewMode => Action::Reader(Command::ViewMode),
+            commands::ViewModeSingle => Action::ViewModeSingle,
+            commands::ViewModeFacing => Action::ViewModeFacing,
+            commands::ViewModeFacingFirstSingle => Action::ViewModeFacingFirstSingle,
+            commands::RotateViewClockwise => Action::RotateRight,
+            commands::RotateViewCounterclockwise => Action::RotateLeft,
+            commands::DragMode => Action::Reader(Command::DragMode),
+            commands::TextSelect => Action::Reader(Command::TextSelect),
+            commands::CaptureRegion => Action::Reader(Command::CaptureRegion),
+            commands::ToggleAnnotations => Action::Edit,
+            commands::QuickNote => Action::Reader(Command::QuickNote),
+            commands::Highlight => Action::Highlight,
+            commands::Underline => Action::Underline,
+            commands::StrikeOut => Action::StrikeOut,
+            commands::Squiggly => Action::Squiggly,
+            commands::TextBox => Action::TextBox,
+            commands::Draw => Action::Draw,
+            commands::Rectangle => Action::Rectangle,
+            commands::Circle => Action::Circle,
+            commands::Line => Action::Line,
+            commands::Arrow => Action::Arrow,
+            commands::InsertImage => Action::Image,
+            commands::PasteImage => Action::PasteImage,
+            commands::DeleteAnnotation => Action::DeleteAnnotation,
+            commands::InsertPagesBefore => Action::InsertPagesBefore,
+            commands::InsertPagesAfter => Action::InsertPagesAfter,
+            commands::RotatePagesClockwise => Action::RotatePagesClockwise,
+            commands::RotatePagesCounterclockwise => Action::RotatePagesCounterclockwise,
+            commands::Crop => Action::Reader(Command::Crop),
+            commands::NumberPages => Action::NumberPages,
+            commands::ExtractPages => Action::ExtractPages,
+            commands::DeletePages => Action::DeletePages,
+            commands::SetOpeningPage => Action::SetOpeningPage,
+            commands::ResetOpeningPage => Action::ResetOpeningPage,
+            commands::ScanCleanup => Action::Reader(Command::ScanCleanup),
+            commands::Ocr => Action::Reader(Command::Ocr),
+            commands::ToggleTextReview => Action::Reader(Command::ToggleTextReview),
+            commands::AppMenu => Action::Menu,
+            commands::NavigateBack => Action::Reader(Command::NavigateBack),
+            commands::NavigateForward => Action::Reader(Command::NavigateForward),
+            commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),
+            commands::PenTabletMode => Action::PenTabletMode,
+            commands::NewWhiteboard => Action::NewWhiteboard,
+            // Focused `Field` elements consume these before they reach `Workspace`.
+            field::SelectAll => Action::SelectAll,
+            field::Copy => Action::Copy,
+        );
+
+        root.on_action(cx.listener(|w, _: &field::Undo, window, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(false, window, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::Redo, window, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(true, window, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::Paste, window, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
+            }
+        }))
+        .on_action(
+            cx.listener(|w, _: &NewTab, window, cx| w.run_guarded(Action::NewTab, window, cx)),
+        )
+        .on_action(
+            cx.listener(|w, _: &NextTab, window, cx| w.run_guarded(Action::NextTab, window, cx)),
+        )
+        .on_action(cx.listener(|w, _: &PreviousTab, window, cx| {
+            w.run_guarded(Action::PreviousTab, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &NewPaneRight, window, cx| {
+            w.run_guarded(Action::NewPaneRight, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &NewPaneDown, window, cx| {
+            w.run_guarded(Action::NewPaneDown, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
+            w.run_guarded(Action::SplitRight, window, cx)
+        }))
+        .on_action(
+            cx.listener(|w, _: &SplitDown, window, cx| {
+                w.run_guarded(Action::SplitDown, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
+            w.run_guarded(Action::MoveTabToNewWindow, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &MergeWindows, window, cx| {
+            w.run_guarded(Action::MergeWindows, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &commands::ToggleAssistant, window, cx| {
+            w.run_guarded(Action::ToggleAssistant, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &commands::MaximizePane, window, cx| {
+            w.run_guarded(Action::MaximizePane, window, cx)
+        }))
+        .on_action(cx.listener(|w, _: &commands::CloseWindow, window, cx| {
+            w.run_guarded(Action::CloseWindow, window, cx)
+        }))
+        .on_action(cx.listener(|_, _: &commands::Minimize, window, _| {
+            window.minimize_window();
+        }))
+        .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
+            let target = session::workspaces(cx)
+                .into_iter()
+                .find(|h| h.window_id().as_u64() == action.window);
+            if let (Some(target), Some(tab)) = (target, w.model.active_tab().cloned()) {
+                w.transfer(&tab, Target::Window(target), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
+            let target = session::workspaces(cx)
+                .into_iter()
+                .find(|h| h.window_id().as_u64() == action.window);
+            if let Some(target) = target {
+                w.merge_into(target, window, cx);
+            }
+        }))
+        .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
+            let Some(split) = workspace.dragging.clone() else {
+                return;
+            };
+            if !event.dragging() {
+                workspace.dragging = None;
+                workspace.schedule_checkpoint(cx);
+                return;
+            }
+            if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
+                let ratio = match orientation {
+                    Orientation::Horizontal => {
+                        (event.position.x - bounds.origin.x) / bounds.size.width
                     }
-                }),
-            )
-            .children(notices)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .size_full()
-                            .child(self.node_element(&layout, window, cx)),
-                    )
-                    .children(crate::assistant::panel::mount(
-                        self.model.active_tab().cloned(),
-                        self.active_viewer().cloned(),
-                        window,
-                        cx,
-                    )),
-            )
+                    Orientation::Vertical => {
+                        (event.position.y - bounds.origin.y) / bounds.size.height
+                    }
+                };
+                workspace.model.layout.set_ratio(&split, f64::from(ratio));
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|workspace, _, _, cx| {
+                if workspace.dragging.take().is_some() {
+                    workspace.schedule_checkpoint(cx);
+                }
+            }),
+        )
+        .children(notices)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .size_full()
+                        .child(self.node_element(&layout, window, cx)),
+                )
+                .children(crate::assistant::panel::mount(
+                    self.model.active_tab().cloned(),
+                    self.active_viewer().cloned(),
+                    window,
+                    cx,
+                )),
+        )
     }
 }
 

@@ -1033,7 +1033,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
+    pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             shared.update(cx, |document, cx| document.step_scan(pages, redo, cx));

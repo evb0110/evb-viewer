@@ -114,6 +114,8 @@ pub struct WorkspaceContext {
     pub tabs: usize,
     pub can_split: bool,
     pub moving: bool,
+    pub can_maximize_pane: bool,
+    pub pane_maximized: bool,
 }
 
 pub enum TabEvent {

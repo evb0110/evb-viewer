@@ -330,6 +330,26 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn password_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Dialog {
+            panel: Panel::Password(dialog),
+            selected,
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return false;
+        };
+        if dialog.checking || *selected != FIELD {
+            return false;
+        }
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            dialog.secret.push(text.trim_end_matches(['\r', '\n']));
+            dialog.incorrect = false;
+            cx.notify();
+        }
+        true
+    }
+
     pub(super) fn password_key(
         &mut self,
         event: &KeyDownEvent,

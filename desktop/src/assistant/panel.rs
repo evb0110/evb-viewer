@@ -745,6 +745,29 @@ fn secret_control(
 }
 
 /// Opens the External MCP setup guide beside this window's panes.
+/// Toggles the assistant panel for the active tab (Cmd/Ctrl+Shift+A, W32).
+pub fn toggle(
+    tab: Option<String>,
+    viewer: Option<Entity<Viewer>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !runtime::enabled(cx) {
+        return;
+    }
+    let Some((tab, viewer)) = tab.zip(viewer) else {
+        return;
+    };
+    let owner = DocumentTab::of(tab, viewer.read(cx), cx);
+    ensure(&owner, cx);
+    let open = cx
+        .global::<Assistant>()
+        .panels
+        .get(&owner)
+        .is_some_and(|panel| panel.open);
+    set_open(&owner, !open, window, cx);
+}
+
 pub fn open_guide(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id().as_u64();
     cx.global_mut::<Assistant>().guides.insert(id);
@@ -1045,14 +1068,6 @@ fn guide(window_id: u64, theme: Theme, viewer: Option<Entity<Viewer>>, cx: &App)
         .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
         .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
         .on_action(move |_: &ClosePanel, _, cx| close_guide(window_id, cx))
-        // As in the assistant panel, document shortcuts go to the document view.
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if crate::shell::commands::Action::shortcut(event).is_some() && viewer.is_some() {
-                refocus(&viewer, window, cx);
-                window.dispatch_keystroke(event.keystroke.clone(), cx);
-                cx.stop_propagation();
-            }
-        })
         .child(
             div()
                 .flex()
@@ -1169,7 +1184,6 @@ pub fn mount(
     let field = panel.field.clone();
     let scroll = panel.scroll.clone();
     let target = std::rc::Rc::new(target);
-    let forward_target = target.clone();
 
     let mut messages = div()
         .id("assistant-messages")
@@ -1550,17 +1564,6 @@ pub fn mount(
             .on_action(move |_: &ClosePanel, window, cx| set_open(&owner, false, window, cx))
             .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
             .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
-            // Reader and workspace shortcuts (Ctrl+W, Ctrl+Tab, Ctrl+S, Ctrl+Q…)
-            // belong to the document view; the composer keeps text editing.
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if crate::shell::commands::Action::shortcut(event).is_none() {
-                    return;
-                }
-                let focus = forward_target.viewer.read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
-                window.dispatch_keystroke(event.keystroke.clone(), cx);
-                cx.stop_propagation();
-            })
             .child(header)
             .child(tools)
             .children(secret_rows)

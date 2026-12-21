@@ -6,19 +6,42 @@ pub mod settings;
 pub mod status;
 pub mod theme;
 
-use crate::{application::update, field};
-use gpui::{App, Menu, MenuItem, OsAction, Window, actions};
+use crate::{application::update, field, workspace::session};
+use gpui::{App, Menu, MenuItem, OsAction, Window};
 use settings::Settings;
 
-actions!(
-    workspace,
-    [Open, Preferences, Fullscreen, Close, CheckForUpdates]
-);
+pub use commands::{
+    BringAllToFront, CheckForUpdates, Close, Fullscreen, Hide, HideOthers, Open, Preferences,
+    ShowAll,
+};
 
 pub fn install(cx: &mut App) {
+    commands::bind_keys(cx);
     if update::supported(cx) {
         cx.on_action(|_: &CheckForUpdates, cx| update::perform(update::Command::Check, cx));
     }
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
+    // Windowless app-level actions (W21 on macOS when all windows are closed):
+    // open workspace windows consume these first; these global fallbacks run
+    // only when no workspace window is active.
+    cx.on_action(|_: &Open, cx| {
+        session::run_in_window(commands::Action::Reader(catalog::Command::OpenFile), cx)
+    });
+    cx.on_action(|_: &commands::NewTab, cx| {
+        session::reopen(cx);
+    });
+    cx.on_action(|_: &Preferences, cx| {
+        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx)
+    });
+    cx.on_action(|_: &commands::CombineFiles, cx| {
+        session::run_in_window(commands::Action::CombineFiles, cx)
+    });
+    cx.on_action(|_: &commands::ClearRecent, cx| {
+        session::run_in_window(commands::Action::ClearRecent, cx)
+    });
     // W26: drain any settings edits (including those made during the final flush) before quit.
     cx.on_app_quit(|cx| {
         let drained = Settings::drain(cx);
