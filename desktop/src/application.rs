@@ -442,6 +442,33 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_and_recovery_notices_use_the_registered_language_and_counts() {
+        use crate::shell::catalog::{LANGUAGES, Strings};
+        for (index, (locale, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            assert!(
+                strings
+                    .text("errors.file.openPermissionDenied")
+                    .contains("{name}"),
+                "{locale}"
+            );
+            for count in [0, 1, 2, 15] {
+                let restored = strings.count("errors.workspace.panicRecovery", count);
+                assert!(
+                    restored.contains(&count.to_string()),
+                    "{locale}: {restored}"
+                );
+                let skipped = strings.count("errors.file.openLimit", count);
+                assert!(
+                    skipped.contains(&count.to_string()) && skipped.contains("{limit}"),
+                    "{locale}: {skipped}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn stalled_probe_skips_once_then_delivers_once_without_stealing_other_grants() {
         let mut queue = Queue {

@@ -286,6 +286,32 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
 /// W08: unreadable recovery data (a corrupt workspace checkpoint) is reported at startup instead
 /// of opening a silent empty window.
 #[gpui::test]
+fn startup_reports_a_previous_panic_once_even_without_a_checkpoint(cx: &mut gpui::TestAppContext) {
+    let profile = crate::store::testing::scratch("panic-notice");
+    let marker = profile.join(".last-panic");
+    std::fs::write(&marker, []).unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .count("errors.workspace.panicRecovery", 0);
+        let notices = workspaces(cx)[0].read(cx).unwrap().notice_texts();
+        assert_eq!(notices, [expected]);
+    });
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[gpui::test]
 fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w08-unreadable");
     let store_dir = root.join("document-store");
