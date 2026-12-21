@@ -246,6 +246,111 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_change_keeps_each_panes_resolved_query_flags_and_ordinal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{Event, Hit, Offset, Query, Viewer, search};
+        use crate::history::pages::PageMap;
+
+        // Three matches in the next window. Picking the middle one detects
+        // both a return to the first and a fallback to the last.
+        let answer = |view: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
+            let found = view.found().unwrap();
+            let Offset::At(first) = found.offset else {
+                unreachable!()
+            };
+            let results = (first..(first + search::RESULT_LIMIT).min(503))
+                .map(|index| Hit {
+                    page_number: 1,
+                    page_match_index: index,
+                    match_index: index,
+                    start_offset: 6 * index,
+                    end_offset: 5 + 6 * index,
+                    excerpt: Excerpt {
+                        matched: format!("Seek{}", index % 10),
+                        before: String::new(),
+                        after: String::new(),
+                        prefix: false,
+                        suffix: false,
+                    },
+                })
+                .collect();
+            view.search_event(
+                found.document,
+                Event::Results {
+                    generation: found.generation,
+                    window: search::Window {
+                        results,
+                        truncated: first == 0,
+                        page_count: 4,
+                    },
+                    elapsed: Default::default(),
+                    provisional: false,
+                },
+                cx,
+            );
+        };
+        let regex = Query {
+            text: "Seek[0-9]".into(),
+            match_case: true,
+            whole_word: true,
+            use_regex: true,
+        };
+        let (linked, cx) = super::super::tab::tests::linked(cx, "search-rerun");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = linked.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+        let requests = cx.update(|window, cx| {
+            let _initial = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            a.update(cx, |view, cx| {
+                view.focus_search(window, cx);
+                view.run_search(r#"" Row ""#, cx);
+                assert_eq!(view.found().unwrap().query.text, " Row ");
+            });
+            b.update(cx, |view, cx| {
+                view.focus_search(window, cx);
+                for option in 0..3 {
+                    view.toggle_option(option, cx);
+                }
+                view.run_search(&regex.text, cx);
+                answer(view, cx);
+                view.select_match(499, cx);
+                view.step_match(true, cx);
+                answer(view, cx);
+                view.step_match(true, cx);
+                assert_eq!(view.current_mark_json()["ordinal"], 501);
+            });
+            shared.update(cx, |doc, cx| {
+                let requests = doc.search.observe_requests(&revision);
+                doc.commit_moved(PageMap::touch(4, &[0]).unwrap(), cx);
+                requests
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(a.read(cx).shown_generation(), shared.read(cx).generation);
+            assert_eq!(b.read(cx).shown_generation(), shared.read(cx).generation);
+            assert!(requests().is_some() && requests().is_some());
+            b.update(cx, |view, cx| {
+                let found = view.found().unwrap();
+                assert_eq!(found.query, regex);
+                assert_eq!(found.offset, Offset::At(500));
+                answer(view, cx);
+                assert_eq!(view.current_mark_json()["ordinal"], 501);
+            });
+            assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -309,8 +414,12 @@ pub(super) struct Found {
 }
 
 impl Found {
-    pub fn query_text(&self) -> &str {
-        &self.query.text
+    pub(super) fn rerun(&self) -> (Query, Option<usize>) {
+        let ordinal = self
+            .current
+            .and_then(|i| self.results.get(i))
+            .map(|hit| hit.match_index);
+        (self.query.clone(), ordinal)
     }
 
     fn request(&self) -> Request {
@@ -409,18 +518,21 @@ impl Viewer {
         }
     }
 
-    /// Only a visible Search tab keeps a subscription. A pending window
-    /// resumes at its own offset when the reader returns to this pane.
-    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = &mut self.document else {
-            return;
-        };
-        if !self
-            .tab
+    fn search_visible(&self) -> bool {
+        self.tab
             .sidebar
             .as_ref()
             .is_some_and(|sidebar| sidebar.open && sidebar.panel == super::tab::Panel::Search)
-        {
+    }
+
+    /// Only a visible Search tab keeps a subscription. A pending window
+    /// resumes at its own offset when the reader returns to this pane.
+    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
+        let visible = self.search_visible();
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        if !visible {
             document.search = None;
             return;
         }
@@ -484,15 +596,32 @@ impl Viewer {
 
     /// Enter in the query field: a new search from the first match.
     pub(super) fn run_search(&mut self, query: &str, cx: &mut Context<Self>) {
-        let text = resolve(query);
-        let Some(document) = self.document.as_ref().map(|d| d.id) else {
-            return;
-        };
         let options = self
             .found()
             .map(|found| found.query.clone())
             .unwrap_or_default();
-        let query = Query { text, ..options };
+        self.search_from(
+            Query {
+                text: resolve(query),
+                ..options
+            },
+            None,
+            cx,
+        );
+    }
+
+    /// The stored query is already resolved. Resolving it again would strip
+    /// literal whitespace that the reader preserved with quotes.
+    pub(super) fn search_from(
+        &mut self,
+        query: Query,
+        ordinal: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.document.as_ref().map(|d| d.id) else {
+            return;
+        };
+        let offset = Offset::At(ordinal.unwrap_or(0) / search::RESULT_LIMIT * search::RESULT_LIMIT);
         let generation = self.found().map_or(1, |found| found.generation + 1);
         let error = if query.text.is_empty() {
             None
@@ -513,8 +642,8 @@ impl Viewer {
             truncated: false,
             total: None,
             current: None,
-            want: Want::First,
-            offset: Offset::At(0),
+            want: ordinal.map_or(Want::First, Want::Ordinal),
+            offset,
             searching: !query.text.is_empty() && error.is_none(),
             progress: None,
             error,
@@ -530,12 +659,12 @@ impl Viewer {
             "search",
             json!({"query": query.text, "generation": generation}),
         );
-        if searching {
+        if searching && self.search_visible() {
             if let Some(worker) = self.search_worker(cx) {
                 worker.query(Request {
                     generation,
                     query,
-                    offset: Offset::At(0),
+                    offset,
                 });
             }
         } else if let Some((worker, _)) = self.document.as_ref().and_then(|d| d.search.as_ref()) {
