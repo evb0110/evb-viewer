@@ -49,7 +49,8 @@ function localDateFormat(code, index) {
         .map(({ type, value }) => {
             switch (type) {
                 case 'literal':
-                    return value;
+                    // Older Node releases return a narrow space in parts where format() uses a space.
+                    return value.replaceAll('\u202f', ' ');
                 case 'month':
                     return '{month}';
                 case 'year':
