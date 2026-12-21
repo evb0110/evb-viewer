@@ -309,6 +309,23 @@ impl Rail {
 }
 
 impl Viewer {
+    /// Applies a wheel scroll delta to the PDF thumbnail rail using the shared
+    /// reader wheel normalization (`wheel::pixel_delta`: 120 px/notch on Linux,
+    /// 100 px/notch on Windows, pixel deltas unchanged).
+    fn scroll_rail_wheel(&mut self, delta: gpui::ScrollDelta) {
+        let delta = super::wheel::pixel_delta(delta);
+        self.rail.scroll -= f32::from(delta.y);
+        self.rail.note_manual_interaction(Instant::now());
+        self.rested = false;
+        // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
+        if self.rail.dropping.is_some()
+            && let Some(py) = self.rail.drag_pointer_y
+        {
+            let content_y =
+                f64::from(py - f32::from(self.rail.origin.y)) + f64::from(self.rail.scroll);
+            self.rail.dropping = Some(self.rail.slot_at(content_y));
+        }
+    }
     fn ensure_rail_layout(&mut self, inner: f64) {
         let (doc_id, pages_gen) = self.layout_identity();
         let key = RailLayoutKey {
@@ -1168,18 +1185,7 @@ impl Viewer {
                 }),
             )
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
-                let delta = event.delta.pixel_delta(px(super::LINE));
-                viewer.rail.scroll -= f32::from(delta.y);
-                viewer.rail.note_manual_interaction(Instant::now());
-                viewer.rested = false;
-                // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
-                if viewer.rail.dropping.is_some()
-                    && let Some(py) = viewer.rail.drag_pointer_y
-                {
-                    let content_y = f64::from(py - f32::from(viewer.rail.origin.y))
-                        + f64::from(viewer.rail.scroll);
-                    viewer.rail.dropping = Some(viewer.rail.slot_at(content_y));
-                }
+                viewer.scroll_rail_wheel(event.delta);
                 cx.notify();
             }))
             // Right-clicking empty rail background opens the ui::Menu page menu at the pointer.
@@ -1701,6 +1707,49 @@ mod tests {
             assert!(
                 !viewer.rested,
                 "auto-follow scroll must mark viewport un-rested so new thumbnails settle"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn rail_wheel_uses_shared_pixel_delta_matching_stable_notch_distance(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::ScrollDelta;
+        let expected_notch: f32 = if cfg!(target_os = "linux") {
+            120.0
+        } else if cfg!(windows) {
+            100.0
+        } else {
+            super::super::LINE * 3.0
+        };
+        super::super::tab::tests::with_reader(cx, |viewer, _, _| {
+            viewer.rail.scroll = 0.0;
+            viewer.scroll_rail_wheel(ScrollDelta::Lines(point(0.0, -3.0)));
+            assert!(
+                (viewer.rail.scroll - expected_notch).abs() < 1e-4,
+                "PDF rail one notch should scroll {expected_notch} px, got {}",
+                viewer.rail.scroll
+            );
+
+            // Precise pixel deltas pass through unchanged.
+            viewer.scroll_rail_wheel(ScrollDelta::Pixels(point(px(0.0), px(-37.5))));
+            assert!(
+                (viewer.rail.scroll - (expected_notch + 37.5)).abs() < 1e-4,
+                "pixel deltas should pass through unchanged"
+            );
+
+            // Scan rail uses the exact same shared converter.
+            let scan_scroll = viewer.scroll_scan_rail_wheel(ScrollDelta::Lines(point(0.0, -3.0)));
+            assert!(
+                (scan_scroll - expected_notch).abs() < 1e-4,
+                "scan rail one notch should scroll {expected_notch} px, got {scan_scroll}"
+            );
+            let scan_after_px =
+                viewer.scroll_scan_rail_wheel(ScrollDelta::Pixels(point(px(0.0), px(-37.5))));
+            assert!(
+                (scan_after_px - (expected_notch + 37.5)).abs() < 1e-4,
+                "scan rail pixel deltas should pass through unchanged"
             );
         });
     }
