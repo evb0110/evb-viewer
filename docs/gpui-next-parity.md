@@ -92,6 +92,10 @@ The reports cover 222 behaviours: 89 present, 57 partial, 60 missing and 16 diff
 - **Why.** C ran at about 2 wd per day under the two-worker limit, not the 3 assumed, which put it past day 18. Moving 13.5 wd leaves C with 32.5 wd: hotfixes, C1–C6, C10, the `viewport.rs` split and releases.
 - **Unchanged.** C still owns `ui/`, theme, menus, windows, tabs, session and releases. D asks C for a crate, a command or a wrapper change (D35).
 
+**D39. A fifth track (owner, 21 December 2026).** The owner allowed "one more neon implementer".
+- **Track E, Gemini Neon (a third Neon thread).** Takes C4 menus and the command path, C5 toolbar and status bar, and C6 sidebar shell, in that order, with Track B's subagent allowance. C6's Search tab PR (handoff 12) comes early in C6.
+- **What C keeps.** Hotfixes (done), C1 (done), C2, C3, C10, releases and coordination: about 18.5 wd.
+
 ## 1. Rules
 
 1. **Acceptance.** A stage's rows are its audit rows plus its accepted second-review items in section 7. "Done when" is the binding acceptance. Every Partial and Missing row has an owning stage or a section 5 entry (see section 6).
@@ -207,7 +211,7 @@ Shared files:
 
 ### 2.4 Track C · orchestrator · 46 wd · days 1–18
 
-Under D38, Track D (Gemini Neon) runs the C0 queue, C7, C8 and C9 below. The orchestrator keeps the hotfixes, C1–C6, C10 and releases (32.5 wd).
+Under D38, Track D (Gemini Neon) runs the C0 queue, C7, C8 and C9 below; under D39, Track E (Gemini Neon) runs C4, C5 and C6. The orchestrator keeps the hotfixes, C1–C3, C10 and releases.
 
 **C0. Hotfixes and safety queue** · 4.5 wd for the queue · days 1–3
 
@@ -343,7 +347,7 @@ Expected release points (D37). A release goes out earlier or later as stages lan
 - To N3: hotfix 2 merged → C1's library PR (day 3) → C2 chrome (day 7).
 - To the end: Track A's serial chain A1 → A2 → A3 → A4 → A5 → A6 (day 15), level with B6, then C10 and N7 (day 18). A7 does not gate N7; if it is late it ships in a later Nightly.
 
-**Estimate.** About 103 worker-days: 24.5 for A, 32.5 for B, 32.5 for C and 13.5 for D (D38). That is 20 fewer than the 123 before the simplification. Calendar time is about 18 working days, under four weeks, with no allowance for holidays. Re-estimate after C1 and at N4. If C1 falls back to option B (D32), add 3–5 weeks to C2–C5.
+**Estimate.** About 103 worker-days: 24.5 for A, 32.5 for B, 18.5 for C, 13.5 for D (D38) and 14 for E (D39). That is 20 fewer than the 123 before the simplification. Calendar time is about 18 working days, under four weeks, with no allowance for holidays. Re-estimate after C1 and at N4. If C1 falls back to option B (D32), add 3–5 weeks to C2–C5.
 
 ## 4. Visual check
 
