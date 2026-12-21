@@ -130,6 +130,8 @@ The reports cover 222 behaviours: 89 present, 57 partial, 60 missing and 16 diff
   - drop the `cx.try_global::<gpui_component::theme::Theme>()` fallback in `ui/toast.rs` once workspace tests call `ui::install(cx)` (Track D / E);
   - unify title-row right-end reservation between pane actions and `InWindowMenuBar` (Track F / E).
 
+**D48. Continuous Fit Width ignores extreme width outliers (deliberate difference from Stable ADR 0006).** In Next, when continuous Fit Width runs with `equalizePageWidths` off, each row shape (single/facing, after rotation) takes the median row width and computes its fit base as the widest row `<= 2×` that median (inclusive with float tolerance `1e-6`). Wider outlier rows (for example, a handful of wrong-DPI oversized scans in a long book) do not shrink the Fit Width scale and scroll sideways instead, while ordinary pages stay centred and fully visible via existing `visible_horizontal_bounds` (zero sideways drift during vertical scroll, automatic re-centering when leaving an outlier page). Ordinary mixes such as portrait+landscape A4 (`1.41×`) and A4+A3 foldouts (`2×`), majority-wide documents, paged mode, Fit Height, manual zoom, and `equalizePageWidths` on keep their existing behaviour. Stable's code is not changed.
+
 ## 1. Rules
 
 1. **Acceptance.** A stage's rows are its audit rows plus its accepted second-review items in section 7. "Done when" is the binding acceptance. Every Partial and Missing row has an owning stage or a section 5 entry (see section 6).

@@ -4392,7 +4392,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fit_width_and_indicator_match_stable_on_2280_mixed_pages_start_and_end(
+    fn fit_width_ignores_extreme_outliers_and_preserves_centering_and_anchors_on_2280_pages(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, window, cx| {
@@ -4435,21 +4435,71 @@ mod tests {
             assert!(!focus_manual.actual_size);
             assert_eq!(viewer.zoom_label(), "115%");
 
-            // Continuous Fit Width without equalization matches Stable ADR 0006 (widest row -> 34%).
+            // D48: Continuous Fit Width with equalize off ignores the 8.86x outliers
+            // (4094 > 2 * 462) and fits the ordinary 462 pt pages (~301% instead of 34%),
+            // invariant across ordinary pages (1, 2275) and the outlier page itself (500).
             viewer.zoom_to(Zoom::FitWidth, viewer.centre());
             viewer.prepare(bounds, 1.0, false, cx);
             let focus_fw = viewer.focus_state(window, cx);
             assert!(focus_fw.fit_width);
             assert!(!focus_fw.fit_height);
-            let expected_raw_fw = (1432.0 - 40.0) / 4094.0;
-            assert!((viewer.scale(viewer.viewport) - expected_raw_fw).abs() < 1e-6);
-            assert_eq!(viewer.zoom_label(), "34%");
+            let expected_ordinary_fw = (1432.0 - 40.0) / 462.0;
+            assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
+            assert_eq!(viewer.zoom_label(), "301%");
             viewer.jump(1);
             viewer.prepare(bounds, 1.0, false, cx);
-            assert!((viewer.scale(viewer.viewport) - expected_raw_fw).abs() < 1e-6);
+            assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
+            let centered_left = viewer.scroll.left;
+            let geom = viewer.geometry.as_ref().unwrap();
+            let p1_screen_left = geom.page_rects[0].left - centered_left;
+            assert!(
+                (p1_screen_left - (1432.0 - geom.page_rects[0].width) / 2.0).abs() <= 1.0,
+                "ordinary page 1 must be centered on open, got left={p1_screen_left}"
+            );
+
+            // Vertical scrolling across ordinary pages must not drift sideways.
+            viewer.scroll.top += 500.0;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scroll.left - centered_left).abs() < 1e-6);
+
+            // Outlier page 500 keeps the same scale, allows horizontal scroll, and
+            // returning to ordinary pages re-centers automatically instead of stranding.
+            viewer.jump(500);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - expected_ordinary_fw).abs() < 1e-6);
+            let outlier_min_left = viewer
+                .geometry
+                .as_ref()
+                .unwrap()
+                .visible_horizontal_bounds(viewer.scroll.top, None);
+            assert!(
+                outlier_min_left.1 - outlier_min_left.0 > 1000.0,
+                "outlier page 500 must be reachable by horizontal scroll"
+            );
+            viewer.scroll.left = outlier_min_left.1;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scroll.left - outlier_min_left.1).abs() <= 1.0);
+            viewer.jump(502);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(
+                (viewer.scroll.left - centered_left).abs() <= 1.0,
+                "returning to ordinary page must re-center instead of staying stranded"
+            );
+
+            // Resize, rotation, and re-applying Fit Width preserve page and anchor.
+            let narrower = Bounds::new(point(px(0.), px(0.)), size(px(1100.), px(790.)));
+            viewer.prepare(narrower, 1.0, false, cx);
+            assert_eq!(viewer.page, 502);
+            viewer.rotate(90);
+            viewer.prepare(narrower, 1.0, false, cx);
+            assert_eq!(viewer.page, 502);
+            viewer.rotate(270);
+            viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 502);
 
             // Enabling equalizePageWidths clamps the 4094 pt outlier by 1/8 -> 511.75 pt (272%),
-            // filling the viewport at both start and end (matching Stable L06).
+            // unchanged from Stable L06.
             viewer.set_equalize_widths(true);
             viewer.prepare(bounds, 1.0, false, cx);
             let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
@@ -4464,6 +4514,9 @@ mod tests {
             viewer.set_continuous(false);
             viewer.prepare(bounds, 1.0, false, cx);
             assert!((viewer.scale(viewer.viewport) - (1432.0 - 40.0) / 462.0).abs() < 1e-6);
+            viewer.jump(500);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!((viewer.scale(viewer.viewport) - (1432.0 - 40.0) / 4094.0).abs() < 1e-6);
 
             // Fit Height highlights only Fit Height; manual zoom clears it.
             viewer.zoom_to(Zoom::FitHeight, viewer.centre());
