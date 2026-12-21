@@ -63,6 +63,7 @@ mod shell;
 mod store;
 mod text_layout;
 mod tiles;
+mod ui;
 mod view_check;
 mod viewport;
 mod viewport_djvu;
