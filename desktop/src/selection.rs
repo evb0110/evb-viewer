@@ -13,7 +13,7 @@
 mod geometry;
 pub(crate) mod layer;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use geometry::Run;
 use serde::Deserialize;

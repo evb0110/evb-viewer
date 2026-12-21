@@ -41,7 +41,7 @@ impl Layer {
             });
         }
         // Use the same validated, complete range as Copy and the painted
-        // highlight. An unmounted or unread interior page invalidates both.
+        // highlight. Only endpoints in this frame can map to actual nodes.
         let selected = self.selected();
         let (first, start) = selected.first()?;
         let (last, end) = selected.last()?;

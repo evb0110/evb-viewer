@@ -317,11 +317,110 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
     assert_eq!(range.focus.node, accesskit::NodeId(10));
     assert_eq!(range.focus.character_index, 1);
     text.place([placed(1)].into_iter());
-    assert!(text.copy_text().is_empty());
-    assert!(text.reading_selection().is_none());
-    assert!(!text.extend(pointer(140., 92.)));
+    assert_eq!(text.copy_text(), "ﬃce\nA😀");
+    assert!(text.reading_selection().unwrap().finish().is_none());
+    assert!(text.extend(pointer(150., 92.)));
+    assert_eq!(text.copy_text(), "A😀");
     text.place(std::iter::empty());
+    assert_eq!(text.copy_text(), "A😀");
+    text.clear();
     assert_eq!(text.bytes(), 0);
+}
+
+#[test]
+fn scrolling_past_both_ends_retains_text_but_no_page_targets() {
+    let mut text = layer::Layer::default();
+    for n in 1..=3 {
+        text.place([placed(n)].into_iter());
+        assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
+        text.receive(
+            n as u64,
+            n as u64,
+            Some(layer::PageData::Text(inventory("emoji"))),
+        );
+        if n == 1 {
+            text.begin(pointer(110., 92.), 1);
+        } else {
+            assert!(text.extend(pointer(130., 92. + (n - 1) as f32 * 812.)));
+        }
+    }
+    text.end();
+    let expected = "😀\nA😀\nA😀";
+    assert_eq!(text.copy_text(), expected);
+    let bytes = text.bytes();
+    text.place(std::iter::empty());
+    assert_eq!(text.copy_text(), expected);
+    assert_eq!(text.bytes(), bytes);
+    assert!(text.pdf_point(pointer(110., 92.)).is_none());
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.copy_text(), expected);
+    assert_eq!(text.bytes(), bytes);
+    assert_eq!(text.request(5, 1).unwrap()["kind"], "structure");
+    text.clear();
+    assert_eq!(text.bytes(), bytes / 3);
+}
+
+pub(crate) fn linked_page(annotations: Value) -> layer::Layer {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Structure(None)));
+    text.request(1, 1);
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({"kind":"annotations","annotations":annotations})),
+    );
+    text
+}
+
+#[test]
+fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
+    let mut text = linked_page(json!([
+        {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]}
+    ]));
+    let from = pointer(110., 92.);
+    let to = pointer(130., 92.);
+    assert_eq!(text.cursor(from), gpui::CursorStyle::PointingHand);
+    assert_eq!(text.cursor(pointer(450., 92.)), gpui::CursorStyle::Arrow);
+    text.begin(from, 1);
+    let link = text.release(pointer(113., 96.)).unwrap();
+    assert_eq!(text.link_target(link), Some(2));
+    assert!(text.copy_text().is_empty());
+    let mut after_jump = text.clone();
+    after_jump.place(std::iter::empty());
+    assert_eq!(after_jump.bytes(), 0, "a click keeps no selected text");
+    text.begin(from, 1);
+    assert!(text.release(to).is_none(), "release alone can end a drag");
+    assert_eq!(text.copy_text(), "😀");
+    text.begin(from, 1);
+    text.extend(to);
+    assert!(
+        text.release(from).is_none(),
+        "returning to the start is still a drag"
+    );
+    text.shift_click(to);
+    assert!(text.release(to).is_none());
+    assert_eq!(text.copy_text(), "😀");
+    assert!(!text.dragging());
+}
+
+#[test]
+fn a_drag_accelerates_outside_the_view_and_stops_on_release() {
+    let mut text = linked_page(json!([]));
+    let viewport = gpui::Bounds::from_corners(pointer(0., 20.), pointer(612., 300.));
+    let start = pointer(110., 92.);
+    assert_eq!(text.cursor(start), gpui::CursorStyle::IBeam);
+    text.begin(start, 1);
+    assert_eq!(text.drag_edge(viewport, start), 0.);
+    let near = text.drag_edge(viewport, pointer(130., 310.));
+    assert!(near > 0.);
+    assert!(text.drag_edge(viewport, pointer(130., 352.)) > near);
+    assert_eq!(text.drag_edge(viewport, pointer(130., 10.)), -near);
+    text.release(start);
+    assert_eq!(text.drag_edge(viewport, pointer(130., 352.)), 0.);
 }
 
 #[test]

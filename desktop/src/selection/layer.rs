@@ -206,13 +206,23 @@ pub(crate) struct LinkKey {
 
 pub(crate) type LinkAction = (accesskit::NodeId, LinkKey);
 
+#[derive(Clone, Copy)]
+enum Drag {
+    Text,
+    /// A click is still possible while within Stable's five-pixel slop.
+    Link(Point<Pixels>, LinkKey),
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pages: BTreeMap<usize, Page>,
+    /// Selected pages that left the viewport. Only their text survives, so
+    /// the old page's hit boxes and links can never take pointer input.
+    retained: BTreeMap<usize, Arc<Inventory>>,
     pending: Option<(u64, usize, Read)>,
     pub read_notes: bool,
     range: Option<(End, End)>,
-    dragging: bool,
+    drag: Option<Drag>,
     focused_link: Option<LinkKey>,
 }
 
@@ -223,7 +233,10 @@ impl Layer {
             let number = placement.number;
             let mut page = old.remove(&number).unwrap_or_else(|| Page {
                 placement,
-                state: State::Waiting,
+                state: self
+                    .retained
+                    .remove(&number)
+                    .map_or(State::Waiting, State::Ready),
                 notes: Arc::default(),
                 next_index: Some(0),
                 link_index: Some(0),
@@ -233,10 +246,14 @@ impl Layer {
             page.placement = placement;
             self.pages.insert(number, page);
         }
-        if let Some((a, b)) = self.range
-            && (old.contains_key(&a.page) || old.contains_key(&b.page))
-        {
-            self.clear();
+        if let Some((a, b)) = self.range {
+            for (number, page) in old {
+                if (a.page.min(b.page)..=a.page.max(b.page)).contains(&number)
+                    && let State::Ready(text) = page.state
+                {
+                    self.retained.insert(number, text);
+                }
+            }
         }
     }
 
@@ -439,7 +456,12 @@ impl Layer {
                         _ => 0,
                     }
             })
-            .sum()
+            .sum::<usize>()
+            + self
+                .retained
+                .values()
+                .map(|text| text.retained_bytes())
+                .sum::<usize>()
     }
 
     pub fn status(&self, number: usize) -> &'static str {
@@ -485,17 +507,33 @@ impl Layer {
         Some(super::geometry::inverse(place.matrix, pointer))
     }
 
-    /// The page a link under the pointer opens.
-    pub fn link_at(&self, position: Point<Pixels>) -> Option<usize> {
+    fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
         let (number, [x, y]) = self.pdf_point(position)?;
-        self.pages[&number].links.iter().find_map(|link| {
-            let [l, b, r, t] = link.rect;
-            let inside = x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t);
-            match link.target {
-                Target::Page(page) if inside => Some(page),
-                _ => None,
-            }
-        })
+        self.pages[&number]
+            .links
+            .iter()
+            .enumerate()
+            .find_map(|(index, link)| {
+                let [l, b, r, t] = link.rect;
+                let inside = x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t);
+                (inside && matches!(link.target, Target::Page(_))).then_some(LinkKey {
+                    page: number,
+                    index,
+                })
+            })
+    }
+
+    pub fn cursor(&self, position: Point<Pixels>) -> gpui::CursorStyle {
+        if self.link_key(position).is_some() {
+            return gpui::CursorStyle::PointingHand;
+        }
+        if let Some((page, pdf)) = self.pdf_point(position)
+            && let State::Ready(text) = &self.pages[&page].state
+            && text.runs.iter().any(|run| run.hit(pdf).is_some())
+        {
+            return gpui::CursorStyle::IBeam;
+        }
+        gpui::CursorStyle::Arrow
     }
 
     fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
@@ -579,6 +617,7 @@ impl Layer {
     /// A press: one click starts a drag, two select the word and three
     /// the line under the pointer.
     pub fn begin(&mut self, position: Point<Pixels>, clicks: usize) {
+        self.retained.clear();
         let anchor = self.hit(position);
         self.range = anchor.map(|anchor| {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
@@ -595,28 +634,98 @@ impl Layer {
             };
             (at(start), at(end))
         });
-        self.dragging = self.range.is_some() && clicks < 2;
+        self.drag = if clicks != 1 {
+            None
+        } else if let Some(link) = self.link_key(position) {
+            Some(Drag::Link(position, link))
+        } else {
+            self.range.map(|_| Drag::Text)
+        };
+    }
+
+    /// Shift-click keeps the original anchor, even if it's now offscreen.
+    pub fn shift_click(&mut self, position: Point<Pixels>) {
+        if let Some((anchor, _)) = self.range
+            && let Some(focus) = self.hit(position)
+        {
+            self.set_focus(anchor, focus);
+            self.drag = Some(Drag::Text);
+        } else {
+            self.begin(position, 1);
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Extend at the edge of the visible page, then advance by a fraction
+    /// of the overrun. Let a newly exposed page supply its text first.
+    pub fn drag_edge(&mut self, viewport: Bounds<Pixels>, position: Point<Pixels>) -> f64 {
+        if self.drag.is_none() || viewport.size.height <= px(1.) {
+            return 0.;
+        }
+        let edge = position.y.clamp(viewport.top(), viewport.bottom());
+        let outside = f64::from(f32::from(position.y - edge));
+        if outside == 0. {
+            return 0.;
+        }
+        let at = point(position.x, edge.min(viewport.bottom() - px(1.)));
+        if let Some((page, _)) = self.pdf_point(at)
+            && !self.settled(page)
+        {
+            return 0.;
+        }
+        self.extend(at);
+        outside.signum() * (outside.abs() * 0.25).clamp(1., 32.)
     }
 
     pub fn extend(&mut self, position: Point<Pixels>) -> bool {
-        if self.dragging
-            && let Some((anchor, old)) = self.range
-            && let Some(focus) = self.hit(position)
-            && focus != old
-        {
-            self.range = Some((anchor, focus));
-            return true;
+        match self.drag {
+            None => return false,
+            Some(Drag::Link(start, _)) => {
+                let delta = position - start;
+                if f32::from(delta.x).hypot(f32::from(delta.y)) <= 5. {
+                    return false;
+                }
+                self.drag = Some(Drag::Text);
+            }
+            Some(Drag::Text) => {}
         }
-        false
+        let (Some((anchor, old)), Some(focus)) = (self.range, self.hit(position)) else {
+            return false;
+        };
+        if focus != old {
+            self.set_focus(anchor, focus);
+        }
+        focus != old
+    }
+
+    fn set_focus(&mut self, anchor: End, focus: End) {
+        self.range = Some((anchor, focus));
+        let pages = anchor.page.min(focus.page)..=anchor.page.max(focus.page);
+        self.retained.retain(|number, _| pages.contains(number));
+    }
+
+    pub fn release(&mut self, position: Point<Pixels>) -> Option<LinkKey> {
+        self.extend(position);
+        match self.drag.take() {
+            Some(Drag::Link(_, key)) if self.link_key(position) == Some(key) => {
+                self.range = None;
+                Some(key)
+            }
+            _ => None,
+        }
     }
 
     pub fn end(&mut self) {
-        self.dragging = false;
+        self.drag = None;
     }
 
     pub fn clear(&mut self) {
         self.end();
         self.range = None;
+        self.retained.clear();
     }
 
     /// Selects the text of every page whose text is here, in order.
@@ -632,7 +741,8 @@ impl Layer {
         let (Some((first, _)), Some((last, end))) = (ready().next(), ready().next_back()) else {
             return false;
         };
-        self.dragging = false;
+        self.end();
+        self.retained.clear();
         self.range = Some((
             End {
                 page: first,
@@ -655,8 +765,12 @@ impl Layer {
         let (first, last) = (a.min(b), a.max(b));
         let mut result = Vec::new();
         for number in first.page..=last.page {
-            let Some(State::Ready(text)) = self.pages.get(&number).map(|p| &p.state) else {
-                return Vec::new();
+            let text = match self.pages.get(&number).map(|p| &p.state) {
+                Some(State::Ready(text)) => text,
+                _ => match self.retained.get(&number) {
+                    Some(text) => text,
+                    None => return Vec::new(),
+                },
             };
             let start = if number == first.page {
                 first.offset
