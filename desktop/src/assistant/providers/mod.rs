@@ -532,6 +532,8 @@ pub enum Event {
         text: String,
     },
     Tool(String),
+    /// A tool call returned: the turn goes on without it.
+    ToolDone,
     Done,
     Interrupted,
     Failed(String),
