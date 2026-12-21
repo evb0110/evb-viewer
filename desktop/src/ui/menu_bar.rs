@@ -14,10 +14,10 @@
 use super::chrome;
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
-    Anchor, App, Context, DismissEvent, Entity, FocusHandle, Focusable, Font, FontWeight, Global,
-    InteractiveElement, IntoElement, MouseButton, OwnedMenu, OwnedMenuItem, ParentElement, Pixels,
-    Render, Role, StatefulInteractiveElement, Styled, Subscription, TextRun, WeakEntity, Window,
-    WindowId, anchored, deferred, div, prelude::FluentBuilder, px, svg,
+    anchored, deferred, div, prelude::FluentBuilder, px, svg, Anchor, App, Context, DismissEvent,
+    Entity, FocusHandle, Focusable, Font, FontWeight, Global, InteractiveElement, IntoElement,
+    MouseButton, OwnedMenu, OwnedMenuItem, ParentElement, Pixels, Render, Role,
+    StatefulInteractiveElement, Styled, Subscription, TextRun, WeakEntity, Window, WindowId,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use std::collections::HashMap;
@@ -30,6 +30,21 @@ const ITEM_HEIGHT: f32 = 24.;
 const ITEM_PADDING_X: f32 = 6.;
 const ITEM_GAP: f32 = 1.;
 const BAR_PADDING_X: f32 = 2.;
+const POPUP_MARGIN: f32 = 8.;
+const POPUP_CHROME_Y: f32 = 4.;
+const MIN_POPUP_HEIGHT: f32 = 96.;
+
+/// Maximum height of a top-level menu dropdown so it stays strictly below the
+/// title row and inside the visible window (including Linux CSD shadow insets)
+/// without triggering `anchored`'s upward snap over its own trigger label.
+fn dropdown_max_height(window: &Window) -> Pixels {
+    let paddings = gpui_component::window_paddings(window);
+    let inset = window.client_inset().unwrap_or(px(0.));
+    let top = paddings.top.max(inset);
+    let bottom = paddings.bottom.max(inset);
+    (window.viewport_size().height - top - bottom - px(chrome::ROW + POPUP_MARGIN + POPUP_CHROME_Y))
+        .max(px(MIN_POPUP_HEIGHT))
+}
 
 #[derive(Default)]
 struct MenuBarRegistry {
@@ -244,6 +259,8 @@ struct InWindowMenuBar {
     selected: Option<usize>,
     action_context: Option<FocusHandle>,
     popup: Option<(usize, Entity<PopupMenu>, Subscription)>,
+    #[cfg(test)]
+    popup_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
 }
 
 impl InWindowMenuBar {
@@ -254,6 +271,8 @@ impl InWindowMenuBar {
             selected: None,
             action_context: None,
             popup: None,
+            #[cfg(test)]
+            popup_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
         }
     }
 
@@ -301,7 +320,11 @@ impl InWindowMenuBar {
             return;
         }
         let next = if forward {
-            if selected + 1 >= len { 0 } else { selected + 1 }
+            if selected + 1 >= len {
+                0
+            } else {
+                selected + 1
+            }
         } else if selected == 0 {
             len - 1
         } else {
@@ -327,7 +350,7 @@ impl InWindowMenuBar {
         self.popup = None;
         if let Some(ix) = ix {
             let action_context = self.action_context.clone();
-            let max_h = (window.viewport_size().height - px(chrome::ROW + 16.)).max(px(160.));
+            let max_h = dropdown_max_height(window);
             let popup = if self.compact {
                 let all = menus.clone();
                 let label = cx
@@ -451,7 +474,7 @@ impl Render for InWindowMenuBar {
                             .child(deferred(
                                 anchored()
                                     .anchor(Anchor::TopLeft)
-                                    .snap_to_window_with_margin(px(8.))
+                                    .snap_to_window_with_margin(px(POPUP_MARGIN))
                                     .child(div().occlude().child(popup)),
                             )),
                     )
@@ -515,6 +538,18 @@ impl Render for InWindowMenuBar {
                     .when_some(popup, |d, popup| {
                         // Position the dropdown directly below the title row so
                         // top-level menu labels remain visible while browsing.
+                        #[cfg(test)]
+                        let probe = self.popup_bounds.clone();
+                        let container = div().relative().occlude().child(popup);
+                        #[cfg(test)]
+                        let container = container.child(
+                            gpui::canvas(
+                                move |bounds, _, _| probe.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        );
                         d.child(
                             div()
                                 .absolute()
@@ -523,8 +558,8 @@ impl Render for InWindowMenuBar {
                                 .child(deferred(
                                     anchored()
                                         .anchor(Anchor::TopLeft)
-                                        .snap_to_window_with_margin(px(8.))
-                                        .child(div().occlude().child(popup)),
+                                        .snap_to_window_with_margin(px(POPUP_MARGIN))
+                                        .child(container),
                                 )),
                         )
                     })
@@ -537,7 +572,7 @@ mod tests {
     use super::*;
     use crate::shell::settings::Settings;
     use gpui::{
-        Menu, MenuItem, Modifiers, ModifiersChangedEvent, TestAppContext, VisualTestContext, size,
+        size, Menu, MenuItem, Modifiers, ModifiersChangedEvent, TestAppContext, VisualTestContext,
     };
 
     gpui::actions!(menu_bar_test, [TestPing]);
@@ -721,5 +756,95 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    struct FramedHarness {
+        focus: FocusHandle,
+        inset: Pixels,
+    }
+
+    impl Render for FramedHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if self.inset > px(0.) {
+                window.set_client_inset(self.inset);
+            }
+            let theme = Theme::new(false);
+            let slot = slot_for_window(theme, window, cx);
+            div()
+                .id("framed-harness")
+                .track_focus(&self.focus)
+                .size_full()
+                .p(self.inset)
+                .child(
+                    div()
+                        .size_full()
+                        .when(self.inset > px(0.), |d| d.border_1())
+                        .children(slot.map(|s| s.element)),
+                )
+        }
+    }
+
+    fn assert_tall_view_menu_fits(cx: &mut TestAppContext, viewport_height: f32, inset: f32) {
+        let inset = px(inset);
+        let handle = cx.open_window(
+            size(px(1280.) + inset * 2., px(viewport_height)),
+            |window, cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                FramedHarness { focus, inset }
+            },
+        );
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+
+        // Open File (F10), then cycle to View (Right).
+        vcx.simulate_keystrokes("f10 right");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+
+        let window_id = vcx.update(|window, _| window.window_handle().window_id());
+        let bar = vcx
+            .update(|_, cx| cx.global::<MenuBarRegistry>().get_bar(window_id))
+            .expect("menu bar registered");
+        let bounds = bar
+            .read_with(&vcx, |b, _| b.popup_bounds.get())
+            .expect("View popup bounds recorded");
+        let border = if inset > px(0.) { px(1.) } else { px(0.) };
+        let title_row_bottom = inset + border + px(chrome::ROW);
+        let visible_bottom = px(viewport_height) - inset - border;
+        assert!(
+            bounds.top() >= title_row_bottom,
+            "tall View menu must stay below the title row ({title_row_bottom:?}), got {bounds:?}"
+        );
+        assert!(
+            bounds.bottom() <= visible_bottom,
+            "tall View menu must stay inside the visible window ({visible_bottom:?}), got {bounds:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn tall_view_menu_scrolls_below_title_row_in_840px_csd_window(cx: &mut TestAppContext) {
+        let mut view_items = Vec::new();
+        for ix in 0..28 {
+            if ix > 0 && ix % 4 == 0 {
+                view_items.push(MenuItem::separator());
+            }
+            view_items.push(MenuItem::action(format!("View Command {ix}"), TestPing));
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            cx.set_menus(vec![
+                Menu::new("File").items([MenuItem::action("Open", TestPing)]),
+                Menu::new("View").items(view_items),
+            ]);
+        });
+        // Mirror a 1280x840 visible Linux CSD window surrounded by gpui-component's
+        // 20 px WindowBorder shadow on all four sides (1320x880 viewport).
+        assert_tall_view_menu_fits(cx, 880., 20.);
+        // Also verify a short 480 px window without client inset (Windows / SSD).
+        assert_tall_view_menu_fits(cx, 480., 0.);
     }
 }
