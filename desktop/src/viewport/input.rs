@@ -26,7 +26,8 @@ impl Viewer {
     }
 
     pub(super) fn cancel_annotation(&mut self) -> bool {
-        self.take_carry().is_some()
+        self.cancel_label()
+            || self.take_carry().is_some()
             || self.editor.stroke.take().is_some()
             || self.editor.sketch.take().is_some()
     }
@@ -36,9 +37,11 @@ impl Viewer {
     pub(super) fn release_annotation(
         &mut self,
         position: Point<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        (self.sketch_to(position) && self.sketch_end(cx))
+        self.finish_label(position, window, cx)
+            || (self.sketch_to(position) && self.sketch_end(cx))
             || (self.stroke_to(position) && self.stroke_end(cx))
             || (self.carry_to(position) && self.drop_carry(cx))
     }
@@ -154,7 +157,7 @@ impl Viewer {
                 cx.notify();
             }),
         )
-        .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+        .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
             if viewer.capture.active() {
                 if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
                     cx.notify();
@@ -164,11 +167,12 @@ impl Viewer {
             // When capture ended just before mouse-up, the first move
             // without the button is our release. A later up is a no-op.
             let editing = if event.dragging() {
-                viewer.sketch_to(event.position)
+                viewer.label_to(event.position)
+                    || viewer.sketch_to(event.position)
                     || viewer.stroke_to(event.position)
                     || viewer.carry_to(event.position)
             } else {
-                viewer.release_annotation(event.position, cx)
+                viewer.release_annotation(event.position, window, cx)
             };
             if editing {
                 cx.notify();

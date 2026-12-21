@@ -1,0 +1,191 @@
+//! A clicked label sizes itself to the field. Dragging chooses the wrap
+//! width instead. Both use marker space, including the page's own rotation.
+use super::{Action, Context, Field, NoteDraft, PageBox, Pixels, Point, Viewer, Window, style};
+use crate::pilot_edit::geometry::{Rect, marker_point};
+use crate::pilot_edit::label_height;
+
+#[derive(Clone, Copy)]
+pub(super) struct Label {
+    number: usize,
+    page: PageBox,
+    size: f64,
+    press: Point<Pixels>,
+    anchor: [f64; 2],
+    end_x: Option<f64>,
+}
+
+impl Label {
+    pub(super) fn new(
+        number: usize,
+        page: PageBox,
+        pdf: [f64; 2],
+        press: Point<Pixels>,
+        size: f64,
+    ) -> Self {
+        Self {
+            number,
+            page,
+            size,
+            press,
+            anchor: marker_point(page, pdf),
+            end_x: None,
+        }
+    }
+
+    fn em(self) -> [f64; 2] {
+        let (_, w, h) =
+            crate::layout::page_transform(self.page.view_box, 1., 1., self.page.rotation);
+        [self.size / w, self.size / h]
+    }
+
+    fn initial(self) -> Rect {
+        let [x, y] = self.anchor;
+        let [em_x, em_y] = self.em();
+        let end = self.end_x.unwrap_or(x);
+        let width = (end - x).abs().max(2. * em_x).min(1.);
+        let height = (label_height(1) * em_y).min(1.);
+        let left = if end < x { x - width } else { x };
+        Rect {
+            left: left.clamp(0., 1. - width),
+            top: y.clamp(0., 1. - height),
+            width,
+            height,
+        }
+    }
+
+    fn available(self) -> f64 {
+        let rect = self.initial();
+        if self.end_x.is_some() {
+            rect.width
+        } else {
+            1. - rect.left
+        }
+    }
+
+    fn sized(self, widest: f64, lines: usize) -> Rect {
+        let mut rect = self.initial();
+        let [em_x, em_y] = self.em();
+        if self.end_x.is_none() {
+            rect.width =
+                ((widest + 0.6) * em_x).clamp(rect.width, self.available().max(rect.width));
+        }
+        rect.height = (label_height(lines) * em_y).clamp(rect.height, 1.);
+        rect.top = rect.top.min(1. - rect.height);
+        rect
+    }
+
+    pub(super) fn fit(self, field: &Field, window: &mut Window) -> Rect {
+        // The PDF writer pads each side by 0.3 em.
+        let (width, lines) = field.measure_note(window, self.available() / self.em()[0] - 0.6);
+        self.sized(width, lines)
+    }
+}
+
+impl Viewer {
+    pub(in crate::viewport) fn cancel_label(&mut self) -> bool {
+        self.editor.placing.take().is_some()
+    }
+
+    pub(in crate::viewport) fn label_to(&mut self, position: Point<Pixels>) -> bool {
+        let Some(label) = &mut self.editor.placing else {
+            return false;
+        };
+        let delta = position - label.press;
+        if (label.end_x.is_some() || f32::from(delta.x).hypot(f32::from(delta.y)) >= 6.)
+            && let Some(pdf) = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.text.pdf_point_on(label.number, position))
+        {
+            label.end_x = Some(marker_point(label.page, pdf)[0].clamp(0., 1.));
+        }
+        true
+    }
+
+    pub(in crate::viewport) fn finish_label(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.label_to(position) {
+            return false;
+        }
+        let label = self.editor.placing.take().unwrap();
+        let color = self.editor.color.unwrap_or(style(Action::TextBox).0);
+        let note = label
+            .initial()
+            .pdf(label.page)
+            .map_err(|message| crate::engine::Error::new("free-text", message))
+            .and_then(|rect| NoteDraft::new(label.number as u32 - 1, label.page, rect, label.size))
+            .map(|note| note.colored(color));
+        self.open_draft(note, Some(label), window, cx)
+    }
+
+    pub(in crate::viewport) fn label_preview(
+        &self,
+        window: &mut Window,
+        cx: &gpui::App,
+    ) -> Option<(usize, Rect)> {
+        if let Some(label) = self.editor.placing {
+            return Some((label.number, label.initial()));
+        }
+        let draft = self.editor.draft.as_ref()?;
+        let label = draft.label?;
+        Some((label.number, label.fit(draft.field.read(cx), window)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px};
+
+    fn label() -> Label {
+        let page = PageBox {
+            view_box: [0., 0., 612., 792.],
+            user_unit: 1.,
+            rotation: 0,
+        };
+        Label::new(1, page, [100., 720.], point(px(50.), px(50.)), 22.)
+    }
+
+    #[test]
+    fn clicks_grow_and_shrink_but_a_drag_holds_the_width() {
+        let mut label = label();
+        let short = label.sized(1., 1);
+        let long = label.sized(17., 7);
+        assert!(short.width * 612. <= 45. && short.height * 792. < 37.);
+        assert!(long.width > short.width && long.height * 792. > 210.);
+        assert_eq!(label.sized(1., 1), short);
+        label.end_x = Some(0.5);
+        let width = 0.5 - 100. / 612.;
+        assert_eq!(label.sized(1., 1).width, width);
+        assert_eq!(label.sized(8., 7).width, width);
+        label.end_x = Some(0.01);
+        assert!((label.initial().left - 0.01).abs() < 1e-10);
+    }
+
+    #[test]
+    fn a_label_stays_in_the_actual_crop_even_on_a_tiny_page() {
+        for rotation in [0, 90, 180, 270] {
+            let tiny = PageBox {
+                view_box: [5., 30., 17., 40.],
+                user_unit: 1.,
+                rotation,
+            };
+            let label = Label::new(1, tiny, [16., 31.], point(px(5.), px(5.)), 22.);
+            assert_eq!(label.initial().pdf(tiny).unwrap(), tiny.view_box);
+            let page = PageBox {
+                view_box: [-35., -47., 500., 660.],
+                user_unit: 2.,
+                rotation,
+            };
+            for point in [[480., -46.], [15., 460.]] {
+                let label = Label::new(1, page, point, label.press, 22.);
+                let [l, b, r, t] = label.sized(25., 11).pdf(page).unwrap();
+                assert!(l >= -35. && r <= 500. && b >= -47. && t <= 660.);
+            }
+        }
+    }
+}

@@ -192,6 +192,34 @@ fn a_press_finds_the_topmost_annotation_of_its_page() {
 }
 
 #[test]
+fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
+    let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let label = &mut imported[1];
+    label["recoveryData"] = json!("original-appearance");
+    let original = kinds::from_parse(label).unwrap();
+    let id = original.identity.id.clone();
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(vec![original], "1").unwrap();
+    let request = |edits: &PilotEdit| kinds::text_box(edits.get(&id).unwrap(), page()).unwrap();
+    edits
+        .update(
+            &id,
+            serde_json::from_value(json!({"text":"new label"})).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(request(&edits)["text"], "new label");
+    assert!(request(&edits).get("originalAppearance").is_none());
+    assert!(edits.undo());
+    assert_eq!(request(&edits)["text"], "box");
+    assert_eq!(
+        request(&edits)["originalAppearance"]["recoveryData"],
+        "original-appearance"
+    );
+    assert!(edits.redo());
+    assert!(request(&edits).get("originalAppearance").is_none());
+}
+
+#[test]
 fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let entities: Vec<Entity> =

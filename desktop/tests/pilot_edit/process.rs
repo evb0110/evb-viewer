@@ -19,6 +19,33 @@ fn fixture_store() -> Store {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR"]
+fn wrapped_label_keeps_its_type_size_in_the_appearance() {
+    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let mut session = PilotEdit::new(root.join("label.pdf"), None);
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let lines = (1..=7)
+        .map(|i| format!("body row {i} for the tall annotation"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let preview = session
+        .free_text(0, page, [80., 520., 350., 616.], 22., &lines)
+        .unwrap();
+    let path = root.join("wrapped.pdf");
+    fs::write(&path, preview).unwrap();
+    let notes = PilotEdit::read_annotations(&path).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].fields["fontSize"], 22.);
+    let rect = &notes[0].fields["rect"];
+    assert!((rect["width"].as_f64().unwrap() * 612. - 270.).abs() < 0.01);
+    assert!(rect["height"].as_f64().unwrap() * 792. > 200.);
+}
+
+#[test]
 #[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR with original.pdf"]
 fn saved_undo_and_redo() {
     let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());

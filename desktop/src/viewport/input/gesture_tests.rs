@@ -54,6 +54,29 @@ fn clean(view: &Entity<Viewer>, cx: &VisualTestContext) {
 }
 
 #[gpui::test]
+fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("label-width", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    let p = at(&view, cx, 0.15, 0.2);
+    let q = at(&view, cx, 0.5, 0.24);
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_mouse_move(q, Left, Modifiers::none());
+    cx.read(|cx| assert!(!view.read(cx).editor.composing()));
+    cx.simulate_mouse_up(q, Left, Modifiers::none());
+    cx.read(|cx| assert!(view.read(cx).editor.composing()));
+    cx.simulate_input("Drag-sized label");
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).note_draft(cx).unwrap().text,
+            "Drag-sized label"
+        )
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn click_jitter_selects_without_a_move_or_an_undo_step(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("carry-jitter", cx);
     let p = saved_square(&view, cx);

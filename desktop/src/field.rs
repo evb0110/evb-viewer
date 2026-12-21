@@ -750,6 +750,25 @@ impl Field {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
     }
 
+    /// Width of the longest visual line in em and the wrapped line count,
+    /// using the same faces and bidi layout as the editor.
+    pub(crate) fn measure_note(&self, window: &mut Window, width_em: f64) -> (f64, usize) {
+        let layout = lay_out(
+            window.text_system(),
+            &self.text,
+            (width_em as f32 * FONT_SIZE).max(1.),
+            self.direction,
+            None,
+            self.ink,
+        );
+        let widest = layout
+            .lines
+            .iter()
+            .filter_map(|line| Some(line.clusters.last()?.right - line.clusters.first()?.left))
+            .fold(0., f32::max);
+        (f64::from(widest / FONT_SIZE), layout.lines.len())
+    }
+
     fn layout(&self, window: &mut Window) -> Layout<Piece> {
         lay_out(
             window.text_system(),

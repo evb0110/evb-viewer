@@ -1462,7 +1462,7 @@ impl Viewer {
             }
             return;
         }
-        if self.release_annotation(event.position, cx) {
+        if self.release_annotation(event.position, window, cx) {
             cx.notify();
             return;
         }
@@ -1591,6 +1591,7 @@ impl Viewer {
                         px(self.origin.1 + (self.viewport.1 / 2.0) as f32),
                     );
                     self.note_pointer(centre, window, cx);
+                    self.finish_label(centre, window, cx);
                 }
                 self.entry.clear();
             }
@@ -2705,7 +2706,7 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if let Some(document) = &viewer.document {
-                            viewer.paint_annotations(window);
+                            viewer.paint_annotations(window, cx);
                             document.text.paint(window, &viewer.search_marks());
                             viewer.text_pointer(window, &entity);
                             if let Source::Djvu(view) = &document.source {

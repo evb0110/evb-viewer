@@ -56,6 +56,15 @@ pub struct Entity {
 const NOT_AUTHORED: [&str; 4] = ["kind", "pageIndex", "deleted", "author"];
 
 impl Entity {
+    /// The imported FreeText appearance belongs to the values it came
+    /// with. Removing it in the command lets Undo restore it with them.
+    fn patch(&mut self, fields: Map<String, Value>) {
+        if self.kind == Kind::TextBox && !fields.is_empty() {
+            self.fields.remove("recoveryData");
+        }
+        self.fields.extend(fields);
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.revision > self.persisted_revision
     }
@@ -370,7 +379,11 @@ fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) ->
             }
         }
     }
-    Entity::from_record(merged)
+    let mut merged = Entity::from_record(merged);
+    if merged.kind == Kind::TextBox && merged.fingerprint() != parsed.fingerprint() {
+        merged.fields.remove("recoveryData");
+    }
+    merged
 }
 
 fn differs(entity: Option<&Entity>, saved: Option<&SavedEntry>) -> bool {
@@ -533,7 +546,7 @@ impl AnnotationStore {
         patch: Map<String, Value>,
         now: i64,
     ) -> Result<AnnotationCommand, Error> {
-        self.change(id, now, |entity| entity.fields.extend(patch))
+        self.change(id, now, |entity| entity.patch(patch))
     }
 
     pub fn delete(&mut self, id: &str, now: i64) -> Result<AnnotationCommand, Error> {
@@ -556,7 +569,7 @@ impl AnnotationStore {
                 return Err(Error::Deleted(id));
             }
             let mut after = before.clone();
-            after.fields.extend(patch);
+            after.patch(patch);
             after.deleted = delete;
             after.revision = before.revision + 1;
             after.fields.insert("modifiedAt".into(), now.into());
