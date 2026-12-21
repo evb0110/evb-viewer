@@ -7,22 +7,22 @@
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, FONT_SIZE_SM, FONT_SIZE_XS,
-    OPACITY_DISABLED, SPACE_3XL, SPACE_6XL, SPACE_LG, SPACE_SM,
+    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_XS,
+    OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_LG, SPACE_SM,
+    TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, PathBuilder, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, fill, point,
-    prelude::FluentBuilder, px, rgb, rgba, size, svg,
+    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathBuilder, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point,
+    prelude::FluentBuilder, px, rgb, rgba, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
 const POPOVER_PRIORITY: usize = 100;
 const POPOVER_MARGIN: f32 = 8.;
-const POPOVER_MAX_HEIGHT: f32 = 280.;
 
 /// Leading icon shown inside a [`Select`] trigger and its dropdown rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,15 +323,23 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             } else {
                 theme.strong_border
             })
+            .when(focused && !disabled, |el| {
+                el.shadow(vec![BoxShadow {
+                    color: theme.primary.opacity(0.25),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(FOCUS_RING_WIDTH),
+                    inset: false,
+                }])
+            })
             .when(disabled, |el| el.opacity(OPACITY_DISABLED))
             .when(!disabled, |el| {
                 el.cursor_pointer().hover(move |s| s.bg(elevated))
             })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_click(move |_, window, cx| {
                 if disabled {
                     return;
                 }
-                cx.stop_propagation();
                 click_entity.update(cx, |this, cx| this.toggle(window, cx));
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -357,7 +365,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(FONT_SIZE_SM))
+                    .text_size(px(TEXT_SIZE_BODY_SM))
                     .text_color(if is_placeholder {
                         theme.dimmed
                     } else {
@@ -386,6 +394,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         if is_open {
             let popup_width = trigger_bounds.size.width.max(px(160.));
             let dismiss_entity = self.entity.clone();
+            let dismiss_trigger_bounds = trigger_bounds_cell.clone();
             let list_key_entity = self.entity.clone();
 
             let mut list = div()
@@ -397,7 +406,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .flex()
                 .flex_col()
                 .min_w(popup_width)
-                .max_h(px(POPOVER_MAX_HEIGHT))
+                .max_h(px(SELECT_CONTENT_MAX_HEIGHT))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .p(px(SPACE_SM))
@@ -405,9 +414,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .rounded(px(CONTROL_RADIUS + 1.))
                 .bg(theme.overlay)
                 .border_1()
-                .border_color(theme.strong_border)
+                .border_color(theme.border)
                 .shadow_md()
-                .on_mouse_down_out(move |_, window, cx| {
+                .on_mouse_down_out(move |event, window, cx| {
+                    // Clicking the trigger itself while open is handled by the
+                    // trigger's `on_click` toggle; closing here would cause a
+                    // close-then-reopen double activation.
+                    if dismiss_trigger_bounds.get().contains(&event.position) {
+                        return;
+                    }
                     dismiss_entity.update(cx, |this, cx| this.close(false, window, cx));
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -475,10 +490,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .px(px(SPACE_3XL))
                     .py(px(SPACE_SM))
                     .rounded(px(CONTROL_RADIUS - 1.))
-                    .when(is_highlighted && !opt_disabled, |el| el.bg(theme.hover))
+                    .when(is_highlighted && !opt_disabled, |el| {
+                        el.bg(theme.accent_soft)
+                    })
                     .when(opt_disabled, |el| el.opacity(OPACITY_DISABLED))
                     .when(!opt_disabled, |el| {
-                        let hover_bg = theme.hover;
+                        let hover_bg = theme.accent_soft;
                         el.cursor_pointer().hover(move |s| s.bg(hover_bg))
                     })
                     .on_hover(move |entered, _, cx| {
@@ -491,11 +508,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             });
                         }
                     })
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .on_click(move |_, window, cx| {
                         if opt_disabled {
                             return;
                         }
-                        cx.stop_propagation();
                         choose_entity.update(cx, |this, cx| this.choose_index(ix, window, cx));
                     });
 
@@ -506,7 +522,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
                     div()
                         .truncate()
-                        .text_size(px(FONT_SIZE_SM))
+                        .text_size(px(TEXT_SIZE_BODY_SM))
                         .font_weight(if is_selected {
                             FontWeight::MEDIUM
                         } else {
@@ -514,6 +530,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         })
                         .text_color(if opt_disabled {
                             theme.muted
+                        } else if is_highlighted {
+                            theme.strong
                         } else {
                             theme.text
                         })
@@ -579,158 +597,226 @@ fn render_icon(icon: &SelectIcon, theme: Theme) -> AnyElement {
 
 /// Renders a crisp 16x16 circular flag badge for Stable's 9 supported locales
 /// (`en`, `ru`, `fr`, `de`, `es`, `it`, `pt`, `pt-BR`, `nl`) using pure GPUI
-/// vector/div geometry (no embedded multi-color image assets).
+/// vector paths clipped mathematically to a circle (GPUI's `overflow_hidden()`
+/// clips only to a rectangle, so every stripe and cross is clipped to the disc
+/// before painting, leaving zero coloured square corners at any DPI).
 fn render_locale_flag(code: &'static str, theme: Theme) -> AnyElement {
-    let inner: AnyElement = match code {
-        "ru" => h_stripes(&[(0xffffff, 1.), (0x0052b4, 1.), (0xd80027, 1.)]),
-        "de" => h_stripes(&[(0x1a1a1a, 1.), (0xd80027, 1.), (0xffda44, 1.)]),
-        "nl" => h_stripes(&[(0xa2001d, 1.), (0xffffff, 1.), (0x0052b4, 1.)]),
-        "es" => h_stripes(&[(0xd80027, 1.), (0xffda44, 2.), (0xd80027, 1.)]),
-        "fr" => v_stripes(&[(0x0052b4, 1.), (0xffffff, 1.), (0xd80027, 1.)]),
-        "it" => v_stripes(&[(0x6da544, 1.), (0xffffff, 1.), (0xd80027, 1.)]),
-        "pt" => div()
-            .relative()
-            .size_full()
-            .flex()
-            .child(div().h_full().w(px(6.5)).bg(rgb(0x6da544)))
-            .child(div().h_full().flex_1().bg(rgb(0xd80027)))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(4.))
-                    .top(px(5.5))
-                    .size(px(5.))
-                    .rounded_full()
-                    .bg(rgb(0xffda44)),
-            )
-            .into_any_element(),
-        "pt-BR" => canvas(
-            |_, _, _| {},
-            |bounds, _, window, _| {
-                window.paint_quad(fill(bounds, rgb(0x6da544)));
-                let cx = bounds.center().x;
-                let cy = bounds.center().y;
-                let rx = bounds.size.width * 0.4;
-                let ry = bounds.size.height * 0.32;
-                let mut diamond = PathBuilder::fill();
-                diamond.move_to(point(cx, cy - ry));
-                diamond.line_to(point(cx + rx, cy));
-                diamond.line_to(point(cx, cy + ry));
-                diamond.line_to(point(cx - rx, cy));
-                diamond.close();
-                if let Ok(path) = diamond.build() {
-                    window.paint_path(path, rgb(0xffda44));
-                }
-                let r = bounds.size.width * 0.2;
-                let circle = Bounds::from_corners(point(cx - r, cy - r), point(cx + r, cy + r));
-                let mut quad = fill(circle, rgb(0x0052b4));
-                quad.corner_radii = gpui::Corners::all(r);
-                window.paint_quad(quad);
-            },
-        )
-        .size_full()
-        .into_any_element(),
-        // Default / "en": Union Jack (circle-flags:gb).
-        _ => canvas(
-            |_, _, _| {},
-            |bounds, _, window, _| {
-                window.paint_quad(fill(bounds, rgb(0x0052b4)));
-                let w = bounds.size.width;
-                let h = bounds.size.height;
-                let ox = bounds.origin.x;
-                let oy = bounds.origin.y;
-                let mut paint_diag = |thickness: f32, color: u32| {
-                    let t = w * thickness;
-                    let mut a = PathBuilder::fill();
-                    a.move_to(point(ox, oy + t));
-                    a.line_to(point(ox + t, oy));
-                    a.line_to(point(ox + w, oy + h - t));
-                    a.line_to(point(ox + w - t, oy + h));
-                    a.close();
-                    if let Ok(p) = a.build() {
-                        window.paint_path(p, rgb(color));
-                    }
-                    let mut b = PathBuilder::fill();
-                    b.move_to(point(ox + w - t, oy));
-                    b.line_to(point(ox + w, oy + t));
-                    b.line_to(point(ox + t, oy + h));
-                    b.line_to(point(ox, oy + h - t));
-                    b.close();
-                    if let Ok(p) = b.build() {
-                        window.paint_path(p, rgb(color));
-                    }
-                };
-                paint_diag(0.16, 0xffffff);
-                paint_diag(0.08, 0xd80027);
-                let cx = bounds.center().x;
-                let cy = bounds.center().y;
-                // White cross
-                window.paint_quad(fill(
-                    Bounds::new(point(ox, cy - h * 0.17), size(w, h * 0.34)),
-                    rgb(0xffffff),
-                ));
-                window.paint_quad(fill(
-                    Bounds::new(point(cx - w * 0.17, oy), size(w * 0.34, h)),
-                    rgb(0xffffff),
-                ));
-                // Red cross
-                window.paint_quad(fill(
-                    Bounds::new(point(ox, cy - h * 0.1), size(w, h * 0.2)),
-                    rgb(0xd80027),
-                ));
-                window.paint_quad(fill(
-                    Bounds::new(point(cx - w * 0.1, oy), size(w * 0.2, h)),
-                    rgb(0xd80027),
-                ));
-            },
-        )
-        .size_full()
-        .into_any_element(),
-    };
-
     div()
+        .relative()
         .size(px(CONTROL_ICON_SM))
         .flex_none()
-        .rounded_full()
-        .overflow_hidden()
-        .border_1()
-        .border_color(theme.border)
-        .child(inner)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_circular_flag(code, bounds, window),
+            )
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border),
+        )
         .into_any_element()
 }
 
-fn h_stripes(bands: &[(u32, f32)]) -> AnyElement {
-    let total: f32 = bands.iter().map(|(_, w)| *w).sum();
-    let mut col = div().size_full().flex().flex_col();
-    for (hex, weight) in bands {
-        col = col.child(
-            div()
-                .w_full()
-                .h(gpui::relative(*weight / total))
-                .bg(rgb(*hex)),
-        );
+const DISC_SIDES: usize = 32;
+
+/// Clips a convex polygon (in normalized `[0..1] x [0..1]` flag space) against
+/// the inscribed regular `DISC_SIDES`-gon of radius `0.5` centred at `(0.5, 0.5)`.
+fn clip_to_disc(poly: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut pts = poly.to_vec();
+    let r = 0.5_f32;
+    let step = std::f32::consts::TAU / DISC_SIDES as f32;
+    for k in 0..DISC_SIDES {
+        let angle = (k as f32 + 0.5) * step;
+        let nx = angle.cos();
+        let ny = angle.sin();
+        // Half-plane: (x - 0.5) * nx + (y - 0.5) * ny <= r * cos(step / 2)
+        let limit = r * (step * 0.5).cos();
+        let mut next = Vec::with_capacity(pts.len() + 1);
+        if pts.is_empty() {
+            return next;
+        }
+        let mut prev = *pts.last().unwrap();
+        let mut prev_d = (prev.0 - 0.5) * nx + (prev.1 - 0.5) * ny - limit;
+        for &curr in &pts {
+            let curr_d = (curr.0 - 0.5) * nx + (curr.1 - 0.5) * ny - limit;
+            if curr_d <= 0.0 {
+                if prev_d > 0.0 {
+                    let t = prev_d / (prev_d - curr_d);
+                    next.push((
+                        prev.0 + t * (curr.0 - prev.0),
+                        prev.1 + t * (curr.1 - prev.1),
+                    ));
+                }
+                next.push(curr);
+            } else if prev_d <= 0.0 {
+                let t = prev_d / (prev_d - curr_d);
+                next.push((
+                    prev.0 + t * (curr.0 - prev.0),
+                    prev.1 + t * (curr.1 - prev.1),
+                ));
+            }
+            prev = curr;
+            prev_d = curr_d;
+        }
+        pts = next;
     }
-    col.into_any_element()
+    pts
 }
 
-fn v_stripes(bands: &[(u32, f32)]) -> AnyElement {
-    let total: f32 = bands.iter().map(|(_, w)| *w).sum();
-    let mut row = div().size_full().flex();
-    for (hex, weight) in bands {
-        row = row.child(
-            div()
-                .h_full()
-                .w(gpui::relative(*weight / total))
-                .bg(rgb(*hex)),
-        );
+fn disc_polygon(cx: f32, cy: f32, radius: f32) -> Vec<(f32, f32)> {
+    (0..DISC_SIDES)
+        .map(|k| {
+            let a = (k as f32) * std::f32::consts::TAU / DISC_SIDES as f32;
+            (cx + radius * a.cos(), cy + radius * a.sin())
+        })
+        .collect()
+}
+
+fn paint_poly_clipped(
+    poly: &[(f32, f32)],
+    color: u32,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let clipped = clip_to_disc(poly);
+    if clipped.len() < 3 {
+        return;
     }
-    row.into_any_element()
+    // Inset slightly by 0.5 px so the fill stays strictly inside the 1 px circular border.
+    let ox = f32::from(bounds.origin.x) + 0.5;
+    let oy = f32::from(bounds.origin.y) + 0.5;
+    let w = (f32::from(bounds.size.width) - 1.0).max(1.0);
+    let h = (f32::from(bounds.size.height) - 1.0).max(1.0);
+    let mut pb = PathBuilder::fill();
+    pb.move_to(point(px(ox + clipped[0].0 * w), px(oy + clipped[0].1 * h)));
+    for &(x, y) in &clipped[1..] {
+        pb.line_to(point(px(ox + x * w), px(oy + y * h)));
+    }
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
+fn paint_rect_clipped(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    color: u32,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    paint_poly_clipped(
+        &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
+        color,
+        bounds,
+        window,
+    );
+}
+
+fn paint_h_stripes(bands: &[(u32, f32)], bounds: Bounds<Pixels>, window: &mut Window) {
+    let total: f32 = bands.iter().map(|(_, w)| *w).sum();
+    let mut y = 0.0_f32;
+    for &(hex, weight) in bands {
+        let next_y = y + weight / total;
+        paint_rect_clipped(0.0, y, 1.0, next_y, hex, bounds, window);
+        y = next_y;
+    }
+}
+
+fn paint_v_stripes(bands: &[(u32, f32)], bounds: Bounds<Pixels>, window: &mut Window) {
+    let total: f32 = bands.iter().map(|(_, w)| *w).sum();
+    let mut x = 0.0_f32;
+    for &(hex, weight) in bands {
+        let next_x = x + weight / total;
+        paint_rect_clipped(x, 0.0, next_x, 1.0, hex, bounds, window);
+        x = next_x;
+    }
+}
+
+fn paint_circular_flag(code: &'static str, bounds: Bounds<Pixels>, window: &mut Window) {
+    match code {
+        "ru" => paint_h_stripes(
+            &[(0xffffff, 1.), (0x0052b4, 1.), (0xd80027, 1.)],
+            bounds,
+            window,
+        ),
+        "de" => paint_h_stripes(
+            &[(0x1a1a1a, 1.), (0xd80027, 1.), (0xffda44, 1.)],
+            bounds,
+            window,
+        ),
+        "nl" => paint_h_stripes(
+            &[(0xa2001d, 1.), (0xffffff, 1.), (0x0052b4, 1.)],
+            bounds,
+            window,
+        ),
+        "es" => paint_h_stripes(
+            &[(0xd80027, 1.), (0xffda44, 2.), (0xd80027, 1.)],
+            bounds,
+            window,
+        ),
+        "fr" => paint_v_stripes(
+            &[(0x0052b4, 1.), (0xffffff, 1.), (0xd80027, 1.)],
+            bounds,
+            window,
+        ),
+        "it" => paint_v_stripes(
+            &[(0x6da544, 1.), (0xffffff, 1.), (0xd80027, 1.)],
+            bounds,
+            window,
+        ),
+        "pt" => {
+            paint_rect_clipped(0.0, 0.0, 0.42, 1.0, 0x6da544, bounds, window);
+            paint_rect_clipped(0.42, 0.0, 1.0, 1.0, 0xd80027, bounds, window);
+            paint_poly_clipped(&disc_polygon(0.42, 0.5, 0.16), 0xffda44, bounds, window);
+        }
+        "pt-BR" => {
+            paint_poly_clipped(&disc_polygon(0.5, 0.5, 0.5), 0x6da544, bounds, window);
+            paint_poly_clipped(
+                &[(0.5, 0.18), (0.9, 0.5), (0.5, 0.82), (0.1, 0.5)],
+                0xffda44,
+                bounds,
+                window,
+            );
+            paint_poly_clipped(&disc_polygon(0.5, 0.5, 0.2), 0x0052b4, bounds, window);
+        }
+        // Default / "en": Union Jack (circle-flags:gb).
+        _ => {
+            paint_poly_clipped(&disc_polygon(0.5, 0.5, 0.5), 0x0052b4, bounds, window);
+            for (t, color) in [(0.16_f32, 0xffffff), (0.08_f32, 0xd80027)] {
+                paint_poly_clipped(
+                    &[(0.0, t), (t, 0.0), (1.0, 1.0 - t), (1.0 - t, 1.0)],
+                    color,
+                    bounds,
+                    window,
+                );
+                paint_poly_clipped(
+                    &[(1.0 - t, 0.0), (1.0, t), (t, 1.0), (0.0, 1.0 - t)],
+                    color,
+                    bounds,
+                    window,
+                );
+            }
+            paint_rect_clipped(0.0, 0.33, 1.0, 0.67, 0xffffff, bounds, window);
+            paint_rect_clipped(0.33, 0.0, 0.67, 1.0, 0xffffff, bounds, window);
+            paint_rect_clipped(0.0, 0.40, 1.0, 0.60, 0xd80027, bounds, window);
+            paint_rect_clipped(0.40, 0.0, 0.60, 1.0, 0xd80027, bounds, window);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Render, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, size};
     use std::cell::RefCell;
 
     struct SelectHarness {
@@ -815,5 +901,33 @@ mod tests {
             select_entity.read_with(&cx, |s, _| *s.selected().unwrap()),
             "de"
         );
+
+        // Clicking the trigger opens and clicking it again closes once (no double toggle).
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let trigger_center = select_entity.read_with(&cx, |s, _| s.trigger_bounds.get().center());
+        cx.simulate_click(trigger_center, Modifiers::default());
+        cx.run_until_parked();
+        assert!(select_entity.read_with(&cx, |s, _| s.is_open()));
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(trigger_center, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            !select_entity.read_with(&cx, |s, _| s.is_open()),
+            "clicking the trigger while open must close without reopening"
+        );
+    }
+
+    #[test]
+    fn clip_to_disc_keeps_all_flag_geometry_inside_circle() {
+        let clipped = clip_to_disc(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        assert!(clipped.len() >= 16);
+        for (x, y) in clipped {
+            let dist = ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt();
+            assert!(
+                dist <= 0.501,
+                "vertex ({x}, {y}) extends outside the unit flag circle (dist={dist})"
+            );
+        }
     }
 }
