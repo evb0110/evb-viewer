@@ -22,6 +22,21 @@ const MAIN_PUSH_RERUN_JOBS = new Set(['publication_policy', 'build_wasm', 'rust'
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const POSITIVE_INTEGER_PATTERN = /^[1-9][0-9]*$/u;
 const MAX_RECEIPT_UNCOMPRESSED_BYTES = 1024 * 1024;
+const DESKTOP_ISOLATION_FORBIDDEN_PREFIXES = Object.freeze([
+    'desktop/',
+    'public/fonts/annotation/',
+    'packages/i18n-app/messages/',
+    'packages/i18n-core/',
+    '.github/',
+    'scripts/ci/',
+]);
+const DESKTOP_ISOLATION_FORBIDDEN_EXACT = new Set([
+    'packages/i18n-app/locales.ts',
+    'packages/contracts/readerCommands.ts',
+    'electron/features/agent/t3ModelManifest.json',
+    'package.json',
+    'pnpm-lock.yaml',
+]);
 
 /** @param {string | number} attempt */
 export function getReceiptArtifactName(attempt) {
@@ -79,6 +94,13 @@ export function getReceiptArtifactName(attempt) {
  *   ghBuffer?: (endpoint: string) => Buffer,
  *   gitRevParse?: (rev: string) => string,
  *   classifyMainMerge?: (headSha: string) => {selected: string[], lanes: string[], browser_specs: string[]},
+ *   verifyDisjointMerge?: (params: {
+ *     baseSha: string,
+ *     headSha: string,
+ *     headTreeSha: string,
+ *     prHeadSha: string,
+ *     testedTreeSha: string,
+ *   }) => boolean,
  * }} IReceiptDeps
  */
 
@@ -111,6 +133,136 @@ function defaultGitRevParse(rev) {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
+}
+
+/** @param {string} file */
+function isDocsPath(file) {
+    return file.startsWith('docs/') || file.endsWith('.md');
+}
+
+/** @param {string} file */
+function isDesktopOnlyPath(file) {
+    return file.startsWith('desktop/');
+}
+
+/** @param {string} file */
+function isDesktopOrInputOrCiPath(file) {
+    return DESKTOP_ISOLATION_FORBIDDEN_EXACT.has(file) || DESKTOP_ISOLATION_FORBIDDEN_PREFIXES.some((prefix) => file.startsWith(prefix));
+}
+
+/** @param {string[]} args @returns {string[]} */
+function readGitNullDelimitedDiff(args) {
+    return execFileSync('git', args, {
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+    })
+        .split('\0')
+        .filter(Boolean)
+        .sort();
+}
+
+/** @param {string} left @param {string} right @returns {string | null} */
+function computeCleanMergeTree(left, right) {
+    try {
+        const treeSha = execFileSync('git', ['merge-tree', '--write-tree', left, right], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        })
+            .split(/\r?\n/u)[0]
+            ?.trim();
+        return treeSha && isSha(treeSha) ? treeSha : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Verifies that a 2-parent merge commit `headSha` whose merged tree differs
+ * from `testedTreeSha` only because unrelated concurrent commits landed on
+ * `main` between `baseSha` and `headSha^1` is a provably clean, strictly
+ * domain-isolated merge (concurrent docs vs code, or concurrent `desktop/` vs
+ * non-desktop/non-desktop-input/non-CI code). Always fails closed on any
+ * overlap, non-clean merge, rename mismatch, or git error.
+ *
+ * @param {{
+ *   baseSha: string,
+ *   headSha: string,
+ *   headTreeSha: string,
+ *   prHeadSha: string,
+ *   testedTreeSha: string,
+ * }} params
+ * @returns {boolean}
+ */
+export function defaultVerifyDisjointMainMerge({ baseSha, headSha, headTreeSha, prHeadSha, testedTreeSha }) {
+    try {
+        if (!isSha(baseSha) || !isSha(headSha) || !isSha(headTreeSha) || !isSha(prHeadSha) || !isSha(testedTreeSha)) {
+            return false;
+        }
+        const firstParent = defaultGitRevParse(`${headSha}^1`);
+        const secondParent = defaultGitRevParse(`${headSha}^2`);
+        if (secondParent !== prHeadSha || baseSha === firstParent) {
+            return false;
+        }
+        execFileSync('git', ['merge-base', '--is-ancestor', baseSha, firstParent], {
+            stdio: ['ignore', 'ignore', 'ignore'],
+        });
+
+        const concurrentMainFiles = readGitNullDelimitedDiff(['diff', '--no-renames', '--name-only', '-z', baseSha, firstParent]);
+        const prMergeFiles = readGitNullDelimitedDiff(['diff', '--no-renames', '--name-only', '-z', firstParent, headSha]);
+        if (concurrentMainFiles.length === 0 || prMergeFiles.length === 0) {
+            return false;
+        }
+        const mainSet = new Set(concurrentMainFiles);
+        if (prMergeFiles.some((file) => mainSet.has(file))) {
+            return false;
+        }
+
+        const concurrentDocsOnly = concurrentMainFiles.every(isDocsPath);
+        const prDocsOnly = prMergeFiles.every(isDocsPath);
+        const concurrentDesktopOnly = concurrentMainFiles.every(isDesktopOnlyPath);
+        const prDesktopOnly = prMergeFiles.every(isDesktopOnlyPath);
+
+        let domainIsolated = false;
+        if (concurrentDocsOnly && !prDocsOnly) {
+            domainIsolated = true;
+        } else if (prDocsOnly && !concurrentDocsOnly) {
+            // Ensure concurrent main did not delete a repository file that the docs PR may link to.
+            const deletedOnMain = readGitNullDelimitedDiff([
+                'diff',
+                '--no-renames',
+                '--name-only',
+                '--diff-filter=D',
+                '-z',
+                baseSha,
+                firstParent,
+            ]);
+            domainIsolated = deletedOnMain.length === 0;
+        } else if (concurrentDesktopOnly && prMergeFiles.every((file) => !isDesktopOrInputOrCiPath(file))) {
+            domainIsolated = true;
+        } else if (prDesktopOnly && concurrentMainFiles.every((file) => !isDesktopOrInputOrCiPath(file))) {
+            domainIsolated = true;
+        }
+        if (!domainIsolated) {
+            return false;
+        }
+
+        const expectedTestedTree = computeCleanMergeTree(baseSha, prHeadSha);
+        if (expectedTestedTree !== testedTreeSha) {
+            return false;
+        }
+        const expectedMergedTree = computeCleanMergeTree(firstParent, prHeadSha);
+        if (expectedMergedTree !== headTreeSha) {
+            return false;
+        }
+        const prTestedFiles = readGitNullDelimitedDiff(['diff', '--no-renames', '--name-only', '-z', baseSha, testedTreeSha]);
+        if (prTestedFiles.length !== prMergeFiles.length || prTestedFiles.some((file, index) => file !== prMergeFiles[index])) {
+            return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** @param {string} endpoint */
@@ -602,10 +754,21 @@ export function verifyMainMerge(options, deps = {}) {
             receipt.baseRef !== options.baseRef ||
             receipt.prHeadSha !== options.prHeadSha ||
             receipt.runId !== options.runId ||
-            receipt.runAttempt !== runAttempt ||
-            receipt.testedTreeSha !== options.headTreeSha
+            receipt.runAttempt !== runAttempt
         ) {
             return { valid: false, reason: 'receipt_metadata_mismatch' };
+        }
+        if (receipt.testedTreeSha !== options.headTreeSha) {
+            const disjointOk = (deps.verifyDisjointMerge ?? defaultVerifyDisjointMainMerge)({
+                baseSha: receipt.baseSha,
+                headSha: options.headSha,
+                headTreeSha: options.headTreeSha,
+                prHeadSha: options.prHeadSha,
+                testedTreeSha: receipt.testedTreeSha,
+            });
+            if (!disjointOk) {
+                return { valid: false, reason: 'receipt_metadata_mismatch' };
+            }
         }
         const jobs = listAttemptJobs(options.repo, options.runId, runAttempt, deps);
         const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
@@ -643,6 +806,7 @@ export function verifyMainMerge(options, deps = {}) {
  *   workflow: string,
  *   baseRef: string,
  *   prHeadSha: string,
+ *   headSha?: string,
  *   headTreeSha: string,
  *   runId: string,
  *   runAttempt: string,
@@ -659,6 +823,7 @@ export function readRustProof(options, deps = {}) {
             !options.workflow ||
             !options.baseRef ||
             !isSha(options.prHeadSha) ||
+            (options.headSha !== undefined && options.headSha !== '' && !isSha(options.headSha)) ||
             !isSha(options.headTreeSha) ||
             !isPositiveInteger(options.runId) ||
             !isPositiveInteger(options.runAttempt)
@@ -696,10 +861,23 @@ export function readRustProof(options, deps = {}) {
             receipt.prHeadSha !== options.prHeadSha ||
             receipt.runId !== options.runId ||
             receipt.runAttempt !== options.runAttempt ||
-            receipt.testedTreeSha !== options.headTreeSha ||
             !isValidRustShardsArray(receipt.rustShards)
         ) {
             return emptyProof;
+        }
+        if (receipt.testedTreeSha !== options.headTreeSha) {
+            const disjointOk =
+                Boolean(options.headSha) &&
+                (deps.verifyDisjointMerge ?? defaultVerifyDisjointMainMerge)({
+                    baseSha: receipt.baseSha,
+                    headSha: /** @type {string} */ (options.headSha),
+                    headTreeSha: options.headTreeSha,
+                    prHeadSha: options.prHeadSha,
+                    testedTreeSha: receipt.testedTreeSha,
+                });
+            if (!disjointOk) {
+                return emptyProof;
+            }
         }
         const jobs = listAttemptJobs(options.repo, options.runId, options.runAttempt, deps);
         const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
@@ -880,6 +1058,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
                 workflow: values.workflow,
                 baseRef: values['base-ref'],
                 prHeadSha: values['pr-head-sha'],
+                ...(values['head-sha'] ? { headSha: values['head-sha'] } : {}),
                 headTreeSha: values['head-tree-sha'],
                 runId: values['run-id'],
                 runAttempt: values['run-attempt'],

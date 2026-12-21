@@ -221,6 +221,7 @@ jobs:
                   --workflow ci.yml \
                   --base-ref "$GITHUB_REF_NAME" \
                   --pr-head-sha "$proof_pr_head_sha" \
+                  --head-sha "$head_sha" \
                   --head-tree-sha "$head_tree_sha" \
                   --run-id "$proof_run_id" \
                   --run-attempt "$proof_run_attempt" 2>/dev/null || echo '{"rustShards":[],"catastrophe":false}')"
@@ -301,12 +302,16 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
-          prepare-nuxt: 'true'
-          prepare-landing-nuxt: 'true'
-          stage-tessdata: 'true'
+          prepare-nuxt: ${{ needs.changed_areas.outputs.docs_only != 'true' }}
+          prepare-landing-nuxt: ${{ needs.changed_areas.outputs.docs_only != 'true' }}
+          stage-tessdata: ${{ needs.changed_areas.outputs.docs_only != 'true' }}
+
+      - name: Verify Markdown links and anchors (docs-only fast path)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only == 'true' }}
+        run: pnpm exec vitest run --project unit-policy tests/unit/scripts/markdownLinkPolicy.test.ts
 
       - name: Restore lint caches
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' }}
         id: lint_caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -320,7 +325,7 @@ jobs:
             lint-caches-v2-${{ runner.os }}-
 
       - name: Restore actionlint binary
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' }}
         id: actionlint_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -328,7 +333,7 @@ jobs:
           key: actionlint-v1-${{ runner.os }}-${{ runner.arch }}-1.7.12
 
       - name: Install actionlint on a cache miss
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.actionlint_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' && steps.actionlint_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           ACTIONLINT_VERSION="1.7.12"
@@ -342,7 +347,7 @@ jobs:
           rm -f "$ACTIONLINT_ARCHIVE"
 
       - name: Save actionlint binary on main
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && github.ref == 'refs/heads/main' && steps.actionlint_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' && github.ref == 'refs/heads/main' && steps.actionlint_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/actionlint-1.7.12
@@ -350,7 +355,7 @@ jobs:
 
       # Generate artifacts first so drift and downstream lint checks inspect the exact generated tree.
       - name: Generate committed build artifacts and reject drift
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' }}
         run: |
           pnpm run generate:build-artifacts
           git diff --exit-code -- \
@@ -365,7 +370,7 @@ jobs:
       # parallel on the 4-core runner while always reporting every check's result.
       # The dependency audit is deliberately absent (runs daily in dependency-audit.yml).
       - name: Run lint, formatting, policy, and workflow checks in parallel
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -424,7 +429,7 @@ jobs:
           exit "$failed"
 
       - name: Save rolling lint caches
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' && steps.lint_caches.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' && needs.changed_areas.outputs.docs_only != 'true' && steps.lint_caches.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
