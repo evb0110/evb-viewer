@@ -608,19 +608,35 @@ fn a_refused_annotation_read_does_not_retire_valid_text() {
 #[test]
 fn drifted_ocr_hits_use_the_page_ordinals_of_the_requested_window() {
     use crate::search::{Excerpt, Hit, Query};
-    for (pattern, view, examples) in [
-        (r"M\d", "😀 M0 m1 M2 M3", [("M1", "m1"), ("M2", "M2")]),
+    for (query, view, examples) in [
         (
-            "a.b",
+            Query {
+                text: r"M\d".into(),
+                use_regex: true,
+                ..Query::default()
+            },
+            "😀 M0 m1 M2 M3",
+            [("M1", "m1"), ("M2", "M2")],
+        ),
+        (
+            Query {
+                text: "a.b".into(),
+                ..Query::default()
+            },
             "😀 axb a.b A.B a.b",
             [("a.b", "A.B"), ("a.b", "a.b")],
         ),
+        (
+            Query {
+                text: "E 0".into(),
+                match_case: true,
+                whole_word: true,
+                use_regex: false,
+            },
+            "😀 e 0 E 0 A’E 0 E 0c E   0 E 0",
+            [("E 0", "E   0"), ("E 0", "E 0")],
+        ),
     ] {
-        let query = Query {
-            text: pattern.into(),
-            use_regex: pattern.starts_with('M'),
-            ..Query::default()
-        };
         let mut data = corpus()["plain"].take();
         data["content"]["items"][0]["str"] = json!(view);
         data["content"]["items"][0]["width"] = json!(180.);
