@@ -94,6 +94,11 @@ pub struct Message {
     pub notice: Option<Notice>,
     /// The names of a user message's images.
     pub images: Vec<String>,
+    /// Provider item identifier (C9 §7 Second review): prevents a second
+    /// assistant message in the same turn from overwriting the first.
+    pub item_id: Option<String>,
+    /// True once a completed message or subsequent tool/turn boundary seals this item.
+    pub finalized: bool,
 }
 
 impl Message {
@@ -103,6 +108,19 @@ impl Message {
             text,
             notice: None,
             images: Vec::new(),
+            item_id: None,
+            finalized: true,
+        }
+    }
+
+    fn streaming(item_id: Option<String>, text: String, finalized: bool) -> Self {
+        Self {
+            role: Role::Assistant,
+            text,
+            notice: None,
+            images: Vec::new(),
+            item_id,
+            finalized,
         }
     }
 
@@ -151,6 +169,8 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     pub status: Status,
     pub tool: Option<String>,
+    /// Ordered tool names invoked in the active/latest turn (W39).
+    pub tool_history: Vec<String>,
     /// The provider's own id to resume after its process ends.
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
@@ -247,6 +267,7 @@ impl Chats {
                 messages: Vec::new(),
                 status: Status::Idle,
                 tool: None,
+                tool_history: Vec::new(),
                 resumable: None,
                 started_with: None,
                 queued: None,
@@ -366,6 +387,7 @@ impl Chats {
             });
         }
         conversation.tool = None;
+        conversation.tool_history.clear();
         // Claude fixes model, effort and Fast mode per process: a change
         // ends it, and the next process resumes the session.
         if conversation.driver == Driver::Claude
@@ -577,6 +599,9 @@ impl Chats {
                 scopes.unbind(&c.session_key, turn);
             }
             c.tool = None;
+            for message in &mut c.messages {
+                message.finalized = true;
+            }
         };
         let provider = conversation.driver.label();
         match tagged.event {
@@ -593,27 +618,52 @@ impl Chats {
                     conversation.status = Status::Streaming;
                 }
             }
-            Ok(Event::Delta(text)) => match conversation.messages.last_mut() {
-                Some(Message {
-                    role: Role::Assistant,
-                    text: last,
-                    ..
-                }) => last.push_str(&text),
-                _ => conversation
-                    .messages
-                    .push(Message::says(Role::Assistant, text)),
-            },
-            Ok(Event::Message(text)) => match conversation.messages.last_mut() {
-                Some(Message {
-                    role: Role::Assistant,
-                    text: last,
-                    ..
-                }) => *last = text,
-                _ => conversation
-                    .messages
-                    .push(Message::says(Role::Assistant, text)),
-            },
-            Ok(Event::Tool(name)) => conversation.tool = Some(name),
+            Ok(Event::Delta { item_id, text }) => {
+                let target =
+                    match &item_id {
+                        Some(id) => conversation.messages.iter_mut().rev().find(|m| {
+                            m.role == Role::Assistant && m.item_id.as_deref() == Some(id)
+                        }),
+                        None => conversation.messages.last_mut().filter(|m| {
+                            m.role == Role::Assistant && !m.finalized && m.item_id.is_none()
+                        }),
+                    };
+                if let Some(existing) = target {
+                    existing.text.push_str(&text);
+                } else {
+                    conversation
+                        .messages
+                        .push(Message::streaming(item_id, text, false));
+                }
+            }
+            Ok(Event::Message { item_id, text }) => {
+                let target =
+                    match &item_id {
+                        Some(id) => conversation.messages.iter_mut().rev().find(|m| {
+                            m.role == Role::Assistant && m.item_id.as_deref() == Some(id)
+                        }),
+                        None => conversation.messages.last_mut().filter(|m| {
+                            m.role == Role::Assistant && !m.finalized && m.item_id.is_none()
+                        }),
+                    };
+                if let Some(existing) = target {
+                    existing.text = text;
+                    existing.finalized = true;
+                } else {
+                    conversation
+                        .messages
+                        .push(Message::streaming(item_id, text, true));
+                }
+            }
+            Ok(Event::Tool(name)) => {
+                if let Some(last) = conversation.messages.last_mut()
+                    && last.role == Role::Assistant
+                {
+                    last.finalized = true;
+                }
+                conversation.tool = Some(name.clone());
+                conversation.tool_history.push(name);
+            }
             Ok(Event::Done) => {
                 end_turn(conversation, &self.scopes);
                 conversation.status = Status::Idle;

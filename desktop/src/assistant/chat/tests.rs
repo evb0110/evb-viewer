@@ -485,7 +485,7 @@ fn as5_spike_real_claude_cli() {
         assert!(Instant::now() < deadline, "first turn timed out");
         match rig.events.try_recv() {
             Ok(event) => {
-                if matches!(event.event, Ok(Event::Delta(_))) {
+                if matches!(event.event, Ok(Event::Delta { .. })) {
                     deltas += 1;
                     first_delta.get_or_insert(started.elapsed());
                 }
@@ -1010,4 +1010,86 @@ fn a_steer_before_the_provider_has_started_sends_only_the_steer() {
             "{driver:?}: the cancelled first turn was submitted"
         );
     }
+}
+
+#[test]
+fn second_assistant_message_does_not_overwrite_first_item() {
+    let rig = rig("");
+    let mut chats = rig.chats;
+    let key = Key {
+        instance: "codex".into(),
+        owner: DocumentTab {
+            tab: "tab-a".into(),
+            document: Some(1),
+        },
+    };
+    let convo = chats.open(&key, Driver::Codex);
+    convo.generation = 1;
+    convo.status = Status::Streaming;
+
+    // Item 1 streams and completes.
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Delta {
+            item_id: Some("item-1".into()),
+            text: "First ".into(),
+        }),
+    }));
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Message {
+            item_id: Some("item-1".into()),
+            text: "First reply".into(),
+        }),
+    }));
+    // Tool call + Item 2 in the same turn must append a second message, never overwrite item 1.
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Tool("evb_workspace_snapshot".into())),
+    }));
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Delta {
+            item_id: Some("item-2".into()),
+            text: "Second ".into(),
+        }),
+    }));
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Message {
+            item_id: Some("item-2".into()),
+            text: "Second reply".into(),
+        }),
+    }));
+    // Even without explicit item_id, a tool boundary seals the prior message so a third starts fresh.
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Tool("evb_list_capabilities".into())),
+    }));
+    assert!(chats.apply(Tagged {
+        key: key.clone(),
+        generation: 1,
+        event: Ok(Event::Message {
+            item_id: None,
+            text: "Third reply".into(),
+        }),
+    }));
+
+    let conversation = chats.get(&key).unwrap();
+    let texts: Vec<&str> = conversation
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(texts, ["First reply", "Second reply", "Third reply"]);
+    assert_eq!(
+        conversation.tool_history,
+        ["evb_workspace_snapshot", "evb_list_capabilities"]
+    );
 }

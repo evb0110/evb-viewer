@@ -67,6 +67,7 @@ mod ui;
 mod view_check;
 mod viewport;
 mod viewport_djvu;
+mod whiteboard;
 mod workspace;
 
 use evb_desktop::version;

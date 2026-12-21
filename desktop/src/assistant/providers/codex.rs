@@ -267,18 +267,22 @@ fn pump(
                     continue;
                 }
                 match method.as_str() {
-                    "item/agentMessage/delta" => {
-                        Event::Delta(params["delta"].as_str().unwrap_or_default().to_owned())
-                    }
+                    "item/agentMessage/delta" => Event::Delta {
+                        item_id: params["itemId"].as_str().map(str::to_owned),
+                        text: params["delta"].as_str().unwrap_or_default().to_owned(),
+                    },
                     "item/started" if params["item"]["type"] == "mcpToolCall" => {
                         Event::Tool(params["item"]["tool"].as_str().unwrap_or("tool").to_owned())
                     }
-                    "item/completed" if params["item"]["type"] == "agentMessage" => Event::Message(
-                        params["item"]["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
-                    ),
+                    "item/completed" if params["item"]["type"] == "agentMessage" => {
+                        Event::Message {
+                            item_id: params["item"]["id"].as_str().map(str::to_owned),
+                            text: params["item"]["text"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                        }
+                    }
                     "error" if params["willRetry"] != true => {
                         Event::Failed(crate::assistant::sanitize(
                             params["error"]["message"]

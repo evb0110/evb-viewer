@@ -7,7 +7,7 @@ use super::{
     chat::{DocumentTab, Key, Outgoing, Role, Status},
     codex_registration::State as Registration,
     models,
-    runtime::{self, Assistant, Catalog, Panel},
+    runtime::{self, Assistant, Catalog, CopiedTarget, Panel},
     secrets::Secret,
     workspace::Guard,
 };
@@ -99,6 +99,7 @@ fn ensure(owner: &DocumentTab, cx: &mut App) {
         images: Vec::new(),
         error: None,
         picker: false,
+        copied: None,
     };
     cx.global_mut::<Assistant>()
         .panels
@@ -219,7 +220,7 @@ fn send(target: &Target, window: &mut Window, cx: &mut App) {
         shown: message.clone(),
         text: message,
         images,
-        settings: runtime::settings(&instance, cx),
+        settings: runtime::settings_for(&target.owner, &instance, cx),
     };
     if deliver(target, outgoing, window, cx) {
         field.update(cx, |field, cx| field.clear_text(cx));
@@ -242,7 +243,7 @@ fn send_preset(target: &Target, label: String, prompt: &str, window: &mut Window
         text: format!("{label}\n\n{}", workflow(prompt)),
         shown: label,
         images: Vec::new(),
-        settings: runtime::settings(&instance, cx),
+        settings: runtime::settings_for(&target.owner, &instance, cx),
     };
     deliver(target, outgoing, window, cx);
 }
@@ -338,18 +339,335 @@ fn toggle_picker(owner: &DocumentTab, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn choose(cx: &mut App, change: impl FnOnce(&mut models::Choice)) {
+fn choose(owner: &DocumentTab, cx: &mut App, change: impl FnOnce(&mut models::Choice)) {
     let Some(instance) = cx.global::<Assistant>().selected.clone() else {
         return;
     };
-    change(
-        cx.global_mut::<Assistant>()
-            .choices
-            .entry(instance)
-            .or_default(),
-    );
-    runtime::trace(cx);
+    runtime::update_choice(owner, &instance, cx, change);
+}
+
+fn copy_transcript_text(owner: &DocumentTab, target: CopiedTarget, content: String, cx: &mut App) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(content));
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.copied = Some(target);
+    }
     cx.refresh_windows();
+}
+
+/// Structured Markdown blocks for assistant replies (W39).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MarkdownBlock {
+    Heading {
+        level: u8,
+        text: String,
+    },
+    CodeBlock {
+        language: Option<String>,
+        code: String,
+    },
+    ListItem {
+        marker: String,
+        text: String,
+    },
+    BlockQuote(String),
+    Paragraph(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InlineSpan {
+    Plain(String),
+    Bold(String),
+    Code(String),
+}
+
+fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
+    let mut blocks = Vec::new();
+    let mut lines = input.lines().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            let language = rest.trim();
+            let language = (!language.is_empty()).then(|| language.to_owned());
+            let mut code_lines = Vec::new();
+            for next in lines.by_ref() {
+                if next.trim().starts_with("```") {
+                    break;
+                }
+                code_lines.push(next);
+            }
+            blocks.push(MarkdownBlock::CodeBlock {
+                language,
+                code: code_lines.join("\n"),
+            });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("### ") {
+            blocks.push(MarkdownBlock::Heading {
+                level: 3,
+                text: rest.trim().to_owned(),
+            });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            blocks.push(MarkdownBlock::Heading {
+                level: 2,
+                text: rest.trim().to_owned(),
+            });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            blocks.push(MarkdownBlock::Heading {
+                level: 1,
+                text: rest.trim().to_owned(),
+            });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("> ") {
+            blocks.push(MarkdownBlock::BlockQuote(rest.to_owned()));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            blocks.push(MarkdownBlock::ListItem {
+                marker: "•".into(),
+                text: rest.to_owned(),
+            });
+            continue;
+        }
+        if let Some((num, rest)) = trimmed.split_once(". ")
+            && !num.is_empty()
+            && num.bytes().all(|b| b.is_ascii_digit())
+        {
+            blocks.push(MarkdownBlock::ListItem {
+                marker: format!("{num}."),
+                text: rest.to_owned(),
+            });
+            continue;
+        }
+        let mut paragraph = vec![line.trim_end()];
+        while let Some(peek) = lines.peek() {
+            let p = peek.trim();
+            if p.is_empty()
+                || p.starts_with("```")
+                || p.starts_with("# ")
+                || p.starts_with("## ")
+                || p.starts_with("### ")
+                || p.starts_with("> ")
+                || p.starts_with("- ")
+                || p.starts_with("* ")
+            {
+                break;
+            }
+            if let Some(next) = lines.next() {
+                paragraph.push(next.trim_end());
+            }
+        }
+        blocks.push(MarkdownBlock::Paragraph(paragraph.join("\n")));
+    }
+    blocks
+}
+
+fn parse_inline_spans(text: &str) -> Vec<InlineSpan> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    let mut plain = String::new();
+    while !rest.is_empty() {
+        if let Some(after_code) = rest.strip_prefix('`')
+            && let Some(end) = after_code.find('`')
+        {
+            if !plain.is_empty() {
+                spans.push(InlineSpan::Plain(std::mem::take(&mut plain)));
+            }
+            spans.push(InlineSpan::Code(after_code[..end].to_owned()));
+            rest = &after_code[end + 1..];
+            continue;
+        }
+        if let Some(after_bold) = rest.strip_prefix("**")
+            && let Some(end) = after_bold.find("**")
+        {
+            if !plain.is_empty() {
+                spans.push(InlineSpan::Plain(std::mem::take(&mut plain)));
+            }
+            spans.push(InlineSpan::Bold(after_bold[..end].to_owned()));
+            rest = &after_bold[end + 2..];
+            continue;
+        }
+        let mut chars = rest.chars();
+        if let Some(ch) = chars.next() {
+            plain.push(ch);
+            rest = chars.as_str();
+        }
+    }
+    if !plain.is_empty() {
+        spans.push(InlineSpan::Plain(plain));
+    }
+    spans
+}
+
+fn render_inline(text: &str, theme: Theme) -> AnyElement {
+    let spans = parse_inline_spans(text);
+    if spans.len() <= 1 && matches!(spans.first(), None | Some(InlineSpan::Plain(_))) {
+        return div()
+            .text_sm()
+            .text_color(theme.text)
+            .whitespace_normal()
+            .child(text.to_owned())
+            .into_any_element();
+    }
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_1()
+        .text_sm()
+        .text_color(theme.text);
+    for span in spans {
+        row = row.child(match span {
+            InlineSpan::Plain(s) => div().whitespace_normal().child(s).into_any_element(),
+            InlineSpan::Bold(s) => div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .whitespace_normal()
+                .child(s)
+                .into_any_element(),
+            InlineSpan::Code(s) => div()
+                .px_1()
+                .rounded_sm()
+                .bg(theme.overlay)
+                .font_family("monospace")
+                .text_xs()
+                .child(s)
+                .into_any_element(),
+        });
+    }
+    row.into_any_element()
+}
+
+fn render_markdown(
+    owner: &DocumentTab,
+    message_index: usize,
+    body: &str,
+    copied: Option<CopiedTarget>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let blocks = parse_markdown(body);
+    if blocks.is_empty() {
+        return div()
+            .text_sm()
+            .text_color(theme.text)
+            .whitespace_normal()
+            .child(body.to_owned())
+            .into_any_element();
+    }
+    let mut col = div().flex().flex_col().gap_1();
+    let mut code_index = 0usize;
+    for block in blocks {
+        match block {
+            MarkdownBlock::Heading {
+                level,
+                text: heading,
+            } => {
+                let d = div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .whitespace_normal();
+                col = col.child(match level {
+                    1 => d.text_base().child(heading),
+                    _ => d.text_sm().child(heading),
+                });
+            }
+            MarkdownBlock::CodeBlock { language, code } => {
+                let this_code = code_index;
+                code_index += 1;
+                let is_copied = copied == Some(CopiedTarget::Code(message_index, this_code));
+                let copy_label = if is_copied {
+                    text(cx, "assistant.copyMessageCopied")
+                } else {
+                    text(cx, "assistant.copyCode")
+                };
+                let copy_owner = owner.clone();
+                let copy_value = code.clone();
+                col = col.child(
+                    div()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.overlay)
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .child(language.unwrap_or_default()),
+                                )
+                                .child(secret_control(
+                                    ("assistant-copy-code", message_index * 100 + this_code),
+                                    copy_label.clone(),
+                                    theme,
+                                    move |_, cx| {
+                                        copy_transcript_text(
+                                            &copy_owner,
+                                            CopiedTarget::Code(message_index, this_code),
+                                            copy_value.clone(),
+                                            cx,
+                                        );
+                                    },
+                                    copy_label,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .font_family("monospace")
+                                .text_xs()
+                                .text_color(theme.text)
+                                .whitespace_normal()
+                                .child(code),
+                        ),
+                );
+            }
+            MarkdownBlock::ListItem { marker, text: item } => {
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .pl_2()
+                        .child(div().text_sm().text_color(theme.muted).child(marker))
+                        .child(div().flex_1().min_w_0().child(render_inline(&item, theme))),
+                );
+            }
+            MarkdownBlock::BlockQuote(quote) => {
+                col = col.child(
+                    div()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(quote),
+                );
+            }
+            MarkdownBlock::Paragraph(p) => {
+                col = col.child(render_inline(&p, theme));
+            }
+        }
+    }
+    col.into_any_element()
 }
 
 /// The model, its efforts and its speed: only what the provider reports.
@@ -374,11 +692,7 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
     };
     let assistant = cx.global::<Assistant>();
     let catalog = runtime::catalog(&instance, cx);
-    let choice = assistant
-        .choices
-        .get(&instance.id)
-        .cloned()
-        .unwrap_or_default();
+    let choice = runtime::choice_for(owner, &instance.id, cx);
     let chosen = models::chosen(&catalog, &choice).cloned();
     match assistant.catalogs.get(&instance.id) {
         Some(Catalog::Checking) => {
@@ -408,25 +722,67 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
         _ => {}
     }
     let close = owner.clone();
-    for (index, model) in catalog.iter().enumerate() {
+    // Sort favorites first (W38) while keeping catalog order inside each group.
+    let mut ordered: Vec<(usize, &models::Model, bool)> = catalog
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (i, m, runtime::is_favorite(&instance.id, &m.id, cx)))
+        .collect();
+    ordered.sort_by_key(|(i, _, fav)| (!*fav, *i));
+    let any_favorites = ordered.iter().any(|(_, _, fav)| *fav);
+    if any_favorites {
+        list = list.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted)
+                .px_1()
+                .child(t("assistant.favorites")),
+        );
+    }
+    for (render_idx, (_, model, is_fav)) in ordered.into_iter().enumerate() {
         let on = chosen.as_ref().is_some_and(|c| c.id == model.id);
         let id = model.id.clone();
         let owner = close.clone();
-        list = list.child(option(
-            ("assistant-model", index),
-            format!("{}: {}", t("assistant.model"), model.label),
-            on,
-            theme,
-            model.label.clone(),
-            move |window, cx| {
-                let id = id.clone();
-                choose(cx, |c| c.model = Some(id));
-                if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
-                    panel.picker = false;
-                }
-                focus_composer(&owner, window, cx);
-            },
-        ));
+        let fav_instance = instance.id.clone();
+        let fav_model = model.id.clone();
+        let fav_label = format!(
+            "{}: {}",
+            t(if is_fav {
+                "assistant.removeFavorite"
+            } else {
+                "assistant.addFavorite"
+            }),
+            model.label
+        );
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(option(
+                    ("assistant-model", render_idx),
+                    format!("{}: {}", t("assistant.model"), model.label),
+                    on,
+                    theme,
+                    model.label.clone(),
+                    move |window, cx| {
+                        let id = id.clone();
+                        choose(&owner, cx, |c| c.model = Some(id));
+                        if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
+                            panel.picker = false;
+                        }
+                        focus_composer(&owner, window, cx);
+                    },
+                )))
+                .child(secret_control(
+                    ("assistant-model-favorite", render_idx),
+                    fav_label,
+                    theme,
+                    move |_, cx| runtime::toggle_favorite(&fav_instance, &fav_model, cx),
+                    if is_fav { "★".into() } else { "☆".into() },
+                )),
+        );
     }
     if let Some(model) = &chosen {
         let effort = models::resolve(&catalog, &choice).effort;
@@ -439,6 +795,7 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
                 .child(t("assistant.reasoning"));
             for (index, level) in efforts.iter().enumerate() {
                 let id = level.id.clone();
+                let owner = close.clone();
                 row = row.child(option(
                     ("assistant-effort", index),
                     format!("{}: {}", t("assistant.reasoning"), level.label),
@@ -447,7 +804,7 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
                     level.label.clone(),
                     move |_, cx| {
                         let id = id.clone();
-                        choose(cx, |c| c.effort = Some(id));
+                        choose(&owner, cx, |c| c.effort = Some(id));
                     },
                 ));
             }
@@ -470,13 +827,14 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
             .into_iter()
             .enumerate()
             {
+                let owner = close.clone();
                 row = row.child(option(
                     ("assistant-speed", index),
                     format!("{}: {}", t("assistant.speedMode"), t(key)),
                     choice.fast == fast,
                     theme,
                     t(key),
-                    move |_, cx| choose(cx, |c| c.fast = fast),
+                    move |_, cx| choose(&owner, cx, |c| c.fast = fast),
                 ));
             }
             list = list.child(row);
@@ -527,17 +885,12 @@ fn option(
 }
 
 /// The model choice's summary: model · effort · Fast.
-fn model_summary(cx: &App) -> String {
+fn model_summary(owner: &DocumentTab, cx: &App) -> String {
     let Some(instance) = selected_instance(cx) else {
         return text(cx, "assistant.effortDefault");
     };
     let catalog = runtime::catalog(&instance, cx);
-    let choice = cx
-        .global::<Assistant>()
-        .choices
-        .get(&instance.id)
-        .cloned()
-        .unwrap_or_default();
+    let choice = runtime::choice_for(owner, &instance.id, cx);
     let settings = models::resolve(&catalog, &choice);
     let chosen = models::chosen(&catalog, &choice);
     let mut parts = vec![chosen.map_or_else(
@@ -1183,6 +1536,7 @@ pub fn mount(
     let buttons = panel.buttons.clone();
     let field = panel.field.clone();
     let scroll = panel.scroll.clone();
+    let panel_copied = panel.copied;
     let target = std::rc::Rc::new(target);
 
     let mut messages = div()
@@ -1251,6 +1605,25 @@ pub fn mount(
                         text(cx, "assistant.imageAttachments")
                     );
                 }
+                let can_copy = !matches!(message.role, Role::Notice) && !body.trim().is_empty();
+                let is_copied = panel_copied == Some(CopiedTarget::Message(index));
+                let copy_label = if is_copied {
+                    text(cx, "assistant.copyMessageCopied")
+                } else {
+                    text(cx, "assistant.copyMessage")
+                };
+                let copy_owner = owner.clone();
+                let copy_body = body.clone();
+                let rendered_body = if message.role == Role::Assistant {
+                    render_markdown(&owner, index, &body, panel_copied, theme, cx)
+                } else {
+                    div()
+                        .text_sm()
+                        .text_color(color)
+                        .whitespace_normal()
+                        .child(body)
+                        .into_any_element()
+                };
                 messages = messages.child(
                     div()
                         .id(("assistant-message", index))
@@ -1259,16 +1632,33 @@ pub fn mount(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .when(!who.is_empty(), |d| {
-                            d.child(div().text_xs().text_color(theme.muted).child(who))
+                        .when(!who.is_empty() || can_copy, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().text_xs().text_color(theme.muted).child(who))
+                                    .when(can_copy, |row| {
+                                        row.child(secret_control(
+                                            ("assistant-copy-message", index),
+                                            copy_label.clone(),
+                                            theme,
+                                            move |_, cx| {
+                                                copy_transcript_text(
+                                                    &copy_owner,
+                                                    CopiedTarget::Message(index),
+                                                    copy_body.clone(),
+                                                    cx,
+                                                );
+                                            },
+                                            copy_label,
+                                        ))
+                                    }),
+                            )
                         })
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(color)
-                                .whitespace_normal()
-                                .child(body),
-                        )
+                        .child(rendered_body)
                         .when(!images.is_empty(), |d| {
                             d.child(
                                 div()
@@ -1308,6 +1698,25 @@ pub fn mount(
                 ),
         );
     }
+    if let Some(conversation) = conversation.filter(|c| !c.tool_history.is_empty()) {
+        let trail = conversation.tool_history.join(" → ");
+        messages = messages.child(
+            div()
+                .id("assistant-tool-activity")
+                .role(A11y::Status)
+                .aria_label(SharedString::from(trail.clone()))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.overlay)
+                .text_xs()
+                .text_color(theme.muted)
+                .whitespace_normal()
+                .child(trail),
+        );
+    }
     if let Some(conversation) = conversation.filter(|c| c.busy()) {
         let mut working = text(cx, "assistant.working");
         if let Some(tool) = &conversation.tool {
@@ -1321,8 +1730,18 @@ pub fn mount(
                 .id("assistant-status")
                 .role(A11y::Status)
                 .aria_label(SharedString::from(working.clone()))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(conversation.tool.is_some(), |d| {
+                    d.border_1().border_color(theme.primary).bg(theme.selected)
+                })
                 .text_xs()
-                .text_color(theme.muted)
+                .text_color(if conversation.tool.is_some() {
+                    theme.primary
+                } else {
+                    theme.muted
+                })
                 .child(working),
         );
     }
@@ -1488,7 +1907,7 @@ pub fn mount(
         ));
     }
     let picker_owner = owner.clone();
-    let summary = model_summary(cx);
+    let summary = model_summary(&owner, cx);
     let model_button = secret_control(
         ("assistant-model-choice", 0),
         format!("{}: {summary}", text(cx, "assistant.model")),
@@ -1682,5 +2101,128 @@ mod tests {
             workflow("evb_check_document_prep")
                 .starts_with("Check whether the active EVB Viewer document")
         );
+    }
+
+    #[test]
+    fn markdown_blocks_parses_headings_lists_code_and_paragraphs() {
+        let md = "# Title\n\nIntro with **bold** and `code`.\n\n- Bullet one\n2. Numbered\n> Quoted\n\n```rust\nfn main() {}\n```";
+        let blocks = parse_markdown(md);
+        assert_eq!(
+            blocks,
+            vec![
+                MarkdownBlock::Heading {
+                    level: 1,
+                    text: "Title".into()
+                },
+                MarkdownBlock::Paragraph("Intro with **bold** and `code`.".into()),
+                MarkdownBlock::ListItem {
+                    marker: "•".into(),
+                    text: "Bullet one".into()
+                },
+                MarkdownBlock::ListItem {
+                    marker: "2.".into(),
+                    text: "Numbered".into()
+                },
+                MarkdownBlock::BlockQuote("Quoted".into()),
+                MarkdownBlock::CodeBlock {
+                    language: Some("rust".into()),
+                    code: "fn main() {}".into()
+                },
+            ]
+        );
+        assert_eq!(
+            parse_inline_spans("Use **bold** and `fn()`"),
+            vec![
+                InlineSpan::Plain("Use ".into()),
+                InlineSpan::Bold("bold".into()),
+                InlineSpan::Plain(" and ".into()),
+                InlineSpan::Code("fn()".into()),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn per_tab_model_choice_and_favorites_persist_across_reload(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().to_path_buf();
+        let tab_a = DocumentTab {
+            tab: "tab-a".into(),
+            document: Some(1),
+        };
+        let tab_b = DocumentTab {
+            tab: "tab-b".into(),
+            document: Some(2),
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
+            ensure(&tab_a, cx);
+            ensure(&tab_b, cx);
+
+            // Initially both tabs start from default (None). Switching Tab A freezes Tab B.
+            runtime::update_choice(&tab_a, "codex", cx, |c| {
+                c.model = Some("gpt-6.1-sol".into());
+                c.effort = Some("high".into());
+                c.fast = true;
+            });
+            assert_eq!(
+                runtime::choice_for(&tab_a, "codex", cx).model.as_deref(),
+                Some("gpt-6.1-sol")
+            );
+            assert_eq!(runtime::choice_for(&tab_b, "codex", cx).model, None);
+
+            // Switch Tab B independently; Tab A keeps its own choice.
+            runtime::update_choice(&tab_b, "codex", cx, |c| {
+                c.model = Some("gpt-5-mini".into());
+            });
+            assert_eq!(
+                runtime::choice_for(&tab_a, "codex", cx).model.as_deref(),
+                Some("gpt-6.1-sol")
+            );
+            assert_eq!(
+                runtime::choice_for(&tab_b, "codex", cx).model.as_deref(),
+                Some("gpt-5-mini")
+            );
+
+            // Toggle favorite and verify on-disk persistence for next launch (W38).
+            runtime::toggle_favorite("codex", "gpt-6.1-sol", cx);
+            assert!(runtime::is_favorite("codex", "gpt-6.1-sol", cx));
+        });
+
+        let reloaded = models::Preferences::load(&profile);
+        assert_eq!(
+            reloaded
+                .choices
+                .get("codex")
+                .and_then(|c| c.model.as_deref()),
+            Some("gpt-5-mini")
+        );
+        assert!(models::Preferences::is_favorite(
+            &reloaded.favorites,
+            "codex",
+            "gpt-6.1-sol"
+        ));
+    }
+
+    #[gpui::test]
+    fn copy_message_writes_transcript_text_to_clipboard(cx: &mut gpui::TestAppContext) {
+        let tab = DocumentTab {
+            tab: "tab-copy".into(),
+            document: Some(3),
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            runtime::install_with(None, false, Vec::new(), cx);
+            ensure(&tab, cx);
+            copy_transcript_text(&tab, CopiedTarget::Message(0), "Hello **world**".into(), cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("Hello **world**".into())
+            );
+            assert_eq!(
+                cx.global::<Assistant>().panels[&tab].copied,
+                Some(CopiedTarget::Message(0))
+            );
+        });
     }
 }

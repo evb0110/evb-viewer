@@ -1157,6 +1157,28 @@ impl WorkspaceWindow {
                 let id = self.add(Seed::blank(), false, window, cx);
                 self.activate(&id, window, cx);
             }
+            Action::NewWhiteboard => {
+                let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
+                match crate::whiteboard::create_whiteboard_file(&root) {
+                    Ok(path) => {
+                        let has_doc = self.active_viewer().is_some_and(|v| {
+                            let v = v.read(cx);
+                            !v.vacant() && !v.is_settings_page()
+                        });
+                        if has_doc {
+                            self.split(Direction::Right, false, window, cx);
+                        }
+                        self.open_prepared(path.clone(), window, cx);
+                        session::log(
+                            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                    }
+                }
+            }
             Action::Reader(crate::shell::catalog::Command::Settings) => {
                 if let Some(tab) = self
                     .model

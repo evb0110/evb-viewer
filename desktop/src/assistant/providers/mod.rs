@@ -522,9 +522,15 @@ pub trait Session: Send {
 pub enum Event {
     /// The provider's own resumable id: a Codex thread or a Claude session.
     Resumable(String),
-    Delta(String),
-    /// A finished assistant message; it replaces the deltas before it.
-    Message(String),
+    Delta {
+        item_id: Option<String>,
+        text: String,
+    },
+    /// A finished assistant message; it replaces the deltas of its own item only.
+    Message {
+        item_id: Option<String>,
+        text: String,
+    },
     Tool(String),
     Done,
     Interrupted,

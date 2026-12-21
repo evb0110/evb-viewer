@@ -359,7 +359,7 @@ impl Action {
             Self::ToggleAssistant => ("toggle-assistant", "menu.assistant", "ph:chat-circle-dots"),
             Self::MaximizePane => ("maximize-pane", "menu.maximizePane", ""),
             Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", ""),
-            Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", ""),
+            Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", "ph:scribble"),
             Self::Quit => ("quit", "menu.quit", ""),
         }
     }
@@ -565,9 +565,7 @@ impl Action {
             ),
             // A22 (M21): its output is a new document; the source stays as it is.
             Reader(ScanCleanup) => (focus.pdf, !focus.composing || focus.scan),
-            NewTab | Quit | PenTabletMode => (true, true),
-            // Whiteboard UI lands in C9 (Track D); keep the command wired and disabled until then.
-            NewWhiteboard => (true, false),
+            NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),

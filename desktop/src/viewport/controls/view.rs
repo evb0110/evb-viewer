@@ -979,6 +979,7 @@ impl Viewer {
             let label = text(cx, action.descriptor().1);
             let settings_label = text(cx, "toolbar.settings");
             let combine_label = text(cx, "menu.combineFiles");
+            let whiteboard_label = text(cx, "menu.newWhiteboard");
             let recent = self.start_recent(theme, scale, cx);
             return Some(
                 div()
@@ -1057,6 +1058,34 @@ impl Viewer {
                                                 |viewer, _: &ClickEvent, window, cx| {
                                                     viewer.dispatch(
                                                         Action::CombineFiles,
+                                                        Origin::Toolbar,
+                                                        None,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("start-whiteboard")
+                                            .role(Role::Button)
+                                            .keyboard_control(theme)
+                                            .aria_label(whiteboard_label.clone())
+                                            .rounded_lg()
+                                            .px_3()
+                                            .py_2()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .bg(theme.overlay)
+                                            .text_color(theme.text)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(theme.selected))
+                                            .child(whiteboard_label)
+                                            .on_click(cx.listener(
+                                                |viewer, _: &ClickEvent, window, cx| {
+                                                    viewer.dispatch(
+                                                        Action::NewWhiteboard,
                                                         Origin::Toolbar,
                                                         None,
                                                         window,
@@ -1274,11 +1303,31 @@ impl Viewer {
         }
         if matches!(dialog.panel, Panel::Updates) {
             // Reserve two lines so a check result does not move its own button.
-            panel = panel.child(div().min_h(px(48. * scale)).children(update_message(
-                "update-dialog-status",
-                theme,
-                cx,
-            )));
+            let mut status_box = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_h(px(48. * scale))
+                .children(update_message("update-dialog-status", theme, cx));
+            if let Some(percent) = update::progress(cx) {
+                let fill = match percent {
+                    Some(p) => gpui::relative((f32::from(p) / 100.0).clamp(0.0, 1.0)),
+                    None => gpui::relative(0.35),
+                };
+                status_box = status_box.child(
+                    div()
+                        .id("update-dialog-progress")
+                        .role(Role::Status)
+                        .aria_label(text(cx, "settings.updates"))
+                        .w_full()
+                        .h(px(6. * scale))
+                        .rounded_full()
+                        .bg(theme.border)
+                        .overflow_hidden()
+                        .child(div().h_full().w(fill).bg(theme.primary)),
+                );
+            }
+            panel = panel.child(status_box);
         }
         if matches!(
             dialog.panel,

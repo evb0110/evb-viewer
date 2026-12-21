@@ -26,6 +26,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopiedTarget {
+    Message(usize),
+    Code(usize, usize),
+}
+
 pub struct Panel {
     pub open: bool,
     pub field: Entity<Field>,
@@ -38,6 +44,8 @@ pub struct Panel {
     pub error: Option<String>,
     /// Whether the model choice is unfolded.
     pub picker: bool,
+    /// Last copied transcript message or code block for "Copied" feedback (W39).
+    pub copied: Option<CopiedTarget>,
 }
 
 /// An instance's reported models: read once, when the user first opens its
@@ -67,8 +75,12 @@ pub struct Assistant {
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
-    /// Each instance's model, effort and speed, for this run of the app.
+    /// Persisted default model, effort and speed per instance (W38).
     pub choices: HashMap<String, Choice>,
+    /// Per-tab model, effort and speed choices so switching in one tab leaves others intact (§7 C9).
+    pub tab_choices: HashMap<(DocumentTab, String), Choice>,
+    /// Persisted favorite model IDs per instance (W38).
+    pub favorites: HashMap<String, Vec<String>>,
     jobs: mpsc::UnboundedSender<Job>,
     applied: (bool, bool),
     /// The first `apply` follows the stored settings without asking.
@@ -202,13 +214,19 @@ pub fn install_with(
     .detach();
     super::panel::bind(cx);
     let allow = cx.focus_handle();
+    let stored_prefs = profile
+        .as_deref()
+        .map(models::Preferences::load)
+        .unwrap_or_default();
     cx.set_global(Assistant {
         profile,
         automation,
         bridge: Arc::new(Bridge::new(jobs.clone())),
         jobs,
         catalogs: HashMap::new(),
-        choices: HashMap::new(),
+        choices: stored_prefs.choices,
+        tab_choices: HashMap::new(),
+        favorites: stored_prefs.favorites,
         scopes: Scopes::default(),
         external: None,
         embedded: Arc::default(),
@@ -593,6 +611,9 @@ fn retire_documents(cx: &mut App) {
     }
     let assistant = cx.global_mut::<Assistant>();
     assistant.panels.retain(|owner, _| live.contains(owner));
+    assistant
+        .tab_choices
+        .retain(|(owner, _), _| live.contains(owner));
     if let Some(chats) = assistant.chats.as_mut() {
         let before = chats.conversations.len();
         chats.retain_documents(&|owner| live.contains(owner));
@@ -708,15 +729,86 @@ pub fn catalog(instance: &Instance, cx: &App) -> Vec<Model> {
     models::merge(reported, &instance.custom_models, &instance.hidden_models)
 }
 
-/// What the instance's next turn passes to its provider.
-pub fn settings(instance: &Instance, cx: &App) -> models::Settings {
-    let choice = cx
-        .global::<Assistant>()
+/// The active model/effort/speed choice for one tab and provider instance (§7 C9, W38).
+pub fn choice_for(owner: &DocumentTab, instance_id: &str, cx: &App) -> Choice {
+    let assistant = cx.global::<Assistant>();
+    assistant
+        .tab_choices
+        .get(&(owner.clone(), instance_id.to_owned()))
+        .or_else(|| assistant.choices.get(instance_id))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// What the tab's next turn passes to its provider.
+pub fn settings_for(owner: &DocumentTab, instance: &Instance, cx: &App) -> models::Settings {
+    let choice = choice_for(owner, &instance.id, cx);
+    models::resolve(&catalog(instance, cx), &choice)
+}
+
+/// Updates one tab's model/effort/speed choice without altering other open tabs (§7 C9),
+/// and persists the latest choice as the default for new tabs and future launches (W38).
+pub fn update_choice(
+    owner: &DocumentTab,
+    instance_id: &str,
+    cx: &mut App,
+    change: impl FnOnce(&mut Choice),
+) {
+    let assistant = cx.global_mut::<Assistant>();
+    let prior_default = assistant
         .choices
-        .get(&instance.id)
+        .get(instance_id)
         .cloned()
         .unwrap_or_default();
-    models::resolve(&catalog(instance, cx), &choice)
+    // Freeze the prior default on every other open tab before updating the persisted default.
+    let other_tabs: Vec<DocumentTab> = assistant
+        .panels
+        .keys()
+        .filter(|tab| *tab != owner)
+        .cloned()
+        .collect();
+    for other in other_tabs {
+        assistant
+            .tab_choices
+            .entry((other, instance_id.to_owned()))
+            .or_insert_with(|| prior_default.clone());
+    }
+    let entry = assistant
+        .tab_choices
+        .entry((owner.clone(), instance_id.to_owned()))
+        .or_insert_with(|| prior_default.clone());
+    change(entry);
+    let updated = entry.clone();
+    assistant.choices.insert(instance_id.to_owned(), updated);
+    persist_preferences(assistant);
+    trace(cx);
+    cx.refresh_windows();
+}
+
+pub fn is_favorite(instance_id: &str, model_id: &str, cx: &App) -> bool {
+    models::Preferences::is_favorite(&cx.global::<Assistant>().favorites, instance_id, model_id)
+}
+
+pub fn toggle_favorite(instance_id: &str, model_id: &str, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    models::Preferences::toggle_favorite(&mut assistant.favorites, instance_id, model_id);
+    persist_preferences(assistant);
+    trace(cx);
+    cx.refresh_windows();
+}
+
+fn persist_preferences(assistant: &Assistant) {
+    let Some(profile) = assistant.profile.as_deref() else {
+        return;
+    };
+    let prefs = models::Preferences {
+        version: 1,
+        choices: assistant.choices.clone(),
+        favorites: assistant.favorites.clone(),
+    };
+    if let Err(error) = prefs.save(profile) {
+        eprintln!("evb-viewer-next: cannot save assistant preferences: {error}");
+    }
 }
 
 /// Reads the instance's model catalog unless it is known or being read.

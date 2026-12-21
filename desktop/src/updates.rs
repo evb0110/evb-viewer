@@ -342,9 +342,9 @@ impl Updates {
         })
     }
 
-    /// Remove just the offer. A later manual check may offer the same tag.
+    /// Remove just the offer (before or after download). A later manual check may offer the same tag.
     pub fn dismiss_offer(&mut self) {
-        if matches!(self.state, State::Available(_)) {
+        if matches!(self.state, State::Available(_) | State::Ready(_)) {
             self.state = State::Idle;
         }
     }

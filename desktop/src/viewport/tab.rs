@@ -764,6 +764,11 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.project(edits);
         }
+        // ED-34 (C9): a whiteboard opens with the draw tool armed.
+        if self.is_whiteboard() && self.editor.tool.is_none() {
+            self.editor.tool = Some(super::editor::Tool::Draw);
+            self.record(json!({"event": "whiteboard-draw-armed"}));
+        }
         if let Some(view) = self.tab.pending_view.take() {
             let count = self.pages().len().max(1);
             self.page = view.page.clamp(1, count);
