@@ -20,3 +20,4 @@ export function applyDocumentTheme(theme: TAppTheme) {
 export function useDocumentTheme(theme: () => TAppTheme) {
     watch(theme, applyDocumentTheme, { immediate: true });
 }
+// ci-probe-app-2
