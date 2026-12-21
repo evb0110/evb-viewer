@@ -49,6 +49,9 @@ name = "gpui_platform_windows"
 path = "src/gpui_platform_windows.rs"
 doctest = false
 
+[dependencies.evb-pointer]
+path = "../evb_pointer"
+
 [target.'cfg(target_os = "windows")'.dependencies.accesskit]
 version = "0.24.0"
 features = ["enumn"]
