@@ -205,4 +205,24 @@ Stable/Android releases in one line.
   `scripts/release/wait-for-shared-build.mjs` in `release.yml`) must ship every
   relative module it imports in that same checkout or archive, or the job fails
   at runtime with `ERR_MODULE_NOT_FOUND`. `tests/unit/scripts/releasePolicy.test.ts`
-  enforces relative-import closure for the release shared-build helper archive.
+  and `tests/unit/scripts/workflowSubsetClosure.test.ts` enforce transitive
+  relative-import and cone-mode closure across every workflow sparse checkout,
+  composite action, and `git archive` helper bundle.
+- **Deferred rolling incremental desktop snapshots (Gain `#10`, not landed):**
+  Branches `ci/gain-10a-incremental-writer` (`main`-push snapshot writer +
+  1-entry pruner) and `ci/desktop-rolling-incremental-snapshot` (PR restore
+  flip) are preserved on `origin` without PRs. Together they cache a single
+  rolling leaf `evb-desktop` `incremental/` session (~358 MiB Linux, ~113 MiB
+  Windows) while keeping `build/evb-desktop/` wiped so Cargo always invokes
+  `build.rs` and `rustc`, targeting ~1m 15s neutral desktop PRs (3.7–4.1× faster
+  leaf compile/check). Deferred because PR CI median is already ~5 min with
+  background auto-merge and incremental state adds permanent cache-headroom and
+  compiler-state maintenance risk. Reopen only if PR CI median stays above
+  10 min for a week or CI begins blocking merges, and only with all guardrails:
+  `main`-push-only writes, strict key covering `rustc -Vv` + target + profile +
+  env + `Cargo.lock` + `gpui` vendor revision, zero retries/clean-fallbacks,
+  clean non-incremental canaries (`schedule`, `workflow_dispatch`,
+  `platform-breakpoint`, `ci-nightly`, `release`), `>= 1.5 GiB` repo cache
+  headroom under 10 GiB (Linux-only if both don't fit), and three hosted proof
+  runs before enabling PR restores (7a cold-vs-warm neutral PR, 7b deliberate
+  type-error PR failing cleanly, 7c `build.rs` input edit rebuilding cleanly).
