@@ -1332,7 +1332,100 @@ impl Viewer {
             );
         }
 
+        if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
+            items.push(toast);
+        }
+
         items
+    }
+
+    fn editor_toast(
+        &self,
+        tab_id: &str,
+        weak: &gpui::WeakEntity<Viewer>,
+        cx: &App,
+    ) -> Option<ToastItem> {
+        let (notice_key, raw_message) = self.editor.feedback_state();
+        if matches!(
+            notice_key,
+            Some("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving")
+        ) || (notice_key.is_none() && (raw_message.is_empty() || self.editor.composing()))
+        {
+            return None;
+        }
+        let title = match notice_key {
+            Some(key) => text(cx, key),
+            None => raw_message.to_owned(),
+        };
+        if title.is_empty() {
+            return None;
+        }
+        let id = format!("viewer-editor-{tab_id}");
+        if notice_key == Some("pageOps.operationInProgress") {
+            return Some(
+                ToastItem::new(id, ToastTone::Info, title)
+                    .lifetime(ToastLifetime::Persistent)
+                    .dismissible(false),
+            );
+        }
+        let kept_original = notice_key.is_none() && raw_message.contains("was kept");
+        let (tone, lifetime) = if kept_original {
+            (ToastTone::Warning, ToastLifetime::Persistent)
+        } else {
+            (ToastTone::Error, ToastLifetime::Failure)
+        };
+        let mut item = ToastItem::new(id, tone, title.clone())
+            .lifetime(lifetime)
+            .details(title.clone())
+            .copy_text(title);
+        if let Some(key) = notice_key
+            && matches!(
+                key,
+                "errors.save.originalChanged"
+                    | "errors.save.fileReadOnly"
+                    | "errors.save.permissionDenied"
+                    | "errors.save.fileBusy"
+            )
+            && !self.editor.busy()
+            && self.shared().is_some()
+        {
+            let save_viewer = weak.clone();
+            let target = self.document.as_ref().map(|doc| doc.id);
+            item = item.action(
+                ToastAction::new(
+                    "save-refusal-as",
+                    text(cx, "toolbar.saveAs"),
+                    move |window, cx| {
+                        let _ = save_viewer.update(cx, |viewer, cx| {
+                            viewer.dispatch(
+                                Action::Reader(Command::SaveAs),
+                                Origin::Toolbar,
+                                target,
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                )
+                .primary(),
+            );
+        }
+        let dismiss_viewer = weak.clone();
+        let expire_viewer = weak.clone();
+        Some(
+            item.on_dismiss(move |_, cx| {
+                let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                    viewer.editor.feedback_key("");
+                    cx.notify();
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_viewer.update(cx, |viewer, cx| {
+                    viewer.editor.feedback_key("");
+                    cx.notify();
+                });
+            }),
+        )
     }
 
     pub(crate) fn update_toast(
