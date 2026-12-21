@@ -360,7 +360,7 @@ fn scrolling_past_both_ends_retains_text_but_no_page_targets() {
     assert_eq!(text.bytes(), bytes / 3);
 }
 
-fn linked_page(annotations: Value) -> layer::Layer {
+pub(crate) fn linked_page(annotations: Value) -> layer::Layer {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);

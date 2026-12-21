@@ -1152,7 +1152,7 @@ pub(super) mod tests {
     }
 
     /// A tab over an empty editable history, drawn once so its pages are laid out.
-    fn editable_tab<'a>(
+    pub(in crate::viewport) fn editable_tab<'a>(
         name: &str,
         cx: &'a mut TestAppContext,
     ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
