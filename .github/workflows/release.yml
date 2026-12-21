@@ -33,7 +33,7 @@ on:
         default: false
         type: boolean
       native_drill:
-        description: Rehearse only EVB Viewer Next on a private feed, without uploading or publishing (Nightly dry runs only).
+        description: Rehearse EVB Viewer Next on a private feed without publishing packages (Nightly dry runs only). Linux failures retain reader diagnostics for one day.
         required: false
         default: false
         type: boolean
@@ -1296,7 +1296,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then
             rustup target add aarch64-pc-windows-msvc
           elif [ "$RUNNER_OS" = Linux ]; then
-            scripts/ci/apt-install.sh xvfb xauth xdotool dbus-x11 libvulkan1 mesa-vulkan-drivers
+            scripts/ci/apt-install.sh xvfb xauth xdotool dbus-x11 libvulkan1 mesa-vulkan-drivers libpng-dev
           fi
       - name: Import the Developer ID certificate and prepare notarization
         if: runner.os == 'macOS'
@@ -1324,6 +1324,18 @@ jobs:
             exec dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1200x24' "${command[@]}"
           fi
           exec "${command[@]}"
+
+      - name: Retain only the failed Linux rehearsal reader's output
+        id: linux_reader_diagnostics
+        if: ${{ failure() && runner.os == 'Linux' && inputs.native_drill && inputs.dry_run && !inputs.publish_next && needs.gate.outputs.desktop == 'rehearsal' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: next-reader-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: |-
+            ${{ runner.temp }}/next-linux-reader/reader.stderr.log
+            ${{ runner.temp }}/next-linux-reader/reader.png
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Upload the signed Next leg and its binding
         id: upload_next

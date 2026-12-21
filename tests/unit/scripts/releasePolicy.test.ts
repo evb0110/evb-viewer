@@ -571,7 +571,7 @@ describe('release policy', () => {
 
     it.skipIf(process.platform === 'win32')('isolates Next rehearsals, public Next and Electron', ({ onTestFinished }) => {
         interface IJob {
-            readonly steps: Array<IWorkflowStep & { uses?: string; with?: Record<string, unknown> }>;
+            readonly steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
             readonly needs?: string[];
             readonly if?: string;
             readonly permissions?: Record<string, string>;
@@ -607,11 +607,20 @@ describe('release policy', () => {
         expect(native.if).toContain("!inputs.dry_run && needs.gate.outputs.drill == 'false'");
         expect(JSON.stringify(native)).not.toMatch(/predecessor|release-shared-build|download-artifact|stable-return/u);
         const uploads = native.steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
-        expect(uploads).toHaveLength(1);
-        expect(uploads[0]?.if).toContain(
+        expect(uploads).toHaveLength(2);
+        const diagnostics = uploads.find((step) => step.id === 'linux_reader_diagnostics');
+        expect(diagnostics?.if).toContain(
+            "failure() && runner.os == 'Linux' && inputs.native_drill && inputs.dry_run && !inputs.publish_next && needs.gate.outputs.desktop == 'rehearsal'",
+        );
+        expect(diagnostics?.with).toMatchObject({
+            path: '${{ runner.temp }}/next-linux-reader/reader.stderr.log\n${{ runner.temp }}/next-linux-reader/reader.png',
+            'retention-days': 1,
+        });
+        const packages = uploads.find((step) => step.id === 'upload_next');
+        expect(packages?.if).toContain(
             "inputs.publish_next && !inputs.native_drill && !inputs.dry_run && needs.gate.outputs.desktop == 'native'",
         );
-        expect(uploads[0]?.with?.path).toBe('native-nightly-assets/');
+        expect(packages?.with?.path).toBe('native-nightly-assets/');
         expect(next.needs).toEqual(['gate', 'package_native']);
         expect(next.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(next.environment).toBe('nightly');

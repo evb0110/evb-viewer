@@ -5,10 +5,12 @@
 [workspace]
 members = ["updater"]
 default-members = [".", "updater"]
-exclude = ["vendor/gpui_platform_macos"]
+exclude = ["vendor/gpui_platform_linux", "vendor/gpui_platform_macos"]
 resolver = "3"
 
 [patch.crates-io]
+# GPUI #848: use an opaque X11 visual without a compositing manager.
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # GPUI #760: release old AppKit menu actions on replacement. See the vendor README.
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 
