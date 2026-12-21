@@ -42,8 +42,13 @@ fn source_bookmark_destination(
 ) -> Result<Option<Object>> {
     use evb_native_support::pdf_catalog::BookmarkSourceTarget;
     if let Some(name) = item.named_dest.as_deref() {
-        let original = item.original_named_dest.as_ref();
-        return Ok(Some(named_dest_object(name, original)));
+        let destination = named_dest_object(name, item.original_named_dest.as_ref());
+        // ISO 32000 12.3.2.3: a string resolves through /Names /Dests and a
+        // name through catalog /Dests, so a legacy-only name is written as one.
+        if matches!(destination, Object::String(..)) && is_legacy_dests_only(document, name)? {
+            return Ok(Some(Object::Name(name.as_bytes().to_vec())));
+        }
+        return Ok(Some(destination));
     }
     let Some(original) = &item.original_destination else {
         return Ok(None);
@@ -67,6 +72,18 @@ fn source_bookmark_destination(
             .map(|value| value.map(number_object).unwrap_or(Object::Null)),
     );
     Ok(Some(Object::Array(destination)))
+}
+
+fn is_legacy_dests_only(document: &impl PdfObjectSource, name: &str) -> Result<bool> {
+    let catalog = document.dictionary(document.root_id()?)?;
+    let in_legacy_dests = catalog
+        .get(b"Dests")
+        .ok()
+        .and_then(|dests| document.resolved(dests).ok())
+        .and_then(|dests| dests.as_dict().ok())
+        .is_some_and(|dests| dests.has(name.as_bytes()));
+    Ok(in_legacy_dests
+        && crate::catalog::find_name_tree_dest(document, catalog, name.as_bytes()).is_none())
 }
 
 pub(crate) fn validate_bookmark_destination(

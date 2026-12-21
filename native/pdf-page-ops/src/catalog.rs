@@ -1628,6 +1628,15 @@ fn find_open_action_named_dest<'a>(
             }
         }
     }
+    find_name_tree_dest(document, catalog, target_name)
+}
+
+/// Looks a name up in the catalog's `/Names /Dests` tree only.
+pub(crate) fn find_name_tree_dest<'a>(
+    document: &'a impl PdfObjectSource,
+    catalog: &'a Dictionary,
+    target_name: &[u8],
+) -> Option<&'a Object> {
     let names_obj = catalog.get(b"Names").ok()?;
     let Object::Dictionary(names_dict) = resolve_open_action_object(document, names_obj)? else {
         return None;
