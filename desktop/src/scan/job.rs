@@ -435,7 +435,17 @@ impl PreviewOutput {
     }
 }
 
+/// The cleaned half of a previewed page (`previewStage = "cleaned"`), reusable with a cached raw original.
+pub struct CleanedPreview {
+    pub page_metadata: Value,
+    pub outputs: Vec<PreviewOutput>,
+    /// The detection records it used were current: its geometry is the review's, not provisional.
+    pub detected: bool,
+}
+
 /// A previewed page: the original as the engine reads it and the cleaned outputs.
+#[cfg(test)]
+#[allow(dead_code)]
 pub struct Preview {
     /// The original, unturned, at the engine's analysis resolution.
     pub original: image::RgbaImage,
@@ -462,10 +472,24 @@ fn read_range(path: &Path, start: u64, len: u64) -> Result<Vec<u8>, engine::Erro
 
 /// The engine job of one preview stage, as `scanSession.ts` `preview` sends it.
 pub fn preview_job(options: &Options, records: Option<&Records>, page: u32, stage: &str) -> Value {
-    let review = records.map_or_else(
+    preview_job_with_detail(options, records, page, stage, None)
+}
+
+/// The engine job of one preview stage, with an optional zoomed detail viewport request (`review.detail`).
+pub fn preview_job_with_detail(
+    options: &Options,
+    records: Option<&Records>,
+    page: u32,
+    stage: &str,
+    detail: Option<&Value>,
+) -> Value {
+    let mut review = records.map_or_else(
         || json!({"layoutDetectionComplete": false}),
         |records| records.review(options),
     );
+    if let Some(detail) = detail {
+        review["detail"] = detail.clone();
+    }
     json!({"kind": "scan-convert", "options": {
         "settings": options.engine_settings(),
         "preview": page,
@@ -475,18 +499,26 @@ pub fn preview_job(options: &Options, records: Option<&Records>, page: u32, stag
     }})
 }
 
-/// Previews `page`: the original, then the cleaned outputs. `records` must fit `basis` and `options`.
-pub fn preview(
+/// Parameters for a single-page preview request (`preview_raw` / `preview_cleaned`).
+pub struct PreviewRequest<'a> {
+    pub basis: &'a Basis,
+    pub options: &'a Options,
+    pub records: Option<&'a Records>,
+    pub page: u32,
+    pub detail: Option<&'a Value>,
+}
+
+/// Renders only the raw unturned original of `page` (`previewStage = "raw"`, PR-S13).
+pub fn preview_raw(
     supervisor: &Supervisor,
     owner: OwnerId,
-    basis: &Basis,
-    options: &Options,
-    records: Option<&Records>,
-    page: u32,
+    request: &PreviewRequest<'_>,
     stop: &Stop,
-) -> Result<Preview, Option<engine::Error>> {
-    let records = records.filter(|records| records.fits(basis, options));
-    let mut inputs = vec![basis.input.clone()];
+) -> Result<image::RgbaImage, Option<engine::Error>> {
+    let records = request
+        .records
+        .filter(|records| records.fits(request.basis, request.options));
+    let mut inputs = vec![request.basis.input.clone()];
     inputs.extend(records.map(|records| records.path().to_path_buf()));
     let protocol = |what: &str| {
         Some(engine::Error::new(
@@ -494,26 +526,62 @@ pub fn preview(
             format!("scan preview: {what}"),
         ))
     };
-    let run = |stage: &str| {
-        supervisor.run(
-            Spec {
-                owner,
-                job: preview_job(options, records, page, stage),
-                inputs: inputs.clone(),
-                resumable: false,
-            },
-            stop,
-            &mut |_, _| {},
-        )
-    };
-    let (raw, report) = run("raw")?;
+    let (raw, report) = supervisor.run(
+        Spec {
+            owner,
+            job: preview_job(request.options, records, request.page, "raw"),
+            inputs,
+            resumable: false,
+        },
+        stop,
+        &mut |_, _| {},
+    )?;
     let raw = raw.ok_or_else(|| protocol("no original"))?;
     let length = report["preview"]["rawLength"]
         .as_u64()
         .ok_or_else(|| protocol("original length"))?;
     let original = decode(&read_range(&raw.path, 0, length).map_err(Some)?).map_err(Some)?;
-    drop(raw);
-    let (cleaned, report) = run("cleaned")?;
+    if stop.stopped() {
+        return Err(None);
+    }
+    Ok(original)
+}
+
+/// Renders only the cleaned outputs of `page` (`previewStage = "cleaned"`, PR-S12/S13), optionally
+/// requesting high-DPI detail tiles for `request.detail`.
+pub fn preview_cleaned(
+    supervisor: &Supervisor,
+    owner: OwnerId,
+    request: &PreviewRequest<'_>,
+    stop: &Stop,
+) -> Result<CleanedPreview, Option<engine::Error>> {
+    let records = request
+        .records
+        .filter(|records| records.fits(request.basis, request.options));
+    let mut inputs = vec![request.basis.input.clone()];
+    inputs.extend(records.map(|records| records.path().to_path_buf()));
+    let protocol = |what: &str| {
+        Some(engine::Error::new(
+            "protocol",
+            format!("scan preview: {what}"),
+        ))
+    };
+    let (cleaned, report) = supervisor.run(
+        Spec {
+            owner,
+            job: preview_job_with_detail(
+                request.options,
+                records,
+                request.page,
+                "cleaned",
+                request.detail,
+            ),
+            inputs,
+            resumable: false,
+        },
+        stop,
+        &mut |_, _| {},
+    )?;
     let cleaned = cleaned.ok_or_else(|| protocol("no cleaned page"))?;
     let preview = &report["preview"];
     let mut start = preview["rawLength"].as_u64().unwrap_or(0);
@@ -537,11 +605,38 @@ pub fn preview(
     if stop.stopped() {
         return Err(None);
     }
-    Ok(Preview {
-        original,
+    Ok(CleanedPreview {
         page_metadata: preview["pageMetadata"].clone(),
         outputs,
         detected: records.is_some(),
+    })
+}
+
+/// Previews `page`: the original, then the cleaned outputs. `records` must fit `basis` and `options`.
+#[cfg(test)]
+pub fn preview(
+    supervisor: &Supervisor,
+    owner: OwnerId,
+    basis: &Basis,
+    options: &Options,
+    records: Option<&Records>,
+    page: u32,
+    stop: &Stop,
+) -> Result<Preview, Option<engine::Error>> {
+    let request = PreviewRequest {
+        basis,
+        options,
+        records,
+        page,
+        detail: None,
+    };
+    let original = preview_raw(supervisor, owner, &request, stop)?;
+    let cleaned = preview_cleaned(supervisor, owner, &request, stop)?;
+    Ok(Preview {
+        original,
+        page_metadata: cleaned.page_metadata,
+        outputs: cleaned.outputs,
+        detected: cleaned.detected,
     })
 }
 
