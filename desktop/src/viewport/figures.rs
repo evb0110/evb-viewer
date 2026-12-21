@@ -170,6 +170,7 @@ impl Viewer {
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return true;
         };
+        edits.set_author(crate::shell::settings::Settings::author_name(cx));
         match edits.create(Kind::Shape, sketch.page_index, self.sketch_fields(&sketch)) {
             Ok(id) => {
                 self.commit_edits(edits, cx);
@@ -195,6 +196,7 @@ impl Viewer {
         let Some(mut edits) = doc.edits.clone() else {
             return;
         };
+        edits.set_author(crate::shell::settings::Settings::author_name(cx));
         match edits.place_image(page_index, page, &bytes) {
             Ok(id) => {
                 self.commit_edits(edits, cx);

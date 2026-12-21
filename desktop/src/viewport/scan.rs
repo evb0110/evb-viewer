@@ -1227,7 +1227,12 @@ impl Viewer {
                     false,
                 ));
             }
-            Some(RunEnd::Opened(summary)) => return Some((summary_text(summary, strings), false)),
+            Some(RunEnd::Opened(summary)) => {
+                return Some((
+                    summary_text(summary, strings),
+                    summary.lost_source_content(),
+                ));
+            }
             None => {}
         }
         if let Some(detecting) = &document.scan.detecting {
@@ -2076,6 +2081,7 @@ impl Viewer {
         let summary = document.scan.made.as_ref()?;
         let strings = &cx.global::<Settings>().active.strings;
         let line = summary_text(summary, strings);
+        let warning = summary.lost_source_content();
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         Some(
             div()
@@ -2087,11 +2093,11 @@ impl Viewer {
                 .items_center()
                 .bg(theme.overlay)
                 .text_sm()
-                .text_color(theme.muted)
+                .text_color(if warning { theme.warning } else { theme.muted })
                 .child(
                     div()
                         .id("scan-summary")
-                        .role(Role::Status)
+                        .role(if warning { Role::Alert } else { Role::Status })
                         .aria_label(SharedString::from(line.clone()))
                         .flex_1()
                         .min_w_0()
@@ -2225,6 +2231,20 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
+    if summary.accessibility_tags_removed == Some(true) {
+        lines.push(
+            strings
+                .text("scanCleanup.accessibilityTagsRemoved")
+                .to_owned(),
+        );
+    }
+    if summary.source_layers_reconstructed == Some(true) {
+        lines.push(
+            strings
+                .text("scanCleanup.sourceLayersReconstructed")
+                .to_owned(),
+        );
+    }
     lines.join(" ")
 }
 
@@ -2320,5 +2340,22 @@ mod tests {
             cycle(Binarization::ALL, Binarization::Auto, 3),
             Binarization::Wolf
         );
+    }
+
+    #[test]
+    fn summary_text_reports_removed_accessibility_tags() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            input_pages: 4,
+            output_pages: 4,
+            accessibility_tags_removed: Some(true),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, &strings);
+        assert!(
+            line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
+            "expected accessibility tags notice in: {line}"
+        );
+        assert!(summary.lost_source_content());
     }
 }

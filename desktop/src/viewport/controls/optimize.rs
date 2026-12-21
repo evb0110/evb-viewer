@@ -753,9 +753,30 @@ impl Viewer {
     }
 
     fn optimize_write(&mut self, destination: PathBuf, source: PathBuf, cx: &mut Context<Self>) {
+        // PR-X07: re-check the source revision after the destination chooser closes.
+        let current = self.shared().map(|shared| {
+            let shared = shared.read(cx);
+            (shared.destination(), shared.generation, shared.dirty())
+        });
+        let changed = text(cx, "optimizePdf.notice.documentChanged");
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
+        let made = match &dialog.state {
+            State::Ready(_, made) => Some(*made),
+            _ => None,
+        };
+        let is_current = current.is_some_and(|(current_source, generation, dirty)| {
+            candidate_is_current(made, generation, dirty, &current_source, &source)
+        });
+        if !is_current {
+            if matches!(&dialog.state, State::Ready(..)) {
+                dialog.state =
+                    State::Notice("optimizePdf.notice.documentChangedTitle", changed, None);
+                self.record(json!({"event": "optimize-stale"}));
+            }
+            return;
+        }
         let State::Ready(candidate, _) = std::mem::replace(&mut dialog.state, State::Choosing)
         else {
             return;
@@ -1153,4 +1174,44 @@ fn preview_element(preview: &Preview, theme: Theme, cx: &App) -> AnyElement {
                 .child(side("optimizePdf.preview.after", after)),
         )
         .into_any_element()
+}
+
+/// Whether a ready candidate at `made` generation still belongs to the unchanged `expected_source`
+/// at `generation` (PR-X07: checked both before and after the destination chooser).
+fn candidate_is_current(
+    made: Option<u64>,
+    generation: u64,
+    dirty: bool,
+    current_source: &std::path::Path,
+    expected_source: &std::path::Path,
+) -> bool {
+    made == Some(generation) && !dirty && current_source == expected_source
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn candidate_is_rejected_when_generation_or_dirty_changes_after_chooser() {
+        let src = PathBuf::from("/tmp/book.pdf");
+        assert!(candidate_is_current(Some(4), 4, false, &src, &src));
+        assert!(
+            !candidate_is_current(None, 4, false, &src, &src),
+            "missing candidate must refuse save"
+        );
+        assert!(
+            !candidate_is_current(Some(4), 5, false, &src, &src),
+            "generation change while chooser was open must refuse save"
+        );
+        assert!(
+            !candidate_is_current(Some(4), 4, true, &src, &src),
+            "unsaved edits made while chooser was open must refuse save"
+        );
+        assert!(
+            !candidate_is_current(Some(4), 4, false, Path::new("/tmp/other.pdf"), &src),
+            "destination change while chooser was open must refuse save"
+        );
+    }
 }

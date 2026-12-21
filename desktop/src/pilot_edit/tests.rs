@@ -43,6 +43,7 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     let note = entity(
         Kind::TextBox,
         0,
+        None,
         json!({ "text": "ܫܠܳܡܳܐ", "rect": {"left": 0.1, "top": 0.2, "width": 0.4, "height": 0.3},
             "fontSize": 12., "rotation": 0, "color": "#111827" }),
     );
@@ -528,6 +529,7 @@ fn a_shape_read_from_a_file_binds_under_its_shape_key_when_written_again() {
     let square = entity(
         Kind::Shape,
         0,
+        None,
         json!({"tool": "rectangle", "strokeColor": "#0000ff", "strokeWidth": 2, "fill": null, "opacity": 1,
             "rect": {"left": 0.5, "top": 0.33, "width": 0.33, "height": 0.17}}),
     );
@@ -549,4 +551,41 @@ fn a_shape_read_from_a_file_binds_under_its_shape_key_when_written_again() {
         ..square
     };
     assert!(bindings(&report, &[note]).is_err());
+}
+
+#[test]
+fn new_annotations_carry_the_configured_author_into_save_payload() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.set_author(Some("Alice Reader".into()));
+    let highlight = edits
+        .markup(
+            "Highlight",
+            0,
+            page(),
+            &[[30., 100., 110., 100., 30., 90., 110., 90.]],
+            "#ffd400",
+            0.35,
+        )
+        .unwrap();
+    let ink = edits
+        .ink(0, &[vec![[0.2, 0.3], [0.4, 0.5]]], "#e11d48", 2.0, 1.0)
+        .unwrap();
+    let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b")
+        .unwrap()
+        .authored(Some("Alice Reader".into()));
+    sticky.text = "Note with author".into();
+    let sticky_id = sticky.base.identity.id.clone();
+    edits.accept_sticky(sticky).unwrap();
+
+    for id in [&highlight, &ink, &sticky_id] {
+        assert_eq!(
+            edits.get(id).unwrap().author.as_deref(),
+            Some("Alice Reader")
+        );
+    }
+    let pending: Vec<Entity> = edits.pending().cloned().collect();
+    let payload = kinds::payload(&pending, &[], &[page()]).unwrap();
+    assert_eq!(payload["markup"]["hints"][0]["author"], "Alice Reader");
+    assert_eq!(payload["shapes"]["shapes"][0]["author"], "Alice Reader");
+    assert_eq!(payload["notes"][0]["author"], "Alice Reader");
 }
