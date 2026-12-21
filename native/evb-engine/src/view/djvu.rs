@@ -206,6 +206,54 @@ pub(super) fn is_djvu(file: &File) -> io::Result<bool> {
     Ok(read == magic.len() && &magic == b"AT&TFORM")
 }
 
+/// The view protocol otherwise treats every non-DjVu file as a PDF.
+/// For a rejected DjVu open, use the same first kilobyte as
+/// `documentOpenFileTypes.ts` to explain what was downloaded.
+pub(super) fn rejected_download(path: &str, mut file: &File) -> io::Result<Option<&'static str>> {
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'));
+    if !extension.eq_ignore_ascii_case("djvu") && !extension.eq_ignore_ascii_case("djv") {
+        return Ok(None);
+    }
+    file.rewind()?;
+    let mut head = Vec::new();
+    file.take(1024).read_to_end(&mut head)?;
+    let code = if head.is_empty() {
+        "not-djvu-empty"
+    } else if head.starts_with(b"FORM") || head.starts_with(b"SDJVFORM") {
+        "invalid-djvu"
+    } else if html(&head) {
+        "not-djvu-html"
+    } else if head.windows(5).any(|bytes| bytes == b"%PDF-") {
+        "not-djvu-pdf"
+    } else if matches!(
+        &head[..],
+        [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] | [b'P', b'K', 7, 8, ..]
+    ) {
+        "not-djvu-zip"
+    } else {
+        "not-djvu"
+    };
+    Ok(Some(code))
+}
+
+fn html(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let start = text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .to_ascii_lowercase();
+    let mut words = start.split(|c: char| c.is_ascii_whitespace() || c == '>');
+    match words.next() {
+        Some("<html" | "<head" | "<body") => true,
+        Some("<!doctype") => words.find(|word| !word.is_empty()) == Some("html"),
+        _ => false,
+    }
+}
+
 impl Session {
     pub(super) fn open(
         document: &Document,

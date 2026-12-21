@@ -227,6 +227,16 @@ impl View {
                         components,
                         self.djvu_opens + 1,
                     )?)
+                } else if let Some(code) = djvu::rejected_download(&document.path, &document.file)?
+                {
+                    return Ok((
+                        Reply::Error {
+                            generation: None,
+                            code: code.into(),
+                            message: "The file does not contain a supported DjVu document".into(),
+                        },
+                        Vec::new(),
+                    ));
                 } else if components.is_empty() {
                     None
                 } else {
