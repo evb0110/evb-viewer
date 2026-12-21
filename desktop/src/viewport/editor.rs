@@ -849,12 +849,6 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        if !shared.read(cx).dirty() {
-            self.editor.feedback_key("status.allSaved");
-            self.settle_close(true, cx);
-            cx.notify();
-            return;
-        }
         let source = shared.read(cx).destination();
         let directory = source
             .parent()
@@ -884,7 +878,9 @@ impl Viewer {
                     Ok(Some(path)) => viewer.publish(Some(path), false, cx),
                     Ok(None) => {
                         viewer.settle_close(false, cx);
-                        viewer.editor.feedback_key("status.unsavedChanges");
+                        if shared.read(cx).dirty() {
+                            viewer.editor.feedback_key("status.unsavedChanges");
+                        }
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
                     Err(error) => {
@@ -917,13 +913,13 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        if !repair && !shared.read(cx).dirty() {
+        let save_as = target.is_some();
+        if !repair && !save_as && !shared.read(cx).dirty() {
             self.editor.feedback_key("status.allSaved");
             self.settle_close(true, cx);
             cx.notify();
             return;
         }
-        let save_as = target.is_some();
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),
             // The generated working revision is complete. There are no page edits to

@@ -493,6 +493,60 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
         .or_else(|| windows.last().copied())
 }
 
+/// Activates the front window, or opens a fresh empty workspace window when none
+/// remain (macOS W21 Dock reopen and windowless File > New Tab).
+pub fn reopen(cx: &mut App) {
+    if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let options = cx.global::<Session>().options.clone();
+    window::open(options, vec![Seed::blank()], None, cx);
+}
+
+/// Runs a reader/workspace command in the front workspace window, opening one
+/// first if no workspace window is currently open (macOS W21).
+pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            window.activate_window();
+            workspace.dispatch_viewer_action(
+                action,
+                crate::shell::commands::Origin::Platform,
+                window,
+                cx,
+            );
+        });
+        return;
+    }
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let options = cx.global::<Session>().options.clone();
+    let (ready, opened) = oneshot::channel();
+    window::open(options, vec![Seed::blank()], Some(ready), cx);
+    cx.spawn(async move |cx| {
+        let _ = opened.await;
+        cx.update(|cx| {
+            if let Some(handle) = front(cx) {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    window.activate_window();
+                    workspace.dispatch_viewer_action(
+                        action,
+                        crate::shell::commands::Origin::Platform,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        });
+    })
+    .detach();
+}
+
 /// A duplicate normally focuses its document. Reopening from a dirty split
 /// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, cx: &mut App) {

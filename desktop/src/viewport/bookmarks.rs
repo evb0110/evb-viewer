@@ -1436,6 +1436,7 @@ impl Viewer {
         let count = shown.len();
         let container = div()
             .id("bookmarks")
+            .key_context("BookmarkTree")
             .role(Role::Tree)
             .aria_label(strings.text("sidebar.bookmarks").to_owned())
             .track_focus(&focus)

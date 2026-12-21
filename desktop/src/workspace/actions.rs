@@ -1,26 +1,12 @@
 //! Platform menu actions of the workspace and their menus (`electron/menu.ts`: File, View and Window).
 //! A tab view receives them first; window actions reach the window root, application actions the app.
 use super::session;
-use gpui::{Action, App, Menu, MenuItem, actions};
+use gpui::{Action, App, Menu, MenuItem};
 
-actions!(
-    workspace,
-    [
-        NewTab,
-        NextTab,
-        PreviousTab,
-        NewPaneRight,
-        NewPaneDown,
-        SplitRight,
-        SplitDown,
-        MoveTabToNewWindow,
-        NavigateBack,
-        NavigateForward,
-        ToggleSidebar,
-        Quit,
-        ClearRecent
-    ]
-);
+pub use crate::shell::commands::{
+    ClearRecent, MergeWindows, MoveTabToNewWindow, NavigateBack, NavigateForward, NewPaneDown,
+    NewPaneRight, NewTab, NextTab, PreviousTab, Quit, SplitDown, SplitRight, ToggleSidebar,
+};
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]

@@ -181,11 +181,15 @@ pub fn cancel(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// W21: on macOS, closing the last window leaves the app running so the Dock
+/// icon and menu bar remain responsive; diagnostic runs and explicit Quit still exit.
+fn should_quit_when_last_window_closes(diagnostic: bool, quitting: bool) -> bool {
+    !cfg!(target_os = "macos") || diagnostic || quitting
+}
+
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     if paths.is_empty() {
-        if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
-        }
+        session::reopen(cx);
         return;
     }
     // An activation which arrives during revalidation wins over an update.
@@ -371,9 +375,15 @@ pub fn run(
             initial_frame: wait.then_some(ready),
             presenting: true,
         });
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() {
-                shutdown::quit(cx);
+                if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
+                    shutdown::quit(cx);
+                } else {
+                    crate::shell::menus(cx);
+                }
+            } else {
+                crate::shell::menus(cx);
             }
         })
         .detach();
@@ -525,5 +535,15 @@ mod tests {
         assert!(file_url("https://example.com/a.pdf").is_none());
         assert!(file_url("file://example.com/a.pdf").is_none());
         assert!(file_url("file:///a.pdf?q=1").is_none());
+    }
+
+    #[test]
+    fn closing_last_window_keeps_macos_app_running_unless_diagnostic_or_quitting() {
+        assert_eq!(
+            should_quit_when_last_window_closes(false, false),
+            !cfg!(target_os = "macos")
+        );
+        assert!(should_quit_when_last_window_closes(true, false));
+        assert!(should_quit_when_last_window_closes(false, true));
     }
 }

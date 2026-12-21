@@ -259,8 +259,10 @@ impl Viewer {
             modal: self.controls.dialog.is_some() || self.converting(),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
+            actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
+            view_mode: self.view_mode,
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
             has_previous_page: previous.is_some(),
@@ -272,11 +274,16 @@ impl Viewer {
                 .filter(|other| other.window_id() != window.window_handle().window_id())
                 .count(),
             can_split: self.tab.context.can_split,
+            can_maximize_pane: self.tab.context.can_maximize_pane,
+            pane_maximized: self.tab.context.pane_maximized,
+            assistant_enabled: crate::assistant::runtime::enabled(cx),
+            pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
             moving: self.tab.context.moving,
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
             forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
             sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
+            exporting_docx: self.exporting_docx(),
         }
     }
 
@@ -514,6 +521,68 @@ impl Viewer {
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
     }
 
+    pub(crate) fn run_action(
+        &mut self,
+        action: Action,
+        source: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.document.as_ref().map(|doc| doc.id);
+        self.dispatch(action, source, target, window, cx);
+    }
+
+    /// Handles text-aware `field::Undo` and `field::Redo` once they bubble past
+    /// any focused `Field`: defers on `ConfirmClose` (E018), routes to scan
+    /// cleanup while focused (A22), else runs document undo/redo.
+    pub(crate) fn handle_undo_redo(
+        &mut self,
+        redo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dialog) = &mut self.controls.dialog {
+            if matches!(dialog.panel, Panel::ConfirmClose { .. }) {
+                dialog.deferred = Some(redo);
+            }
+            return;
+        }
+        if self.accepts_input() && self.scan_focused(window) {
+            self.scan_step(redo, cx);
+            cx.notify();
+            return;
+        }
+        let command = if redo { Command::Redo } else { Command::Undo };
+        self.platform(Action::Reader(command), window, cx);
+    }
+
+    /// Handles `field::Paste` once it bubbles past any focused `Field`: pastes
+    /// into the password dialog's field when open, else pastes an image into
+    /// the document.
+    pub(crate) fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password_paste(cx) {
+            return;
+        }
+        self.platform(Action::PasteImage, window, cx);
+    }
+
+    /// Whether a workspace-level action (tabs, panes, window) may run now
+    /// without violating dialog or conversion isolation.
+    pub(crate) fn accepts_workspace_action(
+        &self,
+        action: Action,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        if self.converting() {
+            return matches!(
+                action,
+                Action::NewTab | Action::NextTab | Action::PreviousTab
+            );
+        }
+        action.state(self.focus_state(window, cx)).enabled
+    }
+
     pub(super) fn platform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.document.as_ref().map(|doc| doc.id);
         self.dispatch(action, Origin::Platform, target, window, cx);
@@ -615,6 +684,22 @@ impl Viewer {
                     FacingFirstSingle => Single,
                 })
             }
+            ViewModeSingle => self.set_view_mode(crate::layout::ViewMode::Single),
+            ViewModeFacing => self.set_view_mode(crate::layout::ViewMode::Facing),
+            ViewModeFacingFirstSingle => {
+                self.set_view_mode(crate::layout::ViewMode::FacingFirstSingle)
+            }
+            PenTabletMode => {
+                let next = !cx
+                    .global::<crate::shell::settings::Settings>()
+                    .active
+                    .pen_tablet_mode;
+                crate::shell::settings::Settings::set_preference(
+                    crate::shell::settings::PreferenceEdit::PenTabletMode(next),
+                    cx,
+                );
+            }
+            NewWhiteboard => {}
             Reader(DragMode) => {
                 self.hand = !self.hand;
                 self.drag = None;
@@ -765,7 +850,8 @@ impl Viewer {
             }
             ResetOpeningPage => self.set_opening_page(None, cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
-            | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
+            | SplitDown | MoveTabToNewWindow | MergeWindows | ToggleAssistant | MaximizePane
+            | CloseWindow | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {
@@ -971,12 +1057,7 @@ impl Viewer {
             return true;
         }
         if self.converting() {
-            if let Some(action @ (Action::NewTab | Action::NextTab | Action::PreviousTab)) =
-                Action::shortcut(event)
-            {
-                cx.emit(super::TabEvent::Workspace(action));
-            } else if matches!(key, "escape" | "enter" | "space") && !m.modified() && !event.is_held
-            {
+            if matches!(key, "escape" | "enter" | "space") && !m.modified() && !event.is_held {
                 self.cancel_export(cx);
             }
             return true;
@@ -1010,14 +1091,6 @@ impl Viewer {
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
-            // The history waits for the question's answer instead of changing under it (E018).
-            if matches!(dialog.panel, Panel::ConfirmClose { .. })
-                && let Some(Action::Reader(command @ (Command::Undo | Command::Redo))) =
-                    Action::shortcut(event)
-            {
-                dialog.deferred = Some(command == Command::Redo);
-                return true;
-            }
             let selected = dialog.selected;
             match key {
                 "escape" => self.dismiss(window, cx),
@@ -1034,18 +1107,6 @@ impl Viewer {
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
                 _ => {}
             }
-            return true;
-        }
-        if let Some(action) = Action::shortcut(event) {
-            // Keep text editing with the field. Workspace shortcuts that
-            // preserve its draft use the same availability as the menu.
-            if (self.editor.composing() || self.review_typing(window, cx))
-                && !action.state(self.focus_state(window, cx)).enabled
-            {
-                return false;
-            }
-            let target = self.document.as_ref().map(|doc| doc.id);
-            self.dispatch(action, Origin::Keyboard, target, window, cx);
             return true;
         }
         if key == "escape" && !m.modified() {

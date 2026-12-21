@@ -49,7 +49,7 @@ use crate::{
     pilot_edit::PilotEdit,
     selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
     session::{Session, TileRequest},
-    shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
+    shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
     viewport_djvu::Djvu,
 };
@@ -2806,34 +2806,6 @@ impl Render for Viewer {
                     application::submit(paths.paths().to_vec(), cx);
                 }
             }))
-            .on_action(cx.listener(|viewer, _: &shell::Open, window, cx| {
-                viewer.platform(Action::Reader(Command::OpenFile), window, cx)
-            }))
-            .on_action(cx.listener(
-                |viewer, _: &crate::workspace::actions::ClearRecent, window, cx| {
-                    viewer.platform(Action::ClearRecent, window, cx)
-                },
-            ))
-            .on_action(cx.listener(|viewer, _: &shell::Preferences, window, cx| {
-                viewer.platform(Action::Reader(Command::Settings), window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &shell::Fullscreen, window, cx| {
-                viewer.platform(Action::Reader(Command::Fullscreen), window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &shell::Close, window, cx| {
-                viewer.platform(Action::Close, window, cx)
-            }))
-            // Focused fields consume these actions first. Else the native
-            // Edit menu has the same target as the reader shortcuts.
-            .on_action(cx.listener(|viewer, _: &field::SelectAll, window, cx| {
-                viewer.platform(Action::SelectAll, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::Copy, window, cx| {
-                viewer.platform(Action::Copy, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::Paste, window, cx| {
-                viewer.platform(Action::PasteImage, window, cx)
-            }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
                 viewer.commit_page(window, cx)
             }))
@@ -2852,21 +2824,6 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .on_action(cx.listener(
-                |viewer, _: &crate::workspace::actions::NavigateBack, window, cx| {
-                    viewer.platform(Action::Reader(Command::NavigateBack), window, cx)
-                },
-            ))
-            .on_action(cx.listener(
-                |viewer, _: &crate::workspace::actions::NavigateForward, window, cx| {
-                    viewer.platform(Action::Reader(Command::NavigateForward), window, cx)
-                },
-            ))
-            .on_action(cx.listener(
-                |viewer, _: &crate::workspace::actions::ToggleSidebar, window, cx| {
-                    viewer.platform(Action::Reader(Command::ToggleSidebar), window, cx)
-                },
-            ))
             .child(toolbar)
             .children(status)
             .children(update)

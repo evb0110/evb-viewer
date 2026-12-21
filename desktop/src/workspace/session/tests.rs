@@ -3,6 +3,7 @@ use crate::{field, shell::settings::Settings};
 use gpui::AppContext;
 
 fn test_session(cx: &mut App) -> Options {
+    crate::field::install(cx);
     cx.set_global(Settings::load(None));
     crate::ui::install(cx);
     crate::application::install_test_workspace(cx);
@@ -26,6 +27,7 @@ fn test_session(cx: &mut App) -> Options {
         (900., 672.),
         cx,
     );
+    crate::shell::install(cx);
     options
 }
 
@@ -692,4 +694,139 @@ fn a_tab_moves_to_a_new_window_without_a_checkpoint_store(cx: &mut gpui::TestApp
     assert_eq!(shown(destination, cx), (Some(tabs[1].clone()), 1));
     assert_eq!(shown(handle, cx).1, 2);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// C4 second review: Save As is enabled on a clean PDF and prompts for a destination.
+#[gpui::test]
+fn clean_pdf_save_as_opens_new_path_prompt(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("c4-clean-save-as");
+    let pdf = root.join("clean.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let mut edits = PilotEdit::new(pdf.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let save_as = if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    };
+    cx.simulate_keystrokes(handle.window(), save_as);
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "Save As on a clean PDF must prompt for a destination"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// C4 second review: Edit > Undo and Redo act on a focused text field before the document.
+#[gpui::test]
+fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("c4-undo-field-first");
+    let pdf = root.join("book.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let mut edits = PilotEdit::new(pdf.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        draft.text = "Saved doc note".into();
+        edits.accept_sticky(draft).unwrap();
+        assert!(edits.can_undo(), "document has one undoable edit");
+        let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    // Open the page-navigation text field and type into it so it holds focus and its own undo history.
+    let go_to_page = if cfg!(target_os = "macos") {
+        "cmd-g"
+    } else {
+        "ctrl-g"
+    };
+    cx.simulate_keystrokes(handle.window(), go_to_page);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "9");
+    cx.run_until_parked();
+
+    // Dispatch Edit > Undo (field::Undo): it must undo the text field, leaving the document edit intact.
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(field::Undo), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
+        "Edit > Undo while a text field is focused must not undo the document"
+    );
+
+    // Dismiss the page field so focus returns to the viewer; Edit > Undo now undoes the document.
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(field::Undo), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
+        "Edit > Undo with no focused text field must undo the document"
+    );
+    assert!(
+        cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_redo()),
+        "document must now be redoable"
+    );
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(field::Redo), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
+        "Edit > Redo with no focused text field must redo the document"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// W21: reopening when zero windows exist creates a fresh workspace window.
+#[gpui::test]
+fn reopen_opens_a_window_when_none_remain(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let _ = test_session(cx);
+        assert!(workspaces(cx).is_empty());
+        reopen(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
 }
