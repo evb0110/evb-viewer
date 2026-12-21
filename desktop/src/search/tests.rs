@@ -5,6 +5,75 @@ use super::text::{self, Content, Entry, PageText, ViewBox};
 use serde::Deserialize;
 use serde_json::Value;
 
+#[cfg(unix)]
+#[test]
+fn superseding_a_running_lookup_stops_the_process_before_the_next_answer() {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("search-engine");
+    fs::write(&engine, r#"#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+root = pathlib.Path(__file__).parent
+options = json.loads(sys.stdin.readline())["job"]["options"]
+if options["query"]["query"] == "slow":
+    (root / "active").write_text(str(os.getpid()))
+    time.sleep(30)
+else:
+    try:
+        os.kill(int((root / "active").read_text()), 0)
+    except ProcessLookupError:
+        pass
+    else:
+        raise RuntimeError("previous lookup still running")
+report = {"op":"matches", "value":{"results":[], "truncated":False, "pageCount":1}}
+print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
+"#).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let (requests, inbox) = mpsc::channel();
+    let (events, mut receiver) = channel::unbounded();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = Worker {
+        source: Source::Pdf { path: dir.path().join("book.pdf"), pages: 1 },
+        revision: "test".into(),
+        scratch: Scratch::create().unwrap(),
+        index: Some(Ok(dir.path().join("index"))),
+        stop: stop.clone(),
+        events,
+        engine,
+    };
+    let thread = thread::spawn(move || worker.run(inbox));
+    let search = Search { requests: Some(requests), stop };
+    let send = |generation, text: &str| {
+        search.query(Request {
+            generation,
+            query: Query { text: text.into(), ..Query::default() },
+            offset: Offset::At(0),
+        });
+    };
+    send(1, "slow");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.path().join("active").exists() {
+        assert!(Instant::now() < deadline, "first lookup did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    send(2, "next");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        if let Ok(event) = receiver.try_recv() {
+            break Some(event);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    drop(search);
+    thread.join().unwrap();
+    assert!(matches!(answer, Some(Event::Results { generation: 2, .. })), "{answer:?}");
+}
+
 #[derive(Deserialize)]
 struct Golden {
     pages: Vec<GoldenPage>,
