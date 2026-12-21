@@ -1,11 +1,25 @@
 //! What a wheel notch or a pinch does to the page, after Electron's
 //! `documentWheelInteraction.ts`.
-use gpui::{Modifiers, ScrollEvent, ScrollSource, TouchPhase};
+use gpui::{Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, px};
 use std::time::{Duration, Instant};
 
 /// Stable's quiet gap is only a fallback for devices without a phase signal.
 const QUIET: Duration = Duration::from_millis(200);
 const ZOOM_TAIL: Duration = Duration::from_millis(1400);
+
+/// Chromium sends 120 logical pixels per notch on X11 and Wayland, and
+/// 100 on Windows at the default three lines. Keep the OS line count and
+/// pass GPUI's precise pixel deltas through unchanged.
+pub(super) fn pixel_delta(delta: ScrollDelta) -> Point<Pixels> {
+    let line = if cfg!(target_os = "linux") {
+        120. / 3.
+    } else if cfg!(windows) {
+        100. / 3.
+    } else {
+        super::LINE
+    };
+    delta.pixel_delta(px(line))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Motion {
@@ -293,6 +307,48 @@ mod tests {
             touch_phase: phase,
             ..Default::default()
         }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[gpui::test]
+    fn discrete_wheel_notches_match_chromium(cx: &mut gpui::TestAppContext) {
+        let (distance, burst) = if cfg!(windows) {
+            (100., 4.220696)
+        } else {
+            (120., 5.629384)
+        };
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut event = ScrollEvent {
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+                ..Default::default()
+            };
+            let top = viewer.scroll.top;
+            viewer.on_wheel(&event, cx);
+            assert_eq!(viewer.scroll.top - top, distance);
+            // Windows includes the user's lines-per-notch setting in the delta.
+            event.delta = ScrollDelta::Lines(gpui::point(0., -6.));
+            viewer.on_wheel(&event, cx);
+            assert_eq!(viewer.scroll.top - top, distance * 3.);
+
+            // C10 sends three Ctrl+wheel packets of three notches each.
+            viewer.zoom_to(super::super::Zoom::Manual(1.), viewer.centre());
+            event.modifiers.control = true;
+            event.delta = gpui::ScrollDelta::Lines(gpui::point(0., 9.));
+            for _ in 0..3 {
+                viewer.on_wheel(&event, cx);
+            }
+            let ratio = viewer.scale(viewer.viewport);
+            assert!((ratio - burst).abs() < 1e-6, "{ratio}");
+        });
+    }
+
+    #[gpui::test]
+    fn precise_wheel_motion_keeps_its_fractional_pixels(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let top = viewer.scroll.top;
+            viewer.on_wheel(&packet(-12.75, TouchPhase::Started), cx);
+            assert_eq!(viewer.scroll.top - top, 12.75);
+        });
     }
 
     #[gpui::test]
