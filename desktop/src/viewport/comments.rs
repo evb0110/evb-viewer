@@ -8,7 +8,6 @@
 //! position while changing the filter resets it to the top.
 use super::{Viewer, tab::Panel};
 use crate::{
-    field::Field,
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, kinds},
     shell::{
