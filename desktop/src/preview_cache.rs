@@ -31,7 +31,7 @@ pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(2);
 pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
 const JPEG_QUALITY: u8 = 58;
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const META_NAME: &str = "meta.json";
 const MAX_TOTAL_BYTES: u64 = 128 << 20;
 const MAX_DOCUMENTS: usize = 32;
@@ -155,6 +155,23 @@ pub(crate) fn open_document_with_hash(
     fs::create_dir_all(root)?;
     let dir = root.join(hash);
     fs::create_dir_all(&dir)?;
+    let existing_valid = fs::read(dir.join(META_NAME))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok())
+        .is_some_and(|existing| {
+            existing.schema_version == SCHEMA_VERSION && existing.width == PREVIEW_WIDTH_PX
+        });
+    if !existing_valid && let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with('p') && s.ends_with(".jpg"))
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     let meta = Meta {
         schema_version: SCHEMA_VERSION,
         touched_ms: now,
@@ -488,5 +505,40 @@ mod tests {
             cached.insert(p);
         }
         assert_eq!(next_missing_page(5, 8, &cached), None);
+    }
+
+    #[test]
+    fn reopening_older_schema_version_invalidates_stale_preview_jpegs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("preview-cache");
+        let hash = format!("{:064x}", 0x1234u64);
+        let doc_dir = root.join(&hash);
+        fs::create_dir_all(&doc_dir).unwrap();
+        // Write a schema v1 metadata file and a stale JPEG from the pre-R04.1 writer.
+        let v1_meta = Meta {
+            schema_version: 1,
+            touched_ms: 1_000,
+            page_count: 10,
+            width: PREVIEW_WIDTH_PX,
+        };
+        fs::write(
+            doc_dir.join(META_NAME),
+            serde_json::to_vec(&v1_meta).unwrap(),
+        )
+        .unwrap();
+        let rgba = synthetic_page_rgba(128, 166);
+        let stale_jpg = encode_bgra_to_jpeg(&rgba, 128, 166).unwrap();
+        let page_file = doc_dir.join("p000001.jpg");
+        fs::write(&page_file, &stale_jpg).unwrap();
+
+        let opened = open_document_with_hash(&root, &hash, 10, 2_000).unwrap();
+        assert!(
+            opened.pages.is_empty() && opened.jpegs.is_empty(),
+            "schema v1 cached previews must be invalidated on schema bump (R04.1)"
+        );
+        assert!(
+            !page_file.exists(),
+            "stale schema v1 JPEG must be removed from disk"
+        );
     }
 }
