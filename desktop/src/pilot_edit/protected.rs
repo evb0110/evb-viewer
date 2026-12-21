@@ -16,6 +16,7 @@ use crate::{
         directory::{
             Change, DocumentDirectory, DraftsAfter, Init, Mutation, MutationResult, Name, Source,
         },
+        manifest::PreparedOpen,
     },
 };
 use serde_json::{Value, json};
@@ -125,7 +126,7 @@ impl PilotEdit {
         match (data["outcome"].as_str(), result.output) {
             (Some("opened"), _) => Ok(Unlock::Plain),
             (Some("rewritten"), Some(output)) => {
-                let edits = Self::from_prepared(source, store, &output)?;
+                let edits = Self::from_prepared(source, store, &output, PreparedOpen::Decrypted)?;
                 Ok(Unlock::Opened(Box::new(edits)))
             }
             _ => Err(Error::new("protocol", "Malformed decrypt report")),
@@ -136,17 +137,22 @@ impl PilotEdit {
     /// as its repaired copy in a new store directory. On a worker.
     pub fn repair_open(source: &Path, store: &Store) -> Result<Self, Error> {
         let (_scratch, repaired) = repaired_copy(source, None)?;
-        Self::from_prepared(source, store, &repaired)
+        Self::from_prepared(source, store, &repaired, PreparedOpen::Repaired)
     }
 
     /// A document whose working revision is the open's own copy at `prepared` of `source`.
-    fn from_prepared(source: &Path, store: &Store, prepared: &Path) -> Result<Self, Error> {
+    fn from_prepared(
+        source: &Path,
+        store: &Store,
+        prepared: &Path,
+        kind: PreparedOpen,
+    ) -> Result<Self, Error> {
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".into());
         let mut directory =
-            DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
+            DocumentDirectory::create(store, Name::File(&name), None, Init::Prepared(source, kind))
                 .map_err(store_error)?;
         let committed = directory.mutate(
             None,
@@ -163,14 +169,10 @@ impl PilotEdit {
         );
         match committed {
             Ok(MutationResult::Committed(_)) => {
-                let marked = directory.mark_prepared_open().and_then(|()| {
-                    // A plain Save rewrites the whole file: a signed original needs Save As.
-                    if signed_or_inconclusive(prepared) {
-                        directory.protect_signed_original(source)?;
-                    }
-                    Ok(())
-                });
-                if let Err(error) = marked {
+                // A plain Save rewrites the whole file: a signed original needs Save As.
+                if signed_or_inconclusive(prepared)
+                    && let Err(error) = directory.protect_signed_original(source)
+                {
                     let _ = directory.remove();
                     return Err(store_error(error));
                 }
@@ -186,6 +188,15 @@ impl PilotEdit {
         let edits = Self::new(PathBuf::from(source), Some(store.clone()));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)
+    }
+
+    pub fn opened_decrypted(&self) -> bool {
+        self.document
+            .directory
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|directory| directory.snapshot().opened_decrypted())
     }
 }
 

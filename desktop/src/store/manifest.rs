@@ -7,7 +7,14 @@ use serde_json::{Map, Value};
 
 /// The manifest key that marks a working revision an open made itself (M18): a protected PDF's decrypted
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
-pub const PREPARED_OPEN: &str = "evbPreparedOpen";
+const PREPARED_OPEN: &str = "evbPreparedOpen";
+const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
+
+#[derive(Clone, Copy)]
+pub enum PreparedOpen {
+    Decrypted,
+    Repaired,
+}
 
 pub const DOCUMENTS_DIR: &str = "documents";
 pub const MANIFEST_NAME: &str = "manifest.json";
@@ -202,6 +209,26 @@ impl Manifest {
             && revision.foreign.is_none()
             && revision.witness.is_some()
             && witness::same(revision.witness.as_deref(), self.baseline.as_deref())
+    }
+
+    /// Record why the working copy was made before its first revision can be recovered.
+    pub(super) fn mark_prepared_open(&mut self, kind: PreparedOpen) {
+        self.extra.insert(PREPARED_OPEN.into(), Value::Bool(true));
+        if matches!(kind, PreparedOpen::Decrypted) {
+            self.extra.insert(DECRYPTED_OPEN.into(), Value::Bool(true));
+        }
+    }
+
+    /// Only a decrypted copy needs the warning. Consent belongs to the current open session.
+    pub fn opened_decrypted(&self) -> bool {
+        self.extra.get(DECRYPTED_OPEN) == Some(&Value::Bool(true))
+    }
+
+    /// A confirmed publication makes the unprotected file the new baseline, even after a crash.
+    pub(super) fn acknowledge_publication(&mut self, destination: String, witness: String) {
+        self.destination = Some(destination);
+        self.baseline = Some(witness);
+        self.extra.remove(DECRYPTED_OPEN);
     }
 
     /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.

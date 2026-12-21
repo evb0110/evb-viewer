@@ -94,6 +94,7 @@ impl SharedDocument {
                 .and_then(PilotEdit::working)
                 .map(std::sync::Arc::new),
             requires_save_as: edits.as_ref().is_some_and(PilotEdit::needs_save_as),
+            protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
             saving: false,
@@ -108,7 +109,6 @@ impl SharedDocument {
             scan: Default::default(),
             paging: false,
             moves: Vec::new(),
-            protected: false,
             unprotected_ok: false,
         }
     }

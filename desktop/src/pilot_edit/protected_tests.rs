@@ -2,18 +2,26 @@
 use super::{PilotEdit, Secret};
 use crate::store::{
     Store,
-    directory::{Change, DocumentDirectory, Init, Mutation, Name, Source},
-    manifest::DOCUMENTS_DIR,
+    directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source},
+    drill::testing as hooks,
+    manifest::{DOCUMENTS_DIR, PreparedOpen},
 };
 use std::fs;
 
-/// A document whose working revision is a rewrite of `source`, the open's own when `marked`.
-fn document(store: &Store, source: &std::path::Path, open_only: bool, marked: bool) -> PilotEdit {
+/// A document whose working revision is a rewrite of `source`.
+fn document(
+    store: &Store,
+    source: &std::path::Path,
+    open_only: bool,
+    prepared: Option<PreparedOpen>,
+) -> PilotEdit {
     let mut doc = DocumentDirectory::create(
         store,
         Name::File("book.pdf"),
         None,
-        Init::Destination(source),
+        prepared.map_or(Init::Destination(source), |kind| {
+            Init::Prepared(source, kind)
+        }),
     )
     .unwrap();
     doc.mutate(
@@ -26,9 +34,6 @@ fn document(store: &Store, source: &std::path::Path, open_only: bool, marked: bo
         }),
     )
     .unwrap();
-    if marked {
-        doc.mark_prepared_open().unwrap();
-    }
     let edits = PilotEdit::new(source.to_owned(), Some(store.clone()));
     *edits.document.directory.lock().unwrap() = Some(doc);
     edits
@@ -40,11 +45,12 @@ fn the_last_view_removes_only_an_unedited_prepared_copy() {
     let store = Store::open(&root).unwrap();
     let source = root.join("book.pdf");
     fs::write(&source, b"%PDF-1.7 source").unwrap();
-    let prepared = document(&store, &source, true, true);
-    let generated = document(&store, &source, false, false);
-    let plain_open = document(&store, &source, true, false);
+    let prepared = document(&store, &source, true, Some(PreparedOpen::Repaired));
+    let generated = document(&store, &source, false, None);
+    let plain_open = document(&store, &source, true, None);
     let ids = [&prepared, &generated, &plain_open].map(|edits| edits.directory_id().unwrap());
     for edits in [&prepared, &generated, &plain_open] {
+        assert!(!edits.opened_decrypted());
         edits.retire(false).unwrap();
     }
     let exists = |id: &str| root.join(DOCUMENTS_DIR).join(id).exists();
@@ -53,6 +59,73 @@ fn the_last_view_removes_only_an_unedited_prepared_copy() {
     assert!(exists(&ids[2]), "an unmarked rewrite stays as before");
     assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovery_keeps_the_decryption_warning_until_publication_is_confirmed() {
+    for interrupted in [false, true] {
+        let root = crate::store::testing::scratch("prepared-recover");
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("book.pdf");
+        let copy = root.join("copy.pdf");
+        fs::write(&source, b"%PDF-1.7 source").unwrap();
+        let edits = document(&store, &source, true, Some(PreparedOpen::Decrypted));
+        assert!(edits.opened_decrypted());
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let mut doc = DocumentDirectory::open(&store, &id).unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        doc.mutate(expected, Mutation::new(Change::Append(b" and edit")))
+            .unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        fs::write(&source, b"%PDF-1.7 other writer").unwrap();
+        assert!(matches!(
+            doc.save(SaveOptions {
+                expected,
+                ..SaveOptions::default()
+            }),
+            Ok(SaveResult::Conflict { .. })
+        ));
+        drop(doc);
+        let recover = || {
+            let doc = DocumentDirectory::open(&store, &id).unwrap();
+            let path = doc.state().destination.unwrap().into();
+            PilotEdit::recover(path, &store, doc, "tab", |_| None)
+                .unwrap()
+                .0
+        };
+        let recovered = recover();
+        assert!(recovered.opened_decrypted());
+        assert!(recovered.dirty());
+        drop(recovered);
+        let mut doc = DocumentDirectory::open(&store, &id).unwrap();
+        if interrupted {
+            hooks::on("s5-before-acknowledge", || {
+                Err(std::io::Error::other("stop"))
+            });
+        }
+        let saved = doc.save(SaveOptions {
+            expected,
+            save_as: Some(&copy),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        if interrupted {
+            assert!(saved.is_err());
+            assert!(doc.snapshot().pending_publish.is_some());
+        } else {
+            assert!(matches!(saved, Ok(SaveResult::Saved { .. })));
+            assert!(!doc.snapshot().opened_decrypted());
+        }
+        drop(doc);
+        let published = recover();
+        assert!(!published.opened_decrypted());
+        assert!(!published.dirty());
+        assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 other writer");
+        assert_eq!(fs::read(&copy).unwrap(), b"%PDF-1.7 working copy and edit");
+        published.retire(false).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

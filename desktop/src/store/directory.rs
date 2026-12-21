@@ -198,6 +198,8 @@ pub enum Init<'a> {
     /// A document opened from a file: its bytes stay there until an edit needs a copy. The destination is
     /// kept with its folder resolved (`fsio::resolve_destination`); read it back from `state().destination`.
     Destination(&'a Path),
+    /// The first working revision will be a decrypted or repaired copy of this destination.
+    Prepared(&'a Path, manifest::PreparedOpen),
     #[allow(
         dead_code,
         reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
@@ -293,21 +295,21 @@ impl DocumentDirectory {
             )));
         }
         let created = (|| match init {
-            Init::Destination(destination) => {
+            Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
                 let baseline = publication::witness(destination, false)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
-                doc.commit_with(
-                    Manifest {
-                        destination: Some(destination.to_string_lossy().into_owned()),
-                        baseline: Some(baseline),
-                        destination_text_identity: Some(manifest::mint_text_identity()),
-                        ..base
-                    },
-                    None,
-                    true,
-                )
+                let mut initial = Manifest {
+                    destination: Some(destination.to_string_lossy().into_owned()),
+                    baseline: Some(baseline),
+                    destination_text_identity: Some(manifest::mint_text_identity()),
+                    ..base
+                };
+                if let Init::Prepared(_, kind) = init {
+                    initial.mark_prepared_open(kind);
+                }
+                doc.commit_with(initial, None, true)
             }
             Init::Source {
                 source,
@@ -852,19 +854,6 @@ impl DocumentDirectory {
         Ok(Some(current))
     }
 
-    /// Marks the working revision as the open's own decrypted or repaired copy (M18). While it holds no user edit it
-    /// keeps nothing worth restoring: a crash does not bring it back and its last view removes it.
-    pub fn mark_prepared_open(&mut self) -> Result<(), StoreError> {
-        self.admit()?;
-        let mut next = self.manifest.clone();
-        next.extra.insert(
-            manifest::PREPARED_OPEN.into(),
-            serde_json::Value::Bool(true),
-        );
-        let drafts = self.drafts.clone();
-        self.commit_with(next, drafts, false)
-    }
-
     /// Protects the signed original at `path`: from now on a plain Save needs Save As, and Save As refuses it.
     #[allow(
         dead_code,
@@ -1187,13 +1176,12 @@ impl DocumentDirectory {
                     foreign: current.foreign.map(|_| Foreign::Committed),
                     ..current
                 };
-                let next = Manifest {
+                let mut next = Manifest {
                     current: Some(revision.clone()),
-                    destination: Some(destination_text.clone()),
-                    baseline: Some(published),
                     pending_publish: None,
                     ..self.manifest.clone()
                 };
+                next.acknowledge_publication(destination_text.clone(), published);
                 if let Err(error) = self.commit(next) {
                     let pending_publish = self.manifest.pending_publish.clone();
                     if save_as && self.manifest.destination.as_deref() != Some(&destination_text) {
@@ -1411,8 +1399,7 @@ impl DocumentDirectory {
         if let (Some(pending), Some(found)) = (&pending, &found)
             && (direct || verified)
         {
-            next.destination = Some(pending.destination.clone());
-            next.baseline = Some(found.clone());
+            next.acknowledge_publication(pending.destination.clone(), found.clone());
             if manifest.current.is_none()
                 && !witness::same(Some(found), manifest.baseline.as_deref())
             {
