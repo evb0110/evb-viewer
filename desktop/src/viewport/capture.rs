@@ -96,7 +96,7 @@ impl Capture {
     }
 }
 
-fn keyboard(bounds: Rect, area: Option<Rect>, key: &str, resize: bool) -> Rect {
+pub(super) fn keyboard(bounds: Rect, area: Option<Rect>, key: &str, resize: bool) -> Rect {
     let minimum = px(8.);
     let mut rect = area.unwrap_or_else(|| {
         let size = size(

@@ -32,7 +32,7 @@ use std::{
     sync::Arc,
 };
 
-/// Crop margins in PDF points, each side cut from the page's crop box.
+/// Physical points cut from each side of the unrotated MediaBox.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Margins {
     pub top: f64,
@@ -379,7 +379,7 @@ fn job(
                 .iter()
                 .map(|page| {
                     json!({"pageIndex": page, "top": margins.top, "bottom": margins.bottom,
-                        "left": margins.left, "right": margins.right})
+                        "left": margins.left, "right": margins.right, "physical": true})
                 })
                 .collect();
             (mutation(json!({"pageCrops": crops})), Vec::new(), map)

@@ -1,8 +1,11 @@
-//! The crop dialog (A03, M18), after Electron's `PdfCropDialog.vue`: four margins in points, the
+//! Draw a crop on the visible page, then review four physical margins in points, the
 //! pages they apply to, Apply Crop and Remove Crop. Every row takes the keyboard: Tab, Up and Down walk
 //! them, digits type a margin, Left and Right step it by one point (ten with Shift), Enter or Space
 //! activates a row. D28: margins are points only; Electron also offers millimetres and inches.
-use super::{Dialog, Panel, Targets, Viewer};
+mod selection;
+
+use self::selection::Stage;
+use super::{Dialog, Panel, Targets, Viewer, numbering::parse_range};
 use crate::{
     layout::PageBox,
     pilot_edit::Margins,
@@ -24,35 +27,51 @@ const APPLY: usize = 5;
 const REMOVE: usize = 6;
 const ROWS: usize = 7;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Selected,
+    Current,
+    All,
+    Even,
+    Odd,
+    Range,
+}
+
 pub(in crate::viewport) struct CropDialog {
+    stage: Stage,
     /// Top, bottom, left, right as typed, in points.
     margins: [String; 4],
-    /// The targets the dialog opened with, and whether it applies to every page instead.
+    /// The command's revision and original selection stay fixed while the dialog is open.
     targets: Targets,
-    all: bool,
+    scope: Scope,
+    range: String,
     current: usize,
-    /// Each page's visible width and height in points, for the check that something stays visible.
+    /// Unrotated physical sizes. The page we draw on gets its full MediaBox from the engine.
     sizes: Vec<(f64, f64)>,
     error: bool,
 }
 
 impl CropDialog {
     pub(in crate::viewport) fn new(targets: Targets, current: usize, pages: &[PageBox]) -> Self {
+        let (current, scope) = match targets.pages.as_slice() {
+            [page] => (*page as usize + 1, Scope::Current),
+            _ => (current, Scope::Selected),
+        };
         Self {
+            stage: Stage::start(),
             margins: Default::default(),
             targets,
-            all: false,
+            scope,
+            range: String::new(),
             current,
             sizes: pages
                 .iter()
                 .map(|page| {
                     let [x0, y0, x1, y1] = page.view_box;
-                    let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
-                    if page.rotation % 180 == 90 {
-                        (h, w)
-                    } else {
-                        (w, h)
-                    }
+                    (
+                        (x1 - x0).abs() * page.user_unit,
+                        (y1 - y0).abs() * page.user_unit,
+                    )
                 })
                 .collect(),
             error: false,
@@ -60,11 +79,30 @@ impl CropDialog {
     }
 
     fn pages(&self) -> Vec<u32> {
-        if self.all {
-            (0..self.sizes.len() as u32).collect()
-        } else {
-            self.targets.pages.clone()
+        let total = self.sizes.len() as u32;
+        match self.scope {
+            Scope::Selected => self.targets.pages.clone(),
+            Scope::Current => vec![self.current as u32 - 1],
+            Scope::All => (0..total).collect(),
+            Scope::Even => (1..total).step_by(2).collect(),
+            Scope::Odd => (0..total).step_by(2).collect(),
+            Scope::Range => parse_range(&self.range, total)
+                .map(|(first, last)| (first - 1..last).collect())
+                .unwrap_or_default(),
         }
+    }
+
+    fn change_scope(&mut self, delta: isize) {
+        use Scope::*;
+        let choices = [Selected, Current, All, Even, Odd, Range];
+        let skip = usize::from(self.targets.pages == [self.current as u32 - 1]);
+        let choices = &choices[skip..];
+        let index = choices
+            .iter()
+            .position(|scope| *scope == self.scope)
+            .unwrap();
+        self.scope = choices[(index as isize + delta).rem_euclid(choices.len() as isize) as usize];
+        self.error = false;
     }
 
     fn value(&self, side: usize) -> f64 {
@@ -95,23 +133,27 @@ impl CropDialog {
 
     fn scope_label(&self, cx: &App) -> String {
         let strings = &cx.global::<Settings>().active.strings;
-        if self.all {
-            strings
+        match self.scope {
+            Scope::All => strings
                 .text("crop.scopeAll")
-                .replace("{count}", &self.sizes.len().to_string())
-        } else if self.targets.pages.len() > 1 {
-            strings
+                .replace("{count}", &self.sizes.len().to_string()),
+            Scope::Selected => strings
                 .text("crop.scopeSelected")
-                .replace("{count}", &self.targets.pages.len().to_string())
-        } else {
-            let page = self
-                .targets
-                .pages
-                .first()
-                .map_or(self.current, |page| *page as usize + 1);
-            strings
+                .replace("{count}", &self.targets.pages.len().to_string()),
+            Scope::Current => strings
                 .text("crop.scopeCurrent")
-                .replace("{page}", &page.to_string())
+                .replace("{page}", &self.current.to_string()),
+            Scope::Even => text(cx, "crop.scopeEven"),
+            Scope::Odd => text(cx, "crop.scopeOdd"),
+            Scope::Range => format!(
+                "{}  {}",
+                strings.text("crop.scopeRange"),
+                if self.range.is_empty() {
+                    strings.text("crop.rangePlaceholder")
+                } else {
+                    &self.range
+                }
+            ),
         }
     }
 }
@@ -156,9 +198,14 @@ impl Viewer {
         *selected = index;
         match index {
             0..SCOPE => crop.step(index, delta as f64),
-            SCOPE => crop.all = !crop.all,
+            SCOPE => crop.change_scope(delta),
             APPLY | REMOVE => {
                 let (pages, generation) = (crop.pages(), crop.targets.generation);
+                if pages.is_empty() {
+                    crop.error = true;
+                    cx.notify();
+                    return;
+                }
                 let margins = if index == APPLY {
                     match crop.margins() {
                         Some(margins) => Some(margins),
@@ -190,6 +237,10 @@ impl Viewer {
         let Some((row, crop)) = self.crop_dialog() else {
             return false;
         };
+        if !matches!(crop.stage, Stage::Edit) {
+            self.crop_selection_key(event, window, cx);
+            return true;
+        }
         let selected = *row;
         match key {
             "escape" => self.dismiss(window, cx),
@@ -205,13 +256,26 @@ impl Viewer {
                 let by = if m.shift { 10. } else { 1. };
                 crop.step(selected, if key == "left" { -by } else { by });
             }
-            "left" | "right" if selected == SCOPE => crop.all = !crop.all,
+            "left" | "right" if selected == SCOPE => {
+                crop.change_scope(if key == "left" { -1 } else { 1 })
+            }
+            "backspace" if selected == SCOPE && crop.scope == Scope::Range => {
+                crop.range.pop();
+                crop.error = false;
+            }
             "backspace" if selected < SCOPE => {
                 crop.margins[selected].pop();
                 crop.error = false;
             }
             "enter" | "space" if !event.is_held && selected < SCOPE => *row = selected + 1,
             "enter" | "space" if !event.is_held => self.crop_row(selected, 1, window, cx),
+            _ if selected == SCOPE && crop.scope == Scope::Range && !m.modified() => {
+                let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
+                if typed.chars().all(|c| c.is_ascii_digit() || c == '-') && crop.range.len() < 21 {
+                    crop.range.push_str(typed);
+                    crop.error = false;
+                }
+            }
             _ if selected < SCOPE && !m.modified() => {
                 let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
                 let margin = &mut crop.margins[selected];
@@ -241,6 +305,9 @@ impl Viewer {
         };
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
+        if !matches!(crop.stage, Stage::Edit) {
+            return self.crop_selection(dialog, crop, theme, cx);
+        }
         let scale = settings.active.scale();
         let title = text(cx, "crop.dialogTitle");
         let points = text(cx, "crop.unitPoints");
@@ -355,7 +422,11 @@ impl Viewer {
             )
             .child(list);
         if crop.error {
-            let message = text(cx, "crop.invalidMargins");
+            let message = if crop.pages().is_empty() {
+                text(cx, "crop.invalidRange").replace("{total}", &crop.sizes.len().to_string())
+            } else {
+                text(cx, "crop.invalidMargins")
+            };
             panel = panel.child(
                 div()
                     .id("crop-error")
@@ -404,19 +475,97 @@ mod tests {
             pages: vec![1],
             generation: 0,
         };
-        let mut crop = CropDialog::new(targets, 2, &[page(0), page(90)]);
-        crop.margins = ["40".into(), "40".into(), "10".into(), "10".into()];
-        // Page 2 is turned: 100 wide and 200 high on screen.
+        let mut second = page(90);
+        second.user_unit = 2.;
+        let mut crop = CropDialog::new(targets, 2, &[page(0), second]);
+        crop.margins = ["40".into(), "40".into(), "130".into(), "10".into()];
+        // Margins cut the unrotated MediaBox. Page 2 is 400 × 200 physical points.
         assert!(crop.margins().is_some());
         crop.margins[0] = "100".into();
         assert!(crop.margins().is_some());
-        crop.all = true;
+        crop.scope = Scope::All;
         assert!(crop.margins().is_none(), "page 1 is only 100 high");
         crop.step(0, -100.);
         assert_eq!(crop.margins[0], "0");
         crop.step(0, -5.);
         assert_eq!(crop.margins[0], "0", "a margin never goes below zero");
         assert_eq!(crop.pages(), [0, 1]);
+        crop.margins[0] = "60".into();
+        assert!(crop.margins().is_none(), "no height left on page 1");
+    }
+
+    #[gpui::test]
+    fn a_small_crop_drag_stays_armed_until_cancelled(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        use gpui::{Modifiers, point};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-drag", cx);
+        let start = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::Crop),
+                    Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                let page = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .bounds;
+                page.origin + point(px(12.), px(12.))
+            })
+        });
+        cx.run_until_parked();
+        let end = start + point(px(4.), px(50.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).controls.dialog_kind()),
+            Some("crop")
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).controls.dialog_kind()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn crop_cycles_even_odd_and_a_bounded_page_range(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let crop = CropDialog::new(
+                Targets {
+                    pages: vec![1, 3],
+                    generation: 0,
+                },
+                2,
+                viewer.pages(),
+            );
+            viewer.show_panel(Panel::Crop(crop), window, cx);
+            let pages = |viewer: &mut Viewer| viewer.crop_dialog().unwrap().1.pages();
+            assert_eq!(pages(viewer), [1, 3]);
+            for expected in [vec![1], vec![0, 1, 2, 3], vec![1, 3], vec![0, 2], vec![]] {
+                viewer.crop_row(SCOPE, 1, window, cx);
+                assert_eq!(pages(viewer), expected);
+            }
+            let (_, crop) = viewer.crop_dialog().unwrap();
+            crop.range = "2-4".into();
+            assert_eq!(crop.pages(), [1, 2, 3]);
+            crop.range = "4-5".into();
+            assert!(crop.pages().is_empty());
+            viewer.crop_row(REMOVE, 1, window, cx);
+            assert!(viewer.crop_dialog().unwrap().1.error);
+        });
     }
 
     /// The crop dialog took page 2 when it opened. View B moves page 1 to the end while it is open in
