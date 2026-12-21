@@ -468,7 +468,7 @@ jobs:
           failed_summary="$(node -e '
             const selectResult = process.env.SELECT_RESULT;
             if (selectResult !== "success") {
-              console.log(`- select: ${selectResult || "missing"}`);
+              console.log("- select: " + (selectResult || "missing"));
               process.exit(0);
             }
             if (process.env.SHOULD_RUN === "false") {
@@ -480,7 +480,7 @@ jobs:
             for (const jobId of required) {
               const res = needs[jobId]?.result || "missing";
               if (res !== "success") {
-                failures.push(`- ${jobId}: ${res}`);
+                failures.push("- " + jobId + ": " + res);
               }
             }
             if (failures.length > 0) {
