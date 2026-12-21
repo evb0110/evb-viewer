@@ -1,0 +1,29 @@
+EVB Noto Sans, the UI font of EVB Viewer Next: Noto Sans 2.015,
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic).
+Licensed under the SIL Open Font License 1.1 (EVBNotoSans-OFL.txt).
+Modified: desktop/scripts/ui-font.py converts Stable's variable WOFF2
+subsets of Noto Sans (public/fonts/noto-sans, declared in
+app/assets/css/main.css as the alias family 'EVB Noto Sans') into static
+TrueType faces. Each subset is instanced at the face's weight, cut to its
+CSS unicode-range, and the subsets are merged and renamed 'EVB Noto Sans'.
+Source: https://github.com/notofonts/latin-greek-cyrillic (Noto Sans 2.015),
+through the WOFF2 subsets in public/fonts/noto-sans.
+EVBNotoSans-Regular.ttf (554732 bytes) SHA-256: b41c5c82926b4eb8b7790376aefeae065dbd835496ea35d12048184213d9eb09
+EVBNotoSans-Medium.ttf (555896 bytes) SHA-256: 6d8fd22e3b84612d65e458ff33e1e2720b46cb6c4055668c9241adb674a29e0a
+EVBNotoSans-SemiBold.ttf (556036 bytes) SHA-256: ee4e979972aa2dae222e853302e38a8059283067f42f6dbf73d1676c2a7b0001
+EVBNotoSans-Bold.ttf (555544 bytes) SHA-256: 72d4c211a942c55519b7896c68893e5003860e9ba895025aff48d13a82638ea6
+EVBNotoSans-Italic.ttf (558592 bytes) SHA-256: 086cd46c3ef4b84d9fb6db69eaf3296aaecd3fd25e62b75f82f5ea26b40976eb
+Input public/fonts/noto-sans/noto-sans-extended-variable.woff2 SHA-256: 1c4cedcb3b3767085ae0c55cbf4625140e45a026bc3e395dff6762dec83d852b
+Input public/fonts/noto-sans/noto-sans-latin-ext-variable.woff2 SHA-256: 4e71ad6278cfcc3270069bf1c228552959faa817b245f8e840313e8884d3f9fc
+Input public/fonts/noto-sans/noto-sans-vietnamese-variable.woff2 SHA-256: 26efdfe70be00a0b6601a8b9d1b502baa4677541b35a517987dd0d73594f99b6
+Input public/fonts/noto-sans/noto-sans-greek-variable.woff2 SHA-256: bf8edcd63abfeadcbfcc962717314579da424b787410932a482266f389d82ff4
+Input public/fonts/noto-sans/noto-sans-cyrillic-ext-variable.woff2 SHA-256: f5061090f5d29184d17e9567b060d6245499672a06d7cb00b36a62e4063d87bd
+Input public/fonts/noto-sans/noto-sans-cyrillic-variable.woff2 SHA-256: bb384232e04ad2242f2d2403dc753b8c9810c58e597182df38e75cf80c5cd367
+Input public/fonts/noto-sans/noto-sans-latin-variable.woff2 SHA-256: fdebe7c2eb41ec4abd048df165c85ff32b94b28a8ae66a80ad2afe1ece35d47f
+Input public/fonts/noto-sans/noto-sans-italic-extended-variable.woff2 SHA-256: 098745d246ae43e1c990603bea8dd6cbf4cd1e9bf5f4e125511d4e67b09d5a51
+Input public/fonts/noto-sans/noto-sans-italic-latin-ext-variable.woff2 SHA-256: cad357729fbecae4162bbf719765f2ae73179a17f7c2f4b50b030fc4fbc7c6ca
+Input public/fonts/noto-sans/noto-sans-italic-vietnamese-variable.woff2 SHA-256: 1f17bff5b2447041b6119287368746ab324bd29869f5b5ac57ce531079b5d13d
+Input public/fonts/noto-sans/noto-sans-italic-greek-variable.woff2 SHA-256: 002e49907215beca712246dbd92874eb298abb1947b8eed8833f7037d05b7430
+Input public/fonts/noto-sans/noto-sans-italic-cyrillic-ext-variable.woff2 SHA-256: 95c5ed1bd6990f91161a0d8b80014878c19f6b4508fdfe7371d917f77ce585c0
+Input public/fonts/noto-sans/noto-sans-italic-cyrillic-variable.woff2 SHA-256: 8a8abbf089cb56cb2e496de45fe433ce9b120a84655f6f59ed523732180e5886
+Input public/fonts/noto-sans/noto-sans-italic-latin-variable.woff2 SHA-256: 017a9f7c99005e001dd544405971c7e2bf3561b529a18c57e2e7bb33679f97c0

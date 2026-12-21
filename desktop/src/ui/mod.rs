@@ -6,13 +6,33 @@ pub mod tokens;
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
 use gpui_component::theme::{Theme, ThemeMode};
+use std::borrow::Cow;
 
 /// The library's window root. Its overlays (dialogs, popovers, toasts) need
 /// it as each window's root view.
 pub type Root = gpui_component::Root;
 
+/// Stable's UI family (`--app-font-ui`), embedded as static faces made by
+/// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
+pub const FONT: &str = tokens::FONT_UI[0];
+
+fn fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Medium.ttf")),
+        Cow::Borrowed(include_bytes!(
+            "../../assets/fonts/EVBNotoSans-SemiBold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Italic.ttf")),
+    ]
+}
+
 /// Install once, before any window opens and before the app binds its keys.
 pub fn install(cx: &mut App) {
+    if let Err(error) = cx.text_system().add_fonts(fonts()) {
+        log::warn!("cannot load the UI font: {error:#}");
+    }
     let before = cx.key_bindings().borrow().bindings().count();
     gpui_component::init(cx);
     // The library binds Tab, Copy and Shift+F10 for the whole window (its
@@ -106,6 +126,7 @@ fn sync(cx: &mut App) {
         theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
         theme.link = colors.primary;
         theme.window_border = colors.border;
+        theme.font_family = FONT.into();
         theme.radius = px(tokens::CONTROL_RADIUS);
         theme.radius_lg = px(tokens::RADIUS_3XL);
     });
@@ -156,6 +177,48 @@ mod tests {
         });
     }
 
+    /// Stable's family resolves to its own face in each weight Next uses, on
+    /// each platform's text system (CI runs every desktop target).
+    #[test]
+    fn the_ui_font_is_stables_family_in_every_weight() {
+        #[cfg(target_os = "macos")]
+        let platform = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        #[cfg(target_os = "windows")]
+        let platform = gpui_platform::current_platform(false).text_system();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let platform = gpui_platform::current_platform(true).text_system();
+        let text = gpui::TextSystem::new(platform);
+        text.add_fonts(fonts()).expect("the UI faces load");
+        let face = |weight, style| {
+            let font = gpui::Font {
+                weight,
+                style,
+                ..gpui::font(FONT)
+            };
+            let id = text.resolve_font(&font);
+            let family = text.get_font_for_id(id).map(|font| font.family.to_string());
+            assert_eq!(family.as_deref(), Some(FONT), "{weight:?} {style:?}");
+            let width = text.advance(id, px(100.), 'm').unwrap().width;
+            (id, f32::from(width))
+        };
+        let normal = gpui::FontStyle::Normal;
+        let faces: Vec<_> = [
+            gpui::FontWeight::NORMAL,
+            gpui::FontWeight::MEDIUM,
+            gpui::FontWeight::SEMIBOLD,
+            gpui::FontWeight::BOLD,
+        ]
+        .into_iter()
+        .map(|weight| face(weight, normal))
+        .collect();
+        for pair in faces.windows(2) {
+            assert_ne!(pair[0].0, pair[1].0, "one face per weight");
+            assert!(pair[0].1 < pair[1].1, "heavier faces are wider: {faces:?}");
+        }
+        let italic = face(gpui::FontWeight::NORMAL, gpui::FontStyle::Italic);
+        assert_ne!(italic.0, faces[0].0);
+    }
+
     #[gpui::test]
     fn the_library_follows_the_theme_and_locale(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -167,6 +230,7 @@ mod tests {
             assert!(theme.mode.is_dark());
             assert_eq!(theme.background, Colors::new(true).chrome);
             assert_eq!(theme.foreground, Colors::new(true).text);
+            assert_eq!(theme.font_family.as_ref(), FONT);
         });
         cx.update(|cx| cx.update_global::<Settings, _>(|settings, _| settings.active.dark = false));
         cx.run_until_parked();

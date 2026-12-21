@@ -274,6 +274,22 @@ function assetNotices(packages) {
             append(file.replace('-NOTICE.txt', '-OFL.txt'));
         }
     }
+    // The UI font (desktop/scripts/ui-font.py): every face carries a receipt.
+    const uiFonts = path.join(desktop, 'assets/fonts');
+    const uiNotice = path.join(uiFonts, 'EVBNotoSans-NOTICE.txt');
+    for (const name of readdirSync(uiFonts).sort()) {
+        if (name === 'EVBNotoSans-NOTICE.txt' || name === 'EVBNotoSans-OFL.txt') {
+            continue;
+        }
+        const font = path.join(uiFonts, name);
+        const data = readFileSync(font);
+        if (!/^EVBNotoSans-\w+\.ttf$/u.test(name) || !read(uiNotice).includes(`${name} (${data.length} bytes) SHA-256: ${sha256(data)}`)) {
+            throw new Error(`Font receipt mismatch: ${name}`);
+        }
+        reviewed.add(font);
+    }
+    append(uiNotice);
+    append(path.join(uiFonts, 'EVBNotoSans-OFL.txt'));
     const icons = path.join(desktop, 'assets/phosphor');
     for (const file of reviewedPhosphorIcons(icons)) {
         reviewed.add(file);
