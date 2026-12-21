@@ -524,7 +524,7 @@ mod tests {
 
     #[gpui::test]
     fn crop_review_keeps_margin_keys_and_closes_without_applying(cx: &mut gpui::TestAppContext) {
-        use gpui::{Modifiers, point};
+        use gpui::Modifiers;
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-review", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -542,22 +542,18 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("right shift-right left tab shift-tab");
-        let close = cx.update(|window, cx| {
+        cx.update(|window, cx| {
             view.update(cx, |viewer, _| {
                 let (selected, crop) = viewer.crop_dialog().unwrap();
                 assert_eq!(*selected, 0);
                 assert_eq!(crop.value(0), 10.);
                 let dialog = viewer.controls.dialog.as_ref().unwrap();
                 assert!(dialog.focus.is_focused(window));
-                let frame = viewer
-                    .sidebar_bounds
-                    .get("reader-dialog")
-                    .expect("Crop review bounds");
-                // Centre of the header's close button at the default UI scale.
-                frame.top_right() + point(px(-38.), px(30.))
+                assert!(viewer.sidebar_bounds.contains_key("reader-dialog"));
             })
         });
-        cx.simulate_click(close, Modifiers::none());
+        let close = cx.debug_bounds("dialog-close").expect("Crop close button");
+        cx.simulate_click(close.center(), Modifiers::none());
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);

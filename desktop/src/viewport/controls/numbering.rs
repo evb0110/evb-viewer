@@ -513,6 +513,7 @@ impl Viewer {
         let summary = numbering.summary(d.prefix.read(cx).text(), cx);
         let entity = cx.entity();
         crate::ui::Dialog::new(&dialog.focus, title)
+            .panel_layout()
             .keyboard(false)
             .on_dismiss(text(cx, "common.close"), move |window, cx| {
                 entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))

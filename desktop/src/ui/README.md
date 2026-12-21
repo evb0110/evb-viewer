@@ -12,6 +12,8 @@
 - **Stateless inline controls** (`ui::Switch`, `ui::SegmentedControl`, `ui::text_field`) implement `RenderOnce` over caller-owned state with an `on_change` callback (`desktop/src/ui/switch.rs`, `desktop/src/ui/segmented.rs`, `desktop/src/ui/search_field.rs`).
 - **Anchored overlays** expose `Entity<W>`, `W::new(cx)`, imperative `open(...)` / `close(...)`, `EventEmitter` events (`MenuChosen`, `MenuClosed`), and a single `*_layer` render function (`desktop/src/ui/menu.rs`).
 - **Stateless modal frames** implement `RenderOnce` and are built from caller-owned state each frame (`desktop/src/ui/dialog.rs`).
+- **Dialog chrome** follows Stable's AppModal padding, balanced scrollbar gutter and initial close outline. Use `.panel_layout()` for panels with custom geometry or `.close_ring(false)` when a field owns the initial focus cue. `DialogButton::ghost(..)` draws a neutral text button and `.icon("ph:…")` adds a leading icon while keeping the label as the accessible name.
+- **Controlled choices** use `ui::ChoiceRow::new(id, label, selected, on_press)` for a wrapping toggle with a leading accent. Pass the same rows to `ui::RadioGroup::new(id, legend, active_index).option(row)` for circular radios. The caller supplies the checked state and keyboard cursor separately. The group keeps the dialog's focus handle and uses a dot in place of the library radio's checkmark.
 - **Windows DLL safety:** never import `gpui_component::input` or `gpui_component::native_menu` (both pull `gdiplus.dll`, rejected by `desktop/scripts/windows-dll-policy.mjs`). Build text/search inputs on Next's native `Field` (`Field::with_inline_style()`) and dropdowns on GPUI `anchored` popovers (`ui::Select`, `ui::SearchField`).
 
 ## 3. Tokens
