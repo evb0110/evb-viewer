@@ -695,7 +695,11 @@ impl Viewer {
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
-        self.publish(None, false, cx);
+        if self.retained_output() {
+            self.save_as(cx);
+        } else {
+            self.publish(None, false, cx);
+        }
     }
 
     /// Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
@@ -711,17 +715,17 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         }
-        let Some((_, edits)) = self.edit_snapshot() else {
+        let Some(shared) = self.shared().cloned() else {
             self.settle_close(false, cx);
             return;
         };
-        if !edits.dirty() {
+        if !shared.read(cx).dirty() {
             self.editor.feedback_key("status.allSaved");
             self.settle_close(true, cx);
             cx.notify();
             return;
         }
-        let source = edits.source();
+        let source = shared.read(cx).destination();
         let directory = source
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -740,7 +744,9 @@ impl Viewer {
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                if viewer.shared() != Some(&shared)
+                    || viewer.document.as_ref().map(|doc| doc.id) != id
+                {
                     return;
                 }
                 viewer.editor.busy = false;
@@ -777,25 +783,29 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         }
-        let Some((doc, edits)) = self.edit_snapshot() else {
+        let Some(shared) = self.shared().cloned() else {
             self.settle_close(false, cx);
             return;
         };
-        if !repair && !edits.dirty() {
+        if !repair && !shared.read(cx).dirty() {
             self.editor.feedback_key("status.allSaved");
             self.settle_close(true, cx);
             cx.notify();
             return;
         }
-        let Some(shared) = self.shared().cloned() else {
-            self.settle_close(false, cx);
-            return;
-        };
-        let (id, revision) = (doc.id, doc.revision.clone());
-        let pages: std::sync::Arc<[PageBox]> = doc.pages.as_slice().into();
         let save_as = target.is_some();
+        let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
+            Some(doc) => (&doc.revision, doc.pages.as_slice().into()),
+            // The generated working revision is complete. There are no page edits to
+            // write and no external source to import before the store publishes it.
+            None if save_as && !repair => ("", Default::default()),
+            None => {
+                self.settle_close(false, cx);
+                return;
+            }
+        };
         let ticket = shared.update(cx, |shared, cx| {
-            shared.begin_save(target.as_deref(), &revision, pages, repair, cx)
+            shared.begin_save(target.as_deref(), revision, pages, repair, cx)
         });
         let ticket = match ticket {
             None => {
@@ -821,7 +831,7 @@ impl Viewer {
             let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = false;
-                if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
+                if viewer.shared() != Some(&shared) {
                     viewer.settle_close(false, cx);
                     return;
                 }

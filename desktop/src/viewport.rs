@@ -616,6 +616,11 @@ impl Viewer {
 
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close(cx);
+        self.start_open(path, cx);
+    }
+
+    /// Read the bytes without giving up this tab's owner (initial open or Retry).
+    fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.next_document += 1;

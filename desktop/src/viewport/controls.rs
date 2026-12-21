@@ -149,7 +149,10 @@ impl Viewer {
     }
 
     pub(crate) fn vacant(&self) -> bool {
-        self.document.is_none() && !self.controls.picker && self.controls.dialog.is_none()
+        self.document.is_none()
+            && self.shared().is_none()
+            && !self.controls.picker
+            && self.controls.dialog.is_none()
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
@@ -187,8 +190,12 @@ impl Viewer {
     }
 
     fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.controls.error.is_none() && self.retained_output() {
+            cx.emit(super::TabEvent::CloseRequested);
+            return;
+        }
         self.controls.error = None;
-        if matches!(self.status, Status::Failed(_)) {
+        if matches!(self.status, Status::Failed(_)) && !self.retained_output() {
             self.status = Status::Empty;
         }
         cx.notify();
@@ -220,7 +227,7 @@ impl Viewer {
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
-            dirty: edits.is_some_and(PilotEdit::dirty),
+            dirty: self.shared().is_some_and(|s| s.read(cx).dirty()),
             undo: edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),
             composing: self.editor.composing() || self.review_typing(window, cx),
@@ -276,9 +283,6 @@ impl Viewer {
         {
             return Decision::Blocked;
         }
-        let Some(document) = &self.document else {
-            return Decision::Ready;
-        };
         let changes = Changes {
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
@@ -292,7 +296,7 @@ impl Viewer {
         }
         self.show_panel(
             Panel::ConfirmClose {
-                target: document.id,
+                target: self.next_document,
                 scope,
                 changes,
             },
@@ -816,7 +820,7 @@ impl Viewer {
                 scope,
                 changes,
             } => {
-                let current = self.document.as_ref().is_some_and(|doc| doc.id == *target);
+                let current = self.next_document == *target;
                 if index == 1 && current {
                     // Save, then close: the close goes on once the Save publishes (`publish`).
                     let (scope, changes) = (*scope, changes.clone());

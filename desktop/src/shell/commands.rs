@@ -356,6 +356,8 @@ impl Action {
             Find => (open, !focus.composing),
             Reader(Undo) => (focus.pdf, editing && focus.undo),
             Reader(Redo) => (focus.pdf, editing && focus.redo),
+            // An unsaved output can be published even when the reader's first open failed.
+            Reader(SaveAs) if !open && focus.dirty => (true, !focus.saving),
             Reader(Save | SaveAs) => (focus.pdf, editing && focus.dirty && !focus.saving),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop)

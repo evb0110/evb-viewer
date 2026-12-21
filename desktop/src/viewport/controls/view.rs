@@ -566,6 +566,24 @@ impl Viewer {
             );
         }
         if let Some(path) = retry {
+            if self.controls.error.is_none() && self.retained_output() && self.unsaved(cx) {
+                let action = Action::Reader(Command::SaveAs);
+                let label = text(cx, action.descriptor().1);
+                row = row.child(
+                    div()
+                        .id("save-output")
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(label.clone())
+                        .aria_keyshortcuts(action.hint())
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .child(label)
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.dispatch(action, Origin::Toolbar, None, window, cx);
+                        })),
+                );
+            }
             row = row.child(
                 div()
                     .id("retry-open")
@@ -576,6 +594,14 @@ impl Viewer {
                     .text_color(theme.primary)
                     .child(text(cx, "common.retry"))
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        if viewer.controls.error.is_none() && viewer.retained_output() {
+                            if viewer.accepts_input()
+                                && let Some(shared) = viewer.shared()
+                            {
+                                viewer.start_open(shared.read(cx).view_path(), cx);
+                            }
+                            return;
+                        }
                         viewer.controls.error = None;
                         if viewer.document.is_none() {
                             viewer.status = Status::Empty;
