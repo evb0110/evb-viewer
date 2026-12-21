@@ -257,6 +257,7 @@ fn main() {
     // the viewer exits instead, as the probe does.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        application::record_panic();
         default_hook(info);
         std::process::exit(70);
     }));

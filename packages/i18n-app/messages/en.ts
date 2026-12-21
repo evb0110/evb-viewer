@@ -2337,6 +2337,11 @@ export default {
             notDjvu: 'This file is not a DjVu document. Check the file type or download the document again from its source.',
             invalidDjvu: 'This DjVu document is incomplete or damaged. Download or copy the complete document again.',
 
+            openPermissionDenied: 'The system denied access to “{name}”.',
+            openLimit: plural({
+                one: 'You can open up to {limit} files at a time. {count} file was skipped.',
+                other: 'You can open up to {limit} files at a time. {count} files were skipped.',
+            }),
             openNotFound: '"{name}" could not be opened. The file may have been moved, deleted, or its storage was cleared.',
             passwordPromptTitle: 'Password required',
             passwordPromptDescription: 'Enter the password for "{name}" to open this PDF.',
@@ -2492,6 +2497,10 @@ export default {
             loadTitle: 'Unable to load the document workspace',
             loadDescriptionWithMessage: 'Try loading the workspace again. ({message})',
             sessionRestoreTitle: 'Previous session not restored',
+            panicRecovery: plural({
+                one: 'The app closed unexpectedly. {count} tab was restored.',
+                other: 'The app closed unexpectedly. {count} tabs were restored.',
+            }),
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentNotReopenedTitle: 'Document not reopened',
             documentNotReopenedDescription:

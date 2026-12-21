@@ -2387,6 +2387,11 @@ export default {
             notDjvu: 'Ce fichier n’est pas un document DjVu. Vérifiez son type ou téléchargez à nouveau le document depuis sa source.',
             invalidDjvu: 'Ce document DjVu est incomplet ou endommagé. Téléchargez ou copiez à nouveau le document complet.',
 
+            openPermissionDenied: 'Le système a refusé l’accès à « {name} ».',
+            openLimit: plural({
+                one: 'Vous pouvez ouvrir jusqu’à {limit} fichiers à la fois. {count} fichier a été ignoré.',
+                other: 'Vous pouvez ouvrir jusqu’à {limit} fichiers à la fois. {count} fichiers ont été ignorés.',
+            }),
             openNotFound: '« {name} » n’a pas pu être ouvert. Le fichier a peut-être été déplacé, supprimé ou son stockage a été effacé.',
             passwordPromptTitle: 'Mot de passe requis',
             passwordPromptDescription: 'Saisissez le mot de passe de « {name} » pour ouvrir ce PDF.',
@@ -2550,6 +2555,10 @@ export default {
             loadTitle: 'Impossible de charger l’espace de travail du document',
             loadDescriptionWithMessage: 'Essayez de recharger l’espace de travail. ({message})',
             sessionRestoreTitle: 'Session précédente non restaurée',
+            panicRecovery: plural({
+                one: 'L’application s’est fermée de manière inattendue. {count} onglet a été restauré.',
+                other: 'L’application s’est fermée de manière inattendue. {count} onglets ont été restaurés.',
+            }),
             sessionRestoreDescription:
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentNotReopenedTitle: 'Document non rouvert',

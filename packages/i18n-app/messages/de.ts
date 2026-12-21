@@ -2390,6 +2390,11 @@ export default {
             invalidDjvu:
                 'Dieses DjVu-Dokument ist unvollständig oder beschädigt. Laden Sie das vollständige Dokument erneut herunter oder kopieren Sie es erneut.',
 
+            openPermissionDenied: 'Das System hat den Zugriff auf „{name}“ verweigert.',
+            openLimit: plural({
+                one: 'Sie können bis zu {limit} Dateien gleichzeitig öffnen. {count} Datei wurde übersprungen.',
+                other: 'Sie können bis zu {limit} Dateien gleichzeitig öffnen. {count} Dateien wurden übersprungen.',
+            }),
             openNotFound:
                 '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben, gelöscht oder ihr Speicher wurde geleert.',
             passwordPromptTitle: 'Passwort erforderlich',
@@ -2562,6 +2567,10 @@ export default {
             loadTitle: 'Der Dokument-Arbeitsbereich konnte nicht geladen werden',
             loadDescriptionWithMessage: 'Versuchen Sie, den Arbeitsbereich erneut zu laden. ({message})',
             sessionRestoreTitle: 'Vorherige Sitzung nicht wiederhergestellt',
+            panicRecovery: plural({
+                one: 'Die App wurde unerwartet beendet. {count} Tab wurde wiederhergestellt.',
+                other: 'Die App wurde unerwartet beendet. {count} Tabs wurden wiederhergestellt.',
+            }),
             sessionRestoreDescription:
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',

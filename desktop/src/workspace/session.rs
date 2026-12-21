@@ -905,6 +905,26 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
     } else if cx.update(|cx| cx.global::<Session>().profile.is_none()) {
         cx.update(|cx| inspected(0, cx));
     }
+    // Count the restored tabs before a file association adds a new tab.
+    let panic_notice = cx.update(|cx| {
+        if !crate::application::take_panic(&profile(cx)?) {
+            return None;
+        }
+        let tabs = workspaces(cx)
+            .into_iter()
+            .filter_map(|handle| {
+                handle
+                    .read(cx)
+                    .ok()
+                    .map(|window| window.agent_tabs().1.len())
+            })
+            .sum();
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        Some(strings.count("errors.workspace.panicRecovery", tabs))
+    });
     match initial {
         // M18: an image given at start opens as a new PDF of its pages.
         Some(Err(error)) if error.code == "image" && options.file.is_some() => {
@@ -943,7 +963,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         }
         _ => {}
     }
-    let mut startup_notices = Vec::new();
+    let mut startup_notices: Vec<_> = panic_notice.into_iter().collect();
     if let Some(notice) = cx.update(crate::shell::settings::Settings::take_startup_notice) {
         cx.update(|cx| log(json!({"event": "settings-startup-notice"}), cx));
         startup_notices.push(notice);

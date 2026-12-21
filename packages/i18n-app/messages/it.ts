@@ -2365,6 +2365,11 @@ export default {
                 'Questo file non è un documento DjVu. Controlla il tipo di file o scarica nuovamente il documento dalla fonte originale.',
             invalidDjvu: 'Questo documento DjVu è incompleto o danneggiato. Scarica o copia nuovamente il documento completo.',
 
+            openPermissionDenied: 'Il sistema ha negato l’accesso a «{name}».',
+            openLimit: plural({
+                one: 'Puoi aprire fino a {limit} file alla volta. È stato ignorato {count} file.',
+                other: 'Puoi aprire fino a {limit} file alla volta. Sono stati ignorati {count} file.',
+            }),
             openNotFound:
                 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato, eliminato o il suo archivio è stato cancellato.',
             passwordPromptTitle: 'Password richiesta',
@@ -2528,6 +2533,10 @@ export default {
             loadTitle: 'Impossibile caricare l’area di lavoro del documento',
             loadDescriptionWithMessage: 'Prova a caricare di nuovo l’area di lavoro. ({message})',
             sessionRestoreTitle: 'Sessione precedente non ripristinata',
+            panicRecovery: plural({
+                one: 'L’app si è chiusa in modo imprevisto. È stata ripristinata {count} scheda.',
+                other: 'L’app si è chiusa in modo imprevisto. Sono state ripristinate {count} schede.',
+            }),
             sessionRestoreDescription:
                 'Non è stato possibile riaprire le schede dell’ultima sessione. I dati di ripristino sono stati conservati.',
             documentNotReopenedTitle: 'Documento non riaperto',

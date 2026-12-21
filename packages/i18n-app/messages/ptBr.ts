@@ -2374,6 +2374,11 @@ export default {
             notDjvu: 'Este arquivo não é um documento DjVu. Verifique o tipo de arquivo ou baixe o documento novamente da origem.',
             invalidDjvu: 'Este documento DjVu está incompleto ou danificado. Baixe ou copie o documento completo novamente.',
 
+            openPermissionDenied: 'O sistema negou o acesso a “{name}”.',
+            openLimit: plural({
+                one: 'Você pode abrir até {limit} arquivos por vez. {count} arquivo foi ignorado.',
+                other: 'Você pode abrir até {limit} arquivos por vez. {count} arquivos foram ignorados.',
+            }),
             openNotFound: 'Não foi possível abrir "{name}". O arquivo pode ter sido movido, excluído ou seu armazenamento foi limpo.',
             passwordPromptTitle: 'Senha necessária',
             passwordPromptDescription: 'Digite a senha de "{name}" para abrir este PDF.',
@@ -2536,6 +2541,10 @@ export default {
             loadTitle: 'Não foi possível carregar a área de trabalho do documento',
             loadDescriptionWithMessage: 'Tente carregar a área de trabalho novamente. ({message})',
             sessionRestoreTitle: 'Sessão anterior não restaurada',
+            panicRecovery: plural({
+                one: 'O aplicativo foi fechado inesperadamente. {count} aba foi restaurada.',
+                other: 'O aplicativo foi fechado inesperadamente. {count} abas foram restauradas.',
+            }),
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
