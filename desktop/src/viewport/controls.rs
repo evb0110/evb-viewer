@@ -1,6 +1,6 @@
 //! Reader-facing effects. Every entry point goes through dispatch with its
 //! original document target, including a menu left open during a save.
-use super::{Opened, PilotEdit, Source, Status, Viewer, Zoom, step_zoom};
+use super::{Opened, PilotEdit, Source, Status, Viewer, Zoom, pages::Targets, step_zoom};
 use crate::{
     application::{self, update},
     field::Field,
@@ -37,6 +37,8 @@ enum Panel {
     Commands {
         actions: Vec<Action>,
         target: Option<u64>,
+        /// The pages its page commands act on, taken when the list opened (T1).
+        pages: Option<Targets>,
     },
     Recent(Vec<Entry>),
     ClearRecent,
@@ -335,6 +337,7 @@ impl Viewer {
                 Panel::Commands {
                     actions,
                     target: focus.document,
+                    pages: None,
                 },
                 window,
                 cx,
@@ -489,11 +492,49 @@ impl Viewer {
         self.dispatch(action, Origin::Platform, target, window, cx);
     }
 
+    /// A right-click on one-based `page`, or beside the pages, opens the command list. Its page
+    /// commands act on that page, or on the selection when it holds the page, as they were when it
+    /// opened (T1): the current page and the selection may change before a row is chosen.
+    pub(super) fn page_menu(
+        &mut self,
+        page: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pages = match page {
+            Some(page) => self.page_targets_at(page),
+            None => self.page_targets(),
+        };
+        let target = self.document.as_ref().map(|doc| doc.id);
+        self.dispatch_on(
+            Action::Menu,
+            Origin::Platform,
+            target,
+            Some(pages),
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn dispatch(
         &mut self,
         action: Action,
         source: Origin,
         target: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch_on(action, source, target, None, window, cx);
+    }
+
+    /// `dispatch` with the pages a page command acts on, when they were taken before (T1); otherwise
+    /// they are the selection or the current page now.
+    fn dispatch_on(
+        &mut self,
+        action: Action,
+        source: Origin,
+        target: Option<u64>,
+        pages: Option<Targets>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -640,6 +681,7 @@ impl Viewer {
             Reader(PrintCurrentPage) => self.start_print(
                 crate::output::Print::default(),
                 vec![self.page as u32],
+                self.shown_generation(),
                 window,
                 cx,
             ),
@@ -648,16 +690,24 @@ impl Viewer {
             }
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
-                let dialog = crop::CropDialog::new(self.page_targets(), self.page, self.pages());
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
-            RotatePagesClockwise => self.rotate_pages(true, cx),
-            RotatePagesCounterclockwise => self.rotate_pages(false, cx),
-            DeletePages => self.delete_pages(cx),
-            ExtractPages => self.extract_pages(cx),
-            InsertPagesBefore => self.insert_pages(true, cx),
-            InsertPagesAfter => self.insert_pages(false, cx),
-            MovePagesUp => self.move_pages_by(false, cx),
+            RotatePagesClockwise | RotatePagesCounterclockwise => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.rotate_pages(action == RotatePagesClockwise, targets, cx)
+            }
+            DeletePages => self.delete_pages(pages.unwrap_or_else(|| self.page_targets()), cx),
+            ExtractPages => self.extract_pages(pages.unwrap_or_else(|| self.page_targets()), cx),
+            InsertPagesBefore | InsertPagesAfter => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.insert_pages(action == InsertPagesBefore, targets, cx)
+            }
+            MovePagesUp | MovePagesDown => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.move_pages_by(action == MovePagesDown, targets, cx)
+            }
             NumberPages => {
                 let labels = self
                     .document
@@ -667,14 +717,19 @@ impl Viewer {
                 if let Some(labels) = labels {
                     let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
                     let total = self.pages().len() as u32;
-                    let dialog =
-                        numbering::NumberingDialog::new(&selected, self.page, total, labels, cx);
+                    let generation = self.shown_generation();
+                    let dialog = numbering::NumberingDialog::new(
+                        &selected, self.page, total, labels, generation, cx,
+                    );
                     self.show_panel(Panel::Numbering(dialog), window, cx);
                 }
             }
-            SetOpeningPage => self.set_opening_page(Some(self.page.saturating_sub(1) as u32), cx),
+            SetOpeningPage => {
+                if self.targets_current(self.shown_generation(), cx) {
+                    self.set_opening_page(Some(self.page.saturating_sub(1) as u32), cx)
+                }
+            }
             ResetOpeningPage => self.set_opening_page(None, cx),
-            MovePagesDown => self.move_pages_by(true, cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
             | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
@@ -739,7 +794,16 @@ impl Viewer {
                 // The list's order, for lanes that walk it with the keyboard.
                 self.record(serde_json::json!({"event": "commands",
                     "actions": actions.iter().map(|action| action.descriptor().0).collect::<Vec<_>>()}));
-                self.show_panel(Panel::Commands { actions, target }, window, cx);
+                let pages = Some(pages.unwrap_or_else(|| self.page_targets()));
+                self.show_panel(
+                    Panel::Commands {
+                        actions,
+                        target,
+                        pages,
+                    },
+                    window,
+                    cx,
+                );
             }
             Close => cx.emit(super::TabEvent::CloseRequested),
         }
@@ -848,13 +912,17 @@ impl Viewer {
                     self.dismiss(window, cx);
                 }
             }
-            Panel::Commands { actions, target } => {
+            Panel::Commands {
+                actions,
+                target,
+                pages,
+            } => {
                 let Some(&action) = actions.get(index) else {
                     return;
                 };
-                let target = *target;
+                let (target, pages) = (*target, pages.clone());
                 self.dismiss(window, cx);
-                self.dispatch(action, Origin::Menu, target, window, cx);
+                self.dispatch_on(action, Origin::Menu, target, pages, window, cx);
             }
         }
         cx.notify();

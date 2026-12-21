@@ -48,6 +48,8 @@ enum Scope {
 pub(super) struct NumberingDialog {
     values: Numbering,
     prefix: Entity<Field>,
+    /// The generation of the bytes its pages and labels were read from (T3).
+    generation: u64,
     _changed: gpui::Subscription,
 }
 
@@ -57,6 +59,7 @@ impl NumberingDialog {
         current: usize,
         total: u32,
         labels: Vec<LabelRange>,
+        generation: u64,
         cx: &mut Context<Viewer>,
     ) -> Self {
         let label = text(cx, "pageNumbering.prefix");
@@ -65,6 +68,7 @@ impl NumberingDialog {
         Self {
             values: Numbering::new(selected, current, total, labels),
             prefix,
+            generation,
             _changed: changed,
         }
     }
@@ -311,6 +315,7 @@ impl Viewer {
         else {
             return;
         };
+        let generation = d.generation;
         let numbering = &mut d.values;
         match index {
             SCOPE | STYLE | START => numbering.step(index, delta >= 0),
@@ -324,12 +329,16 @@ impl Viewer {
                     return;
                 };
                 self.dismiss(window, cx);
-                self.set_labels("apply", labels, cx);
+                if self.targets_current(generation, cx) {
+                    self.set_labels("apply", labels, cx);
+                }
             }
             CLEAR => {
                 let labels = metadata::normalize(&[], numbering.total);
                 self.dismiss(window, cx);
-                self.set_labels("clear", labels, cx);
+                if self.targets_current(generation, cx) {
+                    self.set_labels("clear", labels, cx);
+                }
             }
             _ => {}
         }

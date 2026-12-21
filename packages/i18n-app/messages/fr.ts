@@ -2515,6 +2515,7 @@ export default {
         pageOps: {
             prepare: 'Le document n’a pas pu être préparé en toute sécurité pour cette opération. Vos modifications restent ouvertes ici.',
             deleteAll: 'Impossible de supprimer toutes les pages du document',
+            changed: 'Les pages ont changé depuis leur sélection. Rien n’a été fait ; sélectionnez de nouveau les pages.',
             delete: 'Échec de la suppression des pages',
             extract: 'Échec de l’extraction des pages',
             rotate: 'Échec de la rotation des pages',

@@ -2,7 +2,7 @@
 //! pages they apply to, Apply Crop and Remove Crop. Every row takes the keyboard: Tab, Up and Down walk
 //! them, digits type a margin, Left and Right step it by one point (ten with Shift), Enter or Space
 //! activates a row. D28: margins are points only; Electron also offers millimetres and inches.
-use super::{Dialog, Panel, Viewer};
+use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
     layout::PageBox,
     pilot_edit::Margins,
@@ -27,8 +27,8 @@ const ROWS: usize = 7;
 pub(in crate::viewport) struct CropDialog {
     /// Top, bottom, left, right as typed, in points.
     margins: [String; 4],
-    /// The targets the dialog opened with (zero-based), and whether it applies to every page instead.
-    targets: Vec<u32>,
+    /// The targets the dialog opened with, and whether it applies to every page instead.
+    targets: Targets,
     all: bool,
     current: usize,
     /// Each page's visible width and height in points, for the check that something stays visible.
@@ -37,7 +37,7 @@ pub(in crate::viewport) struct CropDialog {
 }
 
 impl CropDialog {
-    pub(in crate::viewport) fn new(targets: Vec<u32>, current: usize, pages: &[PageBox]) -> Self {
+    pub(in crate::viewport) fn new(targets: Targets, current: usize, pages: &[PageBox]) -> Self {
         Self {
             margins: Default::default(),
             targets,
@@ -63,7 +63,7 @@ impl CropDialog {
         if self.all {
             (0..self.sizes.len() as u32).collect()
         } else {
-            self.targets.clone()
+            self.targets.pages.clone()
         }
     }
 
@@ -99,13 +99,14 @@ impl CropDialog {
             strings
                 .text("crop.scopeAll")
                 .replace("{count}", &self.sizes.len().to_string())
-        } else if self.targets.len() > 1 {
+        } else if self.targets.pages.len() > 1 {
             strings
                 .text("crop.scopeSelected")
-                .replace("{count}", &self.targets.len().to_string())
+                .replace("{count}", &self.targets.pages.len().to_string())
         } else {
             let page = self
                 .targets
+                .pages
                 .first()
                 .map_or(self.current, |page| *page as usize + 1);
             strings
@@ -157,7 +158,7 @@ impl Viewer {
             0..SCOPE => crop.step(index, delta as f64),
             SCOPE => crop.all = !crop.all,
             APPLY | REMOVE => {
-                let pages = crop.pages();
+                let (pages, generation) = (crop.pages(), crop.targets.generation);
                 let margins = if index == APPLY {
                     match crop.margins() {
                         Some(margins) => Some(margins),
@@ -171,7 +172,7 @@ impl Viewer {
                     None
                 };
                 self.dismiss(window, cx);
-                self.crop_pages(pages, margins, cx);
+                self.crop_pages(pages, margins, generation, cx);
             }
             _ => {}
         }
@@ -399,7 +400,11 @@ mod tests {
 
     #[test]
     fn margins_must_leave_every_page_visible_and_follow_the_scope() {
-        let mut crop = CropDialog::new(vec![1], 2, &[page(0), page(90)]);
+        let targets = Targets {
+            pages: vec![1],
+            generation: 0,
+        };
+        let mut crop = CropDialog::new(targets, 2, &[page(0), page(90)]);
         crop.margins = ["40".into(), "40".into(), "10".into(), "10".into()];
         // Page 2 is turned: 100 wide and 200 high on screen.
         assert!(crop.margins().is_some());
@@ -412,5 +417,57 @@ mod tests {
         crop.step(0, -5.);
         assert_eq!(crop.margins[0], "0", "a margin never goes below zero");
         assert_eq!(crop.pages(), [0, 1]);
+    }
+
+    /// The crop dialog took page 2 when it opened. View B moves page 1 to the end while it is open in
+    /// view A, which reads the new bytes; Apply in A refuses instead of cropping the page now at place 2.
+    #[gpui::test]
+    fn crop_refuses_pages_chosen_before_another_views_reorder(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            shell::{catalog::Command, commands::Action},
+            viewport::tab::tests::{linked, logged, operated},
+        };
+        let (linked, cx) = linked(cx, "crop-stale");
+        let (shared, a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            let (shared, a) = (linked.shared.clone(), linked.a.clone());
+            (shared, a, linked.log.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::Crop),
+                    crate::shell::commands::Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                let (_, crop) = viewer.crop_dialog().expect("the crop dialog is open");
+                assert_eq!(crop.pages(), [1]);
+                crop.margins = ["10".into(), "10".into(), "10".into(), "10".into()];
+            })
+        });
+        let moved = crate::history::pages::PageMap::move_pages(4, &[0], 4).unwrap();
+        cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
+        cx.run_until_parked();
+        assert_eq!(logged(&log, "tab-a", "reopened").len(), 1);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                assert!(viewer.crop_dialog().is_some(), "the dialog stayed open");
+                viewer.crop_row(APPLY, 1, window, cx);
+                assert!(viewer.controls.dialog.is_none(), "Apply closes it");
+            })
+        });
+        assert!(
+            !cx.update(|_, cx| shared.read(cx).paging),
+            "nothing is cropped"
+        );
+        assert_eq!(operated(&log, "tab-a"), [serde_json::json!([2])]);
+        let refused = logged(&log, "tab-a", "page-operation-refused");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["code"], "stale");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

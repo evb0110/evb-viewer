@@ -427,12 +427,17 @@ impl Viewer {
         Some(source)
     }
 
+    /// Writes `request`, whose pages were chosen on the bytes of `generation`, where the reader says.
     pub(super) fn choose_output(
         &mut self,
         request: output::Export,
+        generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.targets_current(generation, cx) {
+            return;
+        }
         let Some(source) = self.output_source(cx) else {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
@@ -568,13 +573,18 @@ impl Viewer {
 }
 
 impl Viewer {
+    /// Prints one-based `pages`, chosen on the bytes of `generation`.
     pub(super) fn start_print(
         &mut self,
         print: output::Print,
         pages: Vec<u32>,
+        generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.targets_current(generation, cx) {
+            return;
+        }
         let Some(source) = self.output_source(cx) else {
             self.open_error("print.failed", None, cx);
             return;

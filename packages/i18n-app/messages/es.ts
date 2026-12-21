@@ -2488,6 +2488,7 @@ export default {
         pageOps: {
             prepare: 'No se pudo preparar el documento de forma segura para esta operación. Sus cambios siguen abiertos aquí.',
             deleteAll: 'No se pueden eliminar todas las páginas del documento',
+            changed: 'Las páginas cambiaron después de elegirlas. No se hizo nada; vuelva a elegir las páginas.',
             delete: 'No se pudieron eliminar las páginas',
             extract: 'No se pudieron extraer las páginas',
             rotate: 'No se pudieron girar las páginas',

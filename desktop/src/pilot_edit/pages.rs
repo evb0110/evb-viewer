@@ -94,6 +94,18 @@ impl PageOp {
             Self::RemoveCrop { .. } => "removeCrop",
         }
     }
+
+    /// The zero-based pages the operation names; an insertion names none.
+    pub fn pages(&self) -> &[u32] {
+        match self {
+            Self::Rotate { pages, .. }
+            | Self::Delete { pages }
+            | Self::Move { pages, .. }
+            | Self::Crop { pages, .. }
+            | Self::RemoveCrop { pages } => pages,
+            Self::Insert { .. } => &[],
+        }
+    }
 }
 
 /// A page operation frozen on the UI thread; `run` does the work on a worker.

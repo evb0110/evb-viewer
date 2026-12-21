@@ -22,6 +22,7 @@ mod ocr;
 mod pages;
 #[path = "document_protected.rs"]
 mod protected;
+pub use pages::Forgotten;
 pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
@@ -63,6 +64,8 @@ pub struct SharedDocument {
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
     moves: Vec<(u64, std::sync::Arc<crate::history::pages::PageMap>)>,
+    /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
+    forgotten: u64,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
@@ -123,6 +126,7 @@ impl SharedDocument {
             scan: Default::default(),
             paging: false,
             moves: Vec::new(),
+            forgotten: 0,
             unprotected_ok: false,
         }
     }

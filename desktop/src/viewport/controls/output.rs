@@ -48,6 +48,8 @@ pub(super) struct OutputDialog {
     total: u32,
     current: u32,
     selection: Vec<u32>,
+    /// The generation of the bytes the pages above were chosen on (T3).
+    generation: u64,
     field: Entity<Field>,
     conversion: Conversion,
     bookmarks: bool,
@@ -252,6 +254,7 @@ impl Viewer {
             target,
             scope,
             selection,
+            generation: self.shown_generation(),
             field,
             total,
             current: self.page.clamp(1, total as usize) as u32,
@@ -343,6 +346,7 @@ impl Viewer {
                     return;
                 };
                 let (target, conversion, bookmarks) = (d.target, d.conversion, d.bookmarks);
+                let generation = d.generation;
                 self.dismiss(window, cx);
                 match target {
                     Target::File(format) => self.choose_output(
@@ -352,10 +356,11 @@ impl Viewer {
                             conversion,
                             bookmarks,
                         },
+                        generation,
                         window,
                         cx,
                     ),
-                    Target::Print(print) => self.start_print(print, pages, window, cx),
+                    Target::Print(print) => self.start_print(print, pages, generation, window, cx),
                 }
             }
         }
@@ -585,5 +590,55 @@ mod tests {
             assert!(typed_pages(bad, 8).is_none(), "{bad}");
         }
         assert!(typed_pages("1-100001", 100001).is_none());
+    }
+
+    /// The print and image export dialogs chose their pages by place. View B moves page 1 to the end
+    /// while they are open in view A, which reads the new bytes; Apply in A then refuses instead of
+    /// printing or writing the pages that now sit at those places, and the dialog closes.
+    #[gpui::test]
+    fn print_and_export_refuse_pages_chosen_before_another_views_reorder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{linked, logged};
+        let (linked, cx) = linked(cx, "output-stale");
+        let (shared, a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            let (shared, a) = (linked.shared.clone(), linked.a.clone());
+            (shared, a, linked.log.clone(), linked.dir.clone())
+        });
+        let mut moves = 0;
+        for action in [Action::Reader(Command::Print), Action::ExportImages] {
+            cx.update(|window, cx| {
+                a.update(cx, |viewer, cx| {
+                    viewer.page = 2;
+                    viewer.open_output(action, window, cx);
+                    let Some(Dialog {
+                        panel: Panel::Output(dialog),
+                        ..
+                    }) = &mut viewer.controls.dialog
+                    else {
+                        panic!("the dialog is open");
+                    };
+                    dialog.scope = Row::Current;
+                })
+            });
+            let moved = crate::history::pages::PageMap::move_pages(4, &[0], 4).unwrap();
+            cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
+            cx.run_until_parked();
+            moves += 1;
+            assert_eq!(logged(&log, "tab-a", "reopened").len(), moves);
+            cx.update(|window, cx| {
+                a.update(cx, |viewer, cx| {
+                    assert!(viewer.controls.dialog.is_some(), "the dialog stayed open");
+                    viewer.choose_row(Row::Apply, 1, window, cx);
+                    assert!(viewer.controls.dialog.is_none(), "Apply closes it");
+                    assert!(!viewer.controls.picking(), "no file is asked for");
+                    assert!(!viewer.exporting(), "nothing is printed");
+                })
+            });
+            assert_eq!(logged(&log, "tab-a", "pages-changed-refused").len(), moves);
+        }
+        assert!(logged(&log, "tab-a", "print-started").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

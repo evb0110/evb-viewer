@@ -2526,6 +2526,8 @@ export default {
         pageOps: {
             prepare: 'Das Dokument konnte nicht sicher für diesen Vorgang vorbereitet werden. Ihre Änderungen bleiben hier geöffnet.',
             deleteAll: 'Es können nicht alle Seiten aus dem Dokument gelöscht werden',
+            changed:
+                'Die Seiten haben sich geändert, seit sie ausgewählt wurden. Es wurde nichts ausgeführt; wählen Sie die Seiten erneut aus.',
             delete: 'Seiten konnten nicht gelöscht werden',
             extract: 'Seiten konnten nicht extrahiert werden',
             rotate: 'Seiten konnten nicht gedreht werden',
