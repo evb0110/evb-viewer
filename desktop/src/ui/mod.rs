@@ -17,7 +17,7 @@ pub use color_picker::{
 };
 pub use dialog::{Dialog, DialogButton};
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
-pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
+pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 pub use toast::{
     ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
