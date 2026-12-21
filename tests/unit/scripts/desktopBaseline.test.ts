@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import { pairedHasFailure, runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
-import { METRICS } from '@scripts/diagnostics/desktopBaselinePilot';
+import { METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 import { evaluateCycles, evaluateTeardown, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
 import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
@@ -236,6 +236,13 @@ const timer = setInterval(() => {
     });
 
     it('compares capture and jump windows on the same sub-millisecond clock without false Date.now truncation overlaps', async () => {
+        const target: TPilotLane =
+            process.platform === 'linux'
+                ? { platform: 'linux', display: 'x11', renderer: 'default' }
+                : process.platform === 'win32'
+                  ? { platform: 'win32', finalBatch: true }
+                  : { platform: 'darwin' };
+        const displayServer = target.platform === 'linux' ? target.display : target.platform === 'win32' ? 'windows' : 'macos';
         const out = await createTestTemporaryDirectory('evb-subms-');
         vi.spyOn(console, 'log').mockImplementation(() => {});
         // Force a real wall-clock millisecond where Date.now() truncates a fractional epoch downward
@@ -293,7 +300,7 @@ const timer = setInterval(() => {
                 fakeNow += 10;
             },
             describe: async () => ({
-                displayServer: 'macos',
+                displayServer,
                 backend: 'metal',
                 adapter: 'Apple Paravirtual device',
                 software: false,
@@ -304,9 +311,7 @@ const timer = setInterval(() => {
         const originalSetTimeout = globalThis.setTimeout;
         vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void) =>
             originalSetTimeout(fn, 0)) as typeof setTimeout);
-        const results = await runDesktopPilot(out, { platform: 'darwin' }, { name: 'evb-viewer-next', launch: makeSubMsSession(true) }, [
-            'P05',
-        ]);
+        const results = await runDesktopPilot(out, target, { name: 'evb-viewer-next', launch: makeSubMsSession(true) }, ['P05']);
         expect(results[0]!.failures).toEqual([]);
         expect(pairedHasFailure(results)).toBe(false);
     });
