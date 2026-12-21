@@ -87,6 +87,11 @@ The reports cover 222 behaviours: 89 present, 57 partial, 60 missing and 16 diff
 - **Contract.** The M28 contract: nine assets, the independent feed, Electron feeds unchanged, D24's installed-update and recovery checks. One dispatch, by the orchestrator only, with one release in flight. The installed-update check starts from the previous public Next. For N1 that is the public 0.1.636 install.
 - **Cost.** About half a worker-day each. A release adds no checks of its own.
 
+**D38. A fourth track (owner, 21 December 2026).** The owner allowed "one more neon track to speed up".
+- **Track D, Gemini Neon (a second thread).** Takes four of C's stages: the C0 safety queue (not the hotfixes), C8 settings storage and pages, C7 bookmarks and C9 assistant, update dialog and whiteboard. Same subagent allowance as Track B. Stage IDs, rows and "Done when" stay as written in 2.4.
+- **Why.** C ran at about 2 wd per day under the two-worker limit, not the 3 assumed, which put it past day 18. Moving 13.5 wd leaves C with 32.5 wd: hotfixes, C1–C6, C10, the `viewport.rs` split and releases.
+- **Unchanged.** C still owns `ui/`, theme, menus, windows, tabs, session and releases. D asks C for a crate, a command or a wrapper change (D35).
+
 ## 1. Rules
 
 1. **Acceptance.** A stage's rows are its audit rows plus its accepted second-review items in section 7. "Done when" is the binding acceptance. Every Partial and Missing row has an owning stage or a section 5 entry (see section 6).
@@ -112,7 +117,8 @@ Each track lists its hot files. PRs stay inside them.
 |---|---|
 | A | `viewport/wheel.rs`, `viewport/input.rs`, `selection/`, `selection.rs`, `viewport/editor.rs`, `viewport/annotations.rs`, `viewport/figures.rs`, `viewport/styles.rs`, `viewport/controls/crop.rs`, `pilot_edit.rs`, `pilot_edit/kinds.rs`, `history/`, `viewport/find.rs`, `search/`, `djvu.rs`, `main.rs`; `vendor/gpui_platform_*/src/events.rs` |
 | B | `tiles.rs`, `ledger.rs`, `layout.rs`, `viewport/pipeline.rs`, `viewport/reader.rs`, `viewport/health.rs`, `viewport/thumbnails.rs`, `viewport_djvu.rs`, `engine.rs`, `jobs/`, `output/`, `print.rs`, `ocr/`, `scan/`, `viewport/scan.rs`, `viewport/export.rs`, `viewport/controls/{ocr,optimize,output}.rs`, `workspace/document_scan.rs`, `workspace/document_ocr.rs` |
-| C | `ui/`, `shell/`, `field.rs` (look only), `workspace/` (except the two files above), `application/`, `viewport/controls.rs`, `viewport/controls/{view,sheet,numbering,combine,protected}.rs`, `viewport/tab.rs`, `viewport/pages.rs`, `viewport/comments.rs`, `viewport/bookmarks.rs`, `assistant/`, `store/`; `Cargo.toml`, `desktop/scripts/`, `.github/workflows/`, `vendor/gpui_platform_macos/src/platform.rs` |
+| D | `workspace/recent.rs`, `shell/settings.rs`, the Start page, `viewport/bookmarks.rs`, `assistant/`, `application/update.rs`, `updates.rs`, the whiteboard, and the files each C0 queue row cites |
+| C | `ui/`, `shell/` (except `settings.rs`), `field.rs` (look only), `workspace/` (except the two files above), `application/`, `viewport/controls.rs`, `viewport/controls/{view,sheet,numbering,combine,protected}.rs`, `viewport/tab.rs`, `viewport/pages.rs`, `viewport/comments.rs`, `viewport/bookmarks.rs`, `assistant/`, `store/`; `Cargo.toml`, `desktop/scripts/`, `.github/workflows/`, `vendor/gpui_platform_macos/src/platform.rs` |
 
 Shared files:
 - **`viewport.rs`** is split once, by pure moves with no behaviour change, in one C PR right after hotfixes 1 and 3 merge: the wheel, pinch, key and mouse handlers move to `viewport/input.rs` (A's), and `prepare`, `place`, `plan`, `send_requests`, `frame` and `painted` move to `viewport/pipeline.rs` (B's). What is left (open, reply, `render`) is C's. One PR avoids two parallel edits of the same file.
@@ -200,6 +206,8 @@ Shared files:
 - Done when every row passes with real input on BGK on one synthetic scan fixture, and the OCR quality gate and the scan-cleanup oracles stay green.
 
 ### 2.4 Track C · orchestrator · 46 wd · days 1–18
+
+Under D38, Track D (Gemini Neon) runs the C0 queue, C7, C8 and C9 below. The orchestrator keeps the hotfixes, C1–C6, C10 and releases (32.5 wd).
 
 **C0. Hotfixes and safety queue** · 4.5 wd for the queue · days 1–3
 
@@ -335,7 +343,7 @@ Expected release points (D37). A release goes out earlier or later as stages lan
 - To N3: hotfix 2 merged → C1's library PR (day 3) → C2 chrome (day 7).
 - To the end: Track A's serial chain A1 → A2 → A3 → A4 → A5 → A6 (day 15), level with B6, then C10 and N7 (day 18). A7 does not gate N7; if it is late it ships in a later Nightly.
 
-**Estimate.** About 103 worker-days: 24.5 for A, 32.5 for B and 46 for C. That is 20 fewer than the 123 before the simplification. Calendar time is about 18 working days, under four weeks, with no allowance for holidays. Re-estimate after C1 and at N4. If C1 falls back to option B (D32), add 3–5 weeks to C2–C5.
+**Estimate.** About 103 worker-days: 24.5 for A, 32.5 for B, 32.5 for C and 13.5 for D (D38). That is 20 fewer than the 123 before the simplification. Calendar time is about 18 working days, under four weeks, with no allowance for holidays. Re-estimate after C1 and at N4. If C1 falls back to option B (D32), add 3–5 weeks to C2–C5.
 
 ## 4. Visual check
 
