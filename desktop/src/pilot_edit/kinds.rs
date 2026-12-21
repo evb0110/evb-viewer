@@ -1,6 +1,6 @@
 //! Each annotation kind on its way in and out of the PDF. `read` maps the engine's annotation parse onto
 //! canonical entities (`mapPdfAnnotationParseEntity.ts`); `payload` projects the entities a Save writes onto
-//! one `saveMutations` request (the native projections of `nativeMutationProjection.ts`); `bounds` and
+//! bounded `saveMutations` requests (the native projections of `nativeMutationProjection.ts`); `bounds` and
 //! `moved` are the marker geometry that selection, hit tests and moves use.
 //!
 //! Every geometry field is in marker space, fractions of the page's crop turned by its own rotation, as the
@@ -371,6 +371,49 @@ pub(super) struct Target {
     pub(super) generation_number: u16,
 }
 
+/// The engine counts collection entries, including every stroke and point, per request
+/// (`count_native_mutation_items`). Keep an annotation whole, even when the engine must
+/// reject an oversized individual shape. Only the first request carries the catalog and deletes.
+pub(super) fn batch<'a>(
+    written: &'a [Entity],
+    deletes: &[Target],
+    metadata: &Map<String, Value>,
+) -> (&'a [Entity], &'a [Entity]) {
+    const COLLECTION_ITEMS: usize = 100_000;
+    fn bookmarks(tree: &Value) -> usize {
+        tree["items"].as_array().map_or(0, |items| {
+            items.len() + items.iter().map(bookmarks).sum::<usize>()
+        })
+    }
+    let mut items = deletes.len()
+        + usize::from(metadata.contains_key("openingPage"))
+        + metadata.get("bookmarks").map_or(0, bookmarks)
+        + metadata
+            .get("pageLabels")
+            .and_then(|v| v["ranges"].as_array())
+            .map_or(0, Vec::len);
+    for (i, entity) in written.iter().enumerate() {
+        let array = |key: &str| entity.fields.get(key).and_then(Value::as_array);
+        let cost = match entity.kind {
+            Kind::Shape => {
+                let strokes = array("strokes").into_iter().flatten();
+                1 + array("points").map_or(0, Vec::len)
+                    + strokes
+                        .map(|s| 1 + s.as_array().map_or(0, Vec::len))
+                        .sum::<usize>()
+            }
+            Kind::TextMarkup => 1 + array("quadPoints").map_or(0, Vec::len),
+            Kind::Note if entity.identity.pdf_ref.is_some() => 2, // text and geometry
+            _ => 1,
+        };
+        if items > 0 && items + cost > COLLECTION_ITEMS {
+            return written.split_at(i);
+        }
+        items += cost;
+    }
+    (written, &[])
+}
+
 /// The `saveMutations` request that writes `written` and deletes `deletes` on a document of `pages`.
 pub(super) fn payload(
     written: &[Entity],
@@ -580,6 +623,28 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn ink_batches_count_both_point_lists_and_keep_whole_strokes() {
+        let mut ink = from_parse(&parsed()[3]).unwrap();
+        // A recovered Ink can carry the first stroke in both points and strokes.
+        // Each shape uses 1 + 9,999 + 1 + 9,999 entries in the engine's collection.
+        let points = Value::Array(vec![json!({"x": 0.5, "y": 0.5}); 9_999]);
+        ink.fields.insert("points".into(), points.clone());
+        ink.fields
+            .insert("strokes".into(), Value::Array(vec![points]));
+        let entities = vec![ink; 6];
+        let (first, rest) = batch(&entities, &[], &Map::new());
+        assert_eq!((first.len(), rest.len()), (5, 1));
+
+        let mut metadata = Map::new();
+        metadata.insert(
+            "openingPage".into(),
+            json!({"totalPages": 1, "pageIndex": 0}),
+        );
+        let (first, rest) = batch(&entities, &[], &metadata);
+        assert_eq!((first.len(), rest.len()), (4, 2));
     }
 
     #[test]

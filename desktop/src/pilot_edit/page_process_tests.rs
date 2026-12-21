@@ -126,6 +126,44 @@ fn current(check: &Check) -> PathBuf {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn heavy_ink_saves_and_reopens_every_stroke_across_the_mutation_limit() {
+    let mut doc = check("heavy-ink", 1);
+    let mut expected = Vec::new();
+    // E113: a short stroke on either side of 26 strokes of 4,000 points each.
+    for i in 0..28 {
+        let count = if i == 0 || i == 27 { 3 } else { 4_000 };
+        let points: Vec<_> = (0..count)
+            .map(|n| {
+                let t = n as f64 / (count - 1) as f64;
+                [
+                    0.06 + 0.88 * t,
+                    0.06 + i as f64 * 0.017 + (t * 50.).sin() * 0.004,
+                ]
+            })
+            .collect();
+        let id = doc.edits.ink(0, &points, "#06b6d4", 2., 1.).unwrap();
+        expected.push((id, count));
+    }
+    let pages = boxes(&doc);
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(!doc.edits.dirty());
+    let mut actual = Vec::new();
+    for entity in PilotEdit::read_annotations(&doc.source).unwrap() {
+        assert_eq!(entity.fields["pdfSubtype"], "Ink");
+        let strokes = entity.fields["strokes"].as_array().unwrap();
+        assert_eq!(strokes.len(), 1);
+        let saved = doc.edits.get(&entity.identity.id).unwrap();
+        assert!(entity.identity.pdf_ref.is_some());
+        assert_eq!(saved.identity.pdf_ref, entity.identity.pdf_ref);
+        actual.push((entity.identity.id, strokes[0].as_array().unwrap().len()));
+    }
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     use crate::{
         jobs::Stop,

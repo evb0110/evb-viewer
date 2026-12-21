@@ -1528,17 +1528,37 @@ fn write(
     lease: Option<store::lease::ReadLease>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let targets = resolve_targets(input, deletes)?;
-    let mut payload = kinds::payload(written, &targets, pages)?;
-    // Labels, bookmarks and the opening page go in the same request (M18).
+    let (first, mut remaining) = kinds::batch(written, &targets, metadata);
+    let mut payload = kinds::payload(first, &targets, pages)?;
     if let Value::Object(payload) = &mut payload {
         payload.extend(metadata.clone());
     }
+    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload)?;
+    drop(lease);
+    // Each append reads its predecessor's private PDF. Only the last one reaches
+    // the store, after every batch has returned its new object references.
+    while !remaining.is_empty() {
+        let (batch, tail) = kinds::batch(remaining, &[], &serde_json::Map::new());
+        let payload = kinds::payload(batch, &[], pages)?;
+        let (next, path, created) = write_batch(&output, batch, payload)?;
+        scratch = next;
+        output = path;
+        bindings.extend(created);
+        remaining = tail;
+    }
+    Ok((scratch, output, bindings))
+}
+
+fn write_batch(
+    input: &Path,
+    written: &[Entity],
+    payload: Value,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
     let scratch = Scratch::create()?;
     let result = engine::run(&[input], &scratch, job)?;
-    drop(lease);
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
