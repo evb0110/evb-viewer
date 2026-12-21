@@ -881,6 +881,14 @@ impl Viewer {
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
+        if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
+            && let Some(shared) = self.shared().cloned()
+        {
+            shared.update(cx, |shared, cx| {
+                shared.save_failed = true;
+                cx.notify();
+            });
+        }
         let key = match error.code.as_str() {
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
@@ -973,6 +981,12 @@ impl Viewer {
         };
         let save_as = target.is_some();
         if !repair && !save_as && !shared.read(cx).dirty() {
+            if shared.read(cx).save_failed {
+                shared.update(cx, |shared, cx| {
+                    shared.save_failed = false;
+                    cx.notify();
+                });
+            }
             self.editor.feedback_key("status.allSaved");
             self.settle_close(true, cx);
             cx.notify();

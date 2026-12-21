@@ -45,6 +45,8 @@ pub struct SharedDocument {
     /// The working revision a view reads while it holds edits the destination lacks.
     working: Option<std::sync::Arc<ReadLease>>,
     pub saving: bool,
+    /// Set while the most recent save attempt on this document failed (C5).
+    pub save_failed: bool,
     pub requires_save_as: bool,
     views: usize,
     notes: NoteDrafts,
@@ -115,6 +117,7 @@ impl SharedDocument {
             edits,
             generation: 0,
             saving: false,
+            save_failed: false,
             views: 0,
             notes: NoteDrafts::new(),
             drafts: Drafts::default(),
@@ -489,6 +492,7 @@ impl SharedDocument {
             .begin_save(save_as, revision, pages, repair);
         self.saving = ticket.is_ok();
         if self.saving {
+            self.save_failed = false;
             self.drafts.reset();
         }
         cx.notify();
@@ -505,6 +509,7 @@ impl SharedDocument {
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
+        self.save_failed = result.is_err();
         self.destination = edits.source();
         self.directory = edits.directory_id();
         let working = edits.working();
