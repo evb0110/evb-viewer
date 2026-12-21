@@ -47,6 +47,8 @@ const COMFORT_PADDING_MAX_PX: f64 = 48.0;
 pub(super) const AUTO_SCROLL_ZONE_PX: f32 = 40.0;
 pub(super) const AUTO_SCROLL_STEP_PX: f32 = 6.0;
 const AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
+/// Poll interval while waiting for A1 wheel motion to quiet so auto-follow wakes after a fast fling.
+const AUTO_FOLLOW_SETTLE_POLL: Duration = Duration::from_millis(50);
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
 pub(super) fn raster_width_bucket(css_width: f64, scale_factor: f64) -> u32 {
@@ -194,6 +196,8 @@ pub(super) struct Rail {
     drag_pointer_y: Option<f32>,
     /// 16 ms timer driving edge auto-scroll during reorder drag (ED-30).
     auto_scroll_task: Option<Task<()>>,
+    /// One-shot timer waking the rail once A1 wheel motion quiets after a fast viewport fling.
+    follow_settle_task: Option<Task<()>>,
     /// Active drag on the rail scrollbar thumb (grab offset inside thumb, SB-T8).
     thumb_drag: Option<f64>,
     /// The press that ended a drag also ends in a click: that click does nothing.
@@ -259,6 +263,7 @@ impl Rail {
         self.wanted_visible.clear();
         self.wanted_overscan.clear();
         self.auto_scroll_task = None;
+        self.follow_settle_task = None;
         self.drag_pointer_y = None;
         self.thumb_drag = None;
     }
@@ -399,7 +404,12 @@ impl Viewer {
     /// Lays out the virtualized rail in `bounds` with tier-derived virtual and
     /// render overscan, distance-ordered demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
-    fn prepare_rail(&mut self, bounds: Bounds<Pixels>, scale_factor: f32) -> bool {
+    fn prepare_rail(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.rail.shown = Some(bounds);
         let inner =
             f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN - SCROLLBAR_WIDTH).max(1.0);
@@ -431,6 +441,7 @@ impl Viewer {
             if cooldown_active {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
+                self.rail.follow_settle_task = None;
             } else if !self.motion().moving {
                 if let Some(&(top, height, _)) = self.rail.tops.get(self.page.wrapping_sub(1))
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
@@ -440,12 +451,21 @@ impl Viewer {
                         top,
                         Rail::row_total_height(height),
                     )
+                    && (next_scroll as f32 - self.rail.scroll).abs() > 0.5
                 {
                     self.rail.scroll = next_scroll as f32;
                     self.rail.programmatic_guard_until = Some(now + PROGRAMMATIC_SCROLL_GUARD);
+                    self.rested = false;
                 }
                 self.rail.followed = self.page;
+                self.rail.follow_settle_task = None;
+            } else {
+                // C10: schedule a settle wake-up so fast viewport flings whose tiles
+                // finish before A1's 200 ms quiet window still auto-follow the rail.
+                self.schedule_rail_follow_settle(cx);
             }
+        } else {
+            self.rail.follow_settle_task = None;
         }
 
         let max_scroll = (content - visible).max(0.0) as f32;
@@ -523,6 +543,21 @@ impl Viewer {
         self.rail.wanted_visible = wanted_visible;
         self.rail.wanted_overscan = wanted_overscan;
         changed
+    }
+
+    fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {
+        if self.rail.follow_settle_task.is_some() {
+            return;
+        }
+        self.rail.follow_settle_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(AUTO_FOLLOW_SETTLE_POLL)
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.rail.follow_settle_task = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn sync_rail_auto_scroll(&mut self, cx: &mut Context<Self>) {
@@ -1253,7 +1288,7 @@ impl Viewer {
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
                             entity.update(cx, |viewer, cx| {
-                                if viewer.prepare_rail(bounds, scale_factor) {
+                                if viewer.prepare_rail(bounds, scale_factor, cx) {
                                     // The accessible items and tile plan follow the new layout.
                                     cx.notify();
                                 }
@@ -1434,7 +1469,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::layout::PageBox;
-        super::super::tab::tests::with_reader(cx, |viewer, _, _cx| {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let page = PageBox {
                 view_box: [0.0, 0.0, 612.0, 792.0],
                 rotation: 0,
@@ -1445,7 +1480,7 @@ mod tests {
             doc.pages_generation = doc.pages_generation.wrapping_add(1);
 
             let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(200.), px(600.)));
-            viewer.prepare_rail(rail_bounds, 2.0);
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert!(
                 viewer.rail.items.len() < 30,
                 "virtualized rail should mount <30 rows on 21,601 pages, got {}",
@@ -1471,7 +1506,7 @@ mod tests {
             viewer.rail.scroll = 50_000.0;
             viewer.rail.note_manual_interaction(Instant::now());
             viewer.page = 10;
-            viewer.prepare_rail(rail_bounds, 2.0);
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert!(
                 (viewer.rail.scroll - 50_000.0).abs() < 1.0,
                 "manual cooldown must stop auto-follow from yanking rail back"
@@ -1480,7 +1515,7 @@ mod tests {
             // After cooldown expires, jumping to a distant page centres it.
             viewer.rail.manual_cooldown_until = None;
             viewer.page = 500;
-            viewer.prepare_rail(rail_bounds, 2.0);
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
             let (top500, h500, _) = viewer.rail.tops[499];
             let mid500 = top500 + Rail::row_total_height(h500) / 2.0;
             let rail_mid = f64::from(viewer.rail.scroll) + 300.0;
@@ -1532,7 +1567,7 @@ mod tests {
             assert!(!super::super::tab::sidebar_is_overlay(900.0));
 
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
-            viewer.prepare_rail(bounds_for(272.0), 2.0);
+            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
             let initial_w = f32::from(viewer.rail.items[0].bounds.size.width);
             let initial_key = viewer.rail.wanted_visible[0].clone();
             assert_eq!(initial_key.raster.0, 512);
@@ -1568,7 +1603,7 @@ mod tests {
             }
             for step_w in [300.0_f32, 332.0, 364.0, 392.0] {
                 viewer.tab.sidebar.as_mut().unwrap().live_width = Some(step_w);
-                viewer.prepare_rail(bounds_for(step_w), 2.0);
+                viewer.prepare_rail(bounds_for(step_w), 2.0, cx);
                 let thumb_w = f32::from(viewer.rail.items[0].bounds.size.width);
                 assert!(
                     (thumb_w - (step_w - 2.0 * MARGIN - SCROLLBAR_WIDTH)).abs() < 1.0,
@@ -1594,7 +1629,7 @@ mod tests {
             // Release the sash drag at 392 px: persists width and settles in ONE bucket change.
             viewer.finish_sidebar_drag(cx);
             assert_eq!(cx.global::<Settings>().active.sidebar_width, 392.0);
-            viewer.prepare_rail(bounds_for(392.0), 2.0);
+            viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let settled_key = viewer.rail.wanted_visible[0].clone();
             assert_eq!(settled_key.raster.0, 736);
             assert_eq!(settled_key.raster.0 % RASTER_WIDTH_BUCKET, 0);
@@ -1612,8 +1647,61 @@ mod tests {
             // Below the 548 px dock threshold, sidebar enters overlay mode and thumbnails fit cleanly.
             viewer.record_sidebar_pane_width(500.0, cx);
             assert!(super::super::tab::sidebar_is_overlay(500.0));
-            viewer.prepare_rail(bounds_for(392.0), 2.0);
+            viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             assert!((f32::from(viewer.rail.items[0].bounds.size.width) - 362.0).abs() < 1.0);
+        });
+    }
+
+    /// C10 fast-scroll sweep: when a fast viewport fling lands while A1 wheel motion is
+    /// still active, the rail must schedule a settle wake-up timer and clear `rested`
+    /// once auto-follow scrolls to the landed page after motion ends.
+    #[gpui::test]
+    fn auto_follow_schedules_settle_wakeup_during_motion_and_clears_rested(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 30];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(600.)));
+            viewer.page = 1;
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            assert_eq!(viewer.rail.followed, 1);
+            assert!(viewer.rail.follow_settle_task.is_none());
+
+            // Simulate active wheel motion during a fast viewport fling to page 20.
+            viewer.wheel.zoom(Instant::now());
+            assert!(viewer.motion().moving);
+            viewer.page = 20;
+            viewer.rested = true;
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            assert_eq!(
+                viewer.rail.followed, 1,
+                "auto-follow defers while wheel motion is active"
+            );
+            assert!(
+                viewer.rail.follow_settle_task.is_some(),
+                "deferred auto-follow must schedule a settle wake-up timer"
+            );
+
+            // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
+            viewer.wheel.fence();
+            assert!(!viewer.motion().moving);
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            assert_eq!(viewer.rail.followed, 20);
+            assert!(viewer.rail.follow_settle_task.is_none());
+            assert!(viewer.rail.scroll > 1000.0);
+            assert!(
+                !viewer.rested,
+                "auto-follow scroll must mark viewport un-rested so new thumbnails settle"
+            );
         });
     }
 }
