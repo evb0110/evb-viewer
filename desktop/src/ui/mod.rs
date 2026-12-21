@@ -2,7 +2,10 @@
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
 pub mod chrome;
+pub mod slider;
 pub mod tokens;
+
+pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
