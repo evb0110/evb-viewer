@@ -292,7 +292,9 @@ fn fill<T: Clone + 'static>(
         MenuEntry::Submenu { icon, .. } => icon.is_some(),
         MenuEntry::Separator | MenuEntry::Label(_) => false,
     });
-    let dark = cx.theme().mode.is_dark();
+    let dark = cx
+        .try_global::<crate::shell::settings::Settings>()
+        .is_some_and(|settings| settings.active.dark);
     let icon = move |name: Option<&'static str>, danger: bool, disabled: bool| {
         let icon = Icon::empty()
             .with_size(Size::Size(px(ICON_SIZE)))
