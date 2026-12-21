@@ -167,3 +167,5 @@ sends no server-side error reports.
 ## License
 
 [MIT](LICENSE) Copyright (c) 2026 Eugene Barsky
+
+<!-- ci-timing-probe-docs-1 -->
