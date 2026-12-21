@@ -290,6 +290,7 @@ pub(super) struct Found {
     query: Query,
     generation: u64,
     results: Vec<Hit>,
+    visuals: search::visual::Visuals,
     truncated: bool,
     /// Known once a non-provisional window reaches the end. Keep the count
     /// when navigating back to earlier windows of the same query.
@@ -318,6 +319,18 @@ impl Found {
             query: self.query.clone(),
             offset: self.offset,
         }
+    }
+
+    fn mark(&self, index: usize) -> Option<Mark<'_>> {
+        let hit = self.results.get(index)?;
+        Some(Mark {
+            page: hit.page_number as usize,
+            hit,
+            query: &self.query,
+            results: &self.results,
+            visuals: &self.visuals,
+            current: self.current == Some(index),
+        })
     }
 }
 
@@ -496,6 +509,7 @@ impl Viewer {
             query: query.clone(),
             generation,
             results: Vec::new(),
+            visuals: Default::default(),
             truncated: false,
             total: None,
             current: None,
@@ -552,6 +566,7 @@ impl Viewer {
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.results = window.results;
+                found.visuals = Default::default();
                 if !provisional && !found.truncated {
                     found.total = Some(found.results.last().map_or(0, |hit| hit.match_index + 1));
                 }
@@ -678,6 +693,7 @@ impl Viewer {
             query: Query::default(),
             generation: 0,
             results: Vec::new(),
+            visuals: Default::default(),
             truncated: false,
             total: None,
             current: None,
@@ -711,17 +727,8 @@ impl Viewer {
         if self.document.as_ref().map(|d| d.id) != Some(found.document) {
             return Vec::new();
         }
-        found
-            .results
-            .iter()
-            .enumerate()
-            .map(|(index, hit)| Mark {
-                page: hit.page_number as usize,
-                start: hit.start_offset,
-                end: hit.end_offset,
-                matched: &hit.excerpt.matched,
-                current: found.current == Some(index),
-            })
+        (0..found.results.len())
+            .filter_map(|index| found.mark(index))
             .collect()
     }
 
@@ -779,16 +786,10 @@ impl Viewer {
         let Some(found) = self.found() else {
             return serde_json::Value::Null;
         };
-        let Some(hit) = found.current.and_then(|i| found.results.get(i)) else {
+        let Some(mark) = found.current.and_then(|i| found.mark(i)) else {
             return serde_json::Value::Null;
         };
-        let mark = Mark {
-            page: hit.page_number as usize,
-            start: hit.start_offset,
-            end: hit.end_offset,
-            matched: &hit.excerpt.matched,
-            current: true,
-        };
+        let hit = mark.hit;
         let rect = self.document.as_ref().and_then(|d| match &d.source {
             Source::Pdf(_) => d.text.mark_rect(&mark),
             Source::Djvu(view) => self
@@ -810,23 +811,16 @@ impl Viewer {
         let Some(found) = self.found().filter(|found| found.reveal) else {
             return false;
         };
-        let Some(hit) = found.current.and_then(|i| found.results.get(i)) else {
+        let Some(mark) = found.current.and_then(|i| found.mark(i)) else {
             return false;
         };
-        let page = hit.page_number as usize;
+        let page = mark.page;
         let Some(document) = &self.document else {
             return false;
         };
         if !document.text.settled(page) {
             return false;
         }
-        let mark = Mark {
-            page,
-            start: hit.start_offset,
-            end: hit.end_offset,
-            matched: &hit.excerpt.matched,
-            current: true,
-        };
         let located = document.text.mark_fraction(&mark);
         let mut moved = false;
         if let Some((fraction, top, bottom)) = located {

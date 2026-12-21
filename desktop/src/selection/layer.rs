@@ -185,13 +185,13 @@ struct End {
     offset: usize,
 }
 
-/// A search match to paint: its page, its UTF-16 range in the page's
-/// indexed text and the text the engine matched there.
+/// A hit and its window share the same mapping for paint and reveal.
 pub(crate) struct Mark<'a> {
     pub page: usize,
-    pub start: usize,
-    pub end: usize,
-    pub matched: &'a str,
+    pub hit: &'a crate::search::Hit,
+    pub query: &'a crate::search::Query,
+    pub results: &'a [crate::search::Hit],
+    pub visuals: &'a crate::search::visual::Visuals,
     pub current: bool,
 }
 
@@ -813,12 +813,13 @@ impl Layer {
             .join("\n")
     }
 
-    /// A search match's quads in PDF space, when its page reads as indexed.
+    /// A search match's quads in the displayed PDF page.
     pub fn mark_quads(&self, mark: &Mark) -> Option<Vec<[f64; 8]>> {
         let State::Ready(text) = &self.pages.get(&mark.page)?.state else {
             return None;
         };
-        let (start, end) = text.hit_range(mark.start, mark.end, mark.matched)?;
+        let (start, end) =
+            text.visual_hit_range(mark.visuals, mark.query, mark.results, mark.hit)?;
         Some(text.select(start, end).ok()?.quads)
     }
 
