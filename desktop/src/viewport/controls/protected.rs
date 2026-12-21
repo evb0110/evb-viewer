@@ -608,6 +608,7 @@ impl Viewer {
             }
         };
         crate::ui::Dialog::new(&dialog.focus, title)
+            .close_ring(!matches!(dialog.panel, Panel::Password(_)))
             .description(description)
             .keyboard(false)
             .selected(dialog.selected.checked_sub(1))

@@ -31,6 +31,8 @@ pub enum ButtonKind {
     Primary,
     /// Cancel and other neutral choices.
     Secondary,
+    /// Neutral text on the dialog surface, with a fill on hover only.
+    Ghost,
     /// A choice that loses work or data, such as Discard.
     Danger,
 }
@@ -38,11 +40,16 @@ pub enum ButtonKind {
 /// One footer button.
 pub struct DialogButton {
     label: SharedString,
+    icon: Option<SharedString>,
     kind: ButtonKind,
     disabled: bool,
     on_press: Handler,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Print adopts ghost and icon in the next PR")
+)]
 impl DialogButton {
     pub fn new(
         kind: ButtonKind,
@@ -51,6 +58,7 @@ impl DialogButton {
     ) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             kind,
             disabled: false,
             on_press: Rc::new(on_press),
@@ -69,6 +77,19 @@ impl DialogButton {
         on_press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self::new(ButtonKind::Secondary, label, on_press)
+    }
+
+    pub fn ghost(
+        label: impl Into<SharedString>,
+        on_press: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::new(ButtonKind::Ghost, label, on_press)
+    }
+
+    /// Leading Phosphor icon. The label remains the button's accessible name.
+    pub fn icon(mut self, path: impl Into<SharedString>) -> Self {
+        self.icon = Some(path.into());
+        self
     }
 
     pub fn danger(
@@ -95,6 +116,8 @@ pub struct Dialog {
     buttons: Vec<DialogButton>,
     selected: Option<usize>,
     keyboard: bool,
+    panel_layout: bool,
+    close_ring: bool,
     width: f32,
     close_label: Option<SharedString>,
     on_dismiss: Option<Handler>,
@@ -114,6 +137,8 @@ impl Dialog {
             buttons: Vec::new(),
             selected: None,
             keyboard: true,
+            panel_layout: false,
+            close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             close_label: None,
             on_dismiss: None,
@@ -141,6 +166,19 @@ impl Dialog {
     /// Whether the dialog handles Escape, Enter and the selection keys itself (default on).
     pub fn keyboard(mut self, keyboard: bool) -> Self {
         self.keyboard = keyboard;
+        self
+    }
+
+    /// Keep the tighter spacing and caller-owned focus cues of non-AppModal panels.
+    pub fn panel_layout(mut self) -> Self {
+        self.panel_layout = true;
+        self.close_ring = false;
+        self
+    }
+
+    /// Suppress the initial close outline when a body control has its own focus cue.
+    pub fn close_ring(mut self, show: bool) -> Self {
+        self.close_ring = show;
         self
     }
 
@@ -235,6 +273,29 @@ impl RenderOnce for Dialog {
             .min(f32::from(viewport.width) - gutter)
             .max(0.);
         let pad = |s: f32| px(s * scale);
+        // AppModal.vue reserves a balanced scrollbar gutter on all three sections.
+        let wide = viewport.width >= px(40. * tokens::FONT_SIZE_BASE);
+        let short = !self.panel_layout && viewport.height <= px(320.);
+        let padding = if wide {
+            tokens::SPACE_16XL
+        } else {
+            tokens::SPACE_12XL
+        };
+        let inline = if self.panel_layout {
+            tokens::SPACE_16XL
+        } else {
+            padding + tokens::SCROLLBAR_SIZE
+        };
+        let chrome = if short {
+            tokens::SPACE_3XL
+        } else {
+            tokens::SPACE_12XL
+        };
+        let body_padding = if self.panel_layout || short {
+            chrome
+        } else {
+            padding
+        };
         let buttons = Rc::new(self.buttons);
         let selected = self.selected;
 
@@ -243,8 +304,8 @@ impl RenderOnce for Dialog {
             .items_start()
             .gap(pad(tokens::SPACE_LG))
             .min_h(pad(tokens::OVERLAY_HEADER_HEIGHT))
-            .px(pad(tokens::SPACE_16XL))
-            .py(pad(tokens::SPACE_12XL))
+            .px(pad(inline))
+            .py(pad(chrome))
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -276,17 +337,34 @@ impl RenderOnce for Dialog {
                     }),
             );
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
+            let ring = self.close_ring && selected.is_none() && self.focus.is_focused(window);
             header = header.child(
                 div()
                     .id("dialog-close")
+                    .debug_selector(|| "dialog-close".into())
                     .role(Role::Button)
                     .aria_label(label)
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(pad(28.))
+                    .size(pad(if self.panel_layout {
+                        tokens::SPACE_17XL
+                    } else {
+                        tokens::CONTROL_HEIGHT_SM
+                    }))
                     .rounded(pad(tokens::CONTROL_RADIUS))
+                    .when(ring, |button| {
+                        // An outer shadow also paints behind a transparent centre.
+                        button.bg(theme.overlay).shadow(vec![
+                            BoxShadow::new(
+                                px(0.),
+                                px(0.),
+                                color(palette.border_inverted).opacity(0.25),
+                            )
+                            .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
+                        ])
+                    })
                     .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -294,7 +372,11 @@ impl RenderOnce for Dialog {
                     .child(
                         svg()
                             .path("ph:x")
-                            .size(pad(tokens::CONTROL_ICON_SM))
+                            .size(pad(if self.panel_layout {
+                                tokens::CONTROL_ICON_SM
+                            } else {
+                                tokens::CONTROL_ICON_MD
+                            }))
                             .text_color(theme.text),
                     ),
             );
@@ -303,14 +385,15 @@ impl RenderOnce for Dialog {
         let has_body = !self.body.is_empty();
         let body = div()
             .id("dialog-body")
+            .debug_selector(|| "dialog-body".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap(pad(tokens::SPACE_3XL))
             .overflow_y_scroll()
-            .px(pad(tokens::SPACE_16XL))
-            .py(pad(tokens::SPACE_12XL))
+            .px(pad(inline))
+            .py(pad(body_padding))
             .text_size(pad(tokens::FONT_SIZE_SM))
             .children(self.body);
 
@@ -321,8 +404,8 @@ impl RenderOnce for Dialog {
                 .flex_wrap()
                 .justify_end()
                 .gap(pad(tokens::SPACE_3XL))
-                .px(pad(tokens::SPACE_16XL))
-                .py(pad(tokens::SPACE_12XL))
+                .px(pad(inline))
+                .py(pad(chrome))
                 .border_t_1()
                 .border_color(theme.border)
                 .children(buttons.iter().enumerate().map(|(index, button)| {
@@ -342,23 +425,35 @@ impl RenderOnce for Dialog {
                         ButtonKind::Secondary => {
                             (theme.overlay, theme.text, theme.strong_border, theme.hover)
                         }
+                        ButtonKind::Ghost => {
+                            (theme.overlay, theme.text, theme.overlay, theme.hover)
+                        }
                     };
                     let press = button.on_press.clone();
                     let ring = Some(index) == selected;
                     div()
                         .id(("dialog-button", index))
+                        .debug_selector(|| format!("dialog-button-{index}"))
                         .role(Role::Button)
                         .aria_label(button.label.clone())
                         .aria_selected(Some(index) == selected)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .h(pad(32.))
-                        .px(pad(tokens::SPACE_12XL))
+                        .h(pad(tokens::CONTROL_HEIGHT_SM))
                         .rounded(pad(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(border)
                         .bg(bg)
+                        .when(button.kind != ButtonKind::Ghost, |s| {
+                            s.border_1().border_color(border)
+                        })
+                        .when_else(
+                            button.kind == ButtonKind::Ghost || button.icon.is_some(),
+                            |s| {
+                                s.px(pad(tokens::SPACE_6XL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                            },
+                            |s| s.px(pad(tokens::SPACE_12XL)),
+                        )
                         .text_color(fg)
                         .text_size(pad(tokens::FONT_SIZE_SM))
                         .when(ring, move |s| {
@@ -390,6 +485,15 @@ impl RenderOnce for Dialog {
                                     window.prevent_default()
                                 })
                                 .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
+                        })
+                        .when_some(button.icon.clone(), |s, path| {
+                            s.gap(pad(tokens::SPACE_3XL)).child(
+                                svg()
+                                    .path(path)
+                                    .flex_none()
+                                    .size(pad(tokens::CONTROL_ICON_SM))
+                                    .text_color(fg),
+                            )
                         })
                         .child(button.label.clone())
                 }))
@@ -488,6 +592,7 @@ mod tests {
     struct Host {
         focus: FocusHandle,
         selected: Option<usize>,
+        panel: bool,
         seen: Rc<RefCell<Vec<String>>>,
     }
 
@@ -507,7 +612,9 @@ mod tests {
             let host = cx.entity();
             div().size_full().relative().child(
                 Dialog::new(&self.focus, "Close window with unsaved changes?")
+                    .when(self.panel, Dialog::panel_layout)
                     .description("There are unsaved changes.")
+                    .child(div().debug_selector(|| "content".into()).child("Changes"))
                     .selected(self.selected)
                     .on_dismiss("Close", log("dismiss"))
                     .on_select(move |index, _, cx| {
@@ -516,9 +623,9 @@ mod tests {
                             cx.notify();
                         })
                     })
-                    .button(DialogButton::secondary("Cancel", log("cancel")))
+                    .button(DialogButton::ghost("Cancel", log("cancel")))
                     .button(DialogButton::danger("Discard", log("discard")).disabled(true))
-                    .button(DialogButton::primary("Save", log("save"))),
+                    .button(DialogButton::primary("Save", log("save")).icon("ph:floppy-disk")),
             )
         }
     }
@@ -531,6 +638,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             focus: cx.focus_handle(),
             selected: None,
+            panel: false,
             seen: Rc::default(),
         });
         cx.update(|window, cx| {
@@ -546,6 +654,64 @@ mod tests {
             cx.simulate_keystrokes(key);
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn focus_outline_leaves_the_surface_visible_inside_close_and_ghost(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        for id in ["dialog-close", "dialog-button-0"] {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.update(|window, cx| {
+                let surface = Theme::new(cx.global::<Settings>().active.dark).overlay;
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == bounds.scale(window.scale_factor())
+                            && quad.background == gpui::solid_background(surface)
+                    }),
+                    "{id} must cover the centre of its focus shadow"
+                );
+            });
+            press(cx, "tab");
+        }
+    }
+
+    #[gpui::test]
+    fn custom_panels_keep_their_original_padding_and_close_target(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        host.update(cx, |host, _| host.panel = true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx.debug_bounds("dialog-close").unwrap();
+        let body = cx.debug_bounds("dialog-body").unwrap();
+        let content = cx.debug_bounds("content").unwrap();
+        assert_eq!(close.size, gpui::size(px(28.), px(28.)));
+        assert_eq!(content.origin - body.origin, point(px(24.), px(16.)));
+        assert_eq!(content.right(), close.right());
+    }
+
+    #[gpui::test]
+    fn app_modal_aligns_its_chrome_with_the_padded_body(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(684.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx.debug_bounds("dialog-close").unwrap();
+        let body = cx.debug_bounds("dialog-body").unwrap();
+        let content = cx.debug_bounds("content").unwrap();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        assert_eq!(close.size, gpui::size(px(32.), px(32.)));
+        assert_eq!(content.top() - body.top(), px(24.));
+        assert_eq!(
+            content.left() - body.left(),
+            px(24. + tokens::SCROLLBAR_SIZE)
+        );
+        assert_eq!(content.right(), close.right());
+        assert_eq!(content.right(), save.right());
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            *cx.read(|cx| host.read(cx).seen.clone()).borrow(),
+            ["dismiss"]
+        );
     }
 
     /// Enter presses the primary button until the keys select another; the

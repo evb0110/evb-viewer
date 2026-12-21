@@ -10,6 +10,7 @@ import {
     measureDesktopCycles,
     TEARDOWN_WARMUP_MAX_BYTES,
 } from '@scripts/diagnostics/desktopBaselineCycles';
+import { parseKwinGeometryLog, resolveKwinCaptureOrigin } from '@scripts/diagnostics/desktopBaselineNativeCapture';
 import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
 import * as captures from '@scripts/diagnostics/pageCaptureMatch';
@@ -433,5 +434,37 @@ const timer = setInterval(() => {
                 },
             ]),
         ).toBe(true);
+    });
+
+    it('resolves KWin capture origin from buffer geometry under client-side decorations and rejects mismatched extents', () => {
+        const tag = 'm07-geom-123-1';
+        const log = [
+            'unrelated kwin line',
+            `js: ${tag} {"frame":{"x":40,"y":40,"width":1000,"height":800},"client":{"x":20,"y":20,"width":1040,"height":840},"buffer":{"x":20,"y":20,"width":1040,"height":840}}`,
+            `js: ${tag} end`,
+        ].join('\n');
+        const csd = parseKwinGeometryLog(log, tag);
+        expect(csd).not.toBeNull();
+        expect(resolveKwinCaptureOrigin(csd!, [2080, 1680], 2, { width: 3840, height: 2160 })).toEqual({ x: 40, y: 40 });
+
+        // Server-side decorated window where frame == client == buffer at KWIN_ORIGIN (40, 40).
+        const ssd = {
+            frame: { x: 40, y: 40, width: 1000, height: 800 },
+            client: { x: 40, y: 40, width: 1000, height: 800 },
+            buffer: { x: 40, y: 40, width: 1000, height: 800 },
+        };
+        expect(resolveKwinCaptureOrigin(ssd, [2000, 1600], 2, { width: 3840, height: 2160 })).toEqual({ x: 80, y: 80 });
+
+        // Incomplete journal output returns null so the caller retries.
+        expect(parseKwinGeometryLog(`js: ${tag} {"frame":{}}`, tag)).toBeNull();
+
+        // Mismatched geometry extent fails explicitly instead of silently cropping an offset region.
+        expect(() => resolveKwinCaptureOrigin(csd!, [1600, 1200], 2, { width: 3840, height: 2160 })).toThrow(
+            'KWin window geometry does not match painted frame',
+        );
+        // Out-of-bounds screen origin still fails.
+        expect(() => resolveKwinCaptureOrigin(csd!, [2080, 1680], 2, { width: 2000, height: 1600 })).toThrow(
+            'Placed window lies outside the screen capture',
+        );
     });
 });

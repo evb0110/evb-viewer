@@ -1739,9 +1739,6 @@ impl WorkspaceWindow {
             .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
-        entries.push(ui::MenuEntry::Label(
-            strings.text("tabs.splitView").to_owned().into(),
-        ));
         let directions = [
             Direction::Left,
             Direction::Right,
@@ -1750,25 +1747,19 @@ impl WorkspaceWindow {
         ]
         .into_iter()
         .map(|direction| {
-            ui::MenuItem::new(
+            ui::MenuIconButton::new(
                 SplitChoice::Direction(direction),
                 strings.text(split_direction_label(direction)).to_owned(),
+                split_direction_icon(direction),
             )
-            .icon(split_direction_icon(direction))
-            .checked(direction == self.split_direction)
-            .into()
+            .selected(direction == self.split_direction)
+            .disabled(!can_split)
         })
         .collect();
-        entries.push(ui::MenuEntry::Submenu {
-            label: strings
-                .text(split_direction_label(self.split_direction))
-                .to_owned()
-                .into(),
-            icon: Some(split_direction_icon(self.split_direction)),
-            disabled: !can_split,
-            entries: directions,
+        entries.push(ui::MenuEntry::IconBar {
+            label: strings.text("tabs.splitView").to_owned().into(),
+            buttons: directions,
         });
-        entries.push(ui::MenuEntry::Separator);
         if can_link {
             entries.push(
                 ui::MenuItem::new(
@@ -1850,7 +1841,7 @@ impl WorkspaceWindow {
             menu.open(
                 label,
                 entries,
-                ui::MenuAnchor::Below(bounds),
+                ui::MenuAnchor::BelowEnd(bounds),
                 tokens::MENU_MIN_WIDTH,
                 window,
                 cx,

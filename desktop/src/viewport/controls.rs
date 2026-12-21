@@ -1437,6 +1437,10 @@ impl Viewer {
                 self.cancel_export(cx);
                 return true;
             }
+            if self.controls.settings_page.is_some() {
+                self.close_settings_page(window, cx);
+                return true;
+            }
         }
         false
     }

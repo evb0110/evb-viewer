@@ -1,7 +1,9 @@
-//! Settings as a page in a tab (C8, W25, inventory "Settings"), after Stable's
-//! `SettingsContent.vue`: searchable sections covering every Stable preference Next keeps in
-//! `settings.json`, persisting through the single `Settings` writer.
-use super::Viewer;
+//! Unified Start & Settings page shell (C8, W10, W25, inventory "Settings" & "Empty / welcome"),
+//! matching Stable's `PdfEmptyState.vue`, `SettingsPage.vue`, `SettingsContent.vue`, and
+//! `SettingsFormField.vue`: one left navigation rail shared by Recent Files, Combine Files and
+//! Settings, flat hairline-divided sections with serif display headings, and two-column
+//! label/control rows persisting through the single `Settings` writer.
+use super::{Action, Origin, Viewer, status_bar::settings_page_vertical_insets};
 use crate::{
     application::update,
     assistant,
@@ -14,10 +16,12 @@ use crate::{
         },
         theme::{KeyboardControl, Theme},
     },
+    ui::{self, tokens},
+    workspace::session,
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, Focusable, Role, ScrollHandle, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
+    SharedString, Window, div, prelude::*, px, relative, rgba, svg,
 };
 
 /// Stable's default annotation color swatches (`app/constants/pdfColors.ts`).
@@ -33,24 +37,81 @@ const UI_SCALE_KEYS: [&str; 5] = [
     "settings.uiScaleLarge",
 ];
 
+/// Stable's `--app-start-shell-rail-width: 15rem` (`PdfEmptyState.vue:484`).
+const START_RAIL_WIDTH: f32 = 240.0;
+/// Stable's `--app-content-width-2xl: 80rem` (`PdfEmptyState.vue:482`).
+const START_SHELL_MAX_WIDTH: f32 = 1280.0;
+/// Stable's `--app-start-rail-item-height: 2.4rem` (`PdfEmptyState.vue:489`).
+const START_RAIL_ITEM_HEIGHT: f32 = 38.4;
+/// Stable's `@container (max-width: 880px)` rail-collapse threshold (`PdfEmptyState.vue:725`).
+const START_RAIL_COLLAPSE_WIDTH: f32 = 880.0;
+/// Stable's `@container (max-width: 34rem)` single-column settings-row threshold
+/// (`settings-panel-shared.css:98`).
+const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartRailSection {
+    Recent,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StartLayout {
+    /// True when the rail sits on the left; false when it collapses into a top row.
+    pub side_rail: bool,
+    /// True when Settings form rows split into 34% label + control columns.
+    pub two_column_rows: bool,
+}
+
+/// Responsive layout breakpoints matching `PdfEmptyState.vue` (`880px`) and
+/// `settings-panel-shared.css` (`34rem` = `544px`).
+pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
+    let side_rail = viewport_width >= START_RAIL_COLLAPSE_WIDTH * scale;
+    let rail_overhead = if side_rail {
+        (START_RAIL_WIDTH + tokens::SPACE_16XL * 3.0) * scale
+    } else {
+        (tokens::SPACE_9XL * 2.0) * scale
+    };
+    let main_width = (viewport_width - rail_overhead).max(0.0);
+    StartLayout {
+        side_rail,
+        two_column_rows: main_width >= SETTINGS_TWO_COL_MIN_WIDTH * scale,
+    }
+}
+
+/// Stable's `--app-start-bg` surface colour in light and dark modes.
+pub(super) fn start_bg(dark: bool) -> Hsla {
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    rgba(palette.start_bg).into()
+}
+
 pub(super) struct SettingsPage {
     pub search: Entity<Field>,
     pub author: Entity<Field>,
     pub scroll: ScrollHandle,
-    pub section: Option<&'static str>,
 }
 
 impl SettingsPage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Viewer>) -> Self {
         let author_text = cx.global::<Settings>().active.author_name.clone();
-        let search = cx.new(|cx| Field::search("", cx));
-        let author = cx.new(|cx| Field::sidebar(&author_text, cx));
+        let search_label = text(cx, "settings.search");
+        let author_label = text(cx, "settings.author");
+        let search = cx.new(|cx| {
+            let mut field = Field::range(search_label, cx);
+            field.width = tokens::CONTENT_WIDTH_SM - 16.0;
+            field
+        });
+        let author = cx.new(|cx| {
+            let mut field = Field::range(author_label, cx);
+            field.width = 280.0;
+            field.set_text(&author_text, window, cx);
+            field
+        });
         window.focus(&search.focus_handle(cx), cx);
         Self {
             search,
             author,
             scroll: ScrollHandle::new(),
-            section: None,
         }
     }
 }
@@ -104,11 +165,196 @@ impl Viewer {
         }
     }
 
+    /// Unified Start / Settings shell matching Stable's `PdfEmptyState.vue`: one left navigation
+    /// rail (`Recent Files`, `Combine Files`, `Settings`) wrapping whichever section is active.
+    pub(super) fn start_shell(
+        &self,
+        active: StartRailSection,
+        main_content: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let root_id = match active {
+            StartRailSection::Recent => "start-page",
+            StartRailSection::Settings => "settings-page",
+        };
+        let settings = &cx.global::<Settings>().active;
+        let dark = settings.dark;
+        let theme = Theme::new(dark);
+        let scale = settings.scale();
+        let viewport_width = f32::from(window.viewport_size().width);
+        let layout = start_layout(viewport_width, scale);
+        let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
+        let recent_count = session::recent_entries(cx).len();
+
+        let recent_label = text(cx, "emptyState.recentFiles");
+        let combine_label = text(cx, "dialogs.combineFiles");
+        let settings_label = text(cx, "toolbar.settings");
+        let rail_item_fg = theme.text.opacity(0.84);
+
+        let rail_item = |id: &'static str,
+                         icon: &'static str,
+                         label: String,
+                         badge: Option<usize>,
+                         is_active: bool| {
+            let icon_color = if is_active {
+                theme.primary
+            } else {
+                rail_item_fg
+            };
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_selected(is_active)
+                .keyboard_control(theme)
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_8XL * scale))
+                .when(layout.side_rail, |d| d.w_full())
+                .h(px(START_RAIL_ITEM_HEIGHT * scale))
+                .px(px(tokens::SPACE_5XL * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .when(is_active, |d| {
+                    d.bg(theme.selected).text_color(theme.primary)
+                })
+                .when(!is_active, |d| {
+                    d.text_color(rail_item_fg)
+                        .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                })
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(tokens::ICON_SIZE_LG * scale))
+                        .flex_none()
+                        .text_color(icon_color),
+                )
+                .child(div().min_w_0().flex_1().truncate().child(label))
+                .children(badge.filter(|&count| count > 0).map(|count| {
+                    div()
+                        .flex_none()
+                        .px(px(tokens::SPACE_MD * scale))
+                        .text_size(px(tokens::TEXT_SIZE_BADGE * scale))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .child(count.to_string())
+                }))
+        };
+
+        let recent_btn = rail_item(
+            "start-rail-recent",
+            "ph:clock",
+            recent_label,
+            Some(recent_count),
+            active == StartRailSection::Recent,
+        )
+        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.close_settings_page(window, cx);
+        }));
+
+        let combine_btn = rail_item(
+            "start-rail-combine",
+            "ph:stack-plus",
+            combine_label,
+            None,
+            false,
+        )
+        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.dispatch(Action::CombineFiles, Origin::Toolbar, None, window, cx);
+        }));
+
+        let settings_btn = rail_item(
+            "start-rail-settings",
+            "ph:gear",
+            settings_label,
+            None,
+            active == StartRailSection::Settings,
+        )
+        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.open_settings_page(window, cx);
+        }));
+
+        let rail = div()
+            .id("start-rail")
+            .role(Role::Navigation)
+            .aria_label(text(cx, "emptyState.start"))
+            .flex()
+            .flex_none()
+            .when(layout.side_rail, |d| {
+                d.flex_col()
+                    .w(px(START_RAIL_WIDTH * scale))
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .pr(px(tokens::SPACE_12XL * scale))
+                    .border_r_1()
+                    .border_color(theme.border)
+            })
+            .when(!layout.side_rail, |d| {
+                d.flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tokens::SPACE_XL * scale))
+                    .pb(px(tokens::SPACE_3XL * scale))
+                    .border_b_1()
+                    .border_color(theme.border)
+            })
+            .child(recent_btn)
+            .child(combine_btn)
+            .child(settings_btn);
+
+        let shell = div()
+            .id("start-shell")
+            .flex()
+            .when(layout.side_rail, |d| {
+                d.flex_row()
+                    .gap(px(tokens::SPACE_16XL * scale))
+                    .px(px(tokens::SPACE_16XL * scale))
+            })
+            .when(!layout.side_rail, |d| {
+                d.flex_col()
+                    .gap(px(tokens::SPACE_9XL * scale))
+                    .px(px(tokens::SPACE_9XL * scale))
+            })
+            .w_full()
+            .max_w(px(START_SHELL_MAX_WIDTH * scale))
+            .h_full()
+            .min_h_0()
+            .mx_auto()
+            .pt(px(tokens::SPACE_10XL * scale))
+            .pb(px(tokens::SPACE_12XL * scale))
+            .child(rail)
+            .child(
+                div()
+                    .id("start-main")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .child(main_content),
+            );
+
+        div()
+            .id(root_id)
+            .absolute()
+            .inset_0()
+            .top(px(top_inset))
+            .bottom(px(bottom_inset))
+            .overflow_hidden()
+            .bg(start_bg(dark))
+            .child(shell)
+            .into_any_element()
+    }
+
     pub(super) fn settings_page_element(
         &self,
         page: &SettingsPage,
         theme: Theme,
         scale: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
@@ -117,6 +363,9 @@ impl Viewer {
         let accepting = update::accepting(cx);
         let editable = settings.error.is_none() && accepting;
         let t = |key: &'static str| text(cx, key);
+        let layout = start_layout(f32::from(window.viewport_size().width), scale);
+        let two_col = layout.two_column_rows;
+        let display_font = ui::display_font(cx);
 
         let choice_chip = |id: SharedString, label: String, selected: bool| {
             div()
@@ -125,10 +374,10 @@ impl Viewer {
                 .aria_label(label.clone())
                 .aria_selected(selected)
                 .keyboard_control(theme)
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .text_sm()
+                .px(px(tokens::SPACE_5XL * scale))
+                .py(px(tokens::SPACE_MD * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .border_1()
                 .border_color(if selected {
                     theme.primary
@@ -138,108 +387,174 @@ impl Viewer {
                 .when(selected, |d| {
                     d.bg(theme.selected)
                         .text_color(theme.primary)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                 })
                 .when(!selected, |d| {
-                    d.text_color(theme.text)
-                        .hover(move |s| s.bg(theme.selected))
+                    d.text_color(theme.text).hover(move |s| s.bg(theme.hover))
                 })
                 .cursor_pointer()
                 .child(label)
         };
 
+        // Two-column row matching Stable's `SettingsFormField.vue` & `.app-inspector-row`:
+        // 34% label column on the left, full-width control + optional help text on the right.
+        let form_row = |label: String, control: AnyElement, help: Option<String>| {
+            let label_el = div()
+                .when(two_col, |d| {
+                    d.w(relative(0.34))
+                        .flex_none()
+                        .min_h(px(32.0 * scale))
+                        .flex()
+                        .items_center()
+                })
+                .min_w_0()
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .whitespace_normal()
+                .child(label);
+            let control_col = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(control)
+                .children(help.map(|desc| {
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(desc)
+                }));
+            div()
+                .flex()
+                .when(two_col, |d| {
+                    d.flex_row()
+                        .items_start()
+                        .gap(px(tokens::SPACE_9XL * scale))
+                })
+                .when(!two_col, |d| d.flex_col().gap(px(tokens::SPACE_SM * scale)))
+                .w_full()
+                .min_w_0()
+                .child(label_el)
+                .child(control_col)
+                .into_any_element()
+        };
+
+        // Toggle row matching Stable's `AppSwitch` rows (until Track E's `ui::Switch` lands):
+        // `offset = true` aligns into the right control column (General / Viewer Defaults);
+        // `offset = false` sits flush-left with optional help text underneath (Save / Pen / Assistant).
         let switch_row = |id: &'static str,
                           label: String,
                           description: Option<String>,
                           checked: bool,
+                          offset: bool,
                           on_toggle: SwitchHandler| {
             let state_label = if checked {
                 t("scanCleanup.settingsBadges.values.enabled")
             } else {
                 t("scanCleanup.settingsBadges.values.disabled")
             };
-            div()
+            let control = div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .py_2()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(tokens::SPACE_XS * scale))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().text_sm().text_color(theme.text).child(label.clone()))
-                        .children(description.map(|desc| {
+                        .items_center()
+                        .gap(px(tokens::SPACE_3XL * scale))
+                        .child(
                             div()
-                                .text_xs()
-                                .text_color(theme.muted)
+                                .id(id)
+                                .role(Role::Switch)
+                                .aria_label(format!("{label}: {state_label}"))
+                                .aria_selected(checked)
+                                .keyboard_control(theme)
+                                .flex_none()
+                                .px(px(tokens::SPACE_5XL * scale))
+                                .py(px(tokens::SPACE_SM * scale))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(if checked { theme.primary } else { theme.border })
+                                .when(checked, |d| d.bg(theme.primary).text_color(theme.chrome))
+                                .when(!checked, |d| {
+                                    d.bg(theme.chrome)
+                                        .text_color(theme.muted)
+                                        .hover(move |s| s.bg(theme.hover))
+                                })
+                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                .cursor_pointer()
+                                .child(state_label)
+                                .on_click(cx.listener(move |viewer, ev, window, cx| {
+                                    on_toggle(viewer, ev, window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
                                 .whitespace_normal()
-                                .child(desc)
-                        })),
+                                .child(label),
+                        ),
                 )
-                .child(
+                .children(description.map(|desc| {
                     div()
-                        .id(id)
-                        .role(Role::Switch)
-                        .aria_label(format!("{label}: {state_label}"))
-                        .aria_selected(checked)
-                        .keyboard_control(theme)
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if checked { theme.primary } else { theme.border })
-                        .when(checked, |d| d.bg(theme.primary).text_color(theme.chrome))
-                        .when(!checked, |d| {
-                            d.bg(theme.chrome)
-                                .text_color(theme.muted)
-                                .hover(move |s| s.bg(theme.selected))
-                        })
-                        .text_sm()
-                        .cursor_pointer()
-                        .child(state_label)
-                        .on_click(cx.listener(move |viewer, ev, window, cx| {
-                            on_toggle(viewer, ev, window, cx);
-                        })),
-                )
-                .into_any_element()
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(desc)
+                }));
+
+            if offset && two_col {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(tokens::SPACE_9XL * scale))
+                    .w_full()
+                    .min_w_0()
+                    .child(div().w(relative(0.34)).flex_none())
+                    .child(control)
+                    .into_any_element()
+            } else {
+                control.into_any_element()
+            }
         };
 
-        let section_card = |id: &'static str, title: String, rows: Vec<AnyElement>| {
+        // Flat hairline-divided section matching `.app-inspector-section.settings-band`
+        // (`settings-panel-shared.css` & `main.css:1154`).
+        let section_band = |id: &'static str, title: String, rows: Vec<AnyElement>| {
             div()
                 .id(id)
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .bg(theme.overlay)
-                .border_1()
-                .border_color(theme.border)
+                .gap(px(tokens::SPACE_9XL * scale))
+                .w_full()
+                .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
+                .py(px(tokens::SPACE_15XL * scale))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-heading")))
                         .role(Role::Heading)
                         .aria_label(title.clone())
-                        .text_base()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .pb_1()
-                        .border_b_1()
-                        .border_color(theme.border)
+                        .font_family(display_font)
+                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.strong)
                         .child(title),
                 )
                 .children(rows)
                 .into_any_element()
         };
 
-        let mut sections: Vec<(&'static str, String, AnyElement)> = Vec::new();
-        let active_section = if query.is_empty() { page.section } else { None };
-        let show_section =
-            |id: &'static str| active_section.is_none() || active_section == Some(id);
+        let mut sections: Vec<AnyElement> = Vec::new();
 
         // 1. General
         let general_title = t("settings.general");
@@ -251,54 +566,34 @@ impl Viewer {
             &query,
             &[&general_title, &theme_label, &light_label, &dark_label],
         ) {
-            general_rows.push(
+            let control =
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(theme_label))
+                    .flex_wrap()
+                    .gap(px(tokens::SPACE_SM * scale))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                choice_chip(
-                                    "settings-theme-light".into(),
-                                    light_label,
-                                    !active.dark,
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _: &ClickEvent, _, cx| {
-                                        if editable {
-                                            Settings::set_preference(
-                                                PreferenceEdit::Dark(false),
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                choice_chip("settings-theme-dark".into(), dark_label, active.dark)
-                                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                        if editable {
-                                            Settings::set_preference(
-                                                PreferenceEdit::Dark(true),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            ),
+                        choice_chip("settings-theme-light".into(), light_label, !active.dark)
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                if editable {
+                                    Settings::set_preference(PreferenceEdit::Dark(false), cx);
+                                }
+                            })),
                     )
-                    .into_any_element(),
-            );
+                    .child(
+                        choice_chip("settings-theme-dark".into(), dark_label, active.dark)
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                if editable {
+                                    Settings::set_preference(PreferenceEdit::Dark(true), cx);
+                                }
+                            })),
+                    )
+                    .into_any_element();
+            general_rows.push(form_row(theme_label, control, None));
         }
 
         let lang_label = t("settings.language");
         if matches_query(&query, &[&general_title, &lang_label]) {
-            let mut row = div().flex().flex_wrap().gap_1();
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
             for (idx, (code, name)) in LANGUAGES.iter().enumerate() {
                 let selected = active.strings.language == idx;
                 row = row.child(
@@ -314,22 +609,13 @@ impl Viewer {
                     })),
                 );
             }
-            general_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(lang_label))
-                    .child(row)
-                    .into_any_element(),
-            );
+            general_rows.push(form_row(lang_label, row.into_any_element(), None));
         }
 
         let scale_label = t("settings.uiScale");
         if matches_query(&query, &[&general_title, &scale_label]) {
             let current_scale_id = active.scale_id();
-            let mut row = div().flex().flex_wrap().gap_1();
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
             for (idx, key) in UI_SCALE_KEYS.iter().enumerate() {
                 let id_str = match idx {
                     0 => "auto",
@@ -352,16 +638,7 @@ impl Viewer {
                     })),
                 );
             }
-            general_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(scale_label))
-                    .child(row)
-                    .into_any_element(),
-            );
+            general_rows.push(form_row(scale_label, row.into_any_element(), None));
         }
 
         let title_bar_label = t("settings.systemTitleBar");
@@ -372,6 +649,7 @@ impl Viewer {
                 title_bar_label,
                 None,
                 active.system_title_bar,
+                true,
                 Box::new(move |_, _, _, cx| {
                     if editable {
                         Settings::set_preference(PreferenceEdit::SystemTitleBar(next_val), cx);
@@ -384,54 +662,45 @@ impl Viewer {
         let author_desc = t("settings.authorDescription");
         if matches_query(&query, &[&general_title, &author_label, &author_desc]) {
             let apply_label = t("toolbar.save");
-            general_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
-                        viewer.commit_author_name(cx);
-                        cx.stop_propagation();
-                    }))
-                    .child(div().text_sm().text_color(theme.text).child(author_label))
-                    .child(div().text_xs().text_color(theme.muted).child(author_desc))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(page.author.clone()))
-                            .child(
-                                div()
-                                    .id("settings-author-save")
-                                    .role(Role::Button)
-                                    .aria_label(apply_label.clone())
-                                    .keyboard_control(theme)
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_sm()
-                                    .text_color(theme.text)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(theme.selected))
-                                    .child(apply_label)
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                        viewer.commit_author_name(cx);
-                                    })),
-                            ),
-                    )
-                    .into_any_element(),
-            );
+            let author_control = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_3XL * scale))
+                .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
+                    viewer.commit_author_name(cx);
+                    cx.stop_propagation();
+                }))
+                .child(div().min_w_0().child(page.author.clone()))
+                .child(
+                    div()
+                        .id("settings-author-save")
+                        .role(Role::Button)
+                        .aria_label(apply_label.clone())
+                        .keyboard_control(theme)
+                        .px(px(tokens::SPACE_5XL * scale))
+                        .py(px(tokens::SPACE_MD * scale))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .text_color(theme.text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.hover))
+                        .child(apply_label)
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.commit_author_name(cx);
+                        })),
+                )
+                .into_any_element();
+            general_rows.push(form_row(author_label, author_control, Some(author_desc)));
         }
 
         if !general_rows.is_empty() {
-            sections.push((
-                "general",
-                general_title.clone(),
-                section_card("settings-section-general", general_title, general_rows),
+            sections.push(section_band(
+                "settings-section-general",
+                general_title,
+                general_rows,
             ));
         }
 
@@ -441,7 +710,7 @@ impl Viewer {
 
         let zoom_label = t("settings.defaultZoom");
         if matches_query(&query, &[&viewer_title, &zoom_label]) {
-            let mut row = div().flex().flex_wrap().gap_1();
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
             for (idx, preset) in ZOOMS.iter().enumerate() {
                 let label = match *preset {
                     "fit-width" => t("zoom.fitWidth"),
@@ -461,21 +730,12 @@ impl Viewer {
                     })),
                 );
             }
-            viewer_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(zoom_label))
-                    .child(row)
-                    .into_any_element(),
-            );
+            viewer_rows.push(form_row(zoom_label, row.into_any_element(), None));
         }
 
         let view_mode_label = t("settings.defaultViewMode");
         if matches_query(&query, &[&viewer_title, &view_mode_label]) {
-            let mut row = div().flex().flex_wrap().gap_1();
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
             for mode in ViewMode::ALL {
                 let label = match mode {
                     ViewMode::Single => t("zoom.singlePage"),
@@ -495,74 +755,47 @@ impl Viewer {
                     })),
                 );
             }
-            viewer_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.text)
-                            .child(view_mode_label),
-                    )
-                    .child(row)
-                    .into_any_element(),
-            );
+            viewer_rows.push(form_row(view_mode_label, row.into_any_element(), None));
         }
 
         let scroll_label = t("settings.defaultScrollMode");
         if matches_query(&query, &[&viewer_title, &scroll_label]) {
-            viewer_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(scroll_label))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                choice_chip(
-                                    "settings-scroll-continuous".into(),
-                                    t("settings.scrollContinuous"),
-                                    active.continuous,
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _: &ClickEvent, _, cx| {
-                                        if editable {
-                                            Settings::set_preference(
-                                                PreferenceEdit::DefaultContinuousScroll(true),
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                choice_chip(
-                                    "settings-scroll-paged".into(),
-                                    t("settings.scrollPageByPage"),
-                                    !active.continuous,
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _: &ClickEvent, _, cx| {
-                                        if editable {
-                                            Settings::set_preference(
-                                                PreferenceEdit::DefaultContinuousScroll(false),
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                )),
-                            ),
+            let control = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    choice_chip(
+                        "settings-scroll-continuous".into(),
+                        t("settings.scrollContinuous"),
+                        active.continuous,
                     )
-                    .into_any_element(),
-            );
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if editable {
+                            Settings::set_preference(
+                                PreferenceEdit::DefaultContinuousScroll(true),
+                                cx,
+                            );
+                        }
+                    })),
+                )
+                .child(
+                    choice_chip(
+                        "settings-scroll-paged".into(),
+                        t("settings.scrollPageByPage"),
+                        !active.continuous,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if editable {
+                            Settings::set_preference(
+                                PreferenceEdit::DefaultContinuousScroll(false),
+                                cx,
+                            );
+                        }
+                    })),
+                )
+                .into_any_element();
+            viewer_rows.push(form_row(scroll_label, control, None));
         }
 
         let remember_label = t("settings.rememberDocumentView");
@@ -573,6 +806,7 @@ impl Viewer {
                 remember_label,
                 None,
                 active.remember_view,
+                true,
                 Box::new(move |_, _, _, cx| {
                     if editable {
                         Settings::set_preference(
@@ -592,6 +826,7 @@ impl Viewer {
                 eq_label,
                 None,
                 active.equalize_page_widths,
+                true,
                 Box::new(move |_, _, _, cx| {
                     if editable {
                         Settings::set_preference(PreferenceEdit::EqualizePageWidths(next_val), cx);
@@ -600,42 +835,14 @@ impl Viewer {
             ));
         }
 
-        let mem_label = t("settings.tabMemoryPolicy");
-        if matches_query(&query, &[&viewer_title, &mem_label]) {
-            let mut row = div().flex().flex_wrap().gap_1();
-            for policy in TabMemoryPolicy::ALL {
-                let label = match policy {
-                    TabMemoryPolicy::Conservative => t("settings.tabMemoryConservative"),
-                    TabMemoryPolicy::Aggressive => t("settings.tabMemoryAggressive"),
-                };
-                row = row.child(
-                    choice_chip(
-                        SharedString::from(format!("settings-tab-mem-{}", policy.as_str())),
-                        label,
-                        active.tab_memory_policy == policy,
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if editable {
-                            Settings::set_preference(PreferenceEdit::TabMemoryPolicy(policy), cx);
-                        }
-                    })),
-                );
-            }
-            viewer_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(mem_label))
-                    .child(row)
-                    .into_any_element(),
-            );
-        }
-
         let color_label = t("settings.defaultAnnotationColor");
         if matches_query(&query, &[&viewer_title, &color_label]) {
-            let mut row = div().flex().flex_wrap().gap_2();
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .min_h(px(32.0 * scale))
+                .gap(px(tokens::SPACE_3XL * scale));
             for swatch in ANNOTATION_SWATCHES {
                 let selected = active.default_annotation_color.eq_ignore_ascii_case(swatch)
                     || (swatch == DEFAULT_ANNOTATION_COLOR
@@ -652,10 +859,10 @@ impl Viewer {
                         .role(Role::Button)
                         .aria_label(aria)
                         .aria_selected(selected)
-                        .keyboard_control(theme)
-                        .w(px(28. * scale))
-                        .h(px(28. * scale))
-                        .rounded_md()
+                        .keyboard_swatch(theme)
+                        .w(px(tokens::SPACE_16XL * scale))
+                        .h(px(tokens::SPACE_16XL * scale))
+                        .rounded_full()
                         .bg(gpui::rgb(hex_val))
                         .border_2()
                         .border_color(if selected {
@@ -674,27 +881,42 @@ impl Viewer {
                         })),
                 );
             }
-            viewer_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme.text).child(color_label))
-                    .child(row)
-                    .into_any_element(),
-            );
+            viewer_rows.push(form_row(color_label, row.into_any_element(), None));
+        }
+
+        let mem_label = t("settings.tabMemoryPolicy");
+        if matches_query(&query, &[&viewer_title, &mem_label]) {
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
+            for policy in TabMemoryPolicy::ALL {
+                let label = match policy {
+                    TabMemoryPolicy::Conservative => t("settings.tabMemoryConservative"),
+                    TabMemoryPolicy::Aggressive => t("settings.tabMemoryAggressive"),
+                };
+                row = row.child(
+                    choice_chip(
+                        SharedString::from(format!("settings-tab-mem-{}", policy.as_str())),
+                        label,
+                        active.tab_memory_policy == policy,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if editable {
+                            Settings::set_preference(PreferenceEdit::TabMemoryPolicy(policy), cx);
+                        }
+                    })),
+                );
+            }
+            viewer_rows.push(form_row(mem_label, row.into_any_element(), None));
         }
 
         if !viewer_rows.is_empty() {
-            sections.push((
-                "viewer",
-                viewer_title.clone(),
-                section_card("settings-section-viewer", viewer_title, viewer_rows),
+            sections.push(section_band(
+                "settings-section-viewer",
+                viewer_title,
+                viewer_rows,
             ));
         }
 
-        // 3. Save
+        // 3. PDF Save As
         let save_title = t("settings.pdfSaveAs");
         let mut save_rows: Vec<AnyElement> = Vec::new();
         let opt_label = t("settings.optimizePdfOnSaveAs");
@@ -706,6 +928,7 @@ impl Viewer {
                 opt_label,
                 Some(opt_desc),
                 active.optimize_pdf_on_save_as,
+                false,
                 Box::new(move |_, _, _, cx| {
                     if editable {
                         Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(next_val), cx);
@@ -722,6 +945,7 @@ impl Viewer {
                 unenc_label,
                 Some(unenc_desc),
                 active.suppress_unencrypted_save_notice,
+                false,
                 Box::new(move |_, _, _, cx| {
                     if editable {
                         Settings::set_preference(
@@ -733,11 +957,7 @@ impl Viewer {
             ));
         }
         if !save_rows.is_empty() {
-            sections.push((
-                "save",
-                save_title.clone(),
-                section_card("settings-section-save", save_title, save_rows),
-            ));
+            sections.push(section_band("settings-section-save", save_title, save_rows));
         }
 
         // 4. Pen Tablet
@@ -752,6 +972,7 @@ impl Viewer {
                 pen_mode_label,
                 Some(pen_mode_desc),
                 active.pen_tablet_mode,
+                false,
                 Box::new(move |_, _, _, cx| {
                     if editable {
                         Settings::set_preference(PreferenceEdit::PenTabletMode(next_val), cx);
@@ -761,7 +982,7 @@ impl Viewer {
         }
         let pen_pressure_label = t("settings.penPressure");
         if matches_query(&query, &[&pen_title, &pen_pressure_label]) {
-            let mut row = div().flex().flex_wrap().gap_1();
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
             for pressure in PenPressure::ALL {
                 let label = match pressure {
                     PenPressure::Off => t("settings.penPressureOff"),
@@ -781,36 +1002,19 @@ impl Viewer {
                     })),
                 );
             }
-            pen_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.text)
-                            .child(pen_pressure_label),
-                    )
-                    .child(row)
-                    .into_any_element(),
-            );
+            pen_rows.push(form_row(pen_pressure_label, row.into_any_element(), None));
         }
         if !pen_rows.is_empty() {
-            sections.push((
-                "pen",
-                pen_title.clone(),
-                section_card("settings-section-pen", pen_title, pen_rows),
-            ));
+            sections.push(section_band("settings-section-pen", pen_title, pen_rows));
         }
 
         // 5. Performance
         let perf_title = t("settings.performance");
+        let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_query(&query, &[&perf_title, &perf_label, &perf_desc]) {
-            let mut row = div().flex().flex_wrap().gap_1();
+        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
+            let mut row = div().flex().flex_wrap().gap(px(tokens::SPACE_SM * scale));
             for mode in PerformanceMode::ALL {
                 let label = match mode {
                     PerformanceMode::Auto => t("settings.performanceModeAuto"),
@@ -831,31 +1035,70 @@ impl Viewer {
                     })),
                 );
             }
-            let perf_card = section_card(
+            sections.push(section_band(
                 "settings-section-performance",
-                perf_title.clone(),
+                perf_title,
+                vec![
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(perf_intro)
+                        .into_any_element(),
+                    form_row(perf_label, row.into_any_element(), Some(perf_desc)),
+                ],
+            ));
+        }
+
+        // 6. Updates (direct distribution builds only; matches Stable's order before Assistant)
+        let updates_title = t("settings.updates");
+        let check_updates_label = t("settings.checkForUpdates");
+        if update::supported(cx) && matches_query(&query, &[&updates_title, &check_updates_label]) {
+            sections.push(section_band(
+                "settings-section-updates",
+                updates_title,
                 vec![
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_2()
-                        .py_1()
-                        .child(div().text_sm().text_color(theme.text).child(perf_label))
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(tokens::SPACE_9XL * scale))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(perf_desc),
+                                .child(
+                                    t("about.version")
+                                        .replace("{version}", evb_updater::APP_VERSION),
+                                ),
                         )
-                        .child(row)
+                        .child(
+                            div()
+                                .id("settings-open-updates")
+                                .role(Role::Button)
+                                .aria_label(check_updates_label.clone())
+                                .keyboard_control(theme)
+                                .px(px(tokens::SPACE_9XL * scale))
+                                .py(px(tokens::SPACE_MD * scale))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.hover))
+                                .child(check_updates_label)
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    viewer.show_panel(super::Panel::Updates, window, cx);
+                                })),
+                        )
                         .into_any_element(),
                 ],
-            );
-            sections.push(("performance", perf_title, perf_card));
+            ));
         }
 
-        // 6. Assistant & External MCP
+        // 7. EVB Assistant & External MCP
         let asst_title = t("settings.assistantPanel");
         let asst_desc = t("settings.assistantPanelDescription");
         let mcp_label = t("settings.agentMcp");
@@ -872,6 +1115,7 @@ impl Viewer {
                     t("settings.assistantPanelToggle"),
                     Some(asst_desc),
                     active.assistant,
+                    false,
                     Box::new(move |_, _, _, cx| {
                         if editable {
                             Settings::set_preference(
@@ -886,6 +1130,7 @@ impl Viewer {
                     mcp_label,
                     Some(mcp_desc),
                     active.agent_mcp,
+                    false,
                     Box::new(move |_, _, _, cx| {
                         if editable {
                             let next = !cx.global::<Settings>().active.agent_mcp;
@@ -894,22 +1139,23 @@ impl Viewer {
                     }),
                 ),
                 div()
-                    .pt_1()
+                    .pt(px(tokens::SPACE_SM * scale))
                     .child(
                         div()
                             .id("settings-mcp-guide")
                             .role(Role::Button)
                             .aria_label(guide_label.clone())
                             .keyboard_control(theme)
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
+                            .px(px(tokens::SPACE_9XL * scale))
+                            .py(px(tokens::SPACE_MD * scale))
+                            .rounded(px(tokens::CONTROL_RADIUS))
                             .border_1()
                             .border_color(theme.border)
-                            .text_sm()
-                            .text_color(theme.primary)
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
                             .cursor_pointer()
-                            .hover(move |s| s.bg(theme.selected))
+                            .hover(move |s| s.bg(theme.hover))
                             .child(guide_label)
                             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                                 assistant::panel::open_guide(window, cx);
@@ -917,73 +1163,29 @@ impl Viewer {
                     )
                     .into_any_element(),
             ];
-            sections.push((
-                "assistant",
-                asst_title.clone(),
-                section_card("settings-section-assistant", asst_title, asst_rows),
+            sections.push(section_band(
+                "settings-section-assistant",
+                asst_title,
+                asst_rows,
             ));
-        }
-
-        // 7. Updates (direct distribution builds only)
-        let updates_title = t("settings.updates");
-        let check_updates_label = t("settings.checkForUpdates");
-        if update::supported(cx) && matches_query(&query, &[&updates_title, &check_updates_label]) {
-            let updates_card = section_card(
-                "settings-section-updates",
-                updates_title.clone(),
-                vec![
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .py_1()
-                        .child(div().text_sm().text_color(theme.muted).child(
-                            t("about.version").replace("{version}", evb_updater::APP_VERSION),
-                        ))
-                        .child(
-                            div()
-                                .id("settings-open-updates")
-                                .role(Role::Button)
-                                .aria_label(check_updates_label.clone())
-                                .keyboard_control(theme)
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_sm()
-                                .text_color(theme.primary)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
-                                .child(check_updates_label)
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                    viewer.show_panel(super::Panel::Updates, window, cx);
-                                })),
-                        )
-                        .into_any_element(),
-                ],
-            );
-            sections.push(("updates", updates_title, updates_card));
         }
 
         // 8. About
         let about_title = t("settings.aboutTitle");
         let about_desc = t("settings.aboutDescription");
         if matches_query(&query, &[&about_title, &about_desc]) {
-            let about_card = section_card(
+            sections.push(section_band(
                 "settings-section-about",
-                about_title.clone(),
+                about_title,
                 vec![
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .py_1()
+                        .gap(px(tokens::SPACE_SM * scale))
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .child(
                                     t("about.version")
@@ -992,146 +1194,107 @@ impl Viewer {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                 .text_color(theme.muted)
                                 .whitespace_normal()
                                 .child(about_desc),
                         )
                         .into_any_element(),
                 ],
-            );
-            sections.push(("about", about_title, about_card));
+            ));
         }
 
-        let title = t("settings.title");
-        let close_label = t("settings.close");
         let search_label = t("settings.search");
         let error_banner = settings.error.map(|key| {
             div()
                 .id("settings-page-error")
                 .role(Role::Alert)
                 .p_3()
-                .rounded_md()
+                .mt(px(tokens::SPACE_9XL * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
                 .border_1()
-                .border_color(theme.warning)
-                .text_sm()
-                .text_color(theme.warning)
+                .border_color(theme.error)
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .text_color(theme.error)
                 .child(t(key))
         });
 
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap_4()
+        let search_band = div()
+            .id("settings-filter")
+            .flex_none()
             .w_full()
-            .max_w(px(760. * scale))
-            .mx_auto()
-            .p_5()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("settings-page-title")
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("settings-page-close")
-                            .role(Role::Button)
-                            .aria_label(close_label.clone())
-                            .keyboard_control(theme)
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_sm()
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.selected))
-                            .child(close_label)
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.close_settings_page(window, cx);
-                            })),
-                    ),
-            )
+            .pb(px(tokens::SPACE_9XL * scale))
+            .border_b_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .id("settings-search-wrap")
                     .aria_label(search_label)
                     .w_full()
+                    .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
                     .child(page.search.clone()),
-            )
-            .when(query.is_empty() && sections.len() > 1, |d| {
-                let mut nav = div().id("settings-section-nav").flex().flex_wrap().gap_1();
-                for (id, label, _) in &sections {
-                    let section_id = *id;
-                    let selected = active_section == Some(section_id);
-                    nav = nav.child(
-                        choice_chip(
-                            SharedString::from(format!("settings-nav-{section_id}")),
-                            label.clone(),
-                            selected,
-                        )
-                        .on_click(cx.listener(
-                            move |viewer, _: &ClickEvent, _, cx| {
-                                if let Some(page) = viewer.controls.settings_page.as_mut() {
-                                    page.section = if page.section == Some(section_id) {
-                                        None
-                                    } else {
-                                        Some(section_id)
-                                    };
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    );
-                }
-                d.child(nav)
-            })
+            );
+
+        let mut bands = div()
+            .id("settings-grid")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&page.scroll)
             .children(error_banner);
 
-        let visible_sections: Vec<AnyElement> = sections
-            .into_iter()
-            .filter(|(id, _, _)| show_section(id))
-            .map(|(_, _, el)| el)
-            .collect();
-
-        if visible_sections.is_empty() {
-            content = content.child(
+        if sections.is_empty() {
+            bands = bands.child(
                 div()
                     .id("settings-no-results")
                     .role(Role::Status)
-                    .p_4()
-                    .text_sm()
+                    .pt(px(tokens::SPACE_12XL * scale))
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.muted)
                     .child(t("searchResults.noResults")),
             );
         } else {
-            content = content.children(visible_sections);
+            for (index, section) in sections.into_iter().enumerate() {
+                bands = bands.child(
+                    div()
+                        .w_full()
+                        .when(index > 0, |d| d.border_t_1().border_color(theme.border))
+                        .child(section),
+                );
+            }
         }
 
-        let (top_inset, bottom_inset) = super::status_bar::settings_page_vertical_insets(scale);
-        div()
-            .id("settings-page")
-            .absolute()
-            .inset_0()
-            .top(px(top_inset))
-            .bottom(px(bottom_inset))
-            .bg(theme.chrome)
-            .overflow_y_scroll()
-            .track_scroll(&page.scroll)
-            .child(content)
-            .into_any_element()
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                let had_text = viewer
+                    .controls
+                    .settings_page
+                    .as_ref()
+                    .is_some_and(|p| !p.search.read(cx).text().is_empty());
+                if had_text {
+                    if let Some(page) = &viewer.controls.settings_page {
+                        page.search.update(cx, Field::clear_text);
+                    }
+                    cx.notify();
+                } else {
+                    viewer.close_settings_page(window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .child(search_band)
+            .child(bands)
+            .into_any_element();
+
+        self.start_shell(StartRailSection::Settings, main, window, cx)
     }
 }
 
@@ -1147,6 +1310,68 @@ mod tests {
         assert!(matches_query("dark", &["Theme", "Dark", "Light"]));
         assert!(matches_query("MEMORY", &["Tab Memory Saving"]));
         assert!(!matches_query("whiteboard", &["Theme", "Language"]));
+    }
+
+    #[test]
+    fn start_layout_matches_stable_rail_and_column_breakpoints() {
+        // 1024px macOS reference window: side rail + two-column settings rows.
+        let mac = start_layout(1024.0, 1.0);
+        assert!(mac.side_rail);
+        assert!(mac.two_column_rows);
+
+        // 800px window (< 880px): rail collapses to top row, main stays wide enough for 2 cols.
+        let medium = start_layout(800.0, 1.0);
+        assert!(!medium.side_rail);
+        assert!(medium.two_column_rows);
+
+        // 500px narrow window: rail collapsed and settings rows stack to 1 column.
+        let narrow = start_layout(500.0, 1.0);
+        assert!(!narrow.side_rail);
+        assert!(!narrow.two_column_rows);
+    }
+
+    #[gpui::test]
+    fn settings_page_opens_renders_and_closes_back_to_start_page(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            // Reset to an empty tab so the unified Start page shell renders.
+            viewer.document = None;
+            viewer.status = crate::viewport::Status::Empty;
+            assert!(!viewer.is_settings_page());
+            assert!(viewer.overlay(window, cx).is_some());
+
+            // Opening Settings renders the settings shell and focuses search.
+            viewer.open_settings_page(window, cx);
+            assert!(viewer.is_settings_page());
+            assert!(viewer.overlay(window, cx).is_some());
+
+            // Non-empty search clears cleanly via Field::clear_text; Escape closes back to Start page.
+            let search = viewer
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .search
+                .clone();
+            search.update(cx, |field, cx| field.set_text("dark", window, cx));
+            assert_eq!(search.read(cx).text(), "dark");
+            search.update(cx, Field::clear_text);
+            assert_eq!(search.read(cx).text(), "");
+
+            let esc = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            viewer.on_key(&esc, window, cx);
+            assert!(
+                !viewer.is_settings_page(),
+                "Escape on Settings closes back to Start page"
+            );
+            assert!(
+                viewer.overlay(window, cx).is_some(),
+                "closing Settings returns to the unified Start page shell"
+            );
+        });
     }
 
     #[test]
@@ -1192,6 +1417,7 @@ mod tests {
             "settings.penPressureNormal",
             "settings.penPressureStrong",
             "settings.performance",
+            "settings.performanceDescription",
             "settings.performanceMode",
             "settings.performanceModeDescription",
             "settings.performanceModeAuto",
@@ -1218,9 +1444,13 @@ mod tests {
             "zoom.equalizePageWidths",
             "toolbar.save",
             "toolbar.settings",
+            "dialogs.combineFiles",
             "menu.combineFiles",
             "about.version",
             "searchResults.noResults",
+            "emptyState.start",
+            "emptyState.openFileEllipsis",
+            "emptyState.openSubtitle",
             "emptyState.recentFiles",
             "emptyState.clearHistory",
             "emptyState.searchRecentFiles",

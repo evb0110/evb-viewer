@@ -1038,6 +1038,7 @@ impl Viewer {
         let entity = cx.entity();
         let on_dismiss = entity.clone();
         let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
+            .panel_layout()
             .width(460.)
             .keyboard(false)
             .selected(footer_selected)

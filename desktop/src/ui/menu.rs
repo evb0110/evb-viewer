@@ -8,14 +8,18 @@
 //! whatever it acts on, captured when the menu opened.
 
 use crate::{
-    shell::theme::Theme as Colors,
-    ui::tokens::{CONTROL_HEIGHT_MD, OPACITY_DISABLED},
+    shell::{settings::Settings, theme::Theme as Colors},
+    ui::tokens::{
+        CONTROL_HEIGHT_MD, CONTROL_RADIUS, FONT_SIZE_SM, FONT_SIZE_XS, OPACITY_DISABLED, SPACE_3XL,
+        SPACE_9XL, SPACE_SM,
+    },
 };
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
-    Styled as _, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
-    px,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, Size,
@@ -45,12 +49,51 @@ fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
 /// Stable's gap between a dropdown and its trigger (reka's `sideOffset`).
 const SIDE_OFFSET: f32 = 4.;
 
+/// One icon toggle button inside [`MenuEntry::IconBar`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuIconButton<T> {
+    pub value: T,
+    pub label: SharedString,
+    /// A `ph:` icon name.
+    pub icon: &'static str,
+    pub selected: bool,
+    pub disabled: bool,
+}
+
+impl<T> MenuIconButton<T> {
+    pub fn new(value: T, label: impl Into<SharedString>, icon: &'static str) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            icon,
+            selected: false,
+            disabled: false,
+        }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
 /// One row of a menu.
 pub enum MenuEntry<T> {
     Item(MenuItem<T>),
     Separator,
     /// A heading that cannot be chosen, such as the pages a page menu acts on.
     Label(SharedString),
+    /// A heading row with a horizontal group of icon toggle buttons on the
+    /// trailing edge (Stable's `PaneSplitMenu`: `Split view` + `[← → ↑ ↓]`).
+    IconBar {
+        label: SharedString,
+        buttons: Vec<MenuIconButton<T>>,
+    },
     Submenu {
         label: SharedString,
         /// A `ph:` icon name.
@@ -127,6 +170,8 @@ pub enum MenuAnchor {
     Point(Point<Pixels>),
     /// Under a control, aligned with its start edge: a dropdown.
     Below(Bounds<Pixels>),
+    /// Under a control, aligned with its end edge (`align: 'end'`).
+    BelowEnd(Bounds<Pixels>),
 }
 
 /// A row was chosen. Emitted before [`MenuClosed`].
@@ -164,18 +209,334 @@ pub(super) fn any_open() -> bool {
     OPEN.with(|open| open.get() > 0)
 }
 
-struct Open {
+enum OpenContent<T: 'static> {
+    Popup {
+        popup: Entity<PopupMenu>,
+        _dismiss: Subscription,
+    },
+    Panel {
+        panel: Entity<IconBarPanel<T>>,
+        focus: FocusHandle,
+    },
+}
+
+struct Open<T: 'static> {
     _shown: Shown,
-    popup: Entity<PopupMenu>,
+    content: OpenContent<T>,
     anchor: MenuAnchor,
     previous: Option<FocusHandle>,
-    _dismiss: Subscription,
 }
 
 pub struct Menu<T: 'static> {
-    open: Option<Open>,
+    open: Option<Open<T>>,
     /// What the open menu offers, in order with submenus flattened, for the diagnostic log.
     values: Vec<T>,
+}
+
+struct IconBarPanel<T: 'static> {
+    label: SharedString,
+    header_label: SharedString,
+    buttons: Vec<MenuIconButton<T>>,
+    entries: Vec<MenuEntry<T>>,
+    min_width: f32,
+    highlighted: Option<usize>,
+    focus: FocusHandle,
+    owner: gpui::WeakEntity<Menu<T>>,
+}
+
+impl<T: Clone + 'static> IconBarPanel<T> {
+    fn first_enabled_item(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item(item) if !item.disabled))
+    }
+
+    fn step_item(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let enabled: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, e)| {
+                matches!(e, MenuEntry::Item(item) if !item.disabled).then_some(ix)
+            })
+            .collect();
+        if enabled.is_empty() {
+            return;
+        }
+        let next = match self
+            .highlighted
+            .and_then(|cur| enabled.iter().position(|&ix| ix == cur))
+        {
+            Some(pos) => {
+                let len = enabled.len() as isize;
+                enabled[((pos as isize + delta).rem_euclid(len)) as usize]
+            }
+            None => {
+                if delta >= 0 {
+                    enabled[0]
+                } else {
+                    *enabled.last().unwrap()
+                }
+            }
+        };
+        self.highlighted = Some(next);
+        cx.notify();
+    }
+
+    fn step_icon(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let enabled: Vec<usize> = self
+            .buttons
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, b)| (!b.disabled).then_some(ix))
+            .collect();
+        if enabled.is_empty() {
+            return;
+        }
+        let cur = self
+            .buttons
+            .iter()
+            .position(|b| b.selected && !b.disabled)
+            .and_then(|ix| enabled.iter().position(|&e| e == ix))
+            .unwrap_or(0);
+        let len = enabled.len() as isize;
+        let next_ix = enabled[((cur as isize + delta).rem_euclid(len)) as usize];
+        let value = self.buttons[next_ix].value.clone();
+        let _ = self.owner.update(cx, |_, cx| cx.emit(MenuChosen(value)));
+    }
+
+    fn activate_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(MenuEntry::Item(item)) = self.entries.get(ix) else {
+            return;
+        };
+        if item.disabled {
+            return;
+        }
+        let value = item.value.clone();
+        let _ = self.owner.update(cx, |menu, cx| {
+            cx.emit(MenuChosen(value));
+            menu.close(window, cx);
+        });
+    }
+}
+
+impl<T: Clone + 'static> Render for IconBarPanel<T> {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = cx
+            .try_global::<Settings>()
+            .is_some_and(|settings| settings.active.dark);
+        let colors = Colors::new(dark);
+        let owner_dismiss = self.owner.clone();
+
+        let mut bar_buttons = div()
+            .id("menu-icon-bar-group")
+            .role(Role::Group)
+            .aria_label(self.header_label.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.));
+
+        for (ix, btn) in self.buttons.iter().enumerate() {
+            let value = btn.value.clone();
+            let owner = self.owner.clone();
+            let disabled = btn.disabled;
+            let selected = btn.selected;
+            let icon_color = if selected && !disabled {
+                colors.primary
+            } else {
+                colors.text.opacity(0.86)
+            };
+            bar_buttons = bar_buttons.child(
+                div()
+                    .id(("menu-icon-bar-btn", ix))
+                    .role(Role::Button)
+                    .aria_label(btn.label.clone())
+                    .aria_selected(selected)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .rounded(px(CONTROL_RADIUS - 1.))
+                    .when(selected && !disabled, |el| el.bg(colors.selected))
+                    .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+                    .when(!disabled, |el| {
+                        let hover_bg = if selected {
+                            colors.selected
+                        } else {
+                            colors.hover
+                        };
+                        el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                    })
+                    .child(
+                        svg()
+                            .path(btn.icon)
+                            .size(px(ICON_SIZE))
+                            .text_color(icon_color),
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !disabled {
+                            let val = value.clone();
+                            let _ = owner.update(cx, |_, cx| cx.emit(MenuChosen(val)));
+                        }
+                    }),
+            );
+        }
+
+        let header = div()
+            .id("menu-icon-bar-header")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_3XL))
+            .pl(px(SPACE_9XL))
+            .pr(px(SPACE_SM))
+            .py(px(SPACE_SM))
+            .border_b_1()
+            .border_color(colors.border)
+            .child(
+                div()
+                    .text_size(px(FONT_SIZE_SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.text)
+                    .whitespace_nowrap()
+                    .child(self.header_label.clone()),
+            )
+            .child(bar_buttons);
+
+        let mut body = div().flex().flex_col().p(px(SPACE_SM)).gap(px(2.));
+        for (ix, entry) in self.entries.iter().enumerate() {
+            match entry {
+                MenuEntry::Separator => {
+                    body = body.child(div().h(px(1.)).my(px(SPACE_SM)).bg(colors.border));
+                }
+                MenuEntry::Label(text) => {
+                    body = body.child(
+                        div()
+                            .px(px(SPACE_3XL))
+                            .py(px(SPACE_SM))
+                            .text_size(px(FONT_SIZE_XS))
+                            .text_color(colors.muted)
+                            .child(text.clone()),
+                    );
+                }
+                MenuEntry::Item(item) => {
+                    let highlighted = self.highlighted == Some(ix);
+                    let disabled = item.disabled;
+                    let text_color = if item.danger && !disabled {
+                        colors.error
+                    } else {
+                        colors.text
+                    };
+                    let icon_color = menu_icon_color(dark, item.danger, disabled);
+                    let mut row = div()
+                        .id(("menu-panel-item", ix))
+                        .role(Role::MenuItem)
+                        .aria_label(item.label.clone())
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_3XL))
+                        .h(px(ROW_HEIGHT))
+                        .px(px(SPACE_3XL))
+                        .rounded(px(CONTROL_RADIUS - 1.))
+                        .text_size(px(FONT_SIZE_SM))
+                        .text_color(text_color)
+                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+                        .when(!disabled, |el| {
+                            let hover_bg = colors.hover;
+                            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                        })
+                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                            if *entered && !disabled && this.highlighted != Some(ix) {
+                                this.highlighted = Some(ix);
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.activate_item(ix, window, cx);
+                            }),
+                        );
+                    if let Some(icon) = item.icon {
+                        row = row.child(
+                            svg()
+                                .path(icon)
+                                .size(px(ICON_SIZE))
+                                .flex_none()
+                                .text_color(icon_color),
+                        );
+                    }
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(item.label.clone()),
+                    );
+                    body = body.child(row);
+                }
+                MenuEntry::IconBar { .. } | MenuEntry::Submenu { .. } => {}
+            }
+        }
+
+        div()
+            .id("menu-icon-bar-panel")
+            .role(Role::Menu)
+            .aria_label(self.label.clone())
+            .track_focus(&self.focus)
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(self.min_width))
+            .rounded(px(CONTROL_RADIUS + 2.))
+            .bg(colors.overlay)
+            .border_1()
+            .border_color(colors.border)
+            .shadow_md()
+            .on_mouse_down_out(move |_, window, cx| {
+                let _ = owner_dismiss.update(cx, |menu, cx| menu.close(window, cx));
+            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "left" => {
+                        cx.stop_propagation();
+                        this.step_icon(-1, cx);
+                    }
+                    "right" => {
+                        cx.stop_propagation();
+                        this.step_icon(1, cx);
+                    }
+                    "down" => {
+                        cx.stop_propagation();
+                        this.step_item(1, cx);
+                    }
+                    "up" => {
+                        cx.stop_propagation();
+                        this.step_item(-1, cx);
+                    }
+                    "enter" | "space" => {
+                        cx.stop_propagation();
+                        if let Some(ix) = this.highlighted.or_else(|| this.first_enabled_item()) {
+                            this.activate_item(ix, window, cx);
+                        }
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                    }
+                    _ => {}
+                }
+            }))
+            .child(header)
+            .child(body)
+    }
 }
 
 impl<T: Clone + 'static> EventEmitter<MenuChosen<T>> for Menu<T> {}
@@ -205,7 +566,7 @@ impl<T: Clone + 'static> Menu<T> {
     pub fn open(
         &mut self,
         label: impl Into<SharedString>,
-        entries: Vec<MenuEntry<T>>,
+        mut entries: Vec<MenuEntry<T>>,
         anchor: MenuAnchor,
         min_width: f32,
         window: &mut Window,
@@ -219,6 +580,38 @@ impl<T: Clone + 'static> Menu<T> {
         collect(&entries, &mut self.values);
         let this = cx.entity().downgrade();
         let label = label.into();
+
+        if let Some(MenuEntry::IconBar { .. }) = entries.first() {
+            let MenuEntry::IconBar {
+                label: header_label,
+                buttons,
+            } = entries.remove(0)
+            else {
+                unreachable!();
+            };
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let panel_focus = focus.clone();
+            let panel = cx.new(|_| IconBarPanel {
+                label,
+                header_label,
+                buttons,
+                entries,
+                min_width: min_width.max(240.),
+                highlighted: None,
+                focus: panel_focus,
+                owner: this,
+            });
+            self.open = Some(Open {
+                _shown: Shown::new(),
+                content: OpenContent::Panel { panel, focus },
+                anchor,
+                previous,
+            });
+            cx.notify();
+            return;
+        }
+
         let popup = PopupMenu::build(window, cx, |menu, window, cx| {
             let menu = menu
                 .accessibility_label(label)
@@ -229,7 +622,9 @@ impl<T: Clone + 'static> Menu<T> {
             fill(menu, entries, &this, window, cx)
         });
         let dismiss = cx.subscribe_in(&popup, window, |menu, popup, _: &DismissEvent, _, cx| {
-            if menu.open.as_ref().is_some_and(|open| open.popup == *popup) {
+            if menu.open.as_ref().is_some_and(
+                |open| matches!(&open.content, OpenContent::Popup { popup: p, .. } if p == popup),
+            ) {
                 menu.open = None;
                 menu.values.clear();
                 cx.emit(MenuClosed);
@@ -239,10 +634,12 @@ impl<T: Clone + 'static> Menu<T> {
         popup.focus_handle(cx).focus(window, cx);
         self.open = Some(Open {
             _shown: Shown::new(),
-            popup,
+            content: OpenContent::Popup {
+                popup,
+                _dismiss: dismiss,
+            },
             anchor,
             previous,
-            _dismiss: dismiss,
         });
         cx.notify();
     }
@@ -254,9 +651,11 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         };
         self.values.clear();
-        if open.popup.focus_handle(cx).contains_focused(window, cx)
-            && let Some(previous) = &open.previous
-        {
+        let was_focused = match &open.content {
+            OpenContent::Popup { popup, .. } => popup.focus_handle(cx).contains_focused(window, cx),
+            OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
+        };
+        if was_focused && let Some(previous) = &open.previous {
             window.focus(previous, cx);
         }
         cx.emit(MenuClosed);
@@ -269,6 +668,13 @@ pub fn collect<T: Clone>(entries: &[MenuEntry<T>], values: &mut Vec<T>) {
     for entry in entries {
         match entry {
             MenuEntry::Item(item) if !item.disabled => values.push(item.value.clone()),
+            MenuEntry::IconBar { buttons, .. } => {
+                for btn in buttons {
+                    if !btn.disabled {
+                        values.push(btn.value.clone());
+                    }
+                }
+            }
             MenuEntry::Submenu {
                 entries,
                 disabled: false,
@@ -290,7 +696,7 @@ fn fill<T: Clone + 'static>(
     let iconic = entries.iter().any(|entry| match entry {
         MenuEntry::Item(item) => item.icon.is_some(),
         MenuEntry::Submenu { icon, .. } => icon.is_some(),
-        MenuEntry::Separator | MenuEntry::Label(_) => false,
+        MenuEntry::Separator | MenuEntry::Label(_) | MenuEntry::IconBar { .. } => false,
     });
     let dark = cx
         .try_global::<crate::shell::settings::Settings>()
@@ -309,6 +715,7 @@ fn fill<T: Clone + 'static>(
         menu = match entry {
             MenuEntry::Separator => menu.separator(),
             MenuEntry::Label(label) => menu.label(label),
+            MenuEntry::IconBar { label, .. } => menu.label(label),
             MenuEntry::Submenu {
                 label,
                 icon: name,
@@ -411,6 +818,14 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
             point(bounds.left(), bounds.bottom() + px(SIDE_OFFSET)),
             Anchor::TopLeft,
         ),
+        MenuAnchor::BelowEnd(bounds) => (
+            point(bounds.right(), bounds.bottom() + px(SIDE_OFFSET)),
+            Anchor::TopRight,
+        ),
+    };
+    let child: AnyElement = match &open.content {
+        OpenContent::Popup { popup, .. } => popup.clone().into_any_element(),
+        OpenContent::Panel { panel, .. } => panel.clone().into_any_element(),
     };
     Some(
         deferred(
@@ -418,7 +833,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
                 .position(position)
                 .anchor(corner)
                 .snap_to_window_with_margin(px(8.))
-                .child(open.popup.clone()),
+                .child(child),
         )
         .with_priority(MENU_PRIORITY)
         .into_any_element(),
@@ -428,7 +843,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{InteractiveElement as _, Render, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use std::{cell::RefCell, rc::Rc};
 
     struct Host {
@@ -633,5 +1048,60 @@ mod tests {
             assert_eq!(menu_icon_color(dark, true, true), colors.dimmed);
             assert_ne!(menu_icon_color(dark, false, false), colors.text);
         }
+    }
+
+    #[gpui::test]
+    fn icon_bar_menu_cycles_directions_with_left_right_and_activates_items_with_down_enter(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx, seen) = setup(cx);
+        let entries = vec![
+            MenuEntry::IconBar {
+                label: "Split view".into(),
+                buttons: vec![
+                    MenuIconButton::new("left", "Split Left", "ph:arrow-left"),
+                    MenuIconButton::new("right", "Split Right", "ph:arrow-right").selected(true),
+                    MenuIconButton::new("up", "Split Up", "ph:arrow-up"),
+                    MenuIconButton::new("down", "Split Down", "ph:arrow-down"),
+                ],
+            },
+            MenuItem::new("another", "Another view of this PDF")
+                .icon("ph:copy")
+                .into(),
+            MenuItem::new("open", "Open File...")
+                .icon("ph:folder-open")
+                .into(),
+        ];
+        cx.update(|window, cx| {
+            let (menu, focus) = {
+                let host = host.read(cx);
+                (host.menu.clone(), host.focus.clone())
+            };
+            window.focus(&focus, cx);
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::BelowEnd(Bounds::new(
+                    point(px(280.), px(4.)),
+                    gpui::size(px(32.), px(28.)),
+                ));
+                menu.open("Split view", entries, anchor, 240., window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| host.read(cx).menu.read(cx).values().to_vec()),
+            vec!["left", "right", "up", "down", "another", "open"]
+        );
+
+        // Right arrow advances from "right" to "up" without closing the menu.
+        press(cx, "right");
+        assert_eq!(*seen.borrow(), ["chosen up"]);
+        assert!(cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
+
+        // Down -> Down -> Enter activates "open", closes the menu, and restores focus.
+        press(cx, "down down enter");
+        assert_eq!(*seen.borrow(), ["chosen up", "chosen open", "closed"]);
+        assert!(!cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
+        let focus = cx.read(|cx| host.read(cx).focus.clone());
+        cx.update(|window, _| assert!(focus.is_focused(window)));
     }
 }

@@ -646,6 +646,7 @@ jobs:
             scripts/release/wait-for-shared-build.mjs scripts/release/github-workflow-run.mjs \
             scripts/release/wait-for-exact-sha-ci.mjs scripts/release/shared.mjs \
             scripts/release/releaseTag.mjs scripts/lib/cli-error.mjs packages/contracts/releaseChannels.mjs \
+            scripts/ci/lanes.ts \
             | tar -x -C "$helper_dir"
           node "$helper_dir/scripts/release/wait-for-shared-build.mjs"
 

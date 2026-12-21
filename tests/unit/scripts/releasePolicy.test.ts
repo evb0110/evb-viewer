@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 interface IWorkflowStep {
     env?: Record<string, string>;
     if?: string;
@@ -1222,6 +1222,21 @@ describe('release policy', () => {
         const waitStep = packageJob?.steps.find((step) => step.name === 'Wait for shared build');
         expect(waitStep?.run).toContain('git archive "$GITHUB_WORKFLOW_SHA"');
         expect(waitStep?.run).toContain('node "$helper_dir/scripts/release/wait-for-shared-build.mjs"');
+        // The poller runs from a sparse archive of the workflow revision, so
+        // every relative import of an archived file has to be archived too.
+        const archived = (waitStep?.run ?? '')
+            .split('git archive "$GITHUB_WORKFLOW_SHA"')[1]
+            ?.split('| tar')[0]
+            ?.split(/[\s\\]+/u)
+            .filter((path) => /\.(?:mjs|js|ts)$/u.test(path));
+        expect(archived).toContain('scripts/release/wait-for-shared-build.mjs');
+        for (const file of archived ?? []) {
+            const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+            for (const [, specifier] of source.matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/gu)) {
+                const target = join(dirname(file), specifier ?? '');
+                expect(archived, `${file} imports ${target}`).toContain(target);
+            }
+        }
 
         expect(packageJob?.steps.find((step) => step.name === 'Verify and restore shared build')?.env).toMatchObject({
             EVB_WASM_ARCHIVE_SHA256: '${{ steps.shared-build.outputs.sha256 }}',

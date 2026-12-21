@@ -441,6 +441,7 @@ impl Viewer {
         let on_clear = entity.clone();
         let on_combine = entity;
         let mut modal = ui::Dialog::new(&shell.focus, text(cx, "combinePdf.title"))
+            .panel_layout()
             .description(text(cx, "combinePdf.dropDescription"))
             .width(480.)
             .keyboard(false)
