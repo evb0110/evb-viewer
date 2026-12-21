@@ -939,6 +939,7 @@ impl Viewer {
     /// No-op when no document pages are loaded or the toolbar page group is not visible.
     pub(super) fn open_page_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages().is_empty()
+            || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
             || self.scan_open()
@@ -1073,6 +1074,7 @@ impl Viewer {
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
     pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
+            || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
             || self.scan_open()
@@ -1522,7 +1524,12 @@ impl Viewer {
                     cx.emit(super::TabEvent::Workspace(Action::Reader(Settings)));
                 }
             }
-            Reader(Fullscreen) => shell::toggle_fullscreen(window),
+            Reader(Fullscreen) => {
+                // The pressed button is about to leave the screen with the toolbar.
+                window.focus(&self.focus, cx);
+                self.close_zoom_popover(false, window, cx);
+                shell::toggle_fullscreen(window);
+            }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
                 self.sync_page_editor_text(Some(window), cx);

@@ -1037,6 +1037,7 @@ impl Viewer {
 
         let bar = div()
             .id("reader-toolbar")
+            .debug_selector(|| "reader-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(text(cx, "toolbar.readerToolbar"))
             .flex()
@@ -2868,6 +2869,26 @@ mod tests {
                 "IME composition must survive blur without premature commit"
             );
         });
+    }
+
+    /// Fullscreen has no toolbar, so its page and zoom fields do not open there.
+    #[gpui::test]
+    fn fullscreen_opens_no_page_or_zoom_field(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zen-fields", cx);
+        cx.run_until_parked();
+        for fullscreen in [true, false] {
+            cx.update(|window, _| window.toggle_fullscreen());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert_eq!(window.is_fullscreen(), fullscreen);
+                view.update(cx, |viewer, cx| {
+                    viewer.open_page_editor(window, cx);
+                    assert_eq!(viewer.controls.page_editor_field().is_none(), fullscreen);
+                    viewer.open_zoom_popover(window, cx);
+                    assert_eq!(viewer.controls.zoom_popover_field().is_none(), fullscreen);
+                });
+            });
+        }
     }
 
     #[gpui::test]

@@ -598,7 +598,9 @@ impl Action {
             _ => false,
         };
         let (visible, available) = match self {
-            Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
+            Reader(OpenFile | Settings) | Menu => (true, true),
+            // As in Stable, only a document enters it, and anything leaves it.
+            Reader(Fullscreen) => (true, open || focus.fullscreen),
             Close | CloseWindow | ClearRecent => (true, true),
             PreviousPage => (open, focus.has_previous_page && !focus.composing),
             NextPage => (open, focus.has_next_page && !focus.composing),
@@ -1161,10 +1163,7 @@ mod tests {
         let empty = Focus::default();
         for &command in Command::ALL {
             let state = Action::Reader(command).state(empty);
-            assert_eq!(
-                state.enabled,
-                matches!(command, Settings | Fullscreen | OpenFile)
-            );
+            assert_eq!(state.enabled, matches!(command, Settings | OpenFile));
         }
         let pdf = Focus {
             document: Some(3),

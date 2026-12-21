@@ -16,7 +16,7 @@ use super::{
     checkpoint::{NotReopened, PaneState, Stored, Workspace},
     close::{Confirmations, Decision, Scope},
     document::SharedDocument,
-    layout::{Direction, Node, Orientation},
+    layout::{Direction, Node, Orientation, SASH},
     model::{Model, Pane, Removed, new_id},
     session,
     tab_menu::{self, TabCommand},
@@ -412,6 +412,10 @@ pub struct WorkspaceWindow {
 /// Minimum logical window size that keeps the collapsed desktop toolbar (`ToolbarLayout::for_width(480)`),
 /// status bar, and Linux CSD inset free of clipping or overlap.
 const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
+
+/// The least a pane's strip needs beside the window's controls: the list
+/// padding, one tab at its minimum width, New Tab and Split View.
+const STRIP_MIN: f32 = 164.;
 
 /// Scrolls an overflowing horizontal tab list from either horizontal or vertical
 /// wheel deltas; returns `true` when the strip overflows and handled the wheel.
@@ -1220,6 +1224,7 @@ impl WorkspaceWindow {
             let menu_bar = menu_bar.map(|slot| {
                 div()
                     .id("window-menu-bar-slot")
+                    .debug_selector(|| "window-menu-bar-slot".to_owned())
                     .occlude()
                     .flex()
                     .flex_none()
@@ -1294,6 +1299,33 @@ impl WorkspaceWindow {
                 cx.defer(shell::menus);
             }
         }
+    }
+
+    /// The panes on screen: the active one alone in fullscreen, the maximized
+    /// one, else the whole layout.
+    fn shown_layout(&self, window: &Window) -> Node {
+        if shell::fullscreen(window) {
+            return Node::leaf(&self.model.active_pane);
+        }
+        match &self.maximized_pane {
+            Some(pane) => Node::leaf(pane),
+            None => self.model.layout.clone(),
+        }
+    }
+
+    /// The width the title row can give the in-window menu bar without taking
+    /// the top right pane's first tab and its buttons.
+    fn menu_bar_room(&self, assistant: Pixels, window: &Window, cx: &App) -> Pixels {
+        let layout = self.shown_layout(window);
+        let (start, end) = self.frame.reserve(window, px(0.));
+        let width = window.viewport_size().width - assistant;
+        let pane = px(layout.top_right_width(f32::from(width)));
+        let start = if matches!(layout, Node::Leaf { .. }) {
+            start
+        } else {
+            px(0.)
+        };
+        pane + assistant - start - end - px(STRIP_MIN * cx.global::<Settings>().active.scale())
     }
 
     fn reconcile_maximized_pane(&mut self) {
@@ -2957,7 +2989,7 @@ impl WorkspaceWindow {
         let strings = settings.active.strings.clone();
         let scale = settings.active.scale();
         // The top panes' strips are the title row of a drawn frame (`--pane-tab-start/end`).
-        let (top, left_edge, right_edge) = self.model.layout.edges(&pane.id);
+        let (top, left_edge, right_edge) = self.shown_layout(window).edges(&pane.id);
         let title_row = top && self.frame.drawn(window);
         let (reserve_start, reserve_end) = if title_row {
             self.frame.reserve(window, self.menu_bar_width)
@@ -3280,6 +3312,7 @@ impl WorkspaceWindow {
         }
         let pane_id = pane.id.clone();
         let new_tab = div()
+            .debug_selector(|| format!("new-tab-{}", pane.id))
             .occlude()
             .flex_none()
             .self_center()
@@ -3371,41 +3404,6 @@ impl WorkspaceWindow {
                 .size_full(),
             );
 
-        // End-of-title-row sidebar toggle reusing Track E's `toggle-sidebar` command (#2742).
-        let sidebar_toggle = (top && right_edge).then(|| {
-            let action = Action::Reader(Command::ToggleSidebar);
-            let focus = self
-                .active_viewer()
-                .map(|viewer| viewer.read(cx).menu_focus(window, cx).0)
-                .unwrap_or_default();
-            let state = action.state(focus);
-            let label = strings.text("toolbar.toggleSidebar").to_owned();
-            let shortcut = action.hint();
-            let active = state.selected;
-            let enabled = state.enabled;
-            div()
-                .debug_selector(|| "title-row-sidebar-toggle".to_owned())
-                .occlude()
-                .flex_none()
-                .self_center()
-                .mr(px(tokens::SPACE_SM * scale))
-                .child(
-                    ui::IconButton::new("title-row-sidebar-toggle", "ph:sidebar-simple", label)
-                        .shortcut(shortcut)
-                        .selected(active)
-                        .disabled(!enabled)
-                        .size(px(action_size))
-                        .icon_size(px(14. * scale))
-                        .radius(px(tokens::CONTROL_RADIUS))
-                        .icon_color(if active { theme.primary } else { theme.dimmed })
-                        .hover_bg(theme.subtle_hover)
-                        .hover_fg(theme.text)
-                        .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                            workspace.dispatch_viewer_action(action, Origin::Toolbar, window, cx);
-                        })),
-                )
-        });
-
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
             .debug_selector(|| format!("tabs-{}", pane.id))
@@ -3427,8 +3425,7 @@ impl WorkspaceWindow {
                     .child(list)
                     .child(new_tab),
             )
-            .child(split_trigger)
-            .children(sidebar_toggle);
+            .child(split_trigger);
         if title_row {
             strip = chrome::drag_area(strip, &self.title_drag);
         } else {
@@ -3500,7 +3497,8 @@ impl WorkspaceWindow {
                     window.prevent_default();
                 }),
             )
-            .child(strip)
+            // Fullscreen is Stable's Zen mode: the page without its chrome.
+            .children((!shell::fullscreen(window)).then_some(strip))
             .child(
                 div()
                     .debug_selector(|| format!("content-{}", pane.id))
@@ -3720,8 +3718,8 @@ impl WorkspaceWindow {
                     .flex_none()
                     .bg(theme.border)
                     .hover(move |s| s.bg(theme.primary.opacity(0.6)))
-                    .when(horizontal, |d| d.w(px(4.)).h_full().cursor_col_resize())
-                    .when(!horizontal, |d| d.h(px(4.)).w_full().cursor_row_resize())
+                    .when(horizontal, |d| d.w(px(SASH)).h_full().cursor_col_resize())
+                    .when(!horizontal, |d| d.h(px(SASH)).w_full().cursor_row_resize())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
@@ -3791,24 +3789,27 @@ impl Render for WorkspaceWindow {
         self.sync_menus(window, cx);
         self.sync_toasts(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let layout = match &self.maximized_pane {
-            Some(pane) => Node::leaf(pane),
-            None => self.model.layout.clone(),
-        };
+        let zen = shell::fullscreen(window);
+        let layout = self.shown_layout(window);
+        // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
+        let assistant = (!zen)
+            .then(|| {
+                crate::assistant::panel::mount(
+                    self.model.active_tab().cloned(),
+                    self.active_viewer().cloned(),
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
+        self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
+        let room = self.menu_bar_room(self.assistant_reserve, window, cx);
         let menu_bar = self
             .frame
             .drawn(window)
-            .then(|| chrome::menu_bar_slot(theme, window, cx))
+            .then(|| chrome::menu_bar_slot(theme, room, window, cx))
             .flatten();
         self.menu_bar_width = menu_bar.as_ref().map_or(px(0.), |slot| slot.width);
-        // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
-        let assistant = crate::assistant::panel::mount(
-            self.model.active_tab().cloned(),
-            self.active_viewer().cloned(),
-            window,
-            cx,
-        );
-        self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
         let assistant = assistant.map(|(panel, _)| {
             let (_, end) = self.frame.reserve(window, self.menu_bar_width);
             div()
@@ -4110,7 +4111,7 @@ mod tests {
             px(644.)
         );
         // With the assistant expanded (388 px) under a wide DE/FR/RU menu bar (680 px),
-        // the pane reserves the remaining 292 px so split/sidebar buttons never cover the bar.
+        // the pane reserves the remaining 292 px so split buttons never cover the bar.
         assert_eq!(
             pane_title_row_reserve_end(true, px(680.), px(388.)),
             px(292.)
