@@ -316,3 +316,35 @@ fn whitens_paper_away_from_marks_and_keeps_every_mark_pixel() {
     assert_eq!(page.get(290, 290), 255, "the paper cloud stayed");
     assert_eq!(page.get(300, 140), 255, "plain paper was not whitened");
 }
+
+#[test]
+fn a_row_wide_owned_band_takes_the_paper_above_and_below_it() {
+    // A scanner bar across the whole sheet, owned by a tail zone, on paper
+    // that shades from 230 above it to 240 below it.
+    let mut page = GrayImage::new(60, 40, 230);
+    fill(&mut page, 0..60, 34..40, 240);
+    fill(&mut page, 0..60, 30..34, 10);
+    let mut owned = BinaryImage::new(60, 40);
+    for y in 29..35 {
+        for x in 0..60 {
+            owned.set(x, y, true);
+        }
+    }
+    paint_owned_as_paper(&mut page, None, &owned);
+    for x in [0, 30, 59] {
+        for y in 29..35 {
+            let value = page.get(x, y);
+            assert!(
+                (230..=240).contains(&value),
+                "owned pixel ({x}, {y}) kept {value}"
+            );
+        }
+        assert!(
+            page.get(x, 29) <= page.get(x, 34),
+            "paper tone runs top to bottom"
+        );
+    }
+    // Unowned paper and marks elsewhere are untouched.
+    assert_eq!(page.get(10, 10), 230);
+    assert_eq!(page.get(10, 38), 240);
+}
