@@ -77,6 +77,10 @@ describe('prune-main-caches classification', () => {
             ),
         ).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('electron-native-v2-ubuntu-26.04-Linux-X64-abcdef')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('pnpm-store-v2-Linux-arm64-642fc4d8058e8d73')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('pnpm-store-v2-macOS-arm64-642fc4d8058e8d73')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('pnpm-store-v2-Windows-arm64-642fc4d8058e8d73')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('electron-bin-v2-macOS-ARM64-44.9.1')).toMatch(/^retired:/u);
     });
 
     it('never classifies lookup-only WASM, apt, toolchain, pnpm, gradle, or unknown caches', () => {

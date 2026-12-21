@@ -101,19 +101,58 @@ function normalizeWrapperFlagRoot(value, projectRoot) {
 }
 
 /**
- * Cargo decides what is fresh without seeing the flags the rustc wrapper adds,
- * so it keeps reusing crates compiled under other flags, such as ones from
- * before the toolchain paths were remapped. A target's release folder is kept
- * only while the wrapper and its flags are those it was built with.
- * @param {{env: NodeJS.ProcessEnv, projectRoot: string, rustTarget?: string, targetDirectory: string}} options
+ * Computes the normalized wrapper-flag identity hash used to guard a Cargo
+ * profile directory against mixing objects built with different wrapper flags.
+ * @param {{env: NodeJS.ProcessEnv, projectRoot: string}} options
  */
-export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustTarget, targetDirectory }) {
+export function computeCargoWrapperFlagsIdentity({ env, projectRoot }) {
     const normalizedFlags = WRAPPER_FLAG_KEYS.map((key) => normalizeWrapperFlagRoot(env[key] ?? null, projectRoot));
     const hash = createHash('sha256').update(JSON.stringify(normalizedFlags));
     for (const file of WRAPPER_FILES) {
         hash.update(readFileSync(path.join(projectRoot, 'scripts', 'lib', file)));
     }
-    const identity = hash.digest('hex');
+    return hash.digest('hex');
+}
+
+function writeStampAtomic(stampPath, identity) {
+    mkdirSync(path.dirname(stampPath), { recursive: true });
+    const tempStampPath = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tempStampPath, identity);
+        renameSync(tempStampPath, stampPath);
+    } finally {
+        rmSync(tempStampPath, { force: true });
+    }
+}
+
+function resolveWrapperFlagsMirrorStampPath({ env, profileDirectory, projectRoot, targetDirectory }) {
+    const mirrorRoot = env.EVB_WRAPPER_FLAGS_MIRROR_DIR?.trim();
+    if (!mirrorRoot) {
+        return null;
+    }
+    const relativeProfile = path.relative(path.resolve(targetDirectory), path.resolve(profileDirectory));
+    if (!relativeProfile || relativeProfile.startsWith('..') || path.isAbsolute(relativeProfile)) {
+        return null;
+    }
+    return path.join(path.resolve(projectRoot, mirrorRoot), relativeProfile, '.evb-wrapper-flags');
+}
+
+/**
+ * Cargo decides what is fresh without seeing the flags the rustc wrapper adds,
+ * so it keeps reusing crates compiled under other flags, such as ones from
+ * before the toolchain paths were remapped. A target's release folder is kept
+ * only while the wrapper and its flags are those it was built with.
+ *
+ * When `EVB_WRAPPER_FLAGS_MIRROR_DIR` is set (for CI caches where
+ * `Swatinem/rust-cache` strips non-Cargo files directly under
+ * `target/<profile>`), the stamp is mirrored outside `target/` inside the same
+ * cache archive. A missing in-target stamp is restored only when the mirrored
+ * stamp matches `identity`; a mismatched or missing mirror still discards the
+ * profile directory.
+ * @param {{env: NodeJS.ProcessEnv, projectRoot: string, rustTarget?: string, targetDirectory: string}} options
+ */
+export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustTarget, targetDirectory }) {
+    const identity = computeCargoWrapperFlagsIdentity({ env, projectRoot });
     const profileDirectory = path.dirname(
         getCargoArtifactPath({
             fileName: 'wrapper-flags',
@@ -122,24 +161,45 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
         }),
     );
     const stampPath = path.join(profileDirectory, '.evb-wrapper-flags');
+    const mirrorStampPath = resolveWrapperFlagsMirrorStampPath({
+        env,
+        profileDirectory,
+        projectRoot,
+        targetDirectory,
+    });
+
+    let stampExists = false;
     try {
-        if (readFileSync(stampPath, 'utf8') === identity) {
+        const existingStamp = readFileSync(stampPath, 'utf8');
+        stampExists = true;
+        if (existingStamp === identity) {
+            if (mirrorStampPath) {
+                writeStampAtomic(mirrorStampPath, identity);
+            }
             return;
         }
     } catch {
-        // Missing or unreadable stamp means the profile directory must be refreshed.
+        // Missing or unreadable stamp: fall through to mirror check or refresh.
     }
+
+    if (!stampExists && mirrorStampPath && existsSync(profileDirectory)) {
+        try {
+            if (readFileSync(mirrorStampPath, 'utf8') === identity) {
+                writeStampAtomic(stampPath, identity);
+                return;
+            }
+        } catch {
+            // Missing or unreadable mirror stamp means the profile directory must be refreshed.
+        }
+    }
+
     rmSync(profileDirectory, {
         force: true,
         recursive: true,
     });
-    mkdirSync(profileDirectory, { recursive: true });
-    const tempStampPath = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        writeFileSync(tempStampPath, identity);
-        renameSync(tempStampPath, stampPath);
-    } finally {
-        rmSync(tempStampPath, { force: true });
+    writeStampAtomic(stampPath, identity);
+    if (mirrorStampPath) {
+        writeStampAtomic(mirrorStampPath, identity);
     }
 }
 

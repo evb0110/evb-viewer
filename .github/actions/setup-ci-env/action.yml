@@ -309,7 +309,7 @@ runs:
         fi
 
     - name: Save Electron archives on main
-      if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && github.ref == 'refs/heads/main' && steps.electron-bin-cache.outputs.cache-hit != 'true'
+      if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.electron-bin-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/electron
@@ -389,7 +389,7 @@ runs:
       run: pnpm store prune
 
     - name: Verify the pnpm store is populated on main
-      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
+      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
       id: pnpm-store-ready
       shell: bash
       env:
@@ -417,7 +417,7 @@ runs:
         '
 
     - name: Save the pnpm store on main
-      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-ready.outputs.populated == 'true'
+      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-ready.outputs.populated == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
@@ -552,7 +552,7 @@ runs:
         workspaces: native -> target
         cache-all-crates: 'true'
         cache-directories: .tmp/rust-wasm-wrapper-flags
-        save-if: ${{ inputs.wasm-fast-pr == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        save-if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.workflow != 'Release' }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'

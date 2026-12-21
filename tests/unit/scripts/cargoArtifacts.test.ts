@@ -149,6 +149,65 @@ describe('Cargo artifact staging', () => {
         }
     });
 
+    it('restores a stripped wrapper-flags stamp from the cache mirror only when flags match', async () => {
+        const tempRoot = await mkdtemp(path.join(tmpdir(), 'cargo-wrapper-mirror-'));
+        try {
+            const targetDirectory = path.join(tempRoot, 'native', 'target');
+            const mirrorDir = path.join(tempRoot, '.tmp', 'cargo-wrapper-flags');
+            const crate = getCargoArtifactPath({
+                fileName: 'deps/libcrate.rlib',
+                targetDirectory,
+            });
+            const profileStamp = path.join(path.dirname(path.dirname(crate)), '.evb-wrapper-flags');
+
+            // Initial build records both the in-target stamp and the cache mirror stamp.
+            discardCargoBuildFromOtherWrapperFlags({
+                env: {
+                    EVB_CARGO_RUSTFLAGS: '["--remap-path-prefix=/a=/b"]',
+                    EVB_WRAPPER_FLAGS_MIRROR_DIR: mirrorDir,
+                },
+                projectRoot: process.cwd(),
+                targetDirectory,
+            });
+            await mkdir(path.dirname(crate), { recursive: true });
+            await writeFile(crate, 'cached-under-flags-b');
+
+            // Simulate Swatinem/rust-cache cleanup stripping top-level files from target/release.
+            await rm(profileStamp, { force: true });
+            expect(existsSync(profileStamp)).toBe(false);
+
+            // Restoring with identical flags preserves compiled deps and recreates the in-target stamp.
+            discardCargoBuildFromOtherWrapperFlags({
+                env: {
+                    EVB_CARGO_RUSTFLAGS: '["--remap-path-prefix=/a=/b"]',
+                    EVB_WRAPPER_FLAGS_MIRROR_DIR: mirrorDir,
+                },
+                projectRoot: process.cwd(),
+                targetDirectory,
+            });
+            expect(await readFile(crate, 'utf8')).toBe('cached-under-flags-b');
+            expect(existsSync(profileStamp)).toBe(true);
+
+            // Simulate Swatinem/rust-cache stripping the in-target stamp again, then restoring under different flags.
+            await rm(profileStamp, { force: true });
+            discardCargoBuildFromOtherWrapperFlags({
+                env: {
+                    EVB_CARGO_RUSTFLAGS: '["--remap-path-prefix=/a=/different"]',
+                    EVB_WRAPPER_FLAGS_MIRROR_DIR: mirrorDir,
+                },
+                projectRoot: process.cwd(),
+                targetDirectory,
+            });
+            expect(existsSync(crate)).toBe(false);
+            expect(existsSync(profileStamp)).toBe(true);
+        } finally {
+            await rm(tempRoot, {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
+
     it('keeps a cloned target build across different worktree roots when normalized wrapper flags match', async () => {
         const tempRoot = await mkdtemp(path.join(tmpdir(), 'cargo-wrapper-worktrees-'));
         try {
