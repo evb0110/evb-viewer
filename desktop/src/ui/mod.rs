@@ -3,6 +3,7 @@
 //! colours through `shell::theme::Theme` and never names the library.
 pub mod chrome;
 pub mod menu;
+pub mod menu_bar;
 pub mod slider;
 pub mod tokens;
 pub mod tooltip;
@@ -75,6 +76,7 @@ pub fn install(cx: &mut App) {
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
     sync(cx);
     cx.observe_global::<Settings>(sync).detach();
+    menu_bar::install(cx);
 }
 
 /// The Phosphor icon drawn for a library component's own icon (D32: its Lucide set never
