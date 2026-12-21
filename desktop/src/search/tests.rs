@@ -21,6 +21,9 @@ root = pathlib.Path(__file__).parent
 request = json.loads(sys.stdin.readline())
 options = request["job"]["options"]
 if options["op"] == "index":
+    if not (root / "building").exists():
+        (root / "building").touch()
+        time.sleep(30)
     (root / "built").touch(exist_ok=False)
     (pathlib.Path(request["scratch"]) / "index").touch()
     print(json.dumps({"type":"result","result":{"output":"index","report":{"op":"coverage"}}}))
@@ -50,7 +53,20 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         .connect(source.clone(), "test", engine.clone())
         .unwrap();
     let (other, mut second) = pool.connect(source, "test", engine).unwrap();
+    let wait_for = |file| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join(file).exists() {
+            assert!(Instant::now() < deadline, "no {file} from the engine");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Leaving the first pane cancels even a running index build. The other
+    // pane can warm it from scratch and both reuse that one completed index.
+    search.warm();
+    wait_for("building");
+    search.cancel();
     other.warm();
+    wait_for("built");
     let send = |generation, text: &str| {
         search.query(Request {
             generation,
@@ -62,11 +78,7 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         });
     };
     send(1, "slow");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !dir.path().join("active").exists() {
-        assert!(Instant::now() < deadline, "first lookup did not start");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_for("active");
     // A linked pane can use the same generation. Its query stays queued.
     other.query(Request {
         generation: 1,
@@ -95,7 +107,6 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         second.try_recv(),
         Ok(Event::Results { generation: 1, .. })
     ));
-    assert!(dir.path().join("built").exists());
 }
 
 #[derive(Deserialize)]

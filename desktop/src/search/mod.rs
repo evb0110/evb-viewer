@@ -458,11 +458,11 @@ impl Index {
                     }
                 }
             }
-            let Some(request) = &work.request else {
+            let (Some(request), Some(index)) = (&work.request, &index) else {
                 continue;
             };
             let generation = request.generation;
-            let answer = worker.lookup(index.as_deref().unwrap(), request);
+            let answer = worker.lookup(index, request);
             if worker.cancelled() {
                 continue;
             }
