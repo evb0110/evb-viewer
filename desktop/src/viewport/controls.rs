@@ -36,7 +36,6 @@ mod optimize;
 mod output;
 mod protected;
 mod settings_page;
-mod sheet;
 mod status_bar;
 mod view;
 

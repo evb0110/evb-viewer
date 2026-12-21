@@ -1842,8 +1842,7 @@ impl Viewer {
             return Some(self.protected_overlay(dialog, window, cx));
         }
         if let Panel::Combine(combine) = &dialog.panel {
-            let sheet = self.combine_sheet(combine, cx);
-            return Some(self.sheet_overlay(dialog, sheet, window, cx));
+            return Some(self.combine_overlay(dialog, combine, window, cx));
         }
         if let Panel::Optimize(optimize) = &dialog.panel {
             return Some(self.optimize_overlay(dialog, optimize, window, cx));

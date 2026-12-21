@@ -3,15 +3,19 @@
 //! gives every image page the A4 width, and Combine makes one PDF with progress and Cancel (Escape).
 //! The result opens as a new unsaved document in a tab in front; nothing is written next to the inputs
 //! until the reader saves it. D28: a list dialog, not a page; no drag and drop, no camera.
-use super::{Dialog, Panel, Viewer, sheet::Sheet};
+use super::{Dialog, Panel, Viewer};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
     pilot_edit::{PilotEdit, combine},
-    shell::settings::Settings,
+    shell::{settings::Settings, theme::Theme},
+    ui,
     workspace::{document, session},
 };
-use gpui::{App, Context, KeyDownEvent, PathPromptOptions, Window};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent,
+    PathPromptOptions, Role, SharedString, Window, div, prelude::*, px,
+};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -312,14 +316,24 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn combine_sheet(&self, dialog: &CombineDialog, cx: &App) -> Sheet {
-        let strings = &cx.global::<Settings>().active.strings;
-        let mut rows: Vec<(String, String)> = dialog
+    pub(super) fn combine_overlay(
+        &self,
+        shell: &Dialog,
+        dialog: &CombineDialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let strings = &active.strings;
+        let theme = Theme::new(active.dark);
+        let max_body_height = (f32::from(window.viewport_size().height) - 220.0).max(160.0);
+        let mut body_rows: Vec<(usize, String, String)> = dialog
             .files
             .iter()
             .enumerate()
             .map(|(index, file)| {
                 (
+                    index,
                     file.file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
@@ -328,22 +342,83 @@ impl Viewer {
                 )
             })
             .collect();
+        let files = dialog.files.len();
         let add = if dialog.files.is_empty() {
             "combinePdf.chooseFiles"
         } else {
             "combinePdf.addMore"
         };
-        rows.push((text(cx, add), String::new()));
-        rows.push((
+        body_rows.push((files, text(cx, add), String::new()));
+        body_rows.push((
+            files + 1,
             text(cx, "combinePdf.matchImagePageWidths"),
             if dialog.match_widths { "✓" } else { "—" }.into(),
         ));
-        let combine = match dialog.running {
+
+        let combine_index = files + 2;
+        let clear_index = files + 3;
+        let combine_label = match dialog.running {
             Some(_) => text(cx, "combinePdf.combining"),
             None => strings.count("combinePdf.combineCountAction", dialog.files.len()),
         };
-        rows.push((combine, String::new()));
-        rows.push((text(cx, "combinePdf.clear"), String::new()));
+        let clear_label = text(cx, "combinePdf.clear");
+        let can_combine = dialog.running.is_none() && !dialog.files.is_empty();
+        let can_clear = dialog.running.is_none() && !dialog.files.is_empty();
+
+        let mut list = div()
+            .id("combine-rows")
+            .role(Role::Group)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h_0()
+            .max_h(px(max_body_height))
+            .overflow_y_scroll()
+            .track_scroll(&shell.scroll);
+        for (index, label, value) in body_rows {
+            let selected = index == shell.selected;
+            list = list.child(
+                div()
+                    .id(("combine-row", index))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(if value.is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{label} {value}")
+                    }))
+                    .aria_selected(selected)
+                    .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .rounded_md()
+                    .px_2()
+                    .py_2()
+                    .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.selected))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .child(div().min_w_0().whitespace_normal().child(label))
+                    .child(div().flex_none().text_color(theme.primary).child(value))
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        if let Some(dialog) = &mut viewer.controls.dialog {
+                            dialog.selected = index;
+                        }
+                        viewer.activate_row(index, 1, window, cx)
+                    })),
+            );
+        }
+
+        // Secondary action left (`Clear`), primary action right (`Combine`).
+        let footer_selected = if shell.selected == clear_index {
+            Some(0)
+        } else if shell.selected == combine_index {
+            Some(1)
+        } else {
+            None
+        };
         let status = match &dialog.running {
             Some((_, done, total)) => Some((
                 format!(
@@ -360,13 +435,68 @@ impl Viewer {
                 .clone()
                 .or_else(|| Some((text(cx, "combinePdf.outputHint"), false))),
         };
-        Sheet {
-            title: text(cx, "combinePdf.title"),
-            description: text(cx, "combinePdf.dropDescription"),
-            rows,
-            status,
-            extra: None,
-            width: 480.,
+
+        let entity = cx.entity();
+        let on_dismiss = entity.clone();
+        let on_clear = entity.clone();
+        let on_combine = entity;
+        let mut modal = ui::Dialog::new(&shell.focus, text(cx, "combinePdf.title"))
+            .description(text(cx, "combinePdf.dropDescription"))
+            .width(480.)
+            .keyboard(false)
+            .selected(footer_selected)
+            .on_dismiss(text(cx, "common.close"), move |window, cx| {
+                on_dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            })
+            .button(
+                ui::DialogButton::secondary(clear_label, move |window, cx| {
+                    on_clear.update(cx, |viewer, cx| {
+                        if let Some(dialog) = &mut viewer.controls.dialog {
+                            dialog.selected = clear_index;
+                        }
+                        viewer.activate_row(clear_index, 1, window, cx)
+                    })
+                })
+                .disabled(!can_clear),
+            )
+            .button(
+                ui::DialogButton::primary(combine_label, move |window, cx| {
+                    on_combine.update(cx, |viewer, cx| {
+                        if let Some(dialog) = &mut viewer.controls.dialog {
+                            dialog.selected = combine_index;
+                        }
+                        viewer.activate_row(combine_index, 1, window, cx)
+                    })
+                })
+                .disabled(!can_combine),
+            )
+            .child(list);
+        if let Some((line, warning)) = status {
+            modal = modal.child(
+                div()
+                    .id("combine-status")
+                    .role(if warning { Role::Alert } else { Role::Status })
+                    .aria_label(SharedString::from(line.clone()))
+                    .text_color(if warning { theme.warning } else { theme.text })
+                    .whitespace_normal()
+                    .child(line),
+            );
         }
+        modal.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn combine_dialog_renders_through_ui_dialog_and_dismisses(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.show_panel(Panel::Combine(CombineDialog::new()), window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            viewer.dismiss(window, cx);
+            assert!(viewer.overlay(window, cx).is_none());
+        });
     }
 }
