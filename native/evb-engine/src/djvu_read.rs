@@ -164,6 +164,10 @@ pub struct DjvuPageSizeReport {
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
+    /// The turn that made the page upright, for the view session only: the
+    /// page-sizes reply does not carry it.
+    #[serde(skip)]
+    pub rotation: u16,
 }
 
 #[derive(Serialize)]
@@ -570,6 +574,7 @@ impl DjvuSource {
             width: u32::try_from(info.width)?,
             height: u32::try_from(info.height)?,
             dpi: u32::from(info.dpi),
+            rotation: info.rotation,
         })
     }
 }
@@ -678,6 +683,12 @@ fn parse_page_head(head: &[u8]) -> Option<DjvuPageSizeReport> {
             width: u32::from(if swap { raw_h } else { raw_w }),
             height: u32::from(if swap { raw_w } else { raw_h }),
             dpi,
+            rotation: match orientation {
+                6 => 90,
+                2 => 180,
+                5 => 270,
+                _ => 0,
+            },
         });
     }
     if matches!(form_type, b"BM44" | b"PM44") && matches!(first_chunk, b"BM44" | b"PM44") {
@@ -696,6 +707,7 @@ fn parse_page_head(head: &[u8]) -> Option<DjvuPageSizeReport> {
             width: u32::from(width),
             height: u32::from(height),
             dpi: IW44_DEFAULT_DPI,
+            rotation: 0,
         });
     }
     None

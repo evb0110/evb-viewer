@@ -1051,7 +1051,7 @@ impl Viewer {
     pub(super) fn djvu_marks(
         &self,
         view: &crate::viewport_djvu::Djvu,
-    ) -> Vec<(u32, Vec<[f64; 8]>, bool)> {
+    ) -> Vec<(u32, crate::viewport_djvu::Quads, bool)> {
         let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
             return Vec::new();
         };
