@@ -387,7 +387,10 @@ fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
     assert_eq!(text.cursor(pointer(450., 92.)), gpui::CursorStyle::Arrow);
     text.begin(from, 1);
     let link = text.release(pointer(113., 96.)).unwrap();
-    assert_eq!(text.link_target(link), Some(2));
+    assert_eq!(
+        text.link_target(link),
+        Some(layer::LinkTarget::Page(2, Default::default()))
+    );
     assert!(text.copy_text().is_empty());
     let mut after_jump = text.clone();
     after_jump.place(std::iter::empty());
@@ -553,11 +556,17 @@ fn tab_visits_only_visible_resolved_links_and_retires_the_departing_page() {
     assert!(text.step_link(false, visible));
     assert!(text.step_link(false, visible));
     let c = text.leave_link().unwrap();
-    assert_eq!(text.link_target(c), Some(4));
+    assert_eq!(
+        text.link_target(c),
+        Some(layer::LinkTarget::Page(4, Default::default()))
+    );
     text.focus_link(c);
     assert!(text.step_link(true, visible));
     let a = text.leave_link().unwrap();
-    assert_eq!(text.link_target(a), Some(2));
+    assert_eq!(
+        text.link_target(a),
+        Some(layer::LinkTarget::Page(2, Default::default()))
+    );
     text.focus_link(a);
     assert!(text.step_link(true, visible));
     assert!(text.leave_link().is_none());

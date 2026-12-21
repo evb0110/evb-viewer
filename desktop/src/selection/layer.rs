@@ -513,7 +513,7 @@ impl Layer {
     }
 
     pub fn target_at(&self, position: Point<Pixels>) -> Option<LinkTarget> {
-        self.target(self.link_key(position)?)
+        self.link_target(self.link_key(position)?)
     }
 
     pub fn cursor(&self, position: Point<Pixels>) -> gpui::CursorStyle {
@@ -556,14 +556,7 @@ impl Layer {
         )
     }
 
-    pub fn link_target(&self, key: LinkKey) -> Option<usize> {
-        match self.target(key)? {
-            LinkTarget::Page(page, _) => Some(page),
-            _ => None,
-        }
-    }
-
-    pub fn target(&self, key: LinkKey) -> Option<LinkTarget> {
+    pub fn link_target(&self, key: LinkKey) -> Option<LinkTarget> {
         match &self.pages.get(&key.page)?.links.get(key.index)?.target {
             Target::Ready(target) => Some(target.clone()),
             _ => None,

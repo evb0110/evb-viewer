@@ -1,6 +1,73 @@
 use super::*;
+use crate::selection::layer::LinkTarget;
+
+/// A point in the currently painted page. The context menu captures the
+/// revision with its page targets when it opens.
+pub(super) struct PointHit {
+    pub page: usize,
+    pub page_point: [f64; 2],
+    pub annotation: Option<String>,
+    pub selected_text: bool,
+    pub link: Option<LinkTarget>,
+}
 
 impl Viewer {
+    pub(super) fn point_hit(&self, position: Point<Pixels>) -> Option<PointHit> {
+        let doc = self.document.as_ref()?;
+        let (page, page_point) = doc.text.pdf_point(position)?;
+        let marker = crate::pilot_edit::geometry::marker_point(doc.pages[page - 1], page_point);
+        let annotation = doc
+            .edits
+            .as_ref()
+            .and_then(|edits| edits.entity_at(page as u32 - 1, marker, doc.annotation_slop(page)))
+            .map(|entity| entity.identity.id.clone());
+        Some(PointHit {
+            page,
+            page_point,
+            annotation,
+            selected_text: doc.text.selected_at(position),
+            link: doc.text.target_at(position),
+        })
+    }
+
+    pub(super) fn activate_link(
+        &mut self,
+        target: LinkTarget,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use LinkTarget::*;
+        let (number, at) = match target {
+            External(url) => {
+                cx.open_url(url.as_str());
+                return;
+            }
+            Page(number, dest) => {
+                let Some(page) = self.pages().get(number - 1) else {
+                    return;
+                };
+                (number, dest.fraction(*page, self.rotation))
+            }
+            NextPage => (self.page + 1, None),
+            PrevPage => (self.page - 1, None),
+            FirstPage => (1, None),
+            LastPage => (self.pages().len(), None),
+        };
+        if !(1..=self.pages().len()).contains(&number) {
+            return;
+        }
+        self.input("link", json!({"page":number, (source):true}));
+        self.follow_link(number, cx);
+        if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {
+            let anchor = Anchor {
+                affinity: layout::Affinity::Center,
+                page_y_fraction: fraction,
+                ..Anchor::page_start(self.geometry_page(number))
+            };
+            self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        }
+    }
+
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
         area.on_mouse_down(
             MouseButton::Left,
@@ -97,6 +164,12 @@ impl Viewer {
     }
 
     fn press_text(&mut self, event: &MouseDownEvent) {
+        if self.log.is_some()
+            && let Some(hit) = self.point_hit(event.position)
+        {
+            self.record(json!({"event":"page-pointer","page":hit.page,"point":hit.page_point,
+                "annotation":hit.annotation.is_some(),"selected":hit.selected_text,"link":hit.link.is_some()}));
+        }
         let Some(document) = &mut self.document else {
             return;
         };
@@ -118,10 +191,9 @@ impl Viewer {
             return;
         }
         if let Some(key) = doc.text.release(position)
-            && let Some(page) = doc.text.link_target(key)
+            && let Some(target) = doc.text.link_target(key)
         {
-            self.input("link", json!({"page":page}));
-            self.follow_link(page, cx);
+            self.activate_link(target, "pointer", cx);
         }
         cx.notify();
     }
@@ -271,5 +343,73 @@ mod pointer_tests {
             );
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use crate::selection::tests::linked_page;
+
+    #[gpui::test]
+    fn a_named_link_lands_at_the_pdf_coordinate_during_a_coast(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut text = linked_page(json!([
+                {"subtype":"Link","id":"name","rect":[100,680,150,720],"dest":"anchor"}
+            ]));
+            text.request(2, 1);
+            text.receive(
+                2,
+                2,
+                PageData::decode(json!({
+                    "kind":"destination", "destination":[2,{"name":"XYZ"},null,594,null]
+                })),
+            );
+            viewer.document.as_mut().unwrap().text = text;
+            let packet = ScrollEvent {
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Touch,
+                ..Default::default()
+            };
+            viewer.on_wheel(&packet, cx);
+            let hit = viewer.point_hit(point(px(120.), px(92.))).unwrap();
+            assert_eq!((hit.page, hit.page_point), (1, [120., 700.]));
+            viewer.activate_link(hit.link.unwrap(), "pointer", cx);
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let rect = geometry.page_rects[2];
+            assert!((viewer.scroll.top - (rect.top + rect.height * 0.25)).abs() < 0.01);
+            let landing = viewer.scroll;
+            viewer.on_wheel(&packet, cx);
+            assert_eq!(viewer.scroll, landing);
+        });
+    }
+
+    #[gpui::test]
+    fn link_actions_use_the_active_page_and_a_normalized_url(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.jump(2);
+            for (target, page) in [
+                (LinkTarget::NextPage, 3),
+                (LinkTarget::PrevPage, 2),
+                (LinkTarget::LastPage, 4),
+                (LinkTarget::FirstPage, 1),
+            ] {
+                viewer.activate_link(target, "keyboard", cx);
+                assert_eq!(viewer.page, page);
+            }
+            let text = linked_page(json!([
+                {"subtype":"Link","id":"uri","rect":[100,680,150,720],"url":" HTTP://EXAMPLE.INVALID:80/a b "}
+            ]));
+            viewer.activate_link(
+                text.target_at(point(px(120.), px(92.))).unwrap(),
+                "a11y",
+                cx,
+            );
+        });
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("http://example.invalid/a%20b")
+        );
     }
 }
