@@ -507,22 +507,17 @@ fn windows_are_named_by_their_active_document(cx: &mut gpui::TestAppContext) {
             cx.active_window().map(|w| w.window_id()),
             Some(handles[1].window_id())
         );
-        let items = crate::workspace::actions::items(cx, |key| key.to_owned());
-        items
-            .window
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                gpui::MenuItem::Submenu(menu) => Some(
-                    menu.items
-                        .iter()
-                        .filter_map(|item| match item {
-                            gpui::MenuItem::Action { name, .. } => Some(name.to_string()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                _ => None,
+        let ctx = crate::workspace::actions::context(cx, |key| key.to_owned());
+        [ctx.move_targets, ctx.merge_targets]
+            .into_iter()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| match item {
+                        gpui::MenuItem::Action { name, .. } => Some(name.to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
     });

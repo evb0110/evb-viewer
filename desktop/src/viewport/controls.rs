@@ -284,7 +284,19 @@ impl Viewer {
             sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
             exporting_docx: self.exporting_docx(),
+            selected_page_count: self.rail.selection.pages.len(),
+            total_pages: self.pages().len(),
         }
+    }
+
+    pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
+        let focus = self.focus_state(window, cx);
+        let (scan_undo, scan_redo) = if self.scan_focused(window) {
+            self.scan_history_available(cx)
+        } else {
+            (false, false)
+        };
+        (focus, scan_undo, scan_redo)
     }
 
     /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
@@ -376,17 +388,6 @@ impl Viewer {
         }
         self.show_panel(Panel::Choices { title, rows }, window, cx);
         true
-    }
-
-    /// The window's menu runs one of this view's own commands, as its menu row would.
-    pub(crate) fn menu_command(
-        &mut self,
-        action: Action,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = self.document.as_ref().map(|doc| doc.id);
-        self.dispatch(action, Origin::Menu, target, window, cx);
     }
 
     /// The file this view's document was opened from or last saved to.

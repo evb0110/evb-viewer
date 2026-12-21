@@ -1,6 +1,411 @@
-//! Window activation can leave the entire native menu unchanged. Compare with
-//! the installed menu, including action payloads such as a recent file's path.
-use gpui::{Menu, MenuItem, OwnedMenu, OwnedMenuItem};
+//! Capability-driven native and in-window application menus (`electron/menu.ts`,
+//! C4, W31, W32). One builder constructs every menu on every OS from the active
+//! window's focus snapshot, and `matches` prevents unnecessary menu replacements
+//! so M24's guarantee of one live menu set holds.
+use super::{
+    catalog::{Command, Strings},
+    commands::{self, Action, Focus},
+};
+use crate::{field, layout::ViewMode};
+use gpui::{Menu, MenuItem, OsAction, OwnedMenu, OwnedMenuItem, SystemMenuType};
+
+/// The snapshot `build` reads to construct every top-level menu for the active
+/// window (or for the windowless macOS state when `has_window == false`).
+pub struct MenuContext {
+    pub is_mac: bool,
+    pub has_window: bool,
+    pub focus: Focus,
+    pub text_field_focused: bool,
+    pub scan_undo: bool,
+    pub scan_redo: bool,
+    pub updates_supported: bool,
+    pub recent: Vec<MenuItem>,
+    pub move_targets: Vec<MenuItem>,
+    pub merge_targets: Vec<MenuItem>,
+    pub has_other_windows: bool,
+}
+
+pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
+    let label = |key: &'static str| strings.text(key).to_owned();
+    let focus = ctx.focus;
+    let enabled = |action: Action| action.state(focus).enabled;
+    let open = focus.document.is_some();
+    let mut menus = Vec::with_capacity(9);
+
+    if ctx.is_mac {
+        let mut app_items = vec![
+            MenuItem::action(label("menu.about"), commands::About),
+            MenuItem::separator(),
+            MenuItem::action(label("toolbar.settings"), commands::Preferences),
+        ];
+        if ctx.updates_supported {
+            app_items.push(MenuItem::action(
+                label("menu.checkForUpdates"),
+                commands::CheckForUpdates,
+            ));
+        }
+        app_items.extend([
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(
+                format!("Hide {}", crate::version::product_name()),
+                commands::Hide,
+            ),
+            MenuItem::action("Hide Others", commands::HideOthers),
+            MenuItem::action("Show All", commands::ShowAll),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.quit"), commands::Quit),
+        ]);
+        menus.push(Menu::new(crate::version::product_name()).items(app_items));
+    }
+
+    // File menu (`electron/menu.ts::getFileMenu`).
+    let supports_save_as = focus.pdf || (!open && focus.dirty);
+    let mut file_items = vec![
+        MenuItem::action(label("menu.openFile"), commands::Open)
+            .disabled(ctx.has_window && !enabled(Action::Reader(Command::OpenFile))),
+        MenuItem::submenu(Menu::new(label("menu.openRecent")).items(ctx.recent)),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.save"), commands::Save)
+            .disabled(!enabled(Action::Reader(Command::Save))),
+    ];
+    if supports_save_as {
+        file_items.push(
+            MenuItem::action(label("menu.saveAs"), commands::SaveAs)
+                .disabled(!enabled(Action::Reader(Command::SaveAs))),
+        );
+    }
+    if open {
+        file_items.push(
+            MenuItem::action(label("menu.print"), commands::Print)
+                .disabled(!enabled(Action::Reader(Command::Print))),
+        );
+        file_items.push(
+            MenuItem::action(label("menu.printCurrentPage"), commands::PrintCurrentPage)
+                .disabled(!enabled(Action::Reader(Command::PrintCurrentPage))),
+        );
+        file_items.push(MenuItem::separator());
+    }
+    if focus.pdf {
+        let export_label = if focus.exporting_docx {
+            label("toolbar.cancelDocxExport")
+        } else {
+            label("menu.exportDocx")
+        };
+        file_items.push(
+            MenuItem::action(export_label, commands::ExportDocx)
+                .disabled(!enabled(Action::Reader(Command::ExportDocx))),
+        );
+    }
+    if open {
+        file_items.push(MenuItem::submenu(
+            Menu::new(label("menu.exportRaster")).items([
+                MenuItem::action(label("menu.exportImages"), commands::ExportImages)
+                    .disabled(!enabled(Action::ExportImages)),
+                MenuItem::action(label("menu.exportMultiPageTiff"), commands::ExportTiff)
+                    .disabled(!enabled(Action::ExportTiff)),
+            ]),
+        ));
+        if !focus.pdf {
+            file_items.push(
+                MenuItem::action(label("menu.convertToPdf"), commands::ConvertDjvu)
+                    .disabled(!enabled(Action::ConvertDjvu)),
+            );
+        }
+    }
+    if focus.pdf {
+        file_items.push(MenuItem::submenu(
+            Menu::new(label("menu.pdfMaintenance")).items([
+                MenuItem::action(label("menu.repairAndSave"), commands::RepairAndSave)
+                    .disabled(!enabled(Action::RepairAndSave)),
+                MenuItem::action(
+                    label("menu.optimizePdfForInteraction"),
+                    commands::OptimizePdf,
+                )
+                .disabled(!enabled(Action::Reader(Command::OptimizePdfForInteraction))),
+            ]),
+        ));
+    }
+    file_items.push(
+        MenuItem::action(label("menu.combineFiles"), commands::CombineFiles)
+            .disabled(ctx.has_window && !enabled(Action::CombineFiles)),
+    );
+    file_items.extend([
+        MenuItem::separator(),
+        MenuItem::action(label("menu.newTab"), commands::NewTab)
+            .disabled(ctx.has_window && !enabled(Action::NewTab)),
+        MenuItem::action(label("menu.closeTab"), commands::Close)
+            .disabled(!ctx.has_window || !enabled(Action::Close)),
+    ]);
+    if !ctx.is_mac {
+        file_items.extend([
+            MenuItem::separator(),
+            MenuItem::action(label("toolbar.settings"), commands::Preferences)
+                .disabled(ctx.has_window && !enabled(Action::Reader(Command::Settings))),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.quit"), commands::Quit),
+        ]);
+    }
+    menus.push(Menu::new(label("menu.file")).items(file_items));
+
+    // Edit menu (`electron/menu.ts::getEditMenu`). Undo/Redo stay enabled while
+    // a text field is focused or scan cleanup has history, and act on the field
+    // first before bubbling to the document.
+    let undo_enabled =
+        ctx.text_field_focused || ctx.scan_undo || enabled(Action::Reader(Command::Undo));
+    let redo_enabled =
+        ctx.text_field_focused || ctx.scan_redo || enabled(Action::Reader(Command::Redo));
+    menus.push(
+        Menu::new(label("menu.edit")).items([
+            MenuItem::os_action(label("menu.undo"), field::Undo, OsAction::Undo)
+                .disabled(!undo_enabled),
+            MenuItem::os_action(label("menu.redo"), field::Redo, OsAction::Redo)
+                .disabled(!redo_enabled),
+            MenuItem::separator(),
+            MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut),
+            MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy),
+            MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste),
+            MenuItem::os_action(
+                label("menu.selectAll"),
+                field::SelectAll,
+                OsAction::SelectAll,
+            ),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.find"), commands::Find).disabled(!enabled(Action::Find)),
+        ]),
+    );
+
+    // Pages menu (`electron/menu.ts::getPagesMenu`, PDF documents only).
+    if focus.pdf {
+        let has_pages = focus.total_pages > 0;
+        let can_delete = focus.total_pages > 1 && focus.selected_page_count < focus.total_pages;
+        menus.push(
+            Menu::new(label("menu.pages")).items([
+                MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
+                    .disabled(!enabled(Action::InsertPagesAfter)),
+                MenuItem::action(
+                    label("menu.rotateClockwise"),
+                    commands::RotatePagesClockwise,
+                )
+                .disabled(!has_pages || !enabled(Action::RotatePagesClockwise)),
+                MenuItem::action(
+                    label("menu.rotateCounterclockwise"),
+                    commands::RotatePagesCounterclockwise,
+                )
+                .disabled(!has_pages || !enabled(Action::RotatePagesCounterclockwise)),
+                MenuItem::action(label("toolbar.crop"), commands::Crop)
+                    .disabled(!enabled(Action::Reader(Command::Crop))),
+                MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
+                    .disabled(!enabled(Action::NumberPages)),
+                MenuItem::separator(),
+                MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
+                    .disabled(!has_pages || !enabled(Action::ExtractPages)),
+                MenuItem::separator(),
+                MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
+                    .disabled(!can_delete || !enabled(Action::DeletePages)),
+            ]),
+        );
+    }
+
+    // View menu (`electron/menu.ts::getViewMenu` plus Appendix A commands).
+    let mut view_items = vec![
+        MenuItem::action(label("menu.zoomIn"), commands::ZoomIn)
+            .disabled(!enabled(Action::Reader(Command::Zoom))),
+        MenuItem::action(label("menu.zoomOut"), commands::ZoomOut)
+            .disabled(!enabled(Action::ZoomOut)),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.actualSize"), commands::ActualSize)
+            .checked(focus.actual_size)
+            .disabled(!enabled(Action::Reader(Command::ActualSize))),
+        MenuItem::action(label("menu.fitWidth"), commands::FitWidth)
+            .checked(focus.fit_width)
+            .disabled(!enabled(Action::Reader(Command::FitWidth))),
+        MenuItem::action(label("menu.fitHeight"), commands::FitHeight)
+            .checked(focus.fit_height)
+            .disabled(!enabled(Action::Reader(Command::FitHeight))),
+    ];
+    if open {
+        view_items.extend([
+            MenuItem::separator(),
+            MenuItem::action(label("zoom.continuousScroll"), commands::ContinuousScroll)
+                .checked(focus.continuous)
+                .disabled(!enabled(Action::Reader(Command::ContinuousScroll))),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.singlePage"), commands::ViewModeSingle)
+                .checked(focus.view_mode == ViewMode::Single)
+                .disabled(!enabled(Action::ViewModeSingle)),
+            MenuItem::action(label("menu.facingPages"), commands::ViewModeFacing)
+                .checked(focus.view_mode == ViewMode::Facing)
+                .disabled(!enabled(Action::ViewModeFacing)),
+            MenuItem::action(
+                label("menu.facingWithFirstSingle"),
+                commands::ViewModeFacingFirstSingle,
+            )
+            .checked(focus.view_mode == ViewMode::FacingFirstSingle)
+            .disabled(!enabled(Action::ViewModeFacingFirstSingle)),
+            MenuItem::separator(),
+            MenuItem::action(
+                label("menu.rotateViewClockwise"),
+                commands::RotateViewClockwise,
+            )
+            .disabled(!enabled(Action::RotateRight)),
+            MenuItem::action(
+                label("menu.rotateViewCounterclockwise"),
+                commands::RotateViewCounterclockwise,
+            )
+            .disabled(!enabled(Action::RotateLeft)),
+        ]);
+    }
+    view_items.extend([
+        MenuItem::separator(),
+        MenuItem::action(label("menu.navigateBack"), commands::NavigateBack)
+            .disabled(!enabled(Action::Reader(Command::NavigateBack))),
+        MenuItem::action(label("menu.navigateForward"), commands::NavigateForward)
+            .disabled(!enabled(Action::Reader(Command::NavigateForward))),
+        MenuItem::action(
+            label(Command::PageNavigation.descriptor().1),
+            commands::PageNavigation,
+        )
+        .disabled(!enabled(Action::Reader(Command::PageNavigation))),
+        MenuItem::separator(),
+        MenuItem::action(label(Command::DragMode.descriptor().1), commands::DragMode)
+            .checked(open && focus.hand)
+            .disabled(!enabled(Action::Reader(Command::DragMode))),
+        MenuItem::action(
+            label(Command::TextSelect.descriptor().1),
+            commands::TextSelect,
+        )
+        .checked(open && !focus.hand)
+        .disabled(!enabled(Action::Reader(Command::TextSelect))),
+    ]);
+    if focus.pdf {
+        view_items.push(
+            MenuItem::action(label("toolbar.captureRegion"), commands::CaptureRegion)
+                .disabled(!enabled(Action::Reader(Command::CaptureRegion))),
+        );
+    }
+    view_items.extend([
+        MenuItem::separator(),
+        MenuItem::action(label("toolbar.toggleSidebar"), commands::ToggleSidebar)
+            .checked(focus.sidebar)
+            .disabled(!enabled(Action::Reader(Command::ToggleSidebar))),
+        MenuItem::action(label("toolbar.fullscreen"), commands::Fullscreen)
+            .checked(focus.fullscreen)
+            .disabled(!ctx.has_window || !enabled(Action::Reader(Command::Fullscreen))),
+    ]);
+    if focus.assistant_enabled {
+        view_items.push(
+            MenuItem::action(label("menu.assistant"), commands::ToggleAssistant)
+                .disabled(!enabled(Action::ToggleAssistant)),
+        );
+    }
+    view_items.extend([
+        MenuItem::separator(),
+        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
+            .disabled(!enabled(Action::SplitRight)),
+        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
+            .disabled(!enabled(Action::SplitDown)),
+        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
+        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
+        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
+            .checked(focus.pane_maximized)
+            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
+        MenuItem::separator(),
+        MenuItem::action(label("annotations.penTabletMode"), commands::PenTabletMode)
+            .checked(focus.pen_tablet_mode)
+            .disabled(ctx.has_window && !enabled(Action::PenTabletMode)),
+        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
+            .disabled(!enabled(Action::NewWhiteboard)),
+    ]);
+    menus.push(Menu::new(label("menu.view")).items(view_items));
+
+    // Annotate menu (`electron/menu.ts::getAnnotateMenu`, PDF documents only).
+    if focus.pdf {
+        menus.push(
+            Menu::new(label("mobile.annotate")).items([
+                MenuItem::action(label("toolbar.annotations"), commands::ToggleAnnotations)
+                    .disabled(!enabled(Action::Edit)),
+                MenuItem::action(
+                    label(Command::QuickNote.descriptor().1),
+                    commands::QuickNote,
+                )
+                .disabled(!enabled(Action::Reader(Command::QuickNote))),
+                MenuItem::separator(),
+                MenuItem::action(label("menu.insertImageFromFile"), commands::InsertImage)
+                    .disabled(!enabled(Action::Image)),
+                MenuItem::action(label("menu.pasteImageFromClipboard"), commands::PasteImage)
+                    .disabled(!enabled(Action::PasteImage)),
+            ]),
+        );
+    }
+
+    // Scan & OCR menu (`electron/menu.ts::getScanMenu`, PDF documents only).
+    if focus.pdf {
+        menus.push(
+            Menu::new(label("toolbar.scanAndOcr")).items([
+                MenuItem::action(label("toolbar.cleanUpScan"), commands::ScanCleanup)
+                    .disabled(!enabled(Action::Reader(Command::ScanCleanup))),
+                MenuItem::action(label("toolbar.recognizeText"), commands::Ocr)
+                    .disabled(!enabled(Action::Reader(Command::Ocr))),
+                MenuItem::action(label("toolbar.reviewText"), commands::ToggleTextReview)
+                    .checked(focus.review)
+                    .disabled(!enabled(Action::Reader(Command::ToggleTextReview))),
+            ]),
+        );
+    }
+
+    // Window menu (`electron/menu.ts::getWindowMenu`).
+    let can_target_other = ctx.has_window && ctx.has_other_windows && !focus.moving;
+    let mut window_items = vec![
+        MenuItem::action("Minimize", commands::Minimize).disabled(!ctx.has_window),
+        MenuItem::action(label("common.close"), commands::CloseWindow).disabled(!ctx.has_window),
+        MenuItem::separator(),
+        MenuItem::action(
+            label("menu.moveActiveTabToNewWindow"),
+            commands::MoveTabToNewWindow,
+        )
+        .disabled(!ctx.has_window || !enabled(Action::MoveTabToNewWindow)),
+        MenuItem::submenu(
+            Menu::new(label("menu.moveActiveTabToWindow"))
+                .disabled(!can_target_other)
+                .items(ctx.move_targets),
+        ),
+        MenuItem::submenu(
+            Menu::new(label("menu.mergeWindowInto"))
+                .disabled(!can_target_other)
+                .items(ctx.merge_targets),
+        ),
+    ];
+    if ctx.is_mac {
+        window_items.extend([
+            MenuItem::separator(),
+            MenuItem::action("Bring All to Front", commands::BringAllToFront)
+                .disabled(!ctx.has_window),
+        ]);
+    }
+    menus.push(Menu::new(label("menu.window")).items(window_items));
+
+    // Help menu (`electron/menu.ts::getHelpMenu`).
+    let mut help_items = Vec::new();
+    if ctx.updates_supported {
+        help_items.push(MenuItem::action(
+            label("menu.checkForUpdates"),
+            commands::CheckForUpdates,
+        ));
+        help_items.push(MenuItem::separator());
+    }
+    help_items.extend([
+        MenuItem::action(label("menu.about"), commands::About),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.acknowledgements"), commands::Acknowledgements),
+    ]);
+    menus.push(Menu::new(label("menu.help")).items(help_items));
+
+    menus
+}
 
 pub(super) fn matches(current: &[OwnedMenu], next: &[Menu]) -> bool {
     current.len() == next.len() && current.iter().zip(next).all(|(a, b)| same_menu(a, b))
@@ -57,6 +462,63 @@ mod tests {
         ]))])
     }
 
+    fn collect_actions<'a>(
+        menus: &'a [Menu],
+        out: &mut Vec<(&'a str, &'a dyn gpui::Action, bool)>,
+    ) {
+        for menu in menus {
+            collect_items(&menu.items, out);
+        }
+    }
+
+    fn collect_items<'a>(
+        items: &'a [MenuItem],
+        out: &mut Vec<(&'a str, &'a dyn gpui::Action, bool)>,
+    ) {
+        for item in items {
+            match item {
+                MenuItem::Action {
+                    name,
+                    action,
+                    disabled,
+                    ..
+                } => out.push((name.as_ref(), action.as_ref(), *disabled)),
+                MenuItem::Submenu(sub) => collect_items(&sub.items, out),
+                MenuItem::Separator | MenuItem::SystemMenu(_) => {}
+            }
+        }
+    }
+
+    fn pdf_context(is_mac: bool) -> MenuContext {
+        MenuContext {
+            is_mac,
+            has_window: true,
+            focus: Focus {
+                document: Some(1),
+                pdf: true,
+                editable: true,
+                dirty: false,
+                undo: false,
+                redo: false,
+                labels: true,
+                can_split: true,
+                tabs: 2,
+                total_pages: 4,
+                selected_page_count: 1,
+                assistant_enabled: true,
+                ..Focus::default()
+            },
+            text_field_focused: false,
+            scan_undo: false,
+            scan_redo: false,
+            updates_supported: true,
+            recent: Vec::new(),
+            move_targets: Vec::new(),
+            merge_targets: Vec::new(),
+            has_other_windows: false,
+        }
+    }
+
     #[test]
     fn unchanged_activation_is_a_noop_but_locale_target_and_availability_matter() {
         let current = [file("File", "a/Book.pdf", false).owned()];
@@ -66,5 +528,170 @@ mod tests {
         assert!(!matches(&current, &[file("File", "a/Book.pdf", true)]));
         assert!(!matches(&current, &[Menu::new("File")]));
         assert!(!matches(&current, &[]));
+    }
+
+    /// C4 Done when: every command in Appendix A is reachable from the menu bar
+    /// on each OS, and menus follow Stable's platform and capability conditions.
+    #[test]
+    fn every_appendix_a_command_is_reachable_on_each_os_and_capabilities_gate_menus() {
+        let strings = Strings::default();
+        for is_mac in [true, false] {
+            let menus = build(pdf_context(is_mac), &strings);
+            let mut items = Vec::new();
+            collect_actions(&menus, &mut items);
+
+            let commands: Vec<Action> = items
+                .iter()
+                .filter_map(|(_, action, _)| Action::from_gpui_action(*action))
+                .collect();
+            for &cmd in Command::ALL {
+                let reachable = if cmd == Command::ViewMode {
+                    commands.contains(&Action::ViewModeSingle)
+                        && commands.contains(&Action::ViewModeFacing)
+                        && commands.contains(&Action::ViewModeFacingFirstSingle)
+                } else {
+                    commands.contains(&Action::Reader(cmd))
+                };
+                assert!(
+                    reachable,
+                    "Appendix A command {cmd:?} missing from menu bar (is_mac={is_mac})"
+                );
+            }
+
+            // Clean PDF: Save is disabled, Save As is enabled (C4 second review).
+            let save_disabled = items
+                .iter()
+                .find(|(_, a, _)| {
+                    Action::from_gpui_action(*a) == Some(Action::Reader(Command::Save))
+                })
+                .unwrap()
+                .2;
+            let save_as_disabled = items
+                .iter()
+                .find(|(_, a, _)| {
+                    Action::from_gpui_action(*a) == Some(Action::Reader(Command::SaveAs))
+                })
+                .unwrap()
+                .2;
+            assert!(save_disabled, "Save must be disabled on a clean PDF");
+            assert!(!save_as_disabled, "Save As must be enabled on a clean PDF");
+
+            // Platform structure: macOS has App menu + Quit there; non-macOS has no App menu and Quit in File.
+            let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
+            if is_mac {
+                assert_eq!(names[0], crate::version::product_name());
+                assert!(names.contains(&strings.text("menu.pages")));
+                assert!(names.contains(&strings.text("mobile.annotate")));
+                assert!(names.contains(&strings.text("toolbar.scanAndOcr")));
+                assert!(names.contains(&strings.text("menu.help")));
+            } else {
+                assert_eq!(names[0], strings.text("menu.file"));
+                assert!(names.contains(&strings.text("menu.pages")));
+                assert!(names.contains(&strings.text("mobile.annotate")));
+                assert!(names.contains(&strings.text("toolbar.scanAndOcr")));
+                assert!(names.contains(&strings.text("menu.help")));
+            }
+        }
+
+        // Empty window: PDF-only menus (Pages, Annotate, Scan & OCR) are omitted.
+        let empty = MenuContext {
+            focus: Focus::default(),
+            ..pdf_context(true)
+        };
+        let empty_names: Vec<String> = build(empty, &strings)
+            .into_iter()
+            .map(|m| m.name.to_string())
+            .collect();
+        assert!(!empty_names.contains(&strings.text("menu.pages").to_owned()));
+        assert!(!empty_names.contains(&strings.text("mobile.annotate").to_owned()));
+        assert!(!empty_names.contains(&strings.text("toolbar.scanAndOcr").to_owned()));
+
+        // DjVu document: PDF-only menus omitted, Convert to PDF present in File.
+        let djvu = MenuContext {
+            focus: Focus {
+                document: Some(2),
+                pdf: false,
+                ..Focus::default()
+            },
+            ..pdf_context(false)
+        };
+        let djvu_menus = build(djvu, &strings);
+        let djvu_names: Vec<&str> = djvu_menus.iter().map(|m| m.name.as_ref()).collect();
+        assert!(!djvu_names.contains(&strings.text("menu.pages")));
+        let mut djvu_items = Vec::new();
+        collect_actions(&djvu_menus, &mut djvu_items);
+        assert!(
+            djvu_items
+                .iter()
+                .any(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::ConvertDjvu))
+        );
+
+        // Focused text field enables Edit > Undo and Redo even when document is clean.
+        let field_focused = MenuContext {
+            text_field_focused: true,
+            ..pdf_context(true)
+        };
+        let field_menus = build(field_focused, &strings);
+        let mut field_items = Vec::new();
+        collect_actions(&field_menus, &mut field_items);
+        let undo_disabled = field_items
+            .iter()
+            .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::Reader(Command::Undo)))
+            .unwrap()
+            .2;
+        let redo_disabled = field_items
+            .iter()
+            .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::Reader(Command::Redo)))
+            .unwrap()
+            .2;
+        assert!(
+            !undo_disabled,
+            "Edit > Undo must be enabled when a text field is focused"
+        );
+        assert!(
+            !redo_disabled,
+            "Edit > Redo must be enabled when a text field is focused"
+        );
+    }
+
+    /// C4 Done when: every menu action and its keymap binding dispatch the exact
+    /// same command, and Stable's shortcuts are bound to those menu actions.
+    #[gpui::test]
+    fn every_menu_action_and_its_key_binding_dispatch_the_same_command(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::field::install(cx);
+            commands::bind_keys(cx);
+            let strings = Strings::default();
+            let menus = build(pdf_context(cfg!(target_os = "macos")), &strings);
+            let mut items = Vec::new();
+            collect_actions(&menus, &mut items);
+
+            let bindings = cx.key_bindings();
+            let keymap = bindings.borrow();
+            let mut bound_count = 0usize;
+            for (name, menu_action, _) in &items {
+                let bindings: Vec<_> = keymap.bindings_for_action(*menu_action).collect();
+                if bindings.is_empty() {
+                    continue;
+                }
+                bound_count += 1;
+                let expected = Action::from_gpui_action(*menu_action);
+                for binding in bindings {
+                    assert_eq!(
+                        Action::from_gpui_action(binding.action()),
+                        expected,
+                        "menu item '{name}' and binding '{:?}' disagree",
+                        binding.keystrokes()
+                    );
+                }
+            }
+            // All ~29+ shortcut-bearing menu items must resolve to keymap bindings.
+            assert!(
+                bound_count >= 25,
+                "expected at least 25 menu items with keymap bindings, got {bound_count}"
+            );
+        });
     }
 }

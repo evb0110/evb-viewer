@@ -1,17 +1,17 @@
 pub mod catalog;
 pub mod commands;
 pub mod icons;
-mod menus;
+pub(crate) mod menus;
 pub mod settings;
 pub mod status;
 pub mod theme;
 
-use crate::{application::update, field, workspace::session};
-use gpui::{App, Menu, MenuItem, OsAction, Window};
+use crate::{application::update, workspace::session};
+use gpui::{App, Window};
 use settings::Settings;
 
 pub use commands::{
-    BringAllToFront, CheckForUpdates, Close, Fullscreen, Hide, HideOthers, Open, Preferences,
+    About, Acknowledgements, BringAllToFront, CheckForUpdates, Hide, HideOthers, Open, Preferences,
     ShowAll,
 };
 
@@ -23,7 +23,23 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
+    cx.on_action(|_: &BringAllToFront, cx| {
+        #[cfg(target_os = "macos")]
+        gpui_platform_macos::arrange_windows_in_front();
+        cx.activate(true);
+    });
+    cx.on_action(|_: &About, cx| {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            gpui_platform_macos::show_about_panel();
+        }
+        #[cfg(not(target_os = "macos"))]
+        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx);
+    });
+    cx.on_action(|_: &Acknowledgements, cx| {
+        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx);
+    });
     // Windowless app-level actions (W21 on macOS when all windows are closed):
     // open workspace windows consume these first; these global fallbacks run
     // only when no workspace window is active.
@@ -70,46 +86,24 @@ pub fn install(cx: &mut App) {
 pub fn menus(cx: &mut App) {
     let strings = cx.global::<Settings>().active.strings.clone();
     let label = |key| strings.text(key).to_owned();
-    let mut app_items = vec![MenuItem::action(label("toolbar.settings"), Preferences)];
-    if update::supported(cx) {
-        app_items.push(MenuItem::action(
-            label("menu.checkForUpdates"),
-            CheckForUpdates,
-        ));
-    }
-    // M14: tabs, panes, recent files and windows.
-    let workspace = cx
-        .has_global::<crate::workspace::session::Session>()
-        .then(|| crate::workspace::actions::items(cx, label));
-    let (file, view, window) = match workspace {
-        Some(items) => (items.file, items.view, Some(items.window)),
-        None => (Vec::new(), Vec::new(), None),
+    let ctx = if cx.has_global::<crate::workspace::session::Session>() {
+        crate::workspace::actions::context(cx, label)
+    } else {
+        menus::MenuContext {
+            is_mac: cfg!(target_os = "macos"),
+            has_window: false,
+            focus: commands::Focus::default(),
+            text_field_focused: false,
+            scan_undo: false,
+            scan_redo: false,
+            updates_supported: update::supported(cx),
+            recent: Vec::new(),
+            move_targets: Vec::new(),
+            merge_targets: Vec::new(),
+            has_other_windows: false,
+        }
     };
-    let mut menus = vec![
-        Menu::new(crate::version::product_name()).items(app_items),
-        Menu::new(label("menu.file")).items(
-            [MenuItem::action(label("menu.openFile"), Open)]
-                .into_iter()
-                .chain(file)
-                .chain([MenuItem::action(label("menu.closeTab"), Close)]),
-        ),
-        Menu::new(label("menu.edit")).items([
-            MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut),
-            MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy),
-            MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste),
-            MenuItem::os_action(
-                label("menu.selectAll"),
-                field::SelectAll,
-                OsAction::SelectAll,
-            ),
-        ]),
-        Menu::new(label("menu.view")).items(
-            [MenuItem::action(label("toolbar.fullscreen"), Fullscreen)]
-                .into_iter()
-                .chain(view),
-        ),
-    ];
-    menus.extend(window);
+    let menus = menus::build(ctx, &strings);
     if !cx
         .get_menus()
         .is_some_and(|current| menus::matches(&current, &menus))
