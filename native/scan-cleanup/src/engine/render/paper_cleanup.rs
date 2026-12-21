@@ -16,7 +16,9 @@ const MIN_PAPER: u8 = 160;
 /// Replaces owned acquisition taps with the paper beside them: each masked
 /// run of a row is filled by interpolating the brightest of the few unmasked
 /// samples on either side, so a binding rail on a shaded gutter leaves the
-/// gutter's own tone rather than a white stripe.
+/// gutter's own tone rather than a white stripe. A run that spans its whole
+/// row, as a head or tail acquisition zone does, has no paper beside it and
+/// takes the paper above and below it in each column instead.
 pub(crate) fn paint_owned_as_paper(
     gray: &mut GrayImage,
     mut color: Option<&mut RgbImage>,
@@ -30,6 +32,7 @@ pub(crate) fn paint_owned_as_paper(
     let color_matches = color
         .as_deref()
         .is_some_and(|color| color.width() == gray.width() && color.height() == gray.height());
+    let mut row_wide = Vec::new();
     for y in 0..height {
         let mut x = 0;
         while x < width {
@@ -52,7 +55,10 @@ pub(crate) fn paint_owned_as_paper(
             let (left, right) = match (left, right) {
                 (Some(left), Some(right)) => (left, right),
                 (Some(only), None) | (None, Some(only)) => (only, only),
-                (None, None) => continue,
+                (None, None) => {
+                    row_wide.push(y);
+                    continue;
+                }
             };
             let span = (end - start + 1) as f64;
             let left_value = f64::from(gray.get(left, y));
@@ -81,6 +87,62 @@ pub(crate) fn paint_owned_as_paper(
                                 blend(left_rgb[1], right_rgb[1]),
                                 blend(left_rgb[2], right_rgb[2]),
                             ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if row_wide.is_empty() {
+        return;
+    }
+    let mut unpainted = BinaryImage::new(width, height);
+    for &y in &row_wide {
+        for x in 0..width {
+            unpainted.set(x, y, owned.get(x, y));
+        }
+    }
+    for x in 0..width {
+        let mut y = 0;
+        while y < height {
+            if !unpainted.get(x, y) {
+                y += 1;
+                continue;
+            }
+            let start = y;
+            while y < height && unpainted.get(x, y) {
+                y += 1;
+            }
+            let end = y;
+            let brightest = |rows: std::ops::Range<usize>| {
+                rows.filter(|&row| !owned.get(x, row))
+                    .max_by_key(|&row| gray.get(x, row))
+            };
+            let above = brightest(start.saturating_sub(SAMPLES)..start);
+            let below = brightest(end..(end + SAMPLES).min(height));
+            let (above, below) = match (above, below) {
+                (Some(above), Some(below)) => (above, below),
+                (Some(only), None) | (None, Some(only)) => (only, only),
+                (None, None) => continue,
+            };
+            let span = (end - start + 1) as f64;
+            for row in start..end {
+                let fraction = (row - start + 1) as f64 / span;
+                let value = f64::from(gray.get(x, above))
+                    + (f64::from(gray.get(x, below)) - f64::from(gray.get(x, above))) * fraction;
+                gray.set(x, row, value.round().clamp(0.0, 255.0) as u8);
+                if color_matches {
+                    if let Some(color) = color.as_deref_mut() {
+                        let (a, b) = (color.get(x, above), color.get(x, below));
+                        let blend = |a: u8, b: u8| {
+                            (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction)
+                                .round()
+                                .clamp(0.0, 255.0) as u8
+                        };
+                        color.set(
+                            x,
+                            row,
+                            [blend(a[0], b[0]), blend(a[1], b[1]), blend(a[2], b[2])],
                         );
                     }
                 }
