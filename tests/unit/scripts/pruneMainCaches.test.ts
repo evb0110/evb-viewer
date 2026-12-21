@@ -36,6 +36,7 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-0dd2f6ac-3f846d66')).toBe(
             'native-x64:scan-cleanup-catastrophe-v2',
         );
+        expect(classifyMainRustCacheFamily('v0-rust-android-ndk-27-v1-Linux-x64-0dd2f6ac-3f846d66')).toBe('native-x64:android-ndk-27-v1');
         expect(classifyMainRustCacheFamily('v0-rust-windows-native-ci-v2-Windows_NT-x64-0dd2f6ac-3f846d66')).toBe(
             'native-win-x64:windows-native-ci-v2',
         );

@@ -2099,6 +2099,14 @@ jobs:
           restore-keys: |
             gradle-v1-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Restore Android Rust NDK dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: android-ndk-27-v1
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Run Android unit tests and assemble APKs
         shell: bash
         env:
