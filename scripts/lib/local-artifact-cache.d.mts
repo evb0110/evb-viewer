@@ -6,6 +6,8 @@ export function normalizeCacheInputLabel(projectRoot: string, filePath: string):
 
 export function readLocalCacheFile(targetPath: string): Buffer | null;
 
+export function touchLocalCacheFile(targetPath: string): void;
+
 export function writeLocalCacheFileAtomic(targetPath: string, content: Uint8Array | string): boolean;
 
 export function pruneLocalCacheDirectory(

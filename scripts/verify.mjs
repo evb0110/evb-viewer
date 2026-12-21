@@ -9,9 +9,7 @@ import { getChangedFiles, selectLocalPrelandChecks } from './ci/classify-changed
 import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
 
-const OXLINT_ARGS = [
-    'exec',
-    'oxlint',
+const OXLINT_BASE_TARGETS = [
     'app',
     'electron',
     'packages',
@@ -24,9 +22,22 @@ const OXLINT_ARGS = [
     'oxlint-plugin-invariants.mjs',
     '.dependency-cruiser.cjs',
     'nuxt.config.ts',
-    '--deny-warnings',
-    '--report-unused-disable-directives',
 ];
+const OXLINT_FLAGS = ['--deny-warnings', '--report-unused-disable-directives'];
+const OXLINT_ARGS = ['exec', 'oxlint', ...OXLINT_BASE_TARGETS, ...OXLINT_FLAGS];
+
+const OXLINT_SCOPED_FILE_PATTERN =
+    /^(?:(?:app|electron|packages|scripts|server|tests|landing)\/.*\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue)|vitest\.config\.ts|vitest\.shared\.config\.ts|oxlint-plugin-invariants\.mjs|\.dependency-cruiser\.cjs|nuxt\.config\.ts)$/u;
+const OXLINT_FULL_TRIGGER_PATTERN =
+    /^(?:\.oxlintrc\.json|oxlint-plugin-invariants\.mjs|package\.json|nuxt\.config\.ts|vitest.*\.ts|\.dependency-cruiser\.cjs|tsconfig.*\.json)$/u;
+const DOCS_FILE_PATTERN = /^(?:docs\/.*|.*\.md)$/u;
+const NATIVE_RUST_FILE_PATTERN = /^(?:native\/.*|rust-toolchain\.toml)$/u;
+const DESKTOP_RUST_FILE_PATTERN = /^desktop\/.*/u;
+const TYPECHECK_TRIGGER_PATTERN =
+    /^(?:(?:app|electron|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
+const WASM_INPUT_FILE_PATTERN =
+    /^(?:native\/.*|packages\/contracts\/annotationFontCoverage\.json|public\/fonts\/annotation\/.*|scripts\/.*wasm.*|scripts\/desktop-wasm-manifest\.json|rust-toolchain\.toml)$/u;
+const WASM_STAGED_SENTINELS = ['public/wasm/evb-engine.wasm', 'public/wasm/evb-engine-threads.wasm'];
 
 const DEPCRUISE_EXT_PATTERN = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|vue)$/u;
 const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|css)$/u;
@@ -207,6 +218,20 @@ export function buildVerifyPlan({
     const normalizedFiles = files === null ? null : files.map(normalizePath).filter(Boolean);
     const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
     const changedFiles = normalizedFiles ?? [];
+    const isIncremental = !full && normalizedFiles !== null;
+    const hasNonRustNonDocsFiles =
+        !isIncremental ||
+        changedFiles.some(
+            (file) => !DOCS_FILE_PATTERN.test(file) && !NATIVE_RUST_FILE_PATTERN.test(file) && !DESKTOP_RUST_FILE_PATTERN.test(file),
+        );
+    const deferWasmRebuild = isIncremental && plan.needs_rust;
+    const effectiveUnitProjects = !hasNonRustNonDocsFiles
+        ? []
+        : deferWasmRebuild
+          ? plan.unit_projects.filter((project) => project !== 'integration-wasm')
+          : plan.unit_projects;
+    const deferredUnitProjects = plan.unit_projects.filter((project) => !effectiveUnitProjects.includes(project));
+    const needsTypecheck = !isIncremental || (hasNonRustNonDocsFiles && changedFiles.some((file) => TYPECHECK_TRIGGER_PATTERN.test(file)));
     const landingChanged =
         full || normalizedFiles === null || changedFiles.some((file) => LANDING_SCOPE_PREFIXES.some((prefix) => file.startsWith(prefix)));
     const typecheckArgs = full
@@ -215,16 +240,20 @@ export function buildVerifyPlan({
 
     /** @type {IVerifyStep[]} */
     const prerequisites = [];
+    /** @type {string[]} */
+    const deferredCiGated = [];
+
     // Prepare `.nuxt/` before parallel checks start so `depcruise` (which reads
     // `tsconfig.json` -> `.nuxt/tsconfig.json`) and Vitest never race with
     // `nuxi prepare` inside the parallel `typecheck` step.
     const needsNuxtPrepare =
-        nuxtPrepareNeeded ??
-        (() => {
-            const resolved = resolveNuxtTypecheckRun({ argv: typecheckArgs.slice(1), cwd, env });
-            const hasLandingWorkspace = resolved.runLanding && fileExists('landing/tsconfig.json');
-            return !resolved.skipPrepare || (hasLandingWorkspace && !resolved.skipLandingPrepare);
-        })();
+        needsTypecheck &&
+        (nuxtPrepareNeeded ??
+            (() => {
+                const resolved = resolveNuxtTypecheckRun({ argv: typecheckArgs.slice(1), cwd, env });
+                const hasLandingWorkspace = resolved.runLanding && fileExists('landing/tsconfig.json');
+                return !resolved.skipPrepare || (hasLandingWorkspace && !resolved.skipLandingPrepare);
+            })());
     if (needsNuxtPrepare) {
         prerequisites.push({
             name: 'nuxt-prepare',
@@ -232,28 +261,39 @@ export function buildVerifyPlan({
             args: [...typecheckArgs, '--prepare-only'],
         });
     }
+    const hasStagedWasm = WASM_STAGED_SENTINELS.every((sentinel) => fileExists(sentinel));
+    const touchesWasmInputs = !isIncremental || changedFiles.some((file) => WASM_INPUT_FILE_PATTERN.test(file));
+    const needsLocalWasmForUnitTests = !noTests && effectiveUnitProjects.some((project) => project !== 'unit-policy') && !hasStagedWasm;
     if (plan.needs_wasm) {
-        prerequisites.push({
-            name: 'wasm',
-            command: 'node',
-            args: ['scripts/ensure-wasm-artifacts.mjs'],
-        });
+        if (
+            !hasNonRustNonDocsFiles ||
+            (deferWasmRebuild && !needsLocalWasmForUnitTests) ||
+            (isIncremental && !touchesWasmInputs && hasStagedWasm)
+        ) {
+            deferredCiGated.push('wasm');
+        } else {
+            prerequisites.push({
+                name: 'wasm',
+                command: 'node',
+                args: ['scripts/ensure-wasm-artifacts.mjs'],
+            });
+        }
     }
-    if (!noTests && plan.unit_projects.length > 0) {
+    if (!noTests && effectiveUnitProjects.length > 0) {
         prerequisites.push({
             name: 'fixture-codec',
             command: 'pnpm',
             args: ['run', 'build:fixture-codec'],
         });
     }
-    if (!noTests && plan.unit_projects.includes('integration-wasm')) {
+    if (!noTests && effectiveUnitProjects.includes('integration-wasm')) {
         prerequisites.push({
             name: 'simd-oracle',
             command: 'node',
             args: ['scripts/build-scan-primitives-simd-oracle.mjs'],
         });
     }
-    if (!noTests && plan.unit_projects.includes('unit-electron')) {
+    if (!noTests && effectiveUnitProjects.includes('unit-electron')) {
         const needsElectronBuild = electronBuildStale ?? isElectronBuildStale(cwd);
         if (needsElectronBuild) {
             prerequisites.push({
@@ -267,15 +307,26 @@ export function buildVerifyPlan({
     /** @type {IVerifyStep[]} */
     const checks = [];
 
-    // 1. oxlint (whole repo)
-    checks.push({
-        name: 'oxlint',
-        command: 'pnpm',
-        args: OXLINT_ARGS,
-    });
+    // 1. oxlint (scoped to changed JS/TS/Vue files in incremental mode unless lint/build config changed)
+    if (!isIncremental || changedFiles.some((file) => OXLINT_FULL_TRIGGER_PATTERN.test(file))) {
+        checks.push({
+            name: 'oxlint',
+            command: 'pnpm',
+            args: OXLINT_ARGS,
+        });
+    } else if (hasNonRustNonDocsFiles) {
+        const oxlintFiles = changedFiles.filter((file) => OXLINT_SCOPED_FILE_PATTERN.test(file) && fileExists(file));
+        if (oxlintFiles.length > 0) {
+            checks.push({
+                name: 'oxlint',
+                command: 'pnpm',
+                args: ['exec', 'oxlint', ...oxlintFiles, ...OXLINT_FLAGS],
+            });
+        }
+    }
 
     // 2. depcruise
-    const needsDepcruise = full || normalizedFiles === null || changedFiles.some((file) => DEPCRUISE_EXT_PATTERN.test(file));
+    const needsDepcruise = !isIncremental || (hasNonRustNonDocsFiles && changedFiles.some((file) => DEPCRUISE_EXT_PATTERN.test(file)));
     if (needsDepcruise) {
         checks.push({
             name: 'depcruise',
@@ -286,7 +337,7 @@ export function buildVerifyPlan({
     }
 
     // 3. stylelint
-    if (full || normalizedFiles === null) {
+    if (!isIncremental) {
         checks.push({
             name: 'stylelint',
             command: 'pnpm',
@@ -302,7 +353,7 @@ export function buildVerifyPlan({
                 'content',
             ],
         });
-    } else {
+    } else if (hasNonRustNonDocsFiles) {
         const stylelintFiles = changedFiles.filter((file) => STYLELINT_FILE_PATTERN.test(file) && fileExists(file));
         if (stylelintFiles.length > 0) {
             checks.push({
@@ -323,7 +374,7 @@ export function buildVerifyPlan({
     }
 
     // 4. prettier
-    if (full || normalizedFiles === null) {
+    if (!isIncremental) {
         checks.push({
             name: 'prettier',
             command: 'pnpm',
@@ -341,27 +392,29 @@ export function buildVerifyPlan({
     }
 
     // 5. typecheck
-    const vitestWillRun = !noTests && plan.unit_projects.length > 0;
-    /** @type {Record<string, string> | undefined} */
-    const typecheckEnv =
-        vitestWillRun && !resourceBudget.verifySerializeHeavyChecks && !env.EVB_TYPECHECK_WORKERS
-            ? {
-                  EVB_TYPECHECK_WORKERS: String(Math.min(3, resourceBudget.ts7Workers)),
-              }
-            : undefined;
-    checks.push({
-        name: 'typecheck',
-        command: 'node',
-        args: typecheckArgs,
-        ...(typecheckEnv ? { env: typecheckEnv } : {}),
-        ...(heavyGroup ? { group: heavyGroup } : {}),
-    });
+    const vitestWillRun = !noTests && effectiveUnitProjects.length > 0;
+    if (needsTypecheck) {
+        /** @type {Record<string, string> | undefined} */
+        const typecheckEnv =
+            vitestWillRun && !resourceBudget.verifySerializeHeavyChecks && !env.EVB_TYPECHECK_WORKERS
+                ? {
+                      EVB_TYPECHECK_WORKERS: String(Math.min(3, resourceBudget.ts7Workers)),
+                  }
+                : undefined;
+        checks.push({
+            name: 'typecheck',
+            command: 'node',
+            args: typecheckArgs,
+            ...(typecheckEnv ? { env: typecheckEnv } : {}),
+            ...(heavyGroup ? { group: heavyGroup } : {}),
+        });
+    }
 
     // 6. vitest (never run two Vitest invocations concurrently; share one lane)
-    if (!noTests && plan.unit_projects.length > 0) {
+    if (!noTests && effectiveUnitProjects.length > 0) {
         const fullUnitApp =
             full || normalizedFiles === null || !mergeBase || changedFiles.some((file) => UNIT_APP_FULL_TRIGGER_PATTERN.test(file));
-        const useChangedForUnitApp = plan.unit_projects.includes('unit-app') && !fullUnitApp;
+        const useChangedForUnitApp = effectiveUnitProjects.includes('unit-app') && !fullUnitApp;
 
         if (useChangedForUnitApp && mergeBase) {
             checks.push({
@@ -370,7 +423,7 @@ export function buildVerifyPlan({
                 args: ['exec', 'vitest', 'run', '--project', 'unit-app', '--changed', mergeBase],
                 group: vitestGroup,
             });
-            const otherProjects = plan.unit_projects.filter((project) => project !== 'unit-app');
+            const otherProjects = effectiveUnitProjects.filter((project) => project !== 'unit-app');
             if (otherProjects.length > 0) {
                 checks.push({
                     name: 'vitest',
@@ -383,10 +436,13 @@ export function buildVerifyPlan({
             checks.push({
                 name: 'vitest',
                 command: 'pnpm',
-                args: ['exec', 'vitest', 'run', ...plan.unit_projects.flatMap((project) => ['--project', project])],
+                args: ['exec', 'vitest', 'run', ...effectiveUnitProjects.flatMap((project) => ['--project', project])],
                 group: vitestGroup,
             });
         }
+    }
+    if (!noTests && deferredUnitProjects.length > 0) {
+        deferredCiGated.push(`vitest (${deferredUnitProjects.join(', ')})`);
     }
 
     // 7. Rust checks (serialized in one lane so clippy and nextest do not contend on Cargo's target lock)
@@ -397,26 +453,63 @@ export function buildVerifyPlan({
                       CARGO_BUILD_JOBS: String(resourceBudget.cargoBuildJobs),
                   }
                 : undefined;
-        checks.push({
-            name: 'lint:rust',
-            command: 'pnpm',
-            args: ['run', 'lint:rust'],
-            ...(rustLintEnv ? { env: rustLintEnv } : {}),
-            group: rustGroup,
-        });
-        if (!noTests) {
-            const crateFilters = !full && plan.rust_crates.length > 0 ? plan.rust_crates.flatMap((crate) => ['-p', crate]) : [];
+        const crateFilters = !full && plan.rust_crates.length > 0 ? plan.rust_crates.flatMap((crate) => ['-p', crate]) : [];
+        if (isIncremental) {
             checks.push({
-                name: 'test:rust',
-                command: 'node',
-                args: ['scripts/test-rust.mjs', ...crateFilters],
+                name: 'rust:fmt',
+                command: 'cargo',
+                args: ['fmt', '--manifest-path', 'native/Cargo.toml', '--all', '--check'],
                 group: rustGroup,
             });
+            const clippyScope = crateFilters.length > 0 ? crateFilters : ['--workspace'];
+            checks.push({
+                name: 'lint:rust',
+                command: 'cargo',
+                args: [
+                    'clippy',
+                    '--manifest-path',
+                    'native/Cargo.toml',
+                    '--locked',
+                    ...clippyScope,
+                    '--all-targets',
+                    '--',
+                    '-D',
+                    'warnings',
+                ],
+                ...(rustLintEnv ? { env: rustLintEnv } : {}),
+                group: rustGroup,
+            });
+            deferredCiGated.push('lint:rust (wasm32)');
+            if (!noTests) {
+                checks.push({
+                    name: 'test:rust',
+                    command: 'node',
+                    args: ['scripts/test-rust.mjs', '--cargo-profile', 'test-fast', '--no-doc', ...crateFilters],
+                    group: rustGroup,
+                });
+                deferredCiGated.push('test:rust (--doc)');
+            }
+        } else {
+            checks.push({
+                name: 'lint:rust',
+                command: 'pnpm',
+                args: ['run', 'lint:rust'],
+                ...(rustLintEnv ? { env: rustLintEnv } : {}),
+                group: rustGroup,
+            });
+            if (!noTests) {
+                checks.push({
+                    name: 'test:rust',
+                    command: 'node',
+                    args: ['scripts/test-rust.mjs', ...crateFilters],
+                    group: rustGroup,
+                });
+            }
         }
     }
 
     /** @type {string[]} */
-    const ciGated = [];
+    const ciGated = [...deferredCiGated];
     if (plan.browser_specs.length > 0) {
         ciGated.push(`browser-integration (${plan.browser_specs.length} spec${plan.browser_specs.length === 1 ? '' : 's'})`);
     }

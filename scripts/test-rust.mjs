@@ -63,10 +63,41 @@ function isHelpOrVersionRequest(extraArgs) {
 }
 
 /**
+ * Rewrites nextest-only flags (`--cargo-profile <p>` / `--cargo-profile=<p>`)
+ * into `cargo test` flags (`--profile <p>`) and strips `--no-doc`.
+ * @param {string[]} args
+ * @returns {string[]}
+ */
+function adaptArgsForCargoTest(args) {
+    /** @type {string[]} */
+    const adapted = [];
+    for (let index = 0; index < args.length; index += 1) {
+        const arg = args[index] ?? '';
+        if (arg === '--no-doc') {
+            continue;
+        }
+        if (arg === '--cargo-profile') {
+            adapted.push('--profile');
+            if (index + 1 < args.length) {
+                adapted.push(args[index + 1] ?? '');
+                index += 1;
+            }
+            continue;
+        }
+        if (arg.startsWith('--cargo-profile=')) {
+            adapted.push(`--profile=${arg.slice('--cargo-profile='.length)}`);
+            continue;
+        }
+        adapted.push(arg);
+    }
+    return adapted;
+}
+
+/**
  * Builds the Cargo command sequence for running Rust workspace tests.
  * Uses `cargo nextest run` + `cargo test --doc` when nextest is available and
  * compatible with the requested CLI arguments; otherwise falls back to
- * `cargo test`.
+ * `cargo test`. Passing `--no-doc` skips the separate doctest pass.
  *
  * @param {{
  *   extraArgs?: string[];
@@ -75,25 +106,28 @@ function isHelpOrVersionRequest(extraArgs) {
  * @returns {TRustTestCommand[]}
  */
 export function selectRustTestCommands({ extraArgs = [], nextestAvailable }) {
-    const manifestArgs = hasManifestPath(extraArgs) ? [] : DEFAULT_MANIFEST_ARGS;
-    const scopeArgs = hasPackageFilter(extraArgs) ? [] : ['--workspace'];
+    const skipDocTests = extraArgs.includes('--no-doc');
+    const nextestArgs = extraArgs.filter((arg) => arg !== '--no-doc');
+    const cargoTestArgs = adaptArgsForCargoTest(extraArgs);
+    const manifestArgs = hasManifestPath(nextestArgs) ? [] : DEFAULT_MANIFEST_ARGS;
+    const scopeArgs = hasPackageFilter(nextestArgs) ? [] : ['--workspace'];
     const baseArgs = [...manifestArgs, ...scopeArgs, '--locked'];
 
-    if (!nextestAvailable || hasIncompatibleNextestFlag(extraArgs)) {
+    if (!nextestAvailable || hasIncompatibleNextestFlag(nextestArgs)) {
         return [
             {
                 command: 'cargo',
-                args: ['test', ...baseArgs, ...extraArgs],
+                args: ['test', ...baseArgs, ...cargoTestArgs],
             },
         ];
     }
 
     const nextestCommand = {
         command: 'cargo',
-        args: ['nextest', 'run', ...baseArgs, ...extraArgs],
+        args: ['nextest', 'run', ...baseArgs, ...nextestArgs],
     };
 
-    if (isHelpOrVersionRequest(extraArgs)) {
+    if (isHelpOrVersionRequest(nextestArgs) || skipDocTests) {
         return [nextestCommand];
     }
 
@@ -101,7 +135,7 @@ export function selectRustTestCommands({ extraArgs = [], nextestAvailable }) {
         nextestCommand,
         {
             command: 'cargo',
-            args: ['test', '--doc', ...baseArgs, ...extraArgs],
+            args: ['test', '--doc', ...baseArgs, ...cargoTestArgs],
         },
     ];
 }

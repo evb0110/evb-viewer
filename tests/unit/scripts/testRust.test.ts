@@ -52,11 +52,78 @@ describe('test-rust runner', () => {
         ]);
     });
 
-    it('runs only a single command for --help requests', () => {
+    it('runs only a single command for --help requests and supports --no-doc and --cargo-profile translation', () => {
         expect(selectRustTestCommands({ extraArgs: ['--help'], nextestAvailable: true })).toEqual([
             {
                 command: 'cargo',
                 args: ['nextest', 'run', '--manifest-path', 'native/Cargo.toml', '--workspace', '--locked', '--help'],
+            },
+        ]);
+        expect(
+            selectRustTestCommands({
+                extraArgs: ['--cargo-profile', 'test-fast', '--no-doc', '-p', 'evb-native-support'],
+                nextestAvailable: true,
+            }),
+        ).toEqual([
+            {
+                command: 'cargo',
+                args: [
+                    'nextest',
+                    'run',
+                    '--manifest-path',
+                    'native/Cargo.toml',
+                    '--locked',
+                    '--cargo-profile',
+                    'test-fast',
+                    '-p',
+                    'evb-native-support',
+                ],
+            },
+        ]);
+        expect(
+            selectRustTestCommands({
+                extraArgs: ['--cargo-profile', 'test-fast', '-p', 'evb-native-support'],
+                nextestAvailable: true,
+            }),
+        ).toEqual([
+            {
+                command: 'cargo',
+                args: [
+                    'nextest',
+                    'run',
+                    '--manifest-path',
+                    'native/Cargo.toml',
+                    '--locked',
+                    '--cargo-profile',
+                    'test-fast',
+                    '-p',
+                    'evb-native-support',
+                ],
+            },
+            {
+                command: 'cargo',
+                args: [
+                    'test',
+                    '--doc',
+                    '--manifest-path',
+                    'native/Cargo.toml',
+                    '--locked',
+                    '--profile',
+                    'test-fast',
+                    '-p',
+                    'evb-native-support',
+                ],
+            },
+        ]);
+        expect(
+            selectRustTestCommands({
+                extraArgs: ['--cargo-profile=test-fast', '--no-doc', '-p', 'evb-native-support'],
+                nextestAvailable: false,
+            }),
+        ).toEqual([
+            {
+                command: 'cargo',
+                args: ['test', '--manifest-path', 'native/Cargo.toml', '--locked', '--profile=test-fast', '-p', 'evb-native-support'],
             },
         ]);
     });
