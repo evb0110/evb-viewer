@@ -1,0 +1,975 @@
+//! Anchored canvas and outline (bookmarks) context menus (C3, handoff 7).
+//!
+//! Built on `ui::Menu<Choice>` and `ui::menu_layer` (#2736) without any modal
+//! command lists. Every menu captures its target (`PointHit`, `generation`,
+//! annotation ID, link target, or bookmark path) when opened so scrolling
+//! while the menu is open never redirects an action, and closes cleanly when
+//! the document's page set changes.
+use super::{Source, Viewer, controls::Choice, pages::Targets};
+use crate::{
+    application::update,
+    history::annotations::{Entity, Kind},
+    pilot_edit::NoteDraft,
+    selection::layer::LinkTarget,
+    shell::{
+        catalog::Strings,
+        commands::{Action, Origin},
+        settings::Settings,
+    },
+    ui,
+};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Pixels, Point, Window, point, px};
+use serde_json::{Value, json};
+
+/// Stable's bookmark color presets (`app/constants/pdfColors.ts::BOOKMARK_COLOR_PRESETS`).
+pub(super) const BOOKMARK_COLOR_PRESETS: [&str; 6] = [
+    "#1f2937", "#1d4ed8", "#b91c1c", "#047857", "#7c3aed", "#c2410c",
+];
+
+/// Stable's annotation color swatches (`app/constants/pdfColors.ts::ANNOTATION_COLOR_SWATCHES`).
+pub(super) const ANNOTATION_COLOR_SWATCHES: [&str; 9] = [
+    "#111827", "#ef4444", "#f59e0b", "#ffd400", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6",
+    "#ec4899",
+];
+
+/// Whether `event` is a standard keyboard context-menu trigger (`Shift+F10` or
+/// the hardware `Menu` / `ContextMenu` key).
+pub(super) fn is_context_menu_key(event: &KeyDownEvent) -> bool {
+    if event.is_held {
+        return false;
+    }
+    let m = event.keystroke.modifiers;
+    let key = event.keystroke.key.as_str();
+    (key == "f10" && m.shift && !m.control && !m.alt && !m.platform && !m.function)
+        || ((key == "menu" || key == "contextmenu") && !m.modified())
+}
+
+/// A captured canvas context-menu action, holding every target snapshot taken
+/// when the menu opened so fast scrolling never redirects it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum CanvasChoice {
+    OpenLink(LinkTarget),
+    CopyLink(String),
+    OpenAnnotationNote {
+        id: String,
+        generation: u64,
+    },
+    CopyAnnotationText(String),
+    SetAnnotationColor {
+        id: String,
+        color: &'static str,
+        generation: u64,
+    },
+    DeleteAnnotation {
+        id: String,
+        generation: u64,
+    },
+    CopySelection,
+    CopySelectionParagraphs,
+    MarkupSelection(Action),
+    AddNoteHere {
+        page: usize,
+        page_point: [f64; 2],
+        generation: u64,
+    },
+    AddNoteToSelection {
+        generation: u64,
+    },
+    InsertImageFromFile,
+    PasteImageFromClipboard,
+}
+
+impl CanvasChoice {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::OpenLink(_) => "open-link",
+            Self::CopyLink(_) => "copy-link",
+            Self::OpenAnnotationNote { .. } => "open-popup-note",
+            Self::CopyAnnotationText(_) => "copy-annotation-text",
+            Self::SetAnnotationColor { .. } => "set-annotation-color",
+            Self::DeleteAnnotation { .. } => "delete-annotation",
+            Self::CopySelection => "copy-selection",
+            Self::CopySelectionParagraphs => "copy-selection-paragraphs",
+            Self::MarkupSelection(action) => action.descriptor().0,
+            Self::AddNoteHere { .. } => "add-note-here",
+            Self::AddNoteToSelection { .. } => "add-note-to-selection",
+            Self::InsertImageFromFile => "insert-image-from-file",
+            Self::PasteImageFromClipboard => "paste-image-from-clipboard",
+        }
+    }
+}
+
+/// A captured outline (bookmark) context-menu action targeting `path`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BookmarkChoice {
+    Edit(Vec<usize>),
+    AddSiblingAbove(Vec<usize>),
+    AddSiblingBelow(Vec<usize>),
+    AddChild(Vec<usize>),
+    ToggleBold(Vec<usize>),
+    ToggleItalic(Vec<usize>),
+    SetColor(Vec<usize>, Option<&'static str>),
+    Remove(Vec<usize>),
+}
+
+impl BookmarkChoice {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Edit(_) => "bookmark-edit",
+            Self::AddSiblingAbove(_) => "bookmark-add-sibling-above",
+            Self::AddSiblingBelow(_) => "bookmark-add-sibling-below",
+            Self::AddChild(_) => "bookmark-add-child",
+            Self::ToggleBold(_) => "bookmark-toggle-bold",
+            Self::ToggleItalic(_) => "bookmark-toggle-italic",
+            Self::SetColor(_, _) => "bookmark-set-color",
+            Self::Remove(_) => "bookmark-remove",
+        }
+    }
+}
+
+fn annotation_kind_key(entity: &Entity) -> &'static str {
+    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
+    match entity.kind {
+        Kind::TextMarkup => match field("subtype") {
+            Some("Highlight") => "annotations.highlightLabel",
+            Some("Underline") => "annotations.underlineLabel",
+            Some("Squiggly") => "annotations.squiggleLabel",
+            Some("StrikeOut") => "annotations.strikeOutLabel",
+            _ => "annotations.annotationLabel",
+        },
+        Kind::Note => "annotations.popUpNoteLabel",
+        Kind::TextBox => "annotations.inlineNoteLabel",
+        Kind::PlacedImage => "annotations.imageLabel",
+        Kind::Shape => match field("tool") {
+            Some("draw") => "annotations.freehandLineLabel",
+            Some("line") => "annotations.lineLabel",
+            Some("arrow") => "annotations.arrowLabel",
+            Some("rectangle") => "annotations.rectangleLabel",
+            Some("circle") => "annotations.circleLabel",
+            Some("polygon") => "annotations.polygonLabel",
+            _ => "annotations.annotationLabel",
+        },
+    }
+}
+
+fn annotation_delete_key(entity: &Entity) -> &'static str {
+    let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
+    match entity.kind {
+        Kind::PlacedImage => "contextMenu.deleteImage",
+        Kind::Note => "contextMenu.deleteStickyNote",
+        Kind::TextMarkup => match field("subtype") {
+            Some("Highlight") => "contextMenu.deleteHighlight",
+            Some("Underline") => "contextMenu.deleteUnderline",
+            Some("StrikeOut") => "contextMenu.deleteStrikethrough",
+            Some("Squiggly") => "contextMenu.deleteSquiggly",
+            _ => "contextMenu.deleteAnnotation",
+        },
+        Kind::TextBox | Kind::Shape => "contextMenu.deleteAnnotation",
+    }
+}
+
+fn annotation_copy_text(entity: &Entity) -> String {
+    let key = match entity.kind {
+        Kind::TextBox => "text",
+        _ => "contents",
+    };
+    entity
+        .fields
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn annotation_color(entity: &Entity) -> Option<String> {
+    let key = if entity.kind == Kind::Shape {
+        "strokeColor"
+    } else {
+        "color"
+    };
+    entity
+        .fields
+        .get(key)
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+}
+
+fn annotation_supports_color(entity: &Entity) -> bool {
+    matches!(entity.kind, Kind::TextMarkup | Kind::Note | Kind::Shape)
+}
+
+fn collapse_paragraphs(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    normalized
+        .split("\n\n")
+        .map(|para| {
+            para.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|para| !para.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
+    if !entries.is_empty() && !matches!(entries.last(), Some(ui::MenuEntry::Separator)) {
+        entries.push(ui::MenuEntry::Separator);
+    }
+}
+
+fn link_label(target: &LinkTarget, strings: &Strings) -> String {
+    match target {
+        LinkTarget::External(url) => strings
+            .text("viewer.externalLink")
+            .replace("{url}", url.as_str()),
+        _ => strings.text("viewer.internalLink").to_owned(),
+    }
+}
+
+impl Viewer {
+    /// Right-click on the document canvas at `position` (C3, handoff 7).
+    ///
+    /// Samples `point_hit(position)` once, captures every target (`page`,
+    /// `page_point`, `annotation`, `selected_text`, `link`, and `generation`),
+    /// and opens Stable's `PdfAnnotationContextMenu` (plus link actions and
+    /// Page actions submenu), falling back to `page_menu` on empty canvas or
+    /// non-PDF pages without a link or text selection.
+    pub(super) fn canvas_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_input() || !update::accepting(cx) {
+            return;
+        }
+        let Some(hit) = self.point_hit(position) else {
+            // Empty canvas beside pages falls back to Stable's page menu.
+            self.page_menu(None, position, window, cx);
+            return;
+        };
+        let focus = self.focus_state(window, cx);
+        let is_pdf = focus.pdf;
+        let has_selection = hit.selected_text
+            || self
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.text.has_selection());
+        // Non-PDF (e.g. DjVu) without link or selection falls back to the page menu.
+        if !is_pdf && hit.link.is_none() && !has_selection {
+            self.page_menu(Some(hit.page), position, window, cx);
+            return;
+        }
+
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let generation = self.shown_generation();
+        let editable = is_pdf && self.editable() && !self.editor.blocked();
+        let mut entries: Vec<ui::MenuEntry<Choice>> = Vec::new();
+
+        // 1. Link actions (handoff 7: activate_link(target, "context", cx)).
+        if let Some(link) = hit.link {
+            let label = link_label(&link, &strings);
+            let icon = match &link {
+                LinkTarget::External(_) => "ph:arrow-square-out",
+                _ => "ph:arrow-up-right",
+            };
+            entries.push(
+                ui::MenuItem::new(Choice::Canvas(CanvasChoice::OpenLink(link.clone())), label)
+                    .icon(icon)
+                    .into(),
+            );
+            if let LinkTarget::External(url) = link {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::CopyLink(url.to_string())),
+                        strings.text("contextMenu.copyTextToClipboard"),
+                    )
+                    .icon("ph:copy")
+                    .into(),
+                );
+            }
+        }
+
+        // 2. Annotation section (Stable `PdfAnnotationContextMenu.vue`).
+        if let Some(annot_id) = hit.annotation
+            && let Some(entity) = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .and_then(|edits| edits.get(&annot_id))
+                .cloned()
+        {
+            push_separator(&mut entries);
+            entries.push(ui::MenuEntry::Label(
+                strings.text(annotation_kind_key(&entity)).to_owned().into(),
+            ));
+            let is_image = entity.kind == Kind::PlacedImage;
+            let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
+            if !is_image && NoteDraft::editing(&entity).is_some() {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::OpenAnnotationNote {
+                            id: annot_id.clone(),
+                            generation,
+                        }),
+                        strings.text("contextMenu.openPopUpNote"),
+                    )
+                    .icon("ph:chat")
+                    .disabled(!editable)
+                    .into(),
+                );
+            }
+            if !is_image {
+                let copy_text = annotation_copy_text(&entity);
+                let disabled = copy_text.is_empty();
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::CopyAnnotationText(copy_text)),
+                        strings.text("contextMenu.copyTextToClipboard"),
+                    )
+                    .icon("ph:copy")
+                    .disabled(disabled)
+                    .into(),
+                );
+            }
+            if editable && !read_only && annotation_supports_color(&entity) {
+                let current = annotation_color(&entity);
+                let swatches = ANNOTATION_COLOR_SWATCHES
+                    .iter()
+                    .map(|&hex| {
+                        let mut item = ui::MenuItem::new(
+                            Choice::Canvas(CanvasChoice::SetAnnotationColor {
+                                id: annot_id.clone(),
+                                color: hex,
+                                generation,
+                            }),
+                            hex,
+                        );
+                        if current.as_deref() == Some(hex) {
+                            item = item.checked(true);
+                        }
+                        item.into()
+                    })
+                    .collect();
+                entries.push(ui::MenuEntry::Submenu {
+                    label: strings.text("annotationProperties.color").to_owned().into(),
+                    icon: None,
+                    disabled: false,
+                    entries: swatches,
+                });
+            }
+            if read_only {
+                entries.push(ui::MenuEntry::Label(
+                    strings
+                        .text("annotations.readOnlyBorderStyle")
+                        .to_owned()
+                        .into(),
+                ));
+            } else if editable {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::DeleteAnnotation {
+                            id: annot_id,
+                            generation,
+                        }),
+                        strings.text(annotation_delete_key(&entity)),
+                    )
+                    .icon("ph:trash")
+                    .danger()
+                    .into(),
+                );
+            }
+        }
+
+        // 3. Text selection & markup section (`PdfAnnotationContextMenu.vue`).
+        if has_selection {
+            push_separator(&mut entries);
+            entries.push(ui::MenuEntry::Label(
+                strings
+                    .text("contextMenu.markupSelection")
+                    .to_owned()
+                    .into(),
+            ));
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::CopySelection),
+                    strings.text("contextMenu.copyTextToClipboard"),
+                )
+                .icon("ph:copy")
+                .into(),
+            );
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::CopySelectionParagraphs),
+                    strings.text("textReview.paragraphs"),
+                )
+                .icon("ph:copy")
+                .into(),
+            );
+            if is_pdf {
+                for (action, key, icon) in [
+                    (Action::Highlight, "contextMenu.highlight", "ph:highlighter"),
+                    (
+                        Action::Underline,
+                        "contextMenu.underline",
+                        "ph:text-underline",
+                    ),
+                    (
+                        Action::StrikeOut,
+                        "contextMenu.strikethrough",
+                        "ph:text-strikethrough",
+                    ),
+                    (Action::Squiggly, "contextMenu.squiggly", "ph:wave-sine"),
+                ] {
+                    entries.push(
+                        ui::MenuItem::new(
+                            Choice::Canvas(CanvasChoice::MarkupSelection(action)),
+                            strings.text(key),
+                        )
+                        .icon(icon)
+                        .disabled(!editable)
+                        .into(),
+                    );
+                }
+            }
+        }
+
+        // 4. Add Note section (`PdfAnnotationContextMenu.vue`).
+        if is_pdf {
+            push_separator(&mut entries);
+            entries.push(ui::MenuEntry::Label(
+                strings.text("contextMenu.addNote").to_owned().into(),
+            ));
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::AddNoteHere {
+                        page: hit.page,
+                        page_point: hit.page_point,
+                        generation,
+                    }),
+                    strings.text("contextMenu.addNoteHere"),
+                )
+                .icon("ph:note")
+                .disabled(!editable)
+                .into(),
+            );
+            if has_selection {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::AddNoteToSelection { generation }),
+                        strings.text("contextMenu.addNoteToSelection"),
+                    )
+                    .icon("ph:chat")
+                    .disabled(!editable)
+                    .into(),
+                );
+            }
+
+            // 5. Insert Image section (`PdfAnnotationContextMenu.vue`).
+            push_separator(&mut entries);
+            entries.push(ui::MenuEntry::Label(
+                strings.text("contextMenu.insertImage").to_owned().into(),
+            ));
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::InsertImageFromFile),
+                    strings.text("contextMenu.insertImageFromFile"),
+                )
+                .icon("ph:image")
+                .disabled(!editable)
+                .into(),
+            );
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::PasteImageFromClipboard),
+                    strings.text("contextMenu.pasteImageFromClipboard"),
+                )
+                .icon("ph:copy")
+                .disabled(!editable)
+                .into(),
+            );
+
+            // 6. Page actions submenu (captured targets for fast-scroll safety).
+            let targets: Targets = self.page_targets_at(hit.page);
+            let page_entries = self.page_menu_entries(targets, focus, cx);
+            if !page_entries.is_empty() {
+                push_separator(&mut entries);
+                entries.push(ui::MenuEntry::Submenu {
+                    label: strings.text("contextMenu.pageMenu").to_owned().into(),
+                    icon: Some("ph:file"),
+                    disabled: false,
+                    entries: page_entries,
+                });
+            }
+        }
+
+        self.open_menu(
+            strings.text("contextMenu.annotationMenu").to_owned(),
+            entries,
+            ui::MenuAnchor::Point(position),
+            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
+    }
+
+    /// Keyboard context-menu trigger (`Shift+F10` or `Menu`) when `#pages` is
+    /// focused: anchors at the current page's center (or viewport center).
+    pub(super) fn canvas_context_menu_from_keyboard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.placement(self.page))
+            .map(|placement| placement.bounds.center())
+            .unwrap_or_else(|| {
+                let size = window.viewport_size();
+                point(size.width * 0.5, size.height * 0.5)
+            });
+        self.canvas_context_menu(position, window, cx);
+    }
+
+    /// Executes a captured `CanvasChoice` against its snapshotted target.
+    pub(super) fn run_canvas_choice(
+        &mut self,
+        choice: CanvasChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match choice {
+            CanvasChoice::OpenLink(target) => {
+                self.activate_link(target, "context", cx);
+            }
+            CanvasChoice::CopyLink(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+            }
+            CanvasChoice::OpenAnnotationNote { id, generation } => {
+                if !self.targets_current(generation, cx) {
+                    return;
+                }
+                self.editor.select(Some(id));
+                self.edit_selected(window, cx);
+            }
+            CanvasChoice::CopyAnnotationText(text) => {
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            CanvasChoice::SetAnnotationColor {
+                id,
+                color,
+                generation,
+            } => {
+                if !self.targets_current(generation, cx) {
+                    return;
+                }
+                self.editor.select(Some(id));
+                self.pick_color(color, cx);
+            }
+            CanvasChoice::DeleteAnnotation { id, generation } => {
+                if !self.targets_current(generation, cx) {
+                    return;
+                }
+                self.editor.select(Some(id));
+                self.delete_annotation(cx);
+            }
+            CanvasChoice::CopySelection => {
+                let target = self.document.as_ref().map(|doc| doc.id);
+                self.dispatch(Action::Copy, Origin::Menu, target, window, cx);
+            }
+            CanvasChoice::CopySelectionParagraphs => {
+                if let Some(doc) = &self.document {
+                    let selected = doc.text.copy_text();
+                    let formatted = collapse_paragraphs(&selected);
+                    if !formatted.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(formatted));
+                    }
+                }
+            }
+            CanvasChoice::MarkupSelection(action) => {
+                self.markup(action, cx);
+            }
+            CanvasChoice::AddNoteHere {
+                page,
+                page_point,
+                generation,
+            } => {
+                if !self.targets_current(generation, cx) || !self.editable() || self.editor.busy() {
+                    return;
+                }
+                let Some(doc) = &mut self.document else {
+                    return;
+                };
+                if !matches!(doc.source, Source::Pdf(_)) {
+                    return;
+                }
+                let Some(&page_box) = doc.pages.get(page.saturating_sub(1)) else {
+                    return;
+                };
+                doc.text.clear();
+                let color = self
+                    .tool_style(
+                        Action::Reader(crate::shell::catalog::Command::QuickNote),
+                        cx,
+                    )
+                    .0;
+                let placed = NoteDraft::sticky(page as u32 - 1, page_box, page_point, color);
+                self.open_sticky_draft(placed, window, cx);
+            }
+            CanvasChoice::AddNoteToSelection { generation } => {
+                if !self.targets_current(generation, cx) {
+                    return;
+                }
+                self.comment_selection(window, cx);
+            }
+            CanvasChoice::InsertImageFromFile => {
+                let target = self.document.as_ref().map(|doc| doc.id);
+                self.dispatch(Action::Image, Origin::Menu, target, window, cx);
+            }
+            CanvasChoice::PasteImageFromClipboard => {
+                self.paste_image(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Outline (bookmarks) context menu matching Stable's `PdfOutlineContextMenu.vue`.
+    pub(super) fn bookmark_context_menu(
+        &mut self,
+        path: Vec<usize>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_input() || !update::accepting(cx) || path.is_empty() {
+            return;
+        }
+        let Some((bold, italic, color, editable)) = self.bookmark_menu_state(&path) else {
+            return;
+        };
+        if !editable {
+            return;
+        }
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let color_entries: Vec<ui::MenuEntry<Choice>> = std::iter::once({
+            let mut item = ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::SetColor(path.clone(), None)),
+                strings.text("bookmarks.defaultColor"),
+            );
+            if color.is_none() {
+                item = item.checked(true);
+            }
+            item.into()
+        })
+        .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
+            let label = strings
+                .text("bookmarks.setColor")
+                .replace("{color}", preset);
+            let mut item = ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::SetColor(path.clone(), Some(preset))),
+                label,
+            );
+            if color
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(preset))
+            {
+                item = item.checked(true);
+            }
+            item.into()
+        }))
+        .collect();
+
+        let entries = vec![
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::Edit(path.clone())),
+                strings.text("bookmarks.editBookmark"),
+            )
+            .icon("ph:pencil-simple")
+            .into(),
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::AddSiblingAbove(path.clone())),
+                strings.text("bookmarks.addSiblingAbove"),
+            )
+            .icon("ph:plus")
+            .into(),
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::AddSiblingBelow(path.clone())),
+                strings.text("bookmarks.addSiblingBelow"),
+            )
+            .icon("ph:plus")
+            .into(),
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::AddChild(path.clone())),
+                strings.text("bookmarks.addChild"),
+            )
+            .icon("ph:plus")
+            .into(),
+            ui::MenuEntry::Separator,
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::ToggleBold(path.clone())),
+                strings.text(if bold {
+                    "bookmarks.disableBold"
+                } else {
+                    "bookmarks.enableBold"
+                }),
+            )
+            .checked(bold)
+            .into(),
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::ToggleItalic(path.clone())),
+                strings.text(if italic {
+                    "bookmarks.disableItalic"
+                } else {
+                    "bookmarks.enableItalic"
+                }),
+            )
+            .checked(italic)
+            .into(),
+            ui::MenuEntry::Submenu {
+                label: strings.text("annotationProperties.color").to_owned().into(),
+                icon: None,
+                disabled: false,
+                entries: color_entries,
+            },
+            ui::MenuEntry::Separator,
+            ui::MenuItem::new(
+                Choice::Bookmark(BookmarkChoice::Remove(path)),
+                strings.text("bookmarks.removeBookmark"),
+            )
+            .icon("ph:trash")
+            .danger()
+            .into(),
+        ];
+
+        self.record(json!({"event": "bookmark-context-menu"}));
+        self.open_menu(
+            strings.text("contextMenu.outlineMenu").to_owned(),
+            entries,
+            ui::MenuAnchor::Point(position),
+            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn bookmark_keyboard_anchor(&self, window: &Window) -> Point<Pixels> {
+        self.sidebar_bounds
+            .get("sidebar-bookmarks")
+            .map(|b| point(b.origin.x + px(24.), b.bottom() + px(60.)))
+            .unwrap_or_else(|| {
+                let s = window.viewport_size();
+                point(px(120.), s.height * 0.35)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::tab::tests::editable_tab;
+    use gpui::{Keystroke, Modifiers, TestAppContext};
+    use std::fs;
+
+    #[test]
+    fn context_menu_key_accepts_shift_f10_and_menu_key() {
+        let make = |key: &str, modifiers: Modifiers| KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(is_context_menu_key(&make(
+            "f10",
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            }
+        )));
+        assert!(!is_context_menu_key(&make("f10", Modifiers::default())));
+        assert!(is_context_menu_key(&make("menu", Modifiers::default())));
+        assert!(is_context_menu_key(&make(
+            "contextmenu",
+            Modifiers::default()
+        )));
+    }
+
+    #[gpui::test]
+    fn canvas_menu_captures_point_across_fast_scroll_and_adds_note_at_captured_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("c3-fast-scroll", cx);
+        let page1_bounds = cx
+            .update(|_, cx| {
+                view.read(cx)
+                    .document
+                    .as_ref()
+                    .and_then(|d| d.text.placement(1))
+                    .map(|p| p.bounds)
+            })
+            .expect("page 1 painted");
+        let click_at = point(
+            page1_bounds.origin.x + page1_bounds.size.width * 0.4,
+            page1_bounds.origin.y + page1_bounds.size.height * 0.35,
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.canvas_context_menu(click_at, window, cx);
+                assert!(viewer.controls.menu_open(cx));
+                let names = viewer.controls.choices(cx);
+                assert!(names.contains(&"add-note-here"), "{names:?}");
+                assert!(names.contains(&"insert-image-from-file"), "{names:?}");
+                assert!(names.contains(&"paste-image-from-clipboard"), "{names:?}");
+                // Fast scroll to page 4 while the context menu stays open.
+                viewer.jump(4);
+                assert_eq!(viewer.page, 4);
+            });
+        });
+        // Trigger the captured AddNoteHere item via the open menu's value.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let choice = viewer
+                    .controls
+                    .menu_choice_matching(
+                        |c| matches!(c, Choice::Canvas(CanvasChoice::AddNoteHere { .. })),
+                        cx,
+                    )
+                    .expect("captured AddNoteHere");
+                viewer.chosen(choice, window, cx);
+                let draft = viewer.note_draft(cx).expect("sticky note draft opened");
+                assert_eq!(
+                    draft.page(),
+                    1,
+                    "AddNoteHere must land on captured page 1 even after scrolling to page 4"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn open_menu_closes_when_documents_page_set_changes(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("c3-close-on-page-change", cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(2), point(px(40.), px(40.)), window, cx);
+                assert!(viewer.controls.menu_open(cx));
+            });
+        });
+        // Move pages in the shared document: the next rendered frame closes the stale menu.
+        let moved = crate::history::pages::PageMap::move_pages(4, &[1], 3).unwrap();
+        cx.update(|_, cx| shared.update(cx, |s, cx| s.commit_moved(moved, cx)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                !view.read(cx).controls.menu_open(cx),
+                "open menu must close automatically after page-set change"
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_context_menu_matches_stable_order_and_mutates_target(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("c3-bookmark-menu", cx);
+        // Seed bookmarks catalog metadata so outline edits are enabled on this test tab.
+        let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                if let Some(edits) = shared.edits.as_mut() {
+                    edits.import_metadata(crate::history::metadata::Metadata {
+                        bookmarks: Some(Vec::new()),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                }
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+                viewer.add_top_level_bookmark(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                assert!(viewer.controls.menu_open(cx));
+                let names = viewer.controls.choices(cx);
+                assert_eq!(
+                    &names[..6],
+                    &[
+                        "bookmark-edit",
+                        "bookmark-add-sibling-above",
+                        "bookmark-add-sibling-below",
+                        "bookmark-add-child",
+                        "bookmark-toggle-bold",
+                        "bookmark-toggle-italic",
+                    ],
+                    "bookmark menu must follow Stable's PdfOutlineContextMenu order: {names:?}"
+                );
+                assert_eq!(names.last().copied(), Some("bookmark-remove"));
+
+                // Toggle bold, set color, add child, add sibling above, then remove.
+                viewer.apply_bookmark_choice(BookmarkChoice::ToggleBold(vec![0]), window, cx);
+                viewer.apply_bookmark_choice(
+                    BookmarkChoice::SetColor(vec![0], Some("#1d4ed8")),
+                    window,
+                    cx,
+                );
+                viewer.apply_bookmark_choice(BookmarkChoice::AddChild(vec![0]), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (bold, italic, color, editable) =
+                    viewer.bookmark_menu_state(&[0]).expect("bookmark [0]");
+                assert!(editable);
+                assert!(bold);
+                assert!(!italic);
+                assert_eq!(color.as_deref(), Some("#1d4ed8"));
+                assert!(
+                    viewer.bookmark_menu_state(&[0, 0]).is_some(),
+                    "child bookmark must exist at [0, 0]"
+                );
+
+                viewer.apply_bookmark_choice(BookmarkChoice::AddSiblingAbove(vec![0]), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.bookmark_menu_state(&[1]).is_some(),
+                    "original bookmark must shift to [1] after AddSiblingAbove"
+                );
+                viewer.apply_bookmark_choice(BookmarkChoice::Remove(vec![0]), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(
+                    viewer.bookmark_menu_state(&[1]).is_none(),
+                    "removing [0] leaves one root bookmark"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+}

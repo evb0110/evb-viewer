@@ -1,6 +1,11 @@
 //! Reader-facing effects. Every entry point goes through dispatch with its
 //! original document target, including a menu left open during a save.
-use super::{Opened, PilotEdit, Source, Status, Viewer, Zoom, pages::Targets, step_zoom};
+use super::{
+    Opened, PilotEdit, Source, Status, Viewer, Zoom,
+    context_menu::{BookmarkChoice, CanvasChoice},
+    pages::Targets,
+    step_zoom,
+};
 use crate::{
     application::{self, update},
     field::Field,
@@ -49,6 +54,10 @@ pub(super) enum Choice {
     /// A row of a list the window shows on this view, such as a tab's menu (W17). The chosen row
     /// goes back to the window as `TabEvent::Chosen`.
     Row(usize),
+    /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
+    Canvas(CanvasChoice),
+    /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
+    Bookmark(BookmarkChoice),
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -129,6 +138,9 @@ pub(super) struct Controls {
     dialog: Option<Dialog>,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Set when the document's page set changes while a menu may be open; cleared and closed on
+    /// the next render so stale menus never stay on screen (C3).
+    menu_stale: bool,
     /// Where the next application menu opens when not under the toolbar's Menu button.
     app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
@@ -188,6 +200,14 @@ impl Controls {
             .is_some_and(|(menu, _)| menu.read(cx).is_open())
     }
 
+    pub(super) fn mark_menu_stale(&mut self) {
+        self.menu_stale = true;
+    }
+
+    pub(super) fn take_menu_stale(&mut self) -> bool {
+        std::mem::take(&mut self.menu_stale)
+    }
+
     /// The open menu's layer, above the view.
     pub(super) fn menu_layer(&self, cx: &App) -> Option<gpui::AnyElement> {
         ui::menu_layer(&self.menu.as_ref()?.0, cx)
@@ -196,11 +216,24 @@ impl Controls {
     /// The open menu's row for `action`, as a click on it would choose it.
     #[cfg(test)]
     pub(super) fn menu_choice(&self, action: Action, cx: &App) -> Option<Choice> {
+        self.menu_choice_matching(
+            |choice| matches!(choice, Choice::Command { action: a, .. } if *a == action),
+            cx,
+        )
+    }
+
+    /// The first open menu row matching `predicate`, as a click on it would choose it.
+    #[cfg(test)]
+    pub(super) fn menu_choice_matching(
+        &self,
+        predicate: impl Fn(&Choice) -> bool,
+        cx: &App,
+    ) -> Option<Choice> {
         let (menu, _) = self.menu.as_ref()?;
         menu.read(cx)
             .values()
             .iter()
-            .find(|choice| matches!(choice, Choice::Command { action: a, .. } if *a == action))
+            .find(|choice| predicate(choice))
             .cloned()
     }
 }
@@ -211,6 +244,8 @@ impl Choice {
             Self::Command { action, .. } => action.descriptor().0,
             Self::Dispatch(action) => action.0.name(),
             Self::Row(_) => "row",
+            Self::Canvas(choice) => choice.name(),
+            Self::Bookmark(choice) => choice.name(),
         }
     }
 }
@@ -533,7 +568,7 @@ impl Viewer {
         }
     }
 
-    fn open_menu(
+    pub(super) fn open_menu(
         &mut self,
         label: String,
         entries: Vec<ui::MenuEntry<Choice>>,
@@ -545,6 +580,7 @@ impl Viewer {
         if entries.is_empty() {
             return;
         }
+        self.controls.menu_stale = false;
         // The menu's commands in reading order, for lanes that walk it with the keyboard.
         let mut values = Vec::new();
         ui::menu::collect(&entries, &mut values);
@@ -580,6 +616,8 @@ impl Viewer {
             } => self.dispatch_on(action, Origin::Menu, target, pages, window, cx),
             Choice::Dispatch(action) => window.dispatch_action(action.0, cx),
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
+            Choice::Canvas(choice) => self.run_canvas_choice(choice, window, cx),
+            Choice::Bookmark(choice) => self.apply_bookmark_choice(choice, window, cx),
         }
     }
 

@@ -878,6 +878,10 @@ impl Viewer {
         if generation != self.tab.generation && !self.tab.reopening {
             // M18: the pages may have moved since the bytes this view read.
             let moved = shared.read(cx).moves_since(self.tab.generation);
+            if !matches!(moved, Ok(None)) {
+                // C3: close any open menu when the document's page set changes.
+                self.controls.mark_menu_stale();
+            }
             if let Some(cold) = &mut self.tab.cold {
                 // Keep a cold background tab asleep: update its target path,
                 // generation, selection, and view so it resumes cleanly when activated.
@@ -1053,6 +1057,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;
         }

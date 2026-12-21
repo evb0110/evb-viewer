@@ -613,6 +613,31 @@ impl Viewer {
         } else {
             m.control && !m.platform && !m.alt
         };
+        // C3: Shift+F10 or Menu key opens the page context menu for the focused thumbnail.
+        if super::context_menu::is_context_menu_key(event) && count > 0 {
+            let page = self.page.clamp(1, count);
+            let anchor = self
+                .rail
+                .shown
+                .map(|bounds| {
+                    let y = self
+                        .rail
+                        .tops
+                        .get(page - 1)
+                        .map(|&(top, height, _)| {
+                            let row_y = top as f32 - self.rail.scroll + height as f32 * 0.5;
+                            let clamped =
+                                row_y.clamp(24.0, (f32::from(bounds.size.height) - 24.0).max(24.0));
+                            bounds.origin.y + px(clamped)
+                        })
+                        .unwrap_or_else(|| bounds.center().y);
+                    gpui::point(bounds.center().x, y)
+                })
+                .unwrap_or_else(|| window.mouse_position());
+            self.page_menu(Some(page), anchor, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // SB-T9: Ctrl/Cmd+A selects all pages; Escape clears page selection.
         if primary && key.eq_ignore_ascii_case("a") && !m.shift && count > 0 {
             self.rail.selection.select_all(count);

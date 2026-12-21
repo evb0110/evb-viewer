@@ -706,6 +706,15 @@ impl Viewer {
         self.open_draft(placed, None, window, cx)
     }
 
+    pub(super) fn open_sticky_draft(
+        &mut self,
+        placed: Result<NoteDraft, super::Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.open_draft(placed, None, window, cx)
+    }
+
     fn open_draft(
         &mut self,
         placed: Result<NoteDraft, Error>,

@@ -676,6 +676,74 @@ pub(super) mod edit {
         })
     }
 
+    /// Adds `entry` immediately before `before`.
+    pub fn add_before(
+        items: &mut Vec<Value>,
+        before: &[usize],
+        entry: Value,
+    ) -> Option<EditOutcome> {
+        let index = *before.last()?;
+        let siblings = siblings_mut(items, before)?;
+        if index > siblings.len() {
+            return None;
+        }
+        siblings.insert(index, entry);
+        let inserted = before.to_vec();
+        Some(EditOutcome {
+            selected: Some(inserted.clone()),
+            op: EditOp::Add { inserted },
+        })
+    }
+
+    /// Appends `entry` as the last child of `parent`.
+    pub fn add_child(items: &mut [Value], parent: &[usize], entry: Value) -> Option<EditOutcome> {
+        let node = entry_mut(items, parent)?;
+        let obj = node.as_object_mut()?;
+        let children = obj
+            .entry("items")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()?;
+        children.push(entry);
+        let mut inserted = parent.to_vec();
+        inserted.push(children.len() - 1);
+        Some(EditOutcome {
+            selected: Some(inserted.clone()),
+            op: EditOp::Add { inserted },
+        })
+    }
+
+    /// Toggles a boolean style flag (`"bold"` or `"italic"`) on the bookmark at `path`.
+    pub fn toggle_flag(items: &mut [Value], path: &[usize], flag: &str) -> Option<EditOutcome> {
+        let entry = entry_mut(items, path)?;
+        let current = entry[flag].as_bool().unwrap_or(false);
+        entry[flag] = Value::Bool(!current);
+        Some(EditOutcome {
+            selected: Some(path.to_vec()),
+            op: EditOp::Rename,
+        })
+    }
+
+    /// Sets or clears the bookmark's `"color"` field.
+    pub fn set_color(
+        items: &mut [Value],
+        path: &[usize],
+        color: Option<&str>,
+    ) -> Option<EditOutcome> {
+        let entry = entry_mut(items, path)?;
+        let next = match color {
+            Some(c) => Value::String(c.to_owned()),
+            None => Value::Null,
+        };
+        if entry["color"] == next {
+            return None;
+        }
+        entry["color"] = next;
+        Some(EditOutcome {
+            selected: Some(path.to_vec()),
+            op: EditOp::Rename,
+        })
+    }
+
     pub fn rename(items: &mut [Value], path: &[usize], title: &str) -> Option<EditOutcome> {
         let entry = entry_mut(items, path)?;
         if entry["title"] == title {
@@ -1052,6 +1120,81 @@ impl Viewer {
         });
     }
 
+    pub(super) fn bookmark_menu_state(
+        &mut self,
+        path: &[usize],
+    ) -> Option<(bool, bool, Option<String>, bool)> {
+        let (_, _, is_djvu) = self.sync_outline()?;
+        let editable = !is_djvu && self.editable();
+        let entry = self
+            .tab
+            .sidebar
+            .as_ref()?
+            .outline
+            .cache
+            .as_ref()
+            .and_then(|cache| entry_at(&cache.tree, path))?;
+        let bold = entry["bold"].as_bool().unwrap_or(false);
+        let italic = entry["italic"].as_bool().unwrap_or(false);
+        let color = entry["color"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Some((bold, italic, color, editable))
+    }
+
+    pub(super) fn apply_bookmark_choice(
+        &mut self,
+        choice: super::context_menu::BookmarkChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::context_menu::BookmarkChoice::*;
+        let page = self.page.saturating_sub(1) as u32;
+        let title = text(cx, "bookmarks.newBookmark");
+        match choice {
+            Edit(path) => {
+                if let Some(outline) = self.outline() {
+                    outline.selected = Some(path);
+                }
+                self.start_rename(window, cx);
+            }
+            AddSiblingAbove(path) => {
+                self.edit_outline("add-before", cx, |items| {
+                    edit::add_before(items, &path, new_entry(&title, page))
+                });
+            }
+            AddSiblingBelow(path) => {
+                self.edit_outline("add", cx, |items| {
+                    edit::add(items, Some(&path), new_entry(&title, page))
+                });
+            }
+            AddChild(path) => {
+                if let Some(outline) = self.outline() {
+                    outline.collapsed.remove(&path);
+                }
+                self.edit_outline("add-child", cx, |items| {
+                    edit::add_child(items, &path, new_entry(&title, page))
+                });
+            }
+            ToggleBold(path) => {
+                self.edit_outline("bold", cx, |items| edit::toggle_flag(items, &path, "bold"));
+            }
+            ToggleItalic(path) => {
+                self.edit_outline("italic", cx, |items| {
+                    edit::toggle_flag(items, &path, "italic")
+                });
+            }
+            SetColor(path, color) => {
+                self.edit_outline("color", cx, |items| edit::set_color(items, &path, color));
+            }
+            Remove(path) => {
+                self.edit_outline("remove", cx, |items| edit::remove(items, &path));
+            }
+        }
+    }
+
     fn remove_bookmark(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.selected_bookmark() {
             self.edit_outline("remove", cx, |items| edit::remove(items, &path));
@@ -1203,6 +1346,14 @@ impl Viewer {
         let Some((shown, _, is_djvu)) = self.sync_outline() else {
             return;
         };
+        if !is_djvu && super::context_menu::is_context_menu_key(event) {
+            if let Some(path) = self.selected_bookmark() {
+                let anchor = self.bookmark_keyboard_anchor(window);
+                self.bookmark_context_menu(path, anchor, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let current = self
@@ -1537,10 +1688,13 @@ impl Viewer {
                                 },
                             };
                             let clicked = row.clone();
+                            let right_path = row.path.clone();
                             let toggle_path = row.path.clone();
                             let entity_click = entity.clone();
+                            let entity_right = entity.clone();
                             let entity_toggle = entity.clone();
                             let focus_down = focus.clone();
+                            let focus_right = focus.clone();
                             let chevron = if row.children {
                                 let glyph = if is_collapsed { "▸" } else { "▾" };
                                 let chevron_label = strings.text(if is_collapsed {
@@ -1596,6 +1750,23 @@ impl Viewer {
                                     MouseButton::Left,
                                     move |_: &MouseDownEvent, window, cx| {
                                         window.focus(&focus_down, cx);
+                                    },
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    move |event: &MouseDownEvent, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        window.focus(&focus_right, cx);
+                                        let path = right_path.clone();
+                                        let position = event.position;
+                                        entity_right.update(cx, |viewer, cx| {
+                                            if let Some(outline) = viewer.outline() {
+                                                outline.selected = Some(path.clone());
+                                            }
+                                            viewer
+                                                .bookmark_context_menu(path, position, window, cx);
+                                        });
                                     },
                                 )
                                 .on_click(move |_: &ClickEvent, _, cx| {
