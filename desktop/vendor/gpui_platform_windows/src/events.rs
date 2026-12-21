@@ -1018,29 +1018,19 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.is_resizable
-            && !self.state.is_maximized()
-            && 0 <= cursor_point.y
-            && cursor_point.y <= frame_y
-        {
-            // x-axis actually goes from -frame_x to 0
-            return Some(if cursor_point.x <= 0 {
-                HTTOPLEFT
-            } else {
+        resolve_hidden_titlebar_hit_test(
+            drag_area,
+            self.is_resizable,
+            self.state.is_maximized(),
+            (cursor_point.x, cursor_point.y),
+            (frame_x, frame_y),
+            || {
                 let mut rect = Default::default();
                 unsafe { GetWindowRect(handle, &mut rect) }.log_err();
                 // right and bottom bounds of RECT are exclusive, thus `-1`
-                let right = rect.right - rect.left - 1;
-                // the bounds include the padding frames, so accommodate for both of them
-                if right - 2 * frame_x <= cursor_point.x {
-                    HTTOPRIGHT
-                } else {
-                    HTTOP
-                }
-            } as _);
-        }
-
-        drag_area
+                rect.right - rect.left - 1
+            },
+        )
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
@@ -1853,5 +1843,141 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+/// Resolves `WM_NCHITTEST` for a hidden-titlebar window (GPUI #4598).
+/// Caption buttons (`HTCLOSE`, `HTMAXBUTTON`, `HTMINBUTTON`) win over the
+/// manual top resize band so their top edge stays clickable and Windows 11
+/// snap layouts trigger on `HTMAXBUTTON`, while free drag space (`HTCAPTION`)
+/// and client content still yield to `HTTOP`/`HTTOPLEFT`/`HTTOPRIGHT` in the
+/// top resize band.
+fn resolve_hidden_titlebar_hit_test(
+    drag_area: Option<isize>,
+    is_resizable: bool,
+    is_maximized: bool,
+    (cursor_x, cursor_y): (i32, i32),
+    (frame_x, frame_y): (i32, i32),
+    window_right: impl FnOnce() -> i32,
+) -> Option<isize> {
+    if matches!(
+        drag_area,
+        Some(hit)
+            if hit == HTCLOSE as isize
+                || hit == HTMAXBUTTON as isize
+                || hit == HTMINBUTTON as isize
+    ) {
+        return drag_area;
+    }
+
+    if is_resizable && !is_maximized && 0 <= cursor_y && cursor_y <= frame_y {
+        // x-axis actually goes from -frame_x to 0
+        return Some(if cursor_x <= 0 {
+            HTTOPLEFT
+        } else {
+            let right = window_right();
+            // the bounds include the padding frames, so accommodate for both of them
+            if right - 2 * frame_x <= cursor_x {
+                HTTOPRIGHT
+            } else {
+                HTTOP
+            }
+        } as _);
+    }
+
+    drag_area
+}
+
+#[cfg(test)]
+mod hit_test_tests {
+    use super::*;
+
+    #[test]
+    fn caption_buttons_win_over_top_resize_band() {
+        let right = || 999;
+        // Close button sits in the top-right corner where HTTOPRIGHT used to win.
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(
+                Some(HTCLOSE as _),
+                true,
+                false,
+                (990, 2),
+                (8, 8),
+                right
+            ),
+            Some(HTCLOSE as _),
+        );
+        // Maximize and Minimize buttons sit inside the top resize band (y <= frame_y).
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(
+                Some(HTMAXBUTTON as _),
+                true,
+                false,
+                (930, 4),
+                (8, 8),
+                right
+            ),
+            Some(HTMAXBUTTON as _),
+        );
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(
+                Some(HTMINBUTTON as _),
+                true,
+                false,
+                (884, 0),
+                (8, 8),
+                right
+            ),
+            Some(HTMINBUTTON as _),
+        );
+    }
+
+    #[test]
+    fn free_caption_and_edges_keep_top_resize_band_and_drag() {
+        let right = || 999;
+        // Top resize band over free drag space still resizes.
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(
+                Some(HTCAPTION as _),
+                true,
+                false,
+                (500, 4),
+                (8, 8),
+                right
+            ),
+            Some(HTTOP as _),
+        );
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(None, true, false, (0, 2), (8, 8), right),
+            Some(HTTOPLEFT as _),
+        );
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(None, true, false, (990, 2), (8, 8), right),
+            Some(HTTOPRIGHT as _),
+        );
+        // Below the top resize band, free drag space returns HTCAPTION.
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(
+                Some(HTCAPTION as _),
+                true,
+                false,
+                (500, 18),
+                (8, 8),
+                right
+            ),
+            Some(HTCAPTION as _),
+        );
+        // When maximized, the top band is not a resize edge.
+        assert_eq!(
+            resolve_hidden_titlebar_hit_test(
+                Some(HTCAPTION as _),
+                true,
+                true,
+                (500, 2),
+                (8, 8),
+                right
+            ),
+            Some(HTCAPTION as _),
+        );
     }
 }

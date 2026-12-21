@@ -13,7 +13,7 @@ resolver = "3"
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # GPUI #760: release old AppKit menu actions on replacement. See the vendor README.
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
-# Unmodified 0.3.0 source shared by the caption and pointer handlers.
+# GPUI #4598: caption button hit-testing before the top resize band. See the vendor README.
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 
 [package]
