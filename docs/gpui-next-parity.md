@@ -444,4 +444,4 @@ Newest last.
 - 2026-12-21 · Research · Seven reports at `7c7a15f337`. Hotfixes started for SB-T1–T3 (extended to dialogs), W42/ED-26 and ED-01/ED-11.
 - 2026-12-21 · Second review · Fifteen reviews triaged (section 7). Retention and failed-reopen cases sent to hotfix 1. Estimate 123 worker-days.
 - 2026-12-21 · Simplified and split into three tracks · Tracks A (Astra), B (Neon) and C (orchestrator) with one owner per mechanism (D35, D36). Rolling Nightlies replace the two releases (D37). Estimate 103 worker-days, about 18 working days.
-- 2026-12-21 · A1 · #2660 · Navigation fences wheel momentum, a flick turns one fitted page and fresh input cancels a pending search reveal. Nine Stable traces, real XI2 on BGK and injected AppKit phases on hosted macOS.
+- 2026-12-21 · A1 · #2660, #2672 · Navigation stops wheel momentum as soon as the page field opens, a flick turns one fitted page and fresh input cancels a pending search reveal. Nine Stable traces, real XI2 on BGK and injected AppKit phases on hosted macOS.
