@@ -11,7 +11,8 @@ import {
     stageSuccessor,
 } from '@scripts/release/rehearsal/installedUpgrade';
 import type { TInstalledReader } from '@scripts/release/rehearsal/installedReader';
-import { PRIVATE_FEED_ROUTES, type IPrivateFeedHandle } from '@scripts/release/rehearsal/privateUpdateFeed';
+import { PRIVATE_FEED_ROUTES } from '@scripts/release/rehearsal/privateFeedRoutes';
+import type { IPrivateFeedHandle } from '@scripts/release/rehearsal/privateUpdateFeed';
 
 type TUpdateState = 'Idle' | 'Checking' | 'Available' | 'Downloading' | 'Ready' | 'Held' | 'Exiting';
 

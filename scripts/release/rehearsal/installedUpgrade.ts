@@ -13,8 +13,9 @@ import { fingerprint, seedElectronProfile, waitForComposition, withBlockedDraftW
 import { continueDraft, opened, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
 import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
 import { checkWindowsNamesake, checkWindowsRefusal } from './installedWindowsHold';
-import { installerFiles, type INativeTarget } from './nativeMatrix';
-import { type IPrivateFeedHandle, PRIVATE_FEED_ROUTES } from './privateUpdateFeed';
+import type { INativeTarget } from '../nativeArtifacts';
+import { installerFiles, PRIVATE_FEED_ROUTES } from './privateFeedRoutes';
+import type { IPrivateFeedHandle } from './privateUpdateFeed';
 
 interface ILeg {
     readonly tag: string;
