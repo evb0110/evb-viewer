@@ -811,6 +811,7 @@ impl Viewer {
         }
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
         if self.is_whiteboard() && self.editor.tool.is_none() {
+            self.hand = false;
             self.editor.tool = Some(super::editor::Tool::Draw);
             self.record(json!({"event": "whiteboard-draw-armed"}));
         }

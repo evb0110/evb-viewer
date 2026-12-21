@@ -3490,8 +3490,7 @@ impl Viewer {
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
             "buttons": self.buttons.iter()
-                // Only controls on screen: the edit bar hides with the edit tools.
-                .chain(self.edit_buttons.iter().filter(|_| self.editor.tools_shown()))
+                .chain(self.edit_buttons.iter())
                 .chain(self.style_buttons.iter())
                 .chain(self.sidebar_bounds.iter().map(|(name, bounds)| (*name, *bounds)).collect::<Vec<_>>().iter())
                 .filter(|(name, _)| !name.is_empty())
@@ -3696,7 +3695,8 @@ impl Render for Viewer {
         let toolbar = self.header(window, cx);
         let status_bar = self.status_bar(window, cx);
         let opening = self.opening_indicator(cx);
-        // Each rendered style group contributes its own button bounds.
+        // Note windows and style groups contribute only the current frame's controls.
+        self.edit_buttons.clear();
         self.style_buttons.clear();
         let style_strip = self.style_strip(window, cx);
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);

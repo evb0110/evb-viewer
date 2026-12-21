@@ -333,6 +333,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         menus.push(
             Menu::new(label("mobile.annotate")).items([
                 MenuItem::action(label("toolbar.annotations"), commands::ToggleAnnotations)
+                    .checked(focus.annotations_open)
                     .disabled(!enabled(Action::Edit)),
                 MenuItem::action(
                     label(Command::QuickNote.descriptor().1),

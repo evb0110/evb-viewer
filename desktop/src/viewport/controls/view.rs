@@ -142,7 +142,6 @@ impl Viewer {
         let icon = icon_override.unwrap_or(default_icon);
         let label = text(cx, key);
         let shortcut = action.hint();
-        let tip = label.clone();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let control_w = if segmented {
             (control_h * 0.85).round()
@@ -183,7 +182,7 @@ impl Viewer {
         if let Some(data) = icons::svg(icon) {
             button = button.child(svg().data(data).size(px(icon_size)).text_color(ink));
         } else {
-            button = button.child(label);
+            button = button.child(label.clone());
         }
         if state.enabled {
             button = button
@@ -206,12 +205,28 @@ impl Viewer {
                     viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
                 }));
         }
-        let diag = diagnostic_id(action);
-        track_button(
-            button.tooltip(crate::ui::tooltip(tip, shortcut.clone())),
-            diag,
-            cx,
-        )
+        let button = if action == Action::Reader(Command::QuickNote) {
+            let hint = |armed| {
+                if armed {
+                    "annotations.placeHint"
+                } else {
+                    "annotations.stickyDescription"
+                }
+            };
+            // The hover delay may have started before the click changed tools.
+            let owner = cx.weak_entity();
+            button
+                .aria_description(text(cx, hint(state.selected)))
+                .tooltip(move |window, cx| {
+                    let armed = owner.upgrade().is_some_and(|v| {
+                        v.read(cx).editor.tool == Some(super::super::editor::Tool::Note)
+                    });
+                    crate::ui::tooltip(text(cx, hint(armed)), shortcut.clone())(window, cx)
+                })
+        } else {
+            button.tooltip(crate::ui::tooltip(label, shortcut))
+        };
+        track_button(button, diagnostic_id(action), cx)
     }
 
     fn control(&self, action: Action, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
@@ -700,23 +715,6 @@ impl Viewer {
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const ANNOTATE_MENU: &[Action] = &[
-            Edit,
-            Reader(QuickNote),
-            Highlight,
-            Underline,
-            StrikeOut,
-            Squiggly,
-            TextBox,
-            Draw,
-            Rectangle,
-            Circle,
-            Line,
-            Arrow,
-            Image,
-            PasteImage,
-            PenTabletMode,
-        ];
         const SCAN_OCR_MENU: &[Action] = &[
             Reader(Ocr),
             Reader(ToggleTextReview),
@@ -946,9 +944,11 @@ impl Viewer {
                                         id: "toolbar-annotate",
                                         label_key: "mobile.annotate",
                                         icon: Some("ph:pen-nib"),
-                                        actions: ANNOTATE_MENU,
+                                        actions: super::ANNOTATE_MENU,
                                     },
-                                    focus.tool.is_some(),
+                                    focus.tool.is_some_and(|tool| {
+                                        tool != Reader(QuickNote) || !layout.interaction
+                                    }),
                                     focus.editable && !focus.composing,
                                     cx,
                                 ))

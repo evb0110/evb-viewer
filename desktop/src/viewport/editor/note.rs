@@ -209,7 +209,6 @@ impl Viewer {
         let labels = active.strings.clone();
         let theme = Theme::new(active.dark);
         let view = cx.entity();
-        let floating = draft.note.sticky_note();
         let button =
             |key: &'static str,
              action: fn(&mut Viewer, &mut Window, &mut Context<Viewer>),
@@ -239,9 +238,6 @@ impl Viewer {
             .gap_2()
             .on_children_prepainted(move |bounds, _, cx| {
                 view.update(cx, |viewer, _| {
-                    if !floating {
-                        viewer.edit_buttons.clear();
-                    }
                     viewer.edit_buttons.extend(
                         ["note-commit", "note-cancel", "note-delete"]
                             .into_iter()
