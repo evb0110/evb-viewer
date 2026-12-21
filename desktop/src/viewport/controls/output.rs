@@ -592,7 +592,6 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let s = settings.active.strings.clone();
-        let scale = settings.active.scale();
         let title = s.text(d.title()).to_owned();
         let print = matches!(d.target, Target::Print(_));
         let djvu = matches!(d.target, Target::File(Format::Pdf));
@@ -600,7 +599,7 @@ impl Viewer {
         let can_apply = selected_pages.is_some();
         let show_range_error = d.error || d.range_has_syntax_error(cx);
 
-        let max_body_height = (f32::from(window.viewport_size().height) - 160.0).max(160.0);
+        let max_body_height = (f32::from(window.viewport_size().height) - 180.0).max(160.0);
         let mut body = div()
             .id("output-rows")
             .role(Role::Group)
@@ -612,7 +611,12 @@ impl Viewer {
             .max_h(px(max_body_height))
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
-            .track_focus(&dialog.focus);
+            .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
+                viewer.choose_row(Row::Apply, 1, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                viewer.dismiss(window, cx)
+            }));
 
         // DjVu conversion metadata header (file, page count, source resolution DPI).
         if djvu {
@@ -1172,109 +1176,51 @@ impl Viewer {
             );
         }
 
-        // Footer buttons: Cancel + Apply (disabled when selected pages are invalid/empty).
+        // Footer buttons via C3's ui::Dialog: Cancel (secondary) + Apply (primary).
         let cancel_label = d.caption(Row::Cancel, &s);
         let apply_label = d.caption(Row::Apply, &s);
-        let footer = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .id("output-cancel")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(cancel_label.clone()))
-                    .rounded_md()
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(theme.selected))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.choose_row(Row::Cancel, 1, window, cx);
-                    }))
-                    .child(cancel_label),
-            )
-            .child(
-                div()
-                    .id("output-apply")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(apply_label.clone()))
-                    .rounded_md()
-                    .px_3()
-                    .py_1p5()
-                    .bg(theme.primary)
-                    .text_color(theme.chrome)
-                    .when(!can_apply, |el| el.opacity(0.45))
-                    .when(can_apply, |el| {
-                        el.cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.choose_row(Row::Apply, 1, window, cx);
-                            }))
-                    })
-                    .child(apply_label),
-            );
-
+        let cancel_row_idx = rows.iter().position(|r| *r == Row::Cancel);
+        let apply_row_idx = rows.iter().position(|r| *r == Row::Apply);
+        let footer_selected = if cancel_row_idx == Some(dialog.selected) {
+            Some(0)
+        } else if apply_row_idx == Some(dialog.selected) {
+            Some(1)
+        } else {
+            None
+        };
         let target_width = if print || djvu {
             PRINT_DIALOG_MAX_WIDTH
         } else {
             440.0
         };
-        let panel =
-            div()
-                .id(&dialog.focus)
-                .role(Role::Dialog)
-                .aria_label(SharedString::from(title.clone()))
-                .flex()
-                .flex_col()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.overlay)
-                .shadow_lg()
-                .gap_2()
-                .p_3()
-                .text_size(px(14. * scale))
-                .w(px(
-                    (target_width * scale).min(f32::from(window.viewport_size().width) - 24.)
-                ))
-                .max_h(px(f32::from(window.viewport_size().height) - 24.))
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
-                    viewer.choose_row(Row::Apply, 1, window, cx)
-                }))
-                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
-                    viewer.dismiss(window, cx)
-                }))
-                .child(div().flex_none().text_lg().whitespace_normal().child(title))
-                .child(body)
-                .child(footer);
-
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.dismiss(window, cx)
-                }),
+        let entity = cx.entity();
+        let on_dismiss_entity = entity.clone();
+        let on_cancel_entity = entity.clone();
+        let on_apply_entity = entity;
+        crate::ui::Dialog::new(&dialog.focus, title)
+            .width(target_width)
+            .keyboard(false)
+            .selected(footer_selected)
+            .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
+                on_dismiss_entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            })
+            .button(crate::ui::DialogButton::secondary(
+                cancel_label,
+                move |window, cx| {
+                    on_cancel_entity.update(cx, |viewer, cx| {
+                        viewer.choose_row(Row::Cancel, 1, window, cx)
+                    })
+                },
+            ))
+            .button(
+                crate::ui::DialogButton::primary(apply_label, move |window, cx| {
+                    on_apply_entity.update(cx, |viewer, cx| {
+                        viewer.choose_row(Row::Apply, 1, window, cx)
+                    })
+                })
+                .disabled(!can_apply),
             )
-            .child(panel)
+            .child(body)
             .into_any_element()
     }
 }
@@ -1410,5 +1356,31 @@ mod tests {
         }
         assert!(logged(&log, "tab-a", "print-started").is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Job 2 (C3 ui::Dialog): Output, OCR, and Optimize dialogs all render via `ui::Dialog`
+    /// and dismiss cleanly without leaving residual dialog state.
+    #[gpui::test]
+    fn output_ocr_and_optimize_dialogs_render_through_ui_dialog_and_dismiss(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::catalog::Command;
+        use crate::shell::commands::Action;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.open_output(Action::Reader(Command::Print), window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            viewer.dismiss(window, cx);
+            assert!(viewer.overlay(window, cx).is_none());
+
+            viewer.open_ocr(window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            viewer.dismiss(window, cx);
+            assert!(viewer.overlay(window, cx).is_none());
+
+            viewer.optimize_open(window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            viewer.dismiss(window, cx);
+            assert!(viewer.overlay(window, cx).is_none());
+        });
     }
 }

@@ -1846,8 +1846,7 @@ impl Viewer {
             return Some(self.sheet_overlay(dialog, sheet, window, cx));
         }
         if let Panel::Optimize(optimize) = &dialog.panel {
-            let sheet = self.optimize_sheet(optimize, cx);
-            return Some(self.sheet_overlay(dialog, sheet, window, cx));
+            return Some(self.optimize_overlay(dialog, optimize, window, cx));
         }
         let (title, rows) = match &dialog.panel {
             Panel::Updates => {

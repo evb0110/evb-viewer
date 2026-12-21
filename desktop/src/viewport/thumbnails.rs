@@ -15,7 +15,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window, canvas, div,
-    fill, point, prelude::*, px, rgb, size,
+    fill, point, prelude::*, px, rgb, size, svg,
 };
 use std::{
     path::PathBuf,
@@ -685,25 +685,28 @@ impl Viewer {
         let delete_label = strings.text("pageOps.deletePages").to_owned();
 
         let action_btn =
-            |id: &'static str, label: String, glyph: &'static str, danger: bool, action: Action| {
+            |id: &'static str, label: String, icon: &'static str, danger: bool, action: Action| {
                 let fg = if ops_disabled {
-                    theme.muted.opacity(0.5)
+                    theme.muted.opacity(crate::ui::tokens::OPACITY_DISABLED)
                 } else if danger {
                     theme.error
                 } else {
                     theme.text
                 };
+                let tip_label = label.clone();
+                let suppressed = self.controls.menu_open(cx);
                 div()
                     .id(id)
                     .role(Role::Button)
                     .aria_label(label)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
+                    .py_1()
+                    .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
                     .border_1()
                     .border_color(theme.border)
-                    .text_xs()
-                    .text_color(fg)
                     .when(!ops_disabled, |el| {
                         el.cursor_pointer()
                             .hover(move |s| s.bg(theme.selected))
@@ -717,7 +720,15 @@ impl Viewer {
                                 );
                             }))
                     })
-                    .child(glyph)
+                    .when(!suppressed, |el| {
+                        el.tooltip(crate::ui::tooltip(tip_label.clone(), ""))
+                    })
+                    .child(
+                        svg()
+                            .path(icon)
+                            .size(px(crate::ui::tokens::CONTROL_ICON_SM))
+                            .text_color(fg),
+                    )
             };
 
         Some(
@@ -815,35 +826,35 @@ impl Viewer {
                         .child(action_btn(
                             "page-selection-rotate-ccw",
                             rotate_ccw_label,
-                            "↺",
+                            "ph:arrow-counter-clockwise",
                             false,
                             Action::RotatePagesCounterclockwise,
                         ))
                         .child(action_btn(
                             "page-selection-rotate-cw",
                             rotate_cw_label,
-                            "↻",
+                            "ph:arrow-clockwise",
                             false,
                             Action::RotatePagesClockwise,
                         ))
                         .child(action_btn(
                             "page-selection-extract",
                             extract_label,
-                            "⤓",
+                            "ph:export",
                             false,
                             Action::ExtractPages,
                         ))
                         .child(action_btn(
                             "page-selection-export",
                             export_label,
-                            "🖼",
+                            "ph:images",
                             false,
                             Action::ExportImages,
                         ))
                         .child(action_btn(
                             "page-selection-delete",
                             delete_label,
-                            "✕",
+                            "ph:trash",
                             true,
                             Action::DeletePages,
                         )),
@@ -954,40 +965,45 @@ impl Viewer {
                             .relative()
                             .w(item.bounds.size.width)
                             .h(item.bounds.size.height)
-                            // Inventory Pages pane: per-row selection checkbox.
+                            // Inventory Pages pane: per-row selection checkbox using ui/ tokens + Phosphor check.
                             .child(
                                 div()
                                     .id(("thumb-check", page))
                                     .role(Role::CheckBox)
                                     .aria_label(check_label)
                                     .aria_selected(is_selected)
+                                    .aria_toggled(if is_selected {
+                                        accesskit::Toggled::True
+                                    } else {
+                                        accesskit::Toggled::False
+                                    })
                                     .absolute()
                                     .top(px(4.0))
                                     .left(px(4.0))
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_sm()
+                                    .size(px(18.0))
+                                    .rounded(px(crate::ui::tokens::RADIUS_SM))
                                     .border_1()
                                     .border_color(if is_selected {
                                         theme.primary
                                     } else {
-                                        theme.border
+                                        theme.strong_border
                                     })
                                     .bg(if is_selected {
                                         theme.primary
                                     } else {
-                                        theme.chrome.opacity(0.92)
-                                    })
-                                    .text_xs()
-                                    .text_color(if is_selected {
-                                        theme.chrome
-                                    } else {
-                                        theme.muted
+                                        theme.overlay.opacity(0.92)
                                     })
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
+                                    .hover(move |s| {
+                                        if is_selected {
+                                            s
+                                        } else {
+                                            s.border_color(theme.primary)
+                                        }
+                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|_, _: &MouseDownEvent, _, cx| {
@@ -1000,7 +1016,14 @@ impl Viewer {
                                         viewer.rested = false;
                                         cx.notify();
                                     }))
-                                    .child(if is_selected { "✓" } else { "" }),
+                                    .when(is_selected, |el| {
+                                        el.child(
+                                            svg()
+                                                .path("ph:check")
+                                                .size(px(12.0))
+                                                .text_color(theme.chrome),
+                                        )
+                                    }),
                             )
                             // SB-T4: surface retry control after 3 consecutive failures.
                             .when(failed, |el| {
@@ -1099,6 +1122,15 @@ impl Viewer {
                 }
                 cx.notify();
             }))
+            // Right-clicking empty rail background opens the ui::Menu page menu at the pointer.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    viewer.page_menu(None, event.position, window, cx);
+                }),
+            )
             // SB-T8: rail scrollbar track click and thumb drag.
             .on_mouse_down(
                 MouseButton::Left,

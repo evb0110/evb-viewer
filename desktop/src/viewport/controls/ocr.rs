@@ -843,9 +843,9 @@ impl Viewer {
         };
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
-        let scale = settings.active.scale();
         let (title, items) = self.ocr_items(ocr, cx);
         let modal_focused = dialog.focus.is_focused(window);
+        let max_body_height = (f32::from(window.viewport_size().height) - 160.0).max(160.0);
         let mut list = div()
             .id("ocr-rows")
             .role(Role::Group)
@@ -853,11 +853,119 @@ impl Viewer {
             .flex_col()
             .gap_1()
             .min_h_0()
+            .max_h(px(max_body_height))
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
-            .track_focus(&dialog.focus);
+            .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
+                viewer.ocr_commit_search(window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                viewer.ocr_cancel_search(window, cx)
+            }));
         let mut target = 0;
+        let mut footer_buttons: Vec<(Option<usize>, crate::ui::dialog::ButtonKind, Row)> =
+            Vec::new();
         for (index, item) in items.into_iter().enumerate() {
+            if let Item::Row(row) = item {
+                let footer_kind = match row.act {
+                    Act::Start | Act::EditorDone | Act::Acknowledge => {
+                        Some(crate::ui::dialog::ButtonKind::Primary)
+                    }
+                    Act::Close | Act::EditorCancel | Act::Hide | Act::Defaults => {
+                        Some(crate::ui::dialog::ButtonKind::Secondary)
+                    }
+                    Act::Stop => Some(crate::ui::dialog::ButtonKind::Danger),
+                    _ => None,
+                };
+                if let Some(kind) = footer_kind {
+                    let position = row.enabled.then(|| {
+                        let p = target;
+                        target += 1;
+                        p
+                    });
+                    footer_buttons.push((position, kind, row));
+                    continue;
+                }
+                let position = target;
+                if row.enabled {
+                    target += 1;
+                }
+                let selected = row.enabled && modal_focused && position == dialog.selected;
+                let act = row.act;
+                let aria =
+                    if row.value.is_empty() || matches!(act, Act::Promote(_) | Act::Remove(_)) {
+                        row.label.clone()
+                    } else {
+                        format!("{} {}", row.label, row.value)
+                    };
+                let mut element = div()
+                    .id(act.id())
+                    .role(if row.toggled.is_some() {
+                        Role::CheckBox
+                    } else {
+                        Role::Button
+                    })
+                    .aria_label(SharedString::from(aria))
+                    .aria_selected(selected)
+                    .when_some(row.toggled, |s, toggled| {
+                        s.aria_toggled(if toggled {
+                            accesskit::Toggled::True
+                        } else {
+                            accesskit::Toggled::False
+                        })
+                    })
+                    .when_some(row.help.clone(), |s, help| s.aria_description(help))
+                    .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .rounded_md()
+                    .px_2()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_3()
+                            .child(div().min_w_0().whitespace_normal().child(row.label))
+                            .child(
+                                div()
+                                    .text_color(theme.primary)
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .child(row.value),
+                            ),
+                    )
+                    .when_some(row.help, |s, help| {
+                        s.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(help),
+                        )
+                    })
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    });
+                if !row.enabled {
+                    element = element
+                        .aria_description(text(cx, "scanCleanup.settingsBadges.values.disabled"));
+                }
+                element = if row.enabled {
+                    element
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.selected))
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.ocr_activate(act, 1, window, cx)
+                        }))
+                } else {
+                    element.opacity(0.45)
+                };
+                list = list.child(element.into_any_element());
+                continue;
+            }
             list = list.child(match item {
                 Item::Heading(heading) => div()
                     .id(("ocr-heading", index))
@@ -918,143 +1026,42 @@ impl Viewer {
                 )
                 .child(line)
                 .into_any_element(),
-                Item::Row(row) => {
-                    let position = target;
-                    if row.enabled {
-                        target += 1;
-                    }
-                    let selected = row.enabled && modal_focused && position == dialog.selected;
-                    let act = row.act;
-                    let aria = if row.value.is_empty()
-                        || matches!(act, Act::Promote(_) | Act::Remove(_))
-                    {
-                        row.label.clone()
-                    } else {
-                        format!("{} {}", row.label, row.value)
-                    };
-                    let mut element = div()
-                        .id(act.id())
-                        .role(if row.toggled.is_some() {
-                            Role::CheckBox
-                        } else {
-                            Role::Button
-                        })
-                        .aria_label(SharedString::from(aria))
-                        .aria_selected(selected)
-                        .when_some(row.toggled, |s, toggled| {
-                            s.aria_toggled(if toggled {
-                                accesskit::Toggled::True
-                            } else {
-                                accesskit::Toggled::False
-                            })
-                        })
-                        .when_some(row.help.clone(), |s, help| s.aria_description(help))
-                        .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .rounded_md()
-                        .px_2()
-                        .py_2()
-                        .child(
-                            div()
-                                .flex()
-                                .justify_between()
-                                .items_center()
-                                .gap_3()
-                                .child(div().min_w_0().whitespace_normal().child(row.label))
-                                .child(
-                                    div()
-                                        .text_color(theme.primary)
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .child(row.value),
-                                ),
-                        )
-                        .when_some(row.help, |s, help| {
-                            s.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted)
-                                    .whitespace_normal()
-                                    .child(help),
-                            )
-                        })
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default()
-                        });
-                    if !row.enabled {
-                        element = element.aria_description(text(
-                            cx,
-                            "scanCleanup.settingsBadges.values.disabled",
-                        ));
-                    }
-                    element = if row.enabled {
-                        element
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.selected))
-                            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                                viewer.ocr_activate(act, 1, window, cx)
-                            }))
-                    } else {
-                        element.opacity(0.45)
-                    };
-                    element.into_any_element()
-                }
+                Item::Row(_) => unreachable!("handled above"),
             });
         }
-        let panel = div()
-            .id(&dialog.focus)
-            .role(Role::Dialog)
-            .aria_label(SharedString::from(title.clone()))
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .shadow_lg()
-            .gap_2()
-            .p_3()
-            .text_size(px(14. * scale))
-            .w(px(
-                (460. * scale).min(f32::from(window.viewport_size().width) - 24.)
-            ))
-            .max_h(window.viewport_size().height - px(24.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
-                viewer.ocr_commit_search(window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
-                viewer.ocr_cancel_search(window, cx)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_lg().child(title))
-                    .when_some(self.shared().map(|d| d.read(cx).name()), |s, name| {
-                        s.child(div().text_sm().text_color(theme.muted).child(name))
-                    }),
-            )
-            .child(list);
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    viewer.dismiss(window, cx);
-                }),
-            )
-            .child(panel)
-            .into_any_element()
+        footer_buttons.sort_by_key(|(pos, kind, _)| {
+            (matches!(kind, crate::ui::dialog::ButtonKind::Primary), *pos)
+        });
+        let footer_selected = modal_focused
+            .then(|| {
+                footer_buttons
+                    .iter()
+                    .position(|(pos, _, _)| *pos == Some(dialog.selected))
+            })
+            .flatten();
+        let entity = cx.entity();
+        let on_dismiss = entity.clone();
+        let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
+            .width(460.)
+            .keyboard(false)
+            .selected(footer_selected)
+            .on_dismiss(text(cx, "common.close"), move |window, cx| {
+                on_dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            });
+        for (_, kind, row) in footer_buttons {
+            let act = row.act;
+            let entity = entity.clone();
+            modal = modal.button(
+                crate::ui::DialogButton::new(kind, row.label, move |window, cx| {
+                    entity.update(cx, |viewer, cx| viewer.ocr_activate(act, 1, window, cx))
+                })
+                .disabled(!row.enabled),
+            );
+        }
+        if let Some(name) = self.shared().map(|d| d.read(cx).name()) {
+            modal = modal.description(name);
+        }
+        modal.child(list).into_any_element()
     }
 
     /// The run's state while no dialog shows it: progress, or an outcome not seen yet.
