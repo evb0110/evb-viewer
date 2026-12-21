@@ -1138,6 +1138,13 @@ impl Rendered {
 }
 
 impl Viewer {
+    /// Applies a wheel scroll delta to the scan-cleanup thumbnail rail using the
+    /// shared reader wheel normalization (`wheel::pixel_delta`).
+    pub(super) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f32 {
+        let delta = super::wheel::pixel_delta(delta);
+        self.scan.rail.scroll -= f32::from(delta.y);
+        self.scan.rail.scroll
+    }
     pub(super) fn scan_open(&self) -> bool {
         self.scan.open
     }
@@ -4265,8 +4272,7 @@ impl Viewer {
             .w_full()
             .overflow_hidden()
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
-                let delta = event.delta.pixel_delta(px(super::LINE));
-                viewer.scan.rail.scroll -= f32::from(delta.y);
+                viewer.scroll_scan_rail_wheel(event.delta);
                 cx.notify();
             }))
             .on_mouse_down(
