@@ -289,6 +289,12 @@ impl Viewer {
 
     /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
     /// work asks first, and the answer comes back as a `TabEvent`.
+    pub(super) fn is_whiteboard(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| crate::whiteboard::is_whiteboard_path(&doc.grant.path))
+    }
+
     pub fn may_close(
         &mut self,
         scope: Scope,
@@ -316,6 +322,16 @@ impl Viewer {
         };
         if answers.covers(&changes) {
             return Decision::Ready;
+        }
+        // ED-34 (C9): a whiteboard saves on close without prompting.
+        if self.is_whiteboard()
+            && changes.document.is_some()
+            && changes.note.is_none()
+            && !self.editor.composing()
+        {
+            self.controls.closing = Some((scope, changes));
+            self.save_guarded(protected::Saving::Save, window, cx);
+            return Decision::Blocked;
         }
         self.show_panel(
             Panel::ConfirmClose {
@@ -699,7 +715,6 @@ impl Viewer {
                     cx,
                 );
             }
-            NewWhiteboard => {}
             Reader(DragMode) => {
                 self.hand = !self.hand;
                 self.drag = None;
@@ -850,9 +865,9 @@ impl Viewer {
                 }
             }
             ResetOpeningPage => self.set_opening_page(None, cx),
-            NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
-            | SplitDown | MoveTabToNewWindow | MergeWindows | ToggleAssistant | MaximizePane
-            | CloseWindow | Quit => {
+            NewTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight | NewPaneDown
+            | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows | ToggleAssistant
+            | MaximizePane | CloseWindow | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {
@@ -864,6 +879,7 @@ impl Viewer {
                     .chain([
                         RepairAndSave,
                         CombineFiles,
+                        NewWhiteboard,
                         PreviousPage,
                         NextPage,
                         ZoomOut,

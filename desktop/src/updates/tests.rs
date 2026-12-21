@@ -747,3 +747,19 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
 }
+
+#[test]
+fn dismiss_offer_clears_ready_state_after_download() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630-nightly.20261219.1");
+    let job = app.check().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+    let download = app.download(|_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
+    assert!(matches!(app.state(), State::Ready(_)));
+
+    // C9 (§7 Second review): Defer and Skip dismiss the offer after Download too.
+    app.dismiss_offer();
+    assert_eq!(app.state(), &State::Idle);
+    assert!(app.check().is_some());
+}

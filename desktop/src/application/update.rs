@@ -216,6 +216,15 @@ pub(crate) fn accepting(cx: &App) -> bool {
         .is_none_or(|owner| owner.updates.accepts_mutations())
 }
 
+pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
+    let owner = cx.try_global::<Owner>()?;
+    match owner.updates.state() {
+        State::Downloading { percent, .. } => Some(Some(*percent)),
+        State::Checking | State::Preserving(_) | State::Rechecking(_) => Some(None),
+        _ => None,
+    }
+}
+
 pub(crate) fn notice(cx: &App) -> Option<(String, bool, Option<u8>)> {
     let owner = cx.try_global::<Owner>()?;
     let notice = owner.notice.as_ref()?;
@@ -255,6 +264,7 @@ pub(crate) fn held(cx: &App) -> bool {
 pub(crate) enum Command {
     Check,
     Download,
+    Defer,
     Skip,
     Install,
     Cancel,
@@ -263,9 +273,10 @@ pub(crate) enum Command {
 impl Command {
     // Stable positions prevent a delayed click or Enter from consenting to
     // installation just as a download completes.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Check,
         Self::Download,
+        Self::Defer,
         Self::Skip,
         Self::Install,
         Self::Cancel,
@@ -289,6 +300,7 @@ impl Command {
         match self {
             Self::Check => "settings.checkForUpdates",
             Self::Download => "updates.downloadAction",
+            Self::Defer => "updates.deferAction",
             Self::Skip => "updates.skipAction",
             Self::Install => "updates.installAction",
             Self::Cancel => "common.cancel",
@@ -298,10 +310,12 @@ impl Command {
     pub(crate) fn value(self, cx: &App) -> String {
         let owner = cx.global::<Owner>();
         match (self, owner.updates.state()) {
-            (Self::Download | Self::Skip, State::Available(offer)) => {
+            (Self::Download | Self::Defer | Self::Skip, State::Available(offer)) => {
                 offer.tag.version().to_owned()
             }
-            (Self::Install, State::Ready(tag)) => tag.version().to_owned(),
+            (Self::Defer | Self::Skip | Self::Install, State::Ready(tag)) => {
+                tag.version().to_owned()
+            }
             (Self::Check, _) => APP_VERSION.to_owned(),
             _ => String::new(),
         }
@@ -316,7 +330,9 @@ impl Command {
         use State::*;
         match self {
             Self::Check => matches!(state, Idle | Available(_) | Suppressed(_)),
-            Self::Download | Self::Skip => matches!(state, Available(_)),
+            Self::Download => matches!(state, Available(_)),
+            // C9 (§7 Second review): Defer and Skip work both before and after Download.
+            Self::Defer | Self::Skip => matches!(state, Available(_) | Ready(_)),
             Self::Install => matches!(state, Ready(_)),
             Self::Cancel => matches!(
                 state,
@@ -333,11 +349,17 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
     match command {
         Command::Check => check(true, cx),
+        Command::Defer => {
+            owner.updates.dismiss_offer();
+            owner.notice = None;
+        }
         Command::Skip => {
-            let State::Available(offer) = owner.updates.state() else {
-                return;
+            let tag = match owner.updates.state() {
+                State::Available(offer) => offer.tag.clone(),
+                State::Ready(tag) => tag.clone(),
+                _ => return,
             };
-            skip(offer.tag.clone(), cx);
+            skip(tag, cx);
         }
         Command::Download => {
             // At most one message per whole percentage. The owner rejects
@@ -526,7 +548,10 @@ mod tests {
             }),
             [Command::Cancel]
         );
-        assert_eq!(allowed(State::Ready(version.clone())), [Command::Install]);
+        assert_eq!(
+            allowed(State::Ready(version.clone())),
+            [Command::Defer, Command::Skip, Command::Install]
+        );
         assert_eq!(
             allowed(State::Preserving(version.clone())),
             [Command::Cancel]
