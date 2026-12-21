@@ -101,6 +101,7 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('pnpm-store-v2-macOS-arm64-642fc4d8058e8d73')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('pnpm-store-v2-Windows-arm64-642fc4d8058e8d73')).toMatch(/^retired:/u);
         expect(classifyMainRustCacheFamily('electron-bin-v2-macOS-ARM64-44.9.1')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('electron-bin-v2-Windows-X64-44.9.1')).toMatch(/^retired:/u);
     });
 
     it('never classifies lookup-only WASM, apt, toolchain, pnpm, gradle, or unknown caches', () => {

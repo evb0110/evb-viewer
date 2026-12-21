@@ -1168,19 +1168,19 @@ jobs:
           pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld)
           cache_dir="$PWD/.cache/apt-desktop-debs"
           mkdir -p "$cache_dir"
-          fc_preinstalled=0
-          fc_mtime=""
-          if dpkg -s libfontconfig-dev >/dev/null 2>&1 && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            fc_preinstalled=1
-            fc_mtime="$(stat -c %Y /usr/lib/x86_64-linux-gnu)"
-          fi
+          pin_fontconfig_dir_mtime() {
+            # yeslogic-fontconfig-sys emits cargo:rerun-if-changed=/usr/lib/x86_64-linux-gnu.
+            # Pinning the dir mtime to fontconfig.pc makes it identical across runners from
+            # the same Ubuntu image while still rebuilding if libfontconfig-dev upgrades.
+            if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
+              sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
+            fi
+          }
           dl_dir=""
           trap 'if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
           if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
             if sudo NEEDRESTART_SUSPEND=1 dpkg --force-unsafe-io --skip-same-version -i "$cache_dir"/*.deb; then
-              if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-                sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
-              fi
+              pin_fontconfig_dir_mtime
               exit 0
             fi
           fi
@@ -1197,9 +1197,7 @@ jobs:
             -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
             -o Dpkg::Options::=--force-unsafe-io \
             install -y -q --no-download --no-install-recommends "${pkgs[@]}"
-          if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-            sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
-          fi
+          pin_fontconfig_dir_mtime
 
       - name: Save desktop Linux build libraries on main
         if: ${{ runner.os == 'Linux' && (matrix.mode == 'tests' || matrix.mode == 'full') && github.ref == 'refs/heads/main' && steps.desktop_apt_cache.outputs.cache-hit != 'true' }}
@@ -1247,6 +1245,7 @@ jobs:
           profile: debug
 
       - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Cross-platform compile check
@@ -1433,6 +1432,7 @@ jobs:
           profile: release
 
       - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Release build

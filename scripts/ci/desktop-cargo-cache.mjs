@@ -30,17 +30,22 @@ import { fileURLToPath } from 'node:url';
 export const DESKTOP_CACHE_PREFIX = 'desktop-cargo-v1';
 export const CACHE_MTIMES_FILENAME = '.evb-cache-mtimes.json';
 
-// Uncompressed payload caps per desktop cache family (~2.5-3x zstd compression
-// puts every saved cache within ~400-850 MiB compressed so all desktop families
-// combined stay ~2.0-2.5 GiB inside GitHub's 10 GiB repo cache quota).
+// Uncompressed payload caps per desktop cache family, calibrated from live
+// main runs (2.8-3.3x zstd compression puts every saved cache around 380-850
+// MiB compressed so all desktop families fit inside GitHub's 10 GiB quota):
+//   desktop-clippy:      live 1,146 MiB -> 403 MiB compressed
+//   desktop-check:       live ~1,150 MiB -> ~380 MiB compressed
+//   desktop-win-release: live 1,937 MiB -> 592 MiB compressed
+//   desktop-test:        live 2,697 MiB -> ~760 MiB compressed
+//   desktop-debug:       live 2,679-2,869 MiB -> ~760-820 MiB compressed
 export const MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = Object.freeze({
-    'desktop-clippy': 1_200 * 1024 * 1024,
-    'desktop-check': 1_200 * 1024 * 1024,
-    'desktop-test': 2_200 * 1024 * 1024,
-    'desktop-win-release': 2_200 * 1024 * 1024,
-    'desktop-debug': 2_600 * 1024 * 1024,
+    'desktop-clippy': 1_600 * 1024 * 1024,
+    'desktop-check': 1_600 * 1024 * 1024,
+    'desktop-win-release': 2_600 * 1024 * 1024,
+    'desktop-test': 3_300 * 1024 * 1024,
+    'desktop-debug': 3_500 * 1024 * 1024,
 });
-export const DEFAULT_MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = 2_600 * 1024 * 1024;
+export const DEFAULT_MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = 3_500 * 1024 * 1024;
 
 const KEPT_WORKSPACE_BUILD_CRATES = new Set([
     'evb-updater',

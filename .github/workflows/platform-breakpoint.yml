@@ -113,19 +113,16 @@ jobs:
           pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld)
           cache_dir="$PWD/.cache/apt-desktop-debs"
           mkdir -p "$cache_dir"
-          fc_preinstalled=0
-          fc_mtime=""
-          if dpkg -s libfontconfig-dev >/dev/null 2>&1 && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            fc_preinstalled=1
-            fc_mtime="$(stat -c %Y /usr/lib/x86_64-linux-gnu)"
-          fi
+          pin_fontconfig_dir_mtime() {
+            if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
+              sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
+            fi
+          }
           dl_dir=""
           trap 'if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
           if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
             if sudo NEEDRESTART_SUSPEND=1 dpkg --force-unsafe-io --skip-same-version -i "$cache_dir"/*.deb; then
-              if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-                sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
-              fi
+              pin_fontconfig_dir_mtime
               exit 0
             fi
           fi
@@ -142,9 +139,7 @@ jobs:
             -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
             -o Dpkg::Options::=--force-unsafe-io \
             install -y -q --no-download --no-install-recommends "${pkgs[@]}"
-          if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-            sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
-          fi
+          pin_fontconfig_dir_mtime
 
       - name: Install the desktop toolchain
         working-directory: desktop
@@ -166,8 +161,12 @@ jobs:
 
       - name: Build viewer binary for package dry-run
         working-directory: desktop
+        env:
+          CACHE_HIT: ${{ steps.desktop_cache.outputs.cache-hit }}
         run: |
-          cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          if [ "$CACHE_HIT" != "true" ]; then
+            cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          fi
           cargo build --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next
 
       - name: Run unsigned package.mjs check dry-run (checkBinaries, notices, glibc floor)
@@ -220,6 +219,7 @@ jobs:
           profile: debug
 
       - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         working-directory: desktop
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
@@ -343,6 +343,7 @@ jobs:
           profile: debug
 
       - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
       - name: Clippy
@@ -437,8 +438,12 @@ jobs:
       - name: Release build (-O1 leaf over -O2 deps)
         working-directory: desktop
         shell: bash
+        env:
+          CACHE_HIT: ${{ steps.desktop_cache.outputs.cache-hit }}
         run: |
-          cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          if [ "$CACHE_HIT" != "true" ]; then
+            cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          fi
           cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next --config 'profile.release.package.evb-desktop.opt-level=1'
 
       - name: Build report and DLL policy gate

@@ -322,17 +322,11 @@ jobs:
       - name: Install Linux build libraries and lld
         if: ${{ runner.os == 'Linux' }}
         run: |
-          fc_preinstalled=0
-          fc_mtime=""
-          if dpkg -s libfontconfig-dev >/dev/null 2>&1 && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            fc_preinstalled=1
-            fc_mtime="$(stat -c %Y /usr/lib/x86_64-linux-gnu)"
-          fi
           sudo apt-get update -q
           sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
-          if [ "$fc_preinstalled" = "1" ] && [ -n "$fc_mtime" ]; then
-            sudo touch -d "@$fc_mtime" /usr/lib/x86_64-linux-gnu
+          if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
+            sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
           fi
 
       - name: Disable Windows Defender real-time scanning on ephemeral runner
