@@ -751,7 +751,7 @@ impl WorkspaceWindow {
         self.tabs.get(tab).filter(|_| !self.moving(tab))
     }
 
-    fn active_viewer(&self) -> Option<&Entity<Viewer>> {
+    pub(super) fn active_viewer(&self) -> Option<&Entity<Viewer>> {
         self.interactive_viewer(self.model.active_tab()?)
     }
 
@@ -1166,6 +1166,24 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(crate) fn open_updates_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return false;
+        };
+        viewer.update(cx, |viewer, cx| viewer.open_updates_dialog(window, cx))
+    }
+
+    pub(crate) fn close_updates_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewers: Vec<_> = self.tabs.values().cloned().collect();
+        for viewer in viewers {
+            viewer.update(cx, |viewer, cx| viewer.close_updates_dialog(window, cx));
+        }
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()
@@ -1279,7 +1297,11 @@ impl WorkspaceWindow {
                 items.extend(viewer.read(cx).collect_toasts(tab, viewer, cx));
             }
         }
-        if let Some(update) = Viewer::update_toast(self.active_viewer().cloned(), cx) {
+        let updates_dialog_open = self
+            .tabs
+            .values()
+            .any(|viewer| viewer.read(cx).updates_dialog_open());
+        if let Some(update) = Viewer::update_toast(updates_dialog_open, cx) {
             items.push(update);
         }
         self.toasts.update(cx, |host, cx| {

@@ -556,6 +556,35 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     });
 }
 
+/// Opens `Panel::Updates` in the front workspace window when available and not
+/// blocked by another modal dialog. Returns `true` if a window opened (or
+/// already showed) the dialog.
+pub fn open_updates_dialog(cx: &mut App) -> bool {
+    if !cx.has_global::<Session>() {
+        return false;
+    }
+    let Some(handle) = front(cx) else {
+        return false;
+    };
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.open_updates_dialog(window, cx)
+        })
+        .unwrap_or(false)
+}
+
+/// Closes `Panel::Updates` in any workspace window that currently displays it.
+pub fn close_updates_dialog(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.close_updates_dialog(window, cx);
+        });
+    }
+}
+
 /// A duplicate normally focuses its document. Reopening from a dirty split
 /// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, cx: &mut App) {

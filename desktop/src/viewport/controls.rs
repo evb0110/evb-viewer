@@ -174,6 +174,8 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
+    menu_focus: Option<FocusHandle>,
     /// Set when the document's page set changes while a menu may be open; cleared and closed on
     /// the next render so stale menus never stay on screen (C3).
     menu_stale: bool,
@@ -189,6 +191,9 @@ pub(super) struct Controls {
     combine_page: Option<combine::CombinePage>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
+    /// Persistent focus handle for the status-bar update control so keyboard
+    /// focus is preserved across idle/checking/available/ready swaps.
+    update_status_focus: FocusHandle,
 }
 
 impl Controls {
@@ -200,6 +205,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_focus: None,
             menu_stale: false,
             app_menu_at: None,
             picker: false,
@@ -208,6 +214,7 @@ impl Controls {
             settings_page: None,
             combine_page: None,
             recent_search: None,
+            update_status_focus: cx.focus_handle(),
         }
     }
 
@@ -661,6 +668,8 @@ impl Viewer {
         // This view is the one in front; its state is the one the menu shows.
         context.has_window = true;
         context.focus = self.focus_state(window, cx);
+        context.text_field_focused =
+            context.text_field_focused || window.is_action_available(&crate::field::Cut, cx);
         let focus = context.focus;
         shell::menus::build(context, &strings)
             .into_iter()
@@ -693,6 +702,46 @@ impl Viewer {
         self.controls.app_menu_at = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn choose_app_menu_label(
+        &mut self,
+        submenu_label: &str,
+        item_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let entries = self.app_menu_entries(window, cx);
+        let found = entries.into_iter().find_map(|entry| match entry {
+            ui::MenuEntry::Submenu { label, entries, .. } if label.as_ref() == submenu_label => {
+                entries.into_iter().find_map(|row| match row {
+                    ui::MenuEntry::Item(item)
+                        if !item.disabled && item.label.as_ref() == item_label =>
+                    {
+                        Some((item.value, item.shortcut.to_string()))
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        });
+        // Open the real anchored menu so PopupMenu takes focus, just like clicking the left button.
+        self.app_menu_from(gpui::Bounds::default(), window, cx);
+        let (choice, shortcut) = found?;
+        self.chosen(choice, window, cx);
+        self.close_menu(window, cx);
+        Some(shortcut)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_field_text(&self, cx: &App) -> Option<String> {
+        self.tab
+            .sidebar
+            .as_ref()?
+            .query
+            .as_ref()
+            .map(|field| field.read(cx).text().to_owned())
+    }
+
     /// Where a menu of the toolbar's Menu button opens: under it, else at the view's top end.
     fn menu_button_anchor(&self, window: &Window) -> ui::MenuAnchor {
         match self.buttons.iter().find(|(id, _)| *id == "menu") {
@@ -716,6 +765,9 @@ impl Viewer {
         self.close_page_editor(false, window, cx);
         self.close_zoom_popover(false, window, cx);
         self.controls.menu_stale = false;
+        if !self.controls.menu_open(cx) {
+            self.controls.menu_focus = window.focused(cx);
+        }
         // The menu's commands in reading order, for lanes that walk it with the keyboard.
         let mut values = Vec::new();
         ui::menu::collect(&entries, &mut values);
@@ -743,13 +795,19 @@ impl Viewer {
     }
 
     pub(super) fn chosen(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.controls.menu_focus.take();
         match choice {
             Choice::Command {
                 action,
                 target,
                 pages,
             } => self.dispatch_on(action, Origin::Menu, target, pages, window, cx),
-            Choice::Dispatch(action) => window.dispatch_action(action.0, cx),
+            Choice::Dispatch(action) => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                window.dispatch_action(action.0, cx);
+            }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => self.run_canvas_choice(choice, window, cx),
             Choice::Bookmark(choice) => self.apply_bookmark_choice(choice, window, cx),
@@ -773,6 +831,9 @@ impl Viewer {
         self.close_menu(window, cx);
         self.close_page_editor(false, window, cx);
         self.close_zoom_popover(false, window, cx);
+        if matches!(panel, Panel::Updates) {
+            update::clear_offer_toast(cx);
+        }
         // Replacing a dialog (for example, Recents with Clear Recent) must
         // return to the original control, not the newly retired dialog.
         let previous = self
@@ -797,6 +858,35 @@ impl Viewer {
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    pub(crate) fn updates_dialog_open(&self) -> bool {
+        self.controls
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::Updates))
+    }
+
+    pub(crate) fn open_updates_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.updates_dialog_open() {
+            update::clear_offer_toast(cx);
+            return true;
+        }
+        if self.controls.dialog.is_some() {
+            return false;
+        }
+        self.show_panel(Panel::Updates, window, cx);
+        true
+    }
+
+    pub(crate) fn close_updates_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.updates_dialog_open() {
+            self.dismiss(window, cx);
+        }
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1557,15 +1647,36 @@ impl Viewer {
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
-                self.rotate_pages(action == RotatePagesClockwise, targets, cx)
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                if !targets.pages.is_empty() {
+                    self.rotate_pages(action == RotatePagesClockwise, targets, cx);
+                }
             }
-            DeletePages => self.delete_pages(pages.unwrap_or_else(|| self.page_targets()), cx),
-            ExtractPages => self.extract_pages(pages.unwrap_or_else(|| self.page_targets()), cx),
-            InsertPagesBefore | InsertPagesAfter => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
-                self.insert_pages(action == InsertPagesBefore, targets, cx)
+            DeletePages => {
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                if !targets.pages.is_empty() {
+                    self.delete_pages(targets, cx);
+                }
             }
+            ExtractPages => {
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                if !targets.pages.is_empty() {
+                    self.extract_pages(targets, cx);
+                }
+            }
+            InsertPagesBefore => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.insert_pages(true, targets, cx)
+            }
+            InsertPagesAfter => match pages {
+                Some(targets) => self.insert_pages(false, targets, cx),
+                None => self.insert_pages_at(
+                    self.pages().len() as u32,
+                    false,
+                    self.shown_generation(),
+                    cx,
+                ),
+            },
             MovePagesUp | MovePagesDown => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 self.move_pages_by(action == MovePagesDown, targets, cx)
@@ -1830,22 +1941,29 @@ fn menu_rows(
             gpui::MenuItem::Action {
                 name,
                 action,
+                os_action,
                 checked,
                 disabled,
                 ..
             } => {
-                let command = Action::from_gpui_action(action.as_ref());
-                let (choice, shortcut, icon) = match command {
-                    Some(command) => (
-                        Choice::Command {
-                            action: command,
-                            target,
-                            pages: None,
-                        },
-                        command.hint(),
-                        shell::menu_icons::icon(command),
-                    ),
-                    None => (Choice::Dispatch(Dispatch(action)), String::new(), ""),
+                let (choice, shortcut, icon) = if let Some(os_action) = os_action {
+                    let shortcut = os_action_hint(os_action);
+                    let icon = Action::from_gpui_action(action.as_ref())
+                        .map_or("", shell::menu_icons::icon);
+                    (Choice::Dispatch(Dispatch(action)), shortcut, icon)
+                } else {
+                    match Action::from_gpui_action(action.as_ref()) {
+                        Some(command) => (
+                            Choice::Command {
+                                action: command,
+                                target,
+                                pages: None,
+                            },
+                            command.hint(),
+                            shell::menu_icons::icon(command),
+                        ),
+                        None => (Choice::Dispatch(Dispatch(action)), String::new(), ""),
+                    }
                 };
                 let mut row = ui::MenuItem::new(choice, name)
                     .shortcut(shortcut)
@@ -1859,6 +1977,26 @@ fn menu_rows(
         }
     }
     rows
+}
+
+fn os_action_hint(action: gpui::OsAction) -> String {
+    let is_mac = cfg!(target_os = "macos");
+    let primary = |key: &str| {
+        if is_mac {
+            format!("⌘{key}")
+        } else {
+            format!("Ctrl+{key}")
+        }
+    };
+    match action {
+        gpui::OsAction::Cut => primary("X"),
+        gpui::OsAction::Copy => primary("C"),
+        gpui::OsAction::Paste => primary("V"),
+        gpui::OsAction::SelectAll => primary("A"),
+        gpui::OsAction::Undo => primary("Z"),
+        gpui::OsAction::Redo if is_mac => "⇧⌘Z".into(),
+        gpui::OsAction::Redo => primary("Y"),
+    }
 }
 
 #[cfg(test)]

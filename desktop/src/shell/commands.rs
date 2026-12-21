@@ -904,7 +904,7 @@ impl Action {
             Some(Self::Arrow)
         } else if any.is::<InsertImage>() {
             Some(Self::Image)
-        } else if any.is::<PasteImage>() || any.is::<field::Paste>() {
+        } else if any.is::<PasteImage>() {
             Some(Self::PasteImage)
         } else if any.is::<DeleteAnnotation>() {
             Some(Self::DeleteAnnotation)
@@ -1358,7 +1358,6 @@ mod tests {
                 (secondary!("shift-e"), Action::Reader(Command::ExportDocx)),
                 (secondary!("shift-i"), Action::Image),
                 (secondary!("shift-v"), Action::PasteImage),
-                (secondary!("v"), Action::PasteImage),
                 (secondary!("c"), Action::Copy),
                 (secondary!("a"), Action::SelectAll),
                 (secondary!("shift-h"), Action::Highlight),
@@ -1382,6 +1381,18 @@ mod tests {
                     Some(expected)
                 );
             }
+            // Primary+V binds text paste (`field::Paste`), not PDF-only `PasteImage`.
+            let paste_stroke = Keystroke::parse(secondary!("v")).unwrap();
+            let (paste_bindings, _) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[paste_stroke], &workspace);
+            assert!(
+                paste_bindings
+                    .last()
+                    .is_some_and(|binding| binding.action().as_any().is::<field::Paste>()),
+                "primary+v must bind field::Paste"
+            );
 
             if cfg!(target_os = "macos") {
                 assert_eq!(

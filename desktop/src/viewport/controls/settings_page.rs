@@ -1121,51 +1121,210 @@ impl Viewer {
             ));
         }
 
-        // 6. Updates (direct distribution builds only; matches Stable's order before Assistant)
+        // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
         let updates_title = t("settings.updates");
         let check_updates_label = t("settings.checkForUpdates");
-        if update::supported(cx) && matches_query(&query, &[&updates_title, &check_updates_label]) {
+        let download_updates_label = t("updates.downloadAction");
+        let install_updates_label = t("updates.installAction");
+        if update::supported(cx)
+            && matches_query(
+                &query,
+                &[
+                    &updates_title,
+                    &check_updates_label,
+                    &download_updates_label,
+                    &install_updates_label,
+                ],
+            )
+        {
+            let checking = update::is_checking(cx);
+            let downloading = update::is_downloading(cx);
+            let panel_status = update::panel_status(cx);
+            let mut update_rows: Vec<AnyElement> = Vec::new();
+            update_rows.push(
+                div()
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .text_color(theme.muted)
+                    .child(t("about.version").replace("{version}", evb_updater::APP_VERSION))
+                    .into_any_element(),
+            );
+            // Stable two-row rhythm: a status line (min 1 line tall), then actions or progress.
+            let status_color = if panel_status.as_ref().is_some_and(|s| s.error) {
+                theme.warning
+            } else {
+                theme.muted
+            };
+            let mut status_row = div()
+                .id("settings-updates-status")
+                .role(Role::Status)
+                .min_h(px(18. * scale))
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .text_color(status_color)
+                .whitespace_normal();
+            if let Some(status) = panel_status {
+                status_row = status_row
+                    .aria_label(status.text.clone())
+                    .child(status.text);
+            }
+            update_rows.push(status_row.into_any_element());
+
+            let palette = if active.dark {
+                tokens::DARK
+            } else {
+                tokens::LIGHT
+            };
+            let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
+            let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
+            let action_btn = |id: &'static str,
+                              label: String,
+                              primary: bool,
+                              enabled: bool,
+                              command: update::Command| {
+                let mut btn = div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .px(px(tokens::SPACE_9XL * scale))
+                    .py(px(tokens::SPACE_MD * scale))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(if primary { theme.primary } else { theme.border })
+                    .when(primary, |s| s.bg(theme.primary))
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if primary { primary_fg } else { theme.text })
+                    .child(label);
+                if enabled {
+                    btn = btn
+                        .keyboard_control(theme)
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            if primary {
+                                s.bg(primary_hover).border_color(primary_hover)
+                            } else {
+                                s.bg(theme.hover)
+                            }
+                        })
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            update::perform(command, cx);
+                        });
+                } else {
+                    btn = btn
+                        .opacity(tokens::OPACITY_DISABLED)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                }
+                btn.into_any_element()
+            };
+
+            let mut actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_MD * scale));
+            if downloading {
+                let fill = match update::progress(cx).flatten() {
+                    Some(p) => gpui::relative((f32::from(p) / 100.0).clamp(0.0, 1.0)),
+                    None => gpui::relative(0.35),
+                };
+                actions = actions.child(
+                    div()
+                        .id("settings-updates-progress")
+                        .role(Role::Status)
+                        .aria_label(updates_title.clone())
+                        .w_full()
+                        .max_w(px(320. * scale))
+                        .h(px(6. * scale))
+                        .rounded_full()
+                        .bg(theme.border)
+                        .overflow_hidden()
+                        .child(div().h_full().w(fill).bg(theme.primary)),
+                );
+                if update::Command::Cancel.enabled(cx) {
+                    actions = actions.child(action_btn(
+                        "settings-updates-cancel",
+                        t("common.cancel"),
+                        false,
+                        true,
+                        update::Command::Cancel,
+                    ));
+                }
+            } else if update::Command::Install.enabled(cx) {
+                actions = actions
+                    .child(action_btn(
+                        "settings-updates-install",
+                        t("updates.installAction"),
+                        true,
+                        true,
+                        update::Command::Install,
+                    ))
+                    .child(action_btn(
+                        "settings-updates-skip",
+                        t("updates.skipAction"),
+                        false,
+                        update::Command::Skip.enabled(cx),
+                        update::Command::Skip,
+                    ))
+                    .child(action_btn(
+                        "settings-updates-defer",
+                        t("updates.deferAction"),
+                        false,
+                        update::Command::Defer.enabled(cx),
+                        update::Command::Defer,
+                    ));
+            } else if update::Command::Download.enabled(cx) {
+                actions = actions
+                    .child(action_btn(
+                        "settings-updates-download",
+                        t(update::Command::Download.label(cx)),
+                        true,
+                        true,
+                        update::Command::Download,
+                    ))
+                    .child(action_btn(
+                        "settings-updates-skip",
+                        t("updates.skipAction"),
+                        false,
+                        update::Command::Skip.enabled(cx),
+                        update::Command::Skip,
+                    ))
+                    .child(action_btn(
+                        "settings-updates-defer",
+                        t("updates.deferAction"),
+                        false,
+                        update::Command::Defer.enabled(cx),
+                        update::Command::Defer,
+                    ));
+            } else if update::held(cx) {
+                actions = actions.child(action_btn(
+                    "settings-updates-cancel",
+                    t("common.cancel"),
+                    false,
+                    update::Command::Cancel.enabled(cx),
+                    update::Command::Cancel,
+                ));
+            } else {
+                let label = if checking {
+                    t("updates.checkingAction")
+                } else {
+                    check_updates_label
+                };
+                actions = actions.child(action_btn(
+                    "settings-check-updates",
+                    label,
+                    false,
+                    !checking && update::Command::Check.enabled(cx),
+                    update::Command::Check,
+                ));
+            }
+            update_rows.push(actions.into_any_element());
+
             sections.push(section_band(
                 "settings-section-updates",
                 updates_title,
-                vec![
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(tokens::SPACE_9XL * scale))
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .text_color(theme.muted)
-                                .child(
-                                    t("about.version")
-                                        .replace("{version}", evb_updater::APP_VERSION),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("settings-open-updates")
-                                .role(Role::Button)
-                                .aria_label(check_updates_label.clone())
-                                .keyboard_control(theme)
-                                .px(px(tokens::SPACE_9XL * scale))
-                                .py(px(tokens::SPACE_MD * scale))
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.hover))
-                                .child(check_updates_label)
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                    viewer.show_panel(super::Panel::Updates, window, cx);
-                                })),
-                        )
-                        .into_any_element(),
-                ],
+                update_rows,
             ));
         }
 

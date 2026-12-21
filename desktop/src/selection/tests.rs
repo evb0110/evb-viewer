@@ -360,6 +360,52 @@ fn scrolling_past_both_ends_retains_text_but_no_page_targets() {
     assert_eq!(text.bytes(), bytes / 3);
 }
 
+#[test]
+fn shift_click_reads_a_page_that_left_before_it_was_in_the_range() {
+    let mut text = layer::Layer::default();
+    let load = |text: &mut layer::Layer, n: usize| {
+        text.place([placed(n)].into_iter());
+        assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
+        let data = Some(layer::PageData::Text(inventory("emoji")));
+        text.receive(n as u64, n as u64, data);
+    };
+    load(&mut text, 1);
+    text.begin(pointer(110., 92.), 1);
+    text.end();
+    load(&mut text, 2);
+    load(&mut text, 3);
+    text.shift_click(pointer(130., 92. + 2. * 812.));
+    text.end();
+    assert!(!text.has_selection(), "page 2 is not here yet");
+    assert_eq!(text.request(4, 3), Some(text_query(2)));
+    text.receive(4, 4, Some(layer::PageData::Text(inventory("emoji"))));
+    assert!(text.has_selection());
+    assert_eq!(text.copy_text(), "😀\nA😀\nA😀");
+    assert_eq!(text.request(5, 3).unwrap()["kind"], "structure");
+}
+
+#[test]
+fn fit_bounding_links_keep_their_height() {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 600., 800.],
+        user_unit: 1.,
+        rotation: 0,
+    };
+    for (dest, expected) in [
+        (json!([0, {"name":"FitBH"}, 560]), 0.3),
+        (json!([0, {"name":"FitR"}, 100, 100, 300, 340]), 0.575),
+    ] {
+        let mut text = linked_page(json!([
+            {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":dest}
+        ]));
+        text.place([placed(1)].into_iter());
+        let Some(layer::LinkTarget::Page(1, at)) = text.target_at(pointer(120., 92.)) else {
+            panic!("no link");
+        };
+        assert_eq!(at.fraction(page, 0), Some(expected));
+    }
+}
+
 pub(crate) fn linked_page(annotations: Value) -> layer::Layer {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());

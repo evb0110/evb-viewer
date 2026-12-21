@@ -61,6 +61,9 @@ pub struct TabSeed {
     pub shared: Option<Entity<SharedDocument>>,
     pub view: Option<ViewState>,
     pub note: Option<NoteDraft>,
+    /// Cloned visible painted tiles from the source pane (split or tab move)
+    /// so Frame 1 shows real content with zero blank flash or opening indicator.
+    pub stand_ins: Vec<(crate::tiles::TileKey, std::sync::Arc<gpui::RenderImage>)>,
 }
 
 pub use crate::shell::settings::TabMemoryPolicy;
@@ -357,6 +360,7 @@ impl Viewer {
             shared,
             view,
             note,
+            stand_ins,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         let path = match &shared {
@@ -400,6 +404,16 @@ impl Viewer {
         if let Some(result) = initial {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
+            if !stand_ins.is_empty()
+                && let Some(doc) = viewer.document.as_mut()
+                && doc
+                    .tiles
+                    .seed_stand_ins(stand_ins, doc.id, &mut viewer.ledger)
+                    > 0
+            {
+                viewer.status = Status::Open;
+                viewer.opening_delay.clear();
+            }
         } else if let Some(path) = path {
             // A newly generated PDF already has a complete working revision. Its first
             // view owns that output even if the reader cannot open it. Restored and
@@ -679,10 +693,12 @@ impl Viewer {
         };
         Some(TabSeed {
             tab_id: Some(self.tab.id.clone()),
+            initial: self.opened_clone().map(Ok),
             path,
             shared,
             view,
             note: self.editor.note_draft(cx),
+            stand_ins: self.clone_visible_stand_ins(),
             ..TabSeed::default()
         })
     }
@@ -691,8 +707,10 @@ impl Viewer {
     pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();
         Some(TabSeed {
+            initial: self.opened_clone().map(Ok),
             shared: Some(shared),
             view: Some(self.capture_view(false)),
+            stand_ins: self.clone_visible_stand_ins(),
             ..TabSeed::default()
         })
     }
@@ -2013,6 +2031,7 @@ pub(super) mod tests {
             revision: Arc::from("rev-1"),
             pages: pages.clone(),
             pages_generation: 0,
+            reader: reader.clone(),
             session: client,
             text: Layer::default(),
             tiles: Tiles::default(),
@@ -2024,7 +2043,6 @@ pub(super) mod tests {
             edits,
             changed_pages: Default::default(),
             _pump: Task::ready(()),
-            _sizes_task: None,
             preview_cache: None,
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
@@ -2559,6 +2577,7 @@ pub(super) mod tests {
                     revision: Arc::from("rev-1"),
                     pages: pages.clone(),
                     pages_generation: 0,
+                    reader: reader.clone(),
                     session: client,
                     text: Layer::default(),
                     tiles: Tiles::default(),
@@ -2570,7 +2589,6 @@ pub(super) mod tests {
                     edits: None,
                     changed_pages: Default::default(),
                     _pump: Task::ready(()),
-                    _sizes_task: None,
                     preview_cache: None,
                     preview_cached_pages: std::collections::HashSet::new(),
                     preview_cached_jpegs: std::collections::HashMap::new(),
@@ -2591,16 +2609,36 @@ pub(super) mod tests {
             }
         });
 
-        // Initial draw plans the visible tiles while the opening modal is shown.
+        // Initial draw (< 300 ms) plans the visible tiles without flashing the
+        // opening indicator so fast opens never show it; drain the first-layout
+        // chrome-sync frame that updates the toolbar zoom label from "–".
         cx.refresh().unwrap();
+        let _ = cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
         let viewer = cx.update(|_, cx| host.read(cx).viewer.clone());
         assert!(
+            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
+            "fast open (< 300 ms) must not flash the opening indicator"
+        );
+
+        // Once 300 ms elapse while tiles are still missing, the indicator reveals.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.opening_delay
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
             cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_some())),
-            "opening indicator must show while tiles are still missing"
+            "slow open (>= 300 ms) must show the opening indicator while tiles are missing"
         );
 
         // Fulfill every planned tile and notify for the frame that draws the page.
+        // The indicator must clear in that EXACT same frame so it is never drawn
+        // on top of the painted page.
+        let paints_before_ready = paints.load(Ordering::Relaxed);
         cx.update(|_, cx| {
             viewer.update(cx, |viewer, cx| {
                 let mut generation = 1u64;
@@ -2623,34 +2661,17 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
 
-        // Frame N painted the tiles under the opening indicator. It must have flipped
-        // status to Open without emitting "rest" yet, and scheduled a next-frame repaint
-        // outside DrawPhase::Paint without advancing the clock or waiting for navigation_tick.
+        assert!(
+            paints.load(Ordering::Relaxed) > paints_before_ready,
+            "the ready page frame must paint immediately"
+        );
         assert!(
             cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
-            "opening indicator state should already clear after the visible tiles paint"
-        );
-        assert!(
-            !cx.update(|_, cx| viewer.read(cx).rested),
-            "rest must not be logged on the frame that still painted the opening modal"
-        );
-        let paints_before_dismiss = paints.load(Ordering::Relaxed);
-        let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
-        assert!(
-            scheduled >= 1,
-            "Presenting -> Open must schedule a next-frame repaint outside DrawPhase::Paint"
-        );
-        cx.run_until_parked();
-
-        // Frame N+1 draws cleanly without the opening modal, emits rest, and stops animating.
-        assert_eq!(
-            paints.load(Ordering::Relaxed),
-            paints_before_dismiss + 1,
-            "the clean frame without the opening modal must actually paint immediately"
+            "opening indicator must be dismissed on the exact frame the page paints"
         );
         assert!(
             cx.update(|_, cx| viewer.read(cx).rested),
-            "rest should fire on the clean frame after the opening modal is gone"
+            "rest should fire on the clean frame without an extra overlap frame"
         );
         let logged = fs::read_to_string(&log_path).unwrap_or_default();
         assert_eq!(
@@ -2974,9 +2995,13 @@ pub(super) mod tests {
                 assert_eq!(viewer.controls.dialog_kind(), None, "no modal list");
                 assert!(viewer.controls.menu_open(cx));
                 let choices = viewer.controls.choices(cx);
-                for id in ["open-file", "delete-pages", "zoom", "fullscreen"] {
+                for id in ["open-file", "insert-pages-after", "zoom", "fullscreen"] {
                     assert!(choices.contains(&id), "{id} in {choices:?}");
                 }
+                assert!(
+                    !choices.contains(&"delete-pages"),
+                    "delete-pages stays disabled in global Pages menu when nothing is selected"
+                );
                 viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
                 assert_eq!(viewer.controls.dialog_kind(), None);
                 assert_eq!(
@@ -2994,6 +3019,147 @@ pub(super) mod tests {
             })
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn global_pages_commands_require_selection_while_page_menu_acts_on_clicked_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (linked, cx) = linked(cx, "global-pages-selection");
+        let (shared, a, log) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.shared.clone(), linked.a.clone(), linked.log.clone())
+        });
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                // Global app menu disables Rotate/Extract/Delete when nothing is selected.
+                viewer.dispatch(
+                    Action::Menu,
+                    crate::shell::commands::Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                let choices = viewer.controls.choices(cx);
+                assert!(choices.contains(&"insert-pages-after"));
+                for id in [
+                    "delete-pages",
+                    "extract-pages",
+                    "rotate-pages-cw",
+                    "rotate-pages-ccw",
+                ] {
+                    assert!(
+                        !choices.contains(&id),
+                        "{id} must be disabled in global Pages menu with no selection"
+                    );
+                }
+                viewer.close_menu(window, cx);
+                // Direct global dispatch with no selection must not fall back to the current page.
+                for action in [
+                    Action::DeletePages,
+                    Action::RotatePagesClockwise,
+                    Action::RotatePagesCounterclockwise,
+                    Action::ExtractPages,
+                ] {
+                    viewer.dispatch(
+                        action,
+                        crate::shell::commands::Origin::Menu,
+                        target,
+                        window,
+                        cx,
+                    );
+                }
+                assert!(!viewer.controls.picking());
+            })
+        });
+        assert!(
+            operated(&log, "tab-a").is_empty(),
+            "zero-selection global page commands must not mutate the current page"
+        );
+        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+
+        // Page context menu on clicked page 2 still acts on page 2 even with nothing selected.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                let choice = viewer
+                    .controls
+                    .menu_choice(Action::DeletePages, cx)
+                    .expect("page menu still offers Delete on clicked page");
+                viewer.chosen(choice, window, cx);
+            })
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([2])]);
+        cx.run_until_parked();
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn global_insert_pages_appends_at_end_while_page_menu_inserts_after_clicked_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (linked, cx) = linked(cx, "global-insert-append");
+        let (a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        let extra = dir.join("extra.pdf");
+        fs::write(&extra, b"%PDF-1.4\n").unwrap();
+
+        // Page 2 is current and selected on a 4-page PDF: global Insert Pages must append after page 4.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                viewer.rail.selection.click(2, toggle());
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::InsertPagesAfter,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert!(cx.did_prompt_for_paths());
+        let extra_global = extra.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![extra_global]));
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["operation"], "insert");
+        assert_eq!(
+            ops[0]["after"], 4,
+            "global Insert Pages must append after the last page"
+        );
+
+        // Page context menu Insert After on page 2 must still insert after page 2.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.rail.selection.clear();
+                viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                let choice = viewer
+                    .controls
+                    .menu_choice(Action::InsertPagesAfter, cx)
+                    .expect("page menu offers Insert After");
+                viewer.chosen(choice, window, cx);
+            })
+        });
+        assert!(cx.did_prompt_for_paths());
+        let extra_ctx = extra.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![extra_ctx]));
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[1]["operation"], "insert");
+        assert_eq!(
+            ops[1]["after"], 2,
+            "page context menu Insert After must insert after the clicked page"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

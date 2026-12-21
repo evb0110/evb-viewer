@@ -44,7 +44,6 @@ pub(super) struct Reader {
     grant: Grant,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
-    sizes_pending: std::sync::atomic::AtomicBool,
     pub catalog: Option<crate::engine::PdfCatalog>,
     pub djvu: Option<Djvu>,
     queue: Arc<Mutex<Queue>>,
@@ -94,21 +93,11 @@ impl Readers {
         grant: Grant,
         revision: String,
         pages: Vec<PageBox>,
-        sizes_pending: bool,
-        read_catalog: bool,
+        catalog: Option<crate::engine::PdfCatalog>,
         djvu: Option<Djvu>,
         session: Session,
         lease: Option<Arc<ReadLease>>,
     ) -> Result<Arc<Reader>, Error> {
-        // Resolve /OpenAction on the open worker, before the first frame and
-        // outside the registry lock. All linked views share this revision.
-        // Skip spawning `readCatalog` when `readViewerData(document)` already proved
-        // there are neither destinations nor page labels (V-R11).
-        let catalog = if djvu.is_none() && read_catalog {
-            crate::engine::read_pdf_catalog(&grant.path).ok()
-        } else {
-            None
-        };
         let mut readers = self.0.lock().unwrap();
         if let Some(reader) = readers
             .iter()
@@ -125,7 +114,6 @@ impl Readers {
             grant: grant.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
-            sizes_pending: std::sync::atomic::AtomicBool::new(sizes_pending),
             catalog,
             djvu,
             queue: queue.clone(),
@@ -157,15 +145,6 @@ impl Reader {
         self.pages.read().unwrap().len()
     }
 
-    pub(super) fn sizes_pending(&self) -> bool {
-        self.sizes_pending.load(Ordering::Acquire)
-    }
-
-    pub(super) fn set_exact_pages(&self, exact: Vec<PageBox>) {
-        *self.pages.write().unwrap() = exact;
-        self.sizes_pending.store(false, Ordering::Release);
-    }
-
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
         self.revision == revision && self.grant.same_document(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
@@ -193,7 +172,6 @@ impl Reader {
             grant,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
-            sizes_pending: std::sync::atomic::AtomicBool::new(false),
             catalog: None,
             djvu: None,
             queue: Arc::new(Mutex::new(Queue::default())),

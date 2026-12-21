@@ -166,6 +166,7 @@ struct Document {
     /// Bumped whenever `pages` changes in-place (for example when streamed exact
     /// page sizes replace provisional page-1 sizes under V-R11).
     pages_generation: u64,
+    reader: Arc<reader::Reader>,
     session: reader::Client,
     text: Layer,
     tiles: Tiles<Arc<RenderImage>>,
@@ -182,8 +183,6 @@ struct Document {
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
-    /// Background exact page-size resolution for large PDFs (V-R11).
-    _sizes_task: Option<Task<()>>,
     /// Bounded on-disk profile preview cache keyed by file content hash (D44).
     preview_cache: Option<Arc<crate::preview_cache::DocCache>>,
     /// 1-based pages known to be present in `preview_cache`.
@@ -261,100 +260,69 @@ impl Document {
     }
 }
 
+#[derive(Clone)]
 enum Source {
     Pdf(Value),
     Djvu(Djvu),
+}
+
+/// Shared reveal delay for loading indicators across opening, search,
+/// annotations, bookmarks, text review, and scan preview. Fast operations
+/// finishing within 300 ms never flash a loading indicator.
+pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+pub(crate) struct DelayedLoading {
+    since: Option<Instant>,
+    _timer: Option<Task<()>>,
+}
+
+impl DelayedLoading {
+    /// Updates whether the surface is currently loading and returns `true`
+    /// only once it has been loading continuously for at least
+    /// `LOADING_REVEAL_DELAY`. Arms a single wakeup timer on entry so the
+    /// indicator appears cleanly if loading exceeds 300 ms.
+    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
+        if !loading {
+            self.clear();
+            return false;
+        }
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= LOADING_REVEAL_DELAY {
+            self._timer = None;
+            return true;
+        }
+        if self._timer.is_none() {
+            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
+            self._timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(remaining).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
+        false
+    }
+
+    pub(crate) fn is_shown(&self) -> bool {
+        self.since
+            .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.since = None;
+        self._timer = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
+        self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
+        self._timer = None;
+    }
 }
 
 impl Source {
     fn unavailable(&self, page: usize) -> bool {
         matches!(self, Self::Djvu(view) if view.unavailable(page as u32))
     }
-}
-
-/// Documents with more than this many pages open with page 1's dimensions as
-/// provisional sizes so first paint does not wait for a full page-tree scan (V-R11).
-const STREAM_PAGE_SIZES_THRESHOLD: usize = 64;
-
-enum PdfProbe {
-    Small,
-    Large { count: usize, first_page: PageBox },
-}
-
-fn page_box_from_viewer_page(page: &Value) -> Option<PageBox> {
-    let view = page["view"].as_array()?;
-    if view.len() != 4 {
-        return None;
-    }
-    let view_box = [
-        view[0].as_f64()?,
-        view[1].as_f64()?,
-        view[2].as_f64()?,
-        view[3].as_f64()?,
-    ];
-    if !view_box.iter().all(|v| v.is_finite())
-        || view_box[2] <= view_box[0]
-        || view_box[3] <= view_box[1]
-    {
-        return None;
-    }
-    let user_unit = page["userUnit"]
-        .as_f64()
-        .filter(|u| u.is_finite() && *u > 0.0)
-        .unwrap_or(1.0);
-    let rotation = layout::quarter(page["rotation"].as_i64().unwrap_or(0));
-    Some(PageBox {
-        view_box,
-        rotation,
-        user_unit,
-    })
-}
-
-fn wait_viewer_data(session: &mut Session, generation: u64, timeout: Duration) -> Option<Value> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let left = deadline.checked_duration_since(Instant::now())?;
-        match session.next(left)? {
-            Ok(Reply::Opened | Reply::Released) => continue,
-            Ok(Reply::Data {
-                generation: reply_gen,
-                data: Some(data),
-                ..
-            }) if reply_gen == generation => return Some(data),
-            _ => return None,
-        }
-    }
-}
-
-/// Probes page count (and page 1 geometry for large PDFs) sparsely over the
-/// already-started view session so large PDFs paint page 1 without waiting for
-/// `readPageSizes` or `readCatalog` (V-R11). Returns `None` on zero-page,
-/// encrypted, or damaged PDFs so `engine::read_page_sizes` preserves exact
-/// error classification (including W05 `no-pages` and `encrypted`).
-fn probe_pdf_opening(session: &mut Session) -> Option<PdfProbe> {
-    const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-    if !matches!(session.next(PROBE_TIMEOUT)?, Ok(Reply::Opened)) {
-        return None;
-    }
-    session
-        .read_viewer_data(1, json!({"kind": "document"}))
-        .ok()?;
-    let doc = wait_viewer_data(session, 1, PROBE_TIMEOUT)?;
-    let count = usize::try_from(doc["pageCount"].as_u64()?).ok()?;
-    if count == 0 {
-        return None;
-    }
-    if count <= STREAM_PAGE_SIZES_THRESHOLD {
-        session.set_generation_floor(0);
-        return Some(PdfProbe::Small);
-    }
-    session
-        .read_viewer_data(2, json!({"kind": "page", "pageNumber": 1}))
-        .ok()?;
-    let page = wait_viewer_data(session, 2, PROBE_TIMEOUT)?;
-    let first_page = page_box_from_viewer_page(&page)?;
-    session.set_generation_floor(0);
-    Some(PdfProbe::Large { count, first_page })
 }
 
 fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
@@ -423,7 +391,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, sizes_pending, read_catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, catalog, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -436,35 +404,33 @@ impl Opened {
                     })
                     .collect::<Result<_, Error>>()?;
                 view.outline = Arc::new(opened.outline);
-                (Some(view), pages, false, false, opened.session)
+                (Some(view), pages, None, opened.session)
             } else {
-                let mut session = Session::open(path.clone(), revision.clone())?;
-                match probe_pdf_opening(&mut session) {
-                    Some(PdfProbe::Large { count, first_page }) => {
-                        (None, vec![first_page; count], true, false, session)
-                    }
-                    Some(PdfProbe::Small) => {
-                        let sizes = engine::read_page_sizes(&path)?;
-                        let pages = page_boxes_from_sizes(&sizes);
-                        (None, pages, false, true, session)
-                    }
-                    None => {
-                        drop(session);
-                        let sizes = engine::read_page_sizes(&path)
-                            .map_err(|error| application::pdf_open_error(&path, error))?;
-                        let pages = page_boxes_from_sizes(&sizes);
-                        let session = Session::open(path.clone(), revision.clone())?;
-                        (None, pages, false, true, session)
-                    }
-                }
+                // Single owner for opening geometry: read exact page sizes,
+                // catalog (/OpenAction, /PageLabels), and start the view
+                // session in parallel so the first page-shaped frame uses the
+                // final layout with no provisional-size zoom jump.
+                let (sizes, catalog, session) = thread::scope(|scope| {
+                    let catalog = scope.spawn(|| engine::read_pdf_catalog(&path).ok());
+                    let session = scope.spawn(|| Session::open(path.clone(), revision.clone()));
+                    let sizes = engine::read_page_sizes(&path)
+                        .map_err(|error| application::pdf_open_error(&path, error));
+                    (sizes, catalog.join().ok().flatten(), session.join().ok())
+                });
+                let sizes = sizes?;
+                let pages = page_boxes_from_sizes(&sizes);
+                let session = match session {
+                    Some(result) => result?,
+                    None => Session::open(path.clone(), revision.clone())?,
+                };
+                (None, pages, catalog, session)
             };
             grant.recheck()?;
             readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
-                sizes_pending,
-                read_catalog,
+                catalog,
                 djvu,
                 session,
                 lease,
@@ -697,6 +663,16 @@ pub struct Viewer {
     tab: tab::Tab,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
+    /// First layout in prepaint populated a previously-zero `viewport`, so one
+    /// follow-up render is needed for the toolbar zoom label to leave `"–"`.
+    needs_chrome_sync: bool,
+    /// Shared 300 ms reveal-delay trackers so fast loads never flash indicators.
+    opening_delay: DelayedLoading,
+    notes_loading: DelayedLoading,
+    bookmarks_loading: DelayedLoading,
+    search_loading: DelayedLoading,
+    review_loading: DelayedLoading,
+    scan_loading: DelayedLoading,
 }
 
 impl Viewer {
@@ -768,6 +744,13 @@ impl Viewer {
             review: Default::default(),
             scan: Default::default(),
             export: Default::default(),
+            needs_chrome_sync: false,
+            opening_delay: DelayedLoading::default(),
+            notes_loading: DelayedLoading::default(),
+            bookmarks_loading: DelayedLoading::default(),
+            search_loading: DelayedLoading::default(),
+            review_loading: DelayedLoading::default(),
+            scan_loading: DelayedLoading::default(),
         };
         viewer.tab.id = tab_id;
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
@@ -906,6 +889,7 @@ impl Viewer {
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
+        self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
         let edits = self.options.edits.clone();
@@ -987,68 +971,6 @@ impl Viewer {
             json!({"event": "opened", "document": id, "name": name, "pages": pages.len(),
             "pid": session.process_id(), "edits": self.options.edits.is_some()}),
         );
-        let page_count = pages.len();
-        let sizes_pending = reader.sizes_pending();
-        let sizes_task = if sizes_pending {
-            self.record(json!({
-                "event": "page-sizes-started",
-                "document": id,
-                "pages": page_count,
-                "provisional": true,
-            }));
-            let sizes_path = path.clone();
-            let shared_reader = reader.clone();
-            let job = cx.background_executor().spawn(async move {
-                let sizes = engine::read_page_sizes(&sizes_path);
-                let catalog = engine::read_pdf_catalog(&sizes_path).ok();
-                (sizes, catalog)
-            });
-            Some(cx.spawn(async move |this, cx| {
-                let (sizes, catalog) = job.await;
-                let _ = this.update(cx, |viewer, cx| {
-                    let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
-                        return;
-                    };
-                    match sizes {
-                        Ok(exact_sizes) => {
-                            let exact = page_boxes_from_sizes(&exact_sizes);
-                            if exact.len() == doc.pages.len() {
-                                shared_reader.set_exact_pages(exact.clone());
-                                if let Some(catalog) = catalog
-                                    && doc
-                                        .edits
-                                        .as_ref()
-                                        .and_then(|edits| edits.metadata().labels.as_ref())
-                                        .is_none()
-                                {
-                                    doc.labels = catalog.page_labels(exact.len());
-                                }
-                                let count = exact.len();
-                                let changed = viewer.apply_exact_pages(exact);
-                                if changed {
-                                    cx.notify();
-                                }
-                                viewer.record(json!({
-                                    "event": "page-sizes-complete",
-                                    "document": id,
-                                    "pages": count,
-                                    "changed": changed,
-                                }));
-                            }
-                        }
-                        Err(error) => {
-                            viewer.record(json!({
-                                "event": "page-sizes-failed",
-                                "document": id,
-                                "error": error.to_string(),
-                            }));
-                        }
-                    }
-                });
-            }))
-        } else {
-            None
-        };
         let search_path = path.clone();
         let edits = (matches!(source, Source::Pdf(_))
             && self.options.edits.is_none()
@@ -1112,6 +1034,7 @@ impl Viewer {
             revision: revision.into(),
             pages,
             pages_generation: 0,
+            reader: reader.clone(),
             session,
             tiles: Tiles::default(),
             rotated_stand_ins: std::collections::HashMap::new(),
@@ -1123,7 +1046,6 @@ impl Viewer {
             edits,
             changed_pages: Default::default(),
             _pump: pump,
-            _sizes_task: sizes_task,
             preview_cache: None,
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
@@ -1509,6 +1431,7 @@ impl Viewer {
         self.status = Status::Empty;
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
+        self.viewport = (0.0, 0.0);
         self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
@@ -1570,6 +1493,7 @@ impl Viewer {
         self.status = Status::Empty;
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
+        self.viewport = (0.0, 0.0);
         self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
@@ -1638,31 +1562,6 @@ impl Viewer {
         } else {
             None
         }
-    }
-
-    /// Replaces provisional page boxes with exact `readPageSizes` dimensions
-    /// without prematurely instantiating a `(0, 0)` geometry before first paint.
-    fn apply_exact_pages(&mut self, exact: Vec<PageBox>) -> bool {
-        let changed = self
-            .document
-            .as_ref()
-            .is_some_and(|doc| doc.pages.len() == exact.len() && doc.pages != exact);
-        if !changed {
-            return false;
-        }
-        if self.geometry.is_some() {
-            let centre = self.centre();
-            self.relayout_around(centre, |viewer| {
-                if let Some(doc) = viewer.document.as_mut() {
-                    doc.pages = exact;
-                    doc.pages_generation = doc.pages_generation.wrapping_add(1);
-                }
-            });
-        } else if let Some(doc) = self.document.as_mut() {
-            doc.pages = exact;
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
-        }
-        true
     }
 
     /// The layout of the current state: every page in continuous mode, the
@@ -1942,7 +1841,13 @@ impl Viewer {
             let (first, last) = self.row();
             let forward = dy > 0.0 && self.scroll.top >= max_top && last < self.pages().len();
             let backward = dy < 0.0 && self.scroll.top <= 0.0 && first > 1;
-            if forward || backward {
+            // Stable never turns on a mostly horizontal wheel packet: it is
+            // wobble in a gesture that already turned, or an ordinary pan.
+            let sideways = wheel.is_some() && (dy == 0.0 || dy.abs() < dx.abs());
+            if sideways && self.wheel.turned() {
+                return;
+            }
+            if !sideways && (forward || backward) {
                 if wheel.is_some_and(|(now, discrete)| !self.wheel.turn(now, dy, discrete)) {
                     return;
                 }
@@ -1953,7 +1858,7 @@ impl Viewer {
                 }
                 return;
             }
-            if dy != 0.0 {
+            if !sideways && dy != 0.0 {
                 self.wheel.interior();
             }
         }
@@ -2241,6 +2146,9 @@ impl Viewer {
         }
         let first_layout = self.geometry.is_none();
         if first_layout {
+            if self.viewport.0 <= 0.0 || self.viewport.1 <= 0.0 {
+                self.needs_chrome_sync = true;
+            }
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.position_page(self.page);
@@ -3627,8 +3535,68 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Synchronously clones an already-open document handle for a split pane or
+    /// cross-window tab move so Frame 1 renders without an async `Status::Opening` flash.
+    pub(in crate::viewport) fn opened_clone(&self) -> Option<Opened> {
+        let doc = self.document.as_ref()?;
+        Some(Opened {
+            grant: doc.grant.clone(),
+            path: doc.path.clone(),
+            revision: doc.revision.to_string(),
+            pages: doc.pages.clone(),
+            reader: Arc::clone(&doc.reader),
+            source: doc.source.clone(),
+        })
+    }
+
+    /// Clones visible painted tiles into independent `RenderImage`s (distinct
+    /// `ImageId`s so pane teardown never evicts the source pane's GPU sprite).
+    pub(in crate::viewport) fn clone_visible_stand_ins(&self) -> Vec<(TileKey, Arc<RenderImage>)> {
+        let Some(doc) = self.document.as_ref() else {
+            return Vec::new();
+        };
+        doc.tiles
+            .snapshot_visible_tiles()
+            .into_iter()
+            .filter_map(|(key, image)| clone_render_image(image).map(|cloned| (key, cloned)))
+            .collect()
+    }
+
+    /// Whether the visible opening plan already has its complete tiles uploaded
+    /// and ready to paint on this render frame.
+    pub(in crate::viewport) fn opening_page_ready(&self) -> bool {
+        let Some(document) = &self.document else {
+            return false;
+        };
+        !self.planned.is_empty() && document.tiles.at_rest()
+    }
+
+    /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
+    /// across opening, search, and scan preview so fast loads never flash.
+    fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
+        let opening_active = application::pending(cx) > 0
+            || matches!(self.status, Status::Opening)
+            || (matches!(self.status, Status::Presenting)
+                && self.health.problem.is_none()
+                && !self.opening_page_ready()
+                && self
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| !doc.source.unavailable(self.page)));
+        self.opening_delay.active(opening_active, cx);
+        let searching = self.found().is_some_and(|f| f.searching);
+        self.search_loading.active(searching, cx);
+        let scan_pending = self.scan_preview_pending();
+        self.scan_loading.active(scan_pending, cx);
+    }
+
     fn zoom_label(&self) -> String {
-        if self.document.is_none() {
+        if self.document.is_none() || matches!(self.status, Status::Opening) {
+            return "–".into();
+        }
+        if !matches!(self.zoom, Zoom::Manual(_))
+            && (self.viewport.0 <= 0.0 || self.viewport.1 <= 0.0)
+        {
             return "–".into();
         }
         format!("{:.0}%", self.scale(self.viewport) * 100.0)
@@ -3646,6 +3614,18 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+}
+
+/// Clones a BGRA `RenderImage` into a fresh `RenderImage` with its own
+/// `ImageId`, so a split or moved pane can drop its stand-in without evicting
+/// the source pane's texture from the same window's sprite atlas.
+fn clone_render_image(image: &RenderImage) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let bytes = image.as_bytes(0)?;
+    let width = u32::try_from(size.width.0).ok()?;
+    let height = u32::try_from(size.height.0).ok()?;
+    let buffer = image::RgbaImage::from_raw(width, height, bytes.to_vec())?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
 /// Rotates a BGRA `RenderImage` by 90°, 180°, or 270° clockwise for rotated
@@ -3667,6 +3647,14 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.needs_chrome_sync = false;
+        // Dismiss Presenting BEFORE building toolbar, status bar, and opening
+        // overlay on the exact frame the visible tiles are ready to paint, so
+        // the opening indicator is never drawn on top of the painted page.
+        if matches!(self.status, Status::Presenting) && self.opening_page_ready() {
+            self.status = Status::Open;
+        }
+        self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
             self.close_menu(window, cx);
             self.close_page_editor(false, window, cx);
@@ -4079,9 +4067,11 @@ impl Viewer {
         items
     }
 
-    /// Another frame is needed to drain retired tiles or to log a rest.
+    /// Another frame is needed to drain retired tiles, sync chrome after first
+    /// layout, or log a rest.
     fn busy(&self) -> bool {
-        !self.closing.is_empty()
+        self.needs_chrome_sync
+            || !self.closing.is_empty()
             || self.document.as_ref().is_some_and(|document| {
                 document.tiles.draining() > 0 || (self.released && document.tiles.missing() > 0)
             })
@@ -4495,43 +4485,328 @@ mod tests {
     }
 
     #[gpui::test]
-    fn exact_page_sizes_before_first_layout_preserves_restored_anchor(
+    fn opening_frame_keeps_constant_scale_position_and_label_across_all_modes_and_saved_anchor(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let provisional = PageBox {
-                view_box: [0.0, 0.0, 4094.0, 650.0],
+            let narrow = PageBox {
+                view_box: [0.0, 0.0, 559.0, 788.0],
                 rotation: 0,
                 user_unit: 1.0,
             };
-            let normal = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
+            let wide = PageBox {
+                view_box: [0.0, 0.0, 900.0, 788.0],
                 rotation: 0,
                 user_unit: 1.0,
             };
-            let mut exact = vec![normal; 2280];
-            exact[0] = provisional;
-
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![provisional; 2280];
-            viewer.geometry = None;
-            viewer.viewport = (0.0, 0.0);
-            viewer.page = 2275;
-            viewer.zoom = Zoom::FitWidth;
-            viewer.equalize_widths = true;
-            viewer.tab.anchor = Some(layout::Anchor::page_start(2275));
-
-            // Exact sizes arrive before the first paint: must not construct a
-            // dummy (0, 0) Geometry or discard `tab.anchor`.
-            assert!(viewer.apply_exact_pages(exact));
-            assert!(viewer.geometry.is_none());
-
+            let tall = PageBox {
+                view_box: [0.0, 0.0, 559.0, 1100.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            // 100-page (> 64) mixed-width document: page 1 is narrow, later pages are wider/taller.
+            let mut exact = vec![narrow; 100];
+            exact[49] = wide;
+            exact[79] = wide;
+            exact[89] = tall;
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1432.), px(790.)));
-            viewer.prepare(bounds, 1.0, false, cx);
-            assert_eq!(viewer.page, 2275);
+
+            let reset_for_open = |viewer: &mut Viewer,
+                                  pages: Vec<PageBox>,
+                                  zoom: Zoom,
+                                  continuous: bool,
+                                  view_mode: layout::ViewMode,
+                                  equalize: bool,
+                                  rotation: u16,
+                                  page: usize,
+                                  anchor: Option<layout::Anchor>| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = pages;
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.status = Status::Presenting;
+                viewer.geometry = None;
+                viewer.viewport = (0.0, 0.0);
+                viewer.scroll = Scroll::default();
+                viewer.zoom = zoom;
+                viewer.continuous = continuous;
+                viewer.view_mode = view_mode;
+                viewer.equalize_widths = equalize;
+                viewer.rotation = rotation;
+                viewer.page = page;
+                viewer.tab.anchor = anchor;
+            };
+
+            // 1. Continuous Fit Width (equalize off): never shows "100%" before first layout;
+            //    first page-shaped frame and settled frame share identical scale, rect, and label.
+            reset_for_open(
+                viewer,
+                exact.clone(),
+                Zoom::FitWidth,
+                true,
+                layout::ViewMode::Single,
+                false,
+                0,
+                1,
+                None,
+            );
+            assert_eq!(
+                viewer.zoom_label(),
+                "–",
+                "fit zoom label must never show fake 100% before first layout"
+            );
+            let frame1 = viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.needs_chrome_sync);
+            let scale1 = viewer.scale(viewer.viewport);
+            let label1 = viewer.zoom_label();
+            let rect1 = frame1.pages[0];
+            let scroll1 = viewer.scroll;
+            assert_eq!(label1, format!("{:.0}%", (1432.0 - 40.0) / 900.0 * 100.0));
+            let frame2 = viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.scale(viewer.viewport), scale1);
+            assert_eq!(viewer.zoom_label(), label1);
+            assert_eq!(frame2.pages[0], rect1);
+            assert_eq!(viewer.scroll, scroll1);
+
+            // 2. Equalize widths on (page 1 narrower than document median).
+            let mut eq_pages = vec![wide; 100];
+            eq_pages[0] = narrow;
+            reset_for_open(
+                viewer,
+                eq_pages,
+                Zoom::FitWidth,
+                true,
+                layout::ViewMode::Single,
+                true,
+                0,
+                1,
+                None,
+            );
+            assert_eq!(viewer.zoom_label(), "–");
+            let eq_frame1 = viewer.prepare(bounds, 1.0, false, cx);
+            let eq_scale1 = viewer.scale(viewer.viewport);
+            let eq_label1 = viewer.zoom_label();
+            let eq_frame2 = viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.scale(viewer.viewport), eq_scale1);
+            assert_eq!(viewer.zoom_label(), eq_label1);
+            assert_eq!(eq_frame2.pages[0], eq_frame1.pages[0]);
+
+            // 3. Continuous Fit Height and Paged Fit Height.
+            for continuous in [true, false] {
+                reset_for_open(
+                    viewer,
+                    exact.clone(),
+                    Zoom::FitHeight,
+                    continuous,
+                    layout::ViewMode::Single,
+                    false,
+                    0,
+                    1,
+                    None,
+                );
+                assert_eq!(viewer.zoom_label(), "–");
+                let fh1 = viewer.prepare(bounds, 1.0, false, cx);
+                let fh_scale = viewer.scale(viewer.viewport);
+                let fh_label = viewer.zoom_label();
+                let fh2 = viewer.prepare(bounds, 1.0, false, cx);
+                assert_eq!(viewer.scale(viewer.viewport), fh_scale);
+                assert_eq!(viewer.zoom_label(), fh_label);
+                assert_eq!(fh2.pages[0], fh1.pages[0]);
+            }
+
+            // 4. Facing and FacingFirstSingle modes.
+            for mode in [
+                layout::ViewMode::Facing,
+                layout::ViewMode::FacingFirstSingle,
+            ] {
+                reset_for_open(
+                    viewer,
+                    exact.clone(),
+                    Zoom::FitWidth,
+                    true,
+                    mode,
+                    false,
+                    0,
+                    1,
+                    None,
+                );
+                assert_eq!(viewer.zoom_label(), "–");
+                let f1 = viewer.prepare(bounds, 1.0, false, cx);
+                let s1 = viewer.scale(viewer.viewport);
+                let l1 = viewer.zoom_label();
+                let f2 = viewer.prepare(bounds, 1.0, false, cx);
+                assert_eq!(viewer.scale(viewer.viewport), s1);
+                assert_eq!(viewer.zoom_label(), l1);
+                assert_eq!(f2.pages[0], f1.pages[0]);
+            }
+
+            // 5. View rotation (90 deg and 270 deg — page 90's 1100 pt height becomes widest).
+            for rot in [90u16, 270u16] {
+                reset_for_open(
+                    viewer,
+                    exact.clone(),
+                    Zoom::FitWidth,
+                    true,
+                    layout::ViewMode::Single,
+                    false,
+                    rot,
+                    1,
+                    None,
+                );
+                assert_eq!(viewer.zoom_label(), "–");
+                let r1 = viewer.prepare(bounds, 1.0, false, cx);
+                let expected_rot = (1432.0 - 40.0) / 1100.0;
+                assert!((viewer.scale(viewer.viewport) - expected_rot).abs() < 1e-6);
+                let r2 = viewer.prepare(bounds, 1.0, false, cx);
+                assert_eq!(r2.pages[0], r1.pages[0]);
+            }
+
+            // 6. Manual zoom (115%) shows exact 115% immediately even before first layout.
+            reset_for_open(
+                viewer,
+                exact.clone(),
+                Zoom::Manual(1.15),
+                true,
+                layout::ViewMode::Single,
+                false,
+                0,
+                1,
+                None,
+            );
+            assert_eq!(viewer.zoom_label(), "115%");
+            let m1 = viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.zoom_label(), "115%");
+            let m2 = viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(m2.pages[0], m1.pages[0]);
+
+            // 7. Reopening with a saved reading position (`tab.anchor` at page 85).
+            let saved_anchor = layout::Anchor {
+                page: 85,
+                page_x_fraction: 0.5,
+                page_y_fraction: 0.35,
+                viewport_x_fraction: 0.5,
+                viewport_y_fraction: 0.0,
+                affinity: layout::Affinity::Center,
+                row_gap_fraction: None,
+                pointer_y: None,
+            };
+            reset_for_open(
+                viewer,
+                exact,
+                Zoom::FitWidth,
+                true,
+                layout::ViewMode::Single,
+                false,
+                0,
+                85,
+                Some(saved_anchor),
+            );
+            assert_eq!(viewer.zoom_label(), "–");
+            let a1 = viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 85);
             assert!(viewer.tab.anchor.is_none());
-            let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
-            assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
+            let scroll_a1 = viewer.scroll;
+            let a2 = viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.scroll, scroll_a1);
+            assert_eq!(a2.pages[0], a1.pages[0]);
+
+            // 8. Closing to Start page resets `viewport` so resizing before next open
+            //    cannot compute a stale fit zoom label.
+            viewer.close_session(cx);
+            assert_eq!(viewer.viewport, (0.0, 0.0));
+            assert_eq!(viewer.zoom_label(), "–");
+        });
+    }
+
+    #[gpui::test]
+    fn split_and_tab_move_paint_real_content_on_frame_1_with_zero_opening_indicator(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |source, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            source.prepare(bounds, 1.0, false, cx);
+            // Upload real tiles for every planned visible tile on the source pane.
+            let mut generation = 1u64;
+            while let Some(key) = source
+                .document
+                .as_mut()
+                .and_then(|doc| doc.tiles.next_request(generation, &source.ledger))
+            {
+                let image = Arc::new(RenderImage::new([image::Frame::new(
+                    image::RgbaImage::from_pixel(
+                        key.rect[2].max(1),
+                        key.rect[3].max(1),
+                        image::Rgba([220, 215, 210, 255]),
+                    ),
+                )]));
+                let doc = source.document.as_mut().unwrap();
+                assert!(matches!(
+                    doc.tiles.delivered(generation, true, &mut source.ledger),
+                    Delivery::Ready(_)
+                ));
+                doc.tiles.uploaded(&key, image);
+                generation += 1;
+            }
+            let painted_frame = source.prepare(bounds, 1.0, false, cx);
+            let keys: Vec<TileKey> = painted_frame
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            assert!(!keys.is_empty());
+            source.painted(keys, window, cx);
+
+            // Split Down (same width -> exact tile hit on Frame 1) AND Split Right (half width -> stand-ins on Frame 1).
+            let split_seed = source.linked_seed(cx).expect("linked seed");
+            assert!(
+                split_seed.initial.is_some(),
+                "split must attach already-open Reader synchronously"
+            );
+            assert!(
+                !split_seed.stand_ins.is_empty(),
+                "split must carry cloned visible tiles"
+            );
+            let split_entity =
+                cx.new(|cx| Viewer::tab(source.options.clone(), split_seed, window, cx));
+            split_entity.update(cx, |split, cx| {
+                assert!(split.document.is_some());
+                assert!(matches!(split.status, Status::Open));
+                assert!(
+                    split.opening_indicator(cx).is_none(),
+                    "split must never show opening indicator"
+                );
+                // Frame 1 at half width (Split Right): stand-ins cover Page 1 immediately.
+                let half = Bounds::new(point(px(0.), px(0.)), size(px(500.), px(760.)));
+                let frame1 = split.prepare(half, 1.0, false, cx);
+                assert!(
+                    !frame1.images.is_empty(),
+                    "Split Right Frame 1 must paint stand-ins, never a blank page"
+                );
+                assert!(
+                    !frame1
+                        .shell_labels
+                        .iter()
+                        .any(|(_, label)| label.as_ref() == "1"),
+                    "Split Right Frame 1 must paint Page 1 from stand-ins, not a blank shell"
+                );
+                assert!(split.opening_indicator(cx).is_none());
+            });
+
+            // Tab move (`snapshot`) at same width: exact tiles on Frame 1, zero indicator.
+            let move_seed = source.snapshot(cx).expect("move snapshot");
+            assert!(move_seed.initial.is_some());
+            assert!(!move_seed.stand_ins.is_empty());
+            let moved_entity =
+                cx.new(|cx| Viewer::tab(source.options.clone(), move_seed, window, cx));
+            moved_entity.update(cx, |moved, cx| {
+                assert!(matches!(moved.status, Status::Open));
+                assert!(moved.opening_indicator(cx).is_none());
+                let frame1 = moved.prepare(bounds, 1.0, false, cx);
+                assert!(
+                    !frame1.images.is_empty(),
+                    "moved tab Frame 1 must paint real tiles immediately"
+                );
+                assert!(frame1.shell_labels.is_empty());
+            });
         });
     }
 

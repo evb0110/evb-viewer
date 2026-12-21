@@ -403,7 +403,7 @@ pub(super) struct Found {
     current: Option<usize>,
     want: Want,
     offset: Offset,
-    searching: bool,
+    pub(super) searching: bool,
     progress: Option<(u32, u32)>,
     error: Option<String>,
     started: Instant,
@@ -1127,17 +1127,23 @@ impl Viewer {
                     f.error.as_ref().unwrap()
                 )
             }
-            Some(f) if f.searching => match f.progress {
-                Some((scanned, total)) => format!(
-                    "{} {}",
-                    strings.text("searchResults.searching"),
-                    strings
-                        .text("searchResults.pagesProgress")
-                        .replace("{processed}", &scanned.to_string())
-                        .replace("{total}", &total.to_string())
-                ),
-                None => strings.text("searchResults.searching").to_owned(),
-            },
+            Some(f) if f.searching => {
+                if !self.search_loading.is_shown() {
+                    String::new()
+                } else {
+                    match f.progress {
+                        Some((scanned, total)) => format!(
+                            "{} {}",
+                            strings.text("searchResults.searching"),
+                            strings
+                                .text("searchResults.pagesProgress")
+                                .replace("{processed}", &scanned.to_string())
+                                .replace("{total}", &total.to_string())
+                        ),
+                        None => strings.text("searchResults.searching").to_owned(),
+                    }
+                }
+            }
             Some(f) if f.results.is_empty() => strings.text("searchResults.noResults").to_owned(),
             Some(f) => {
                 let current = f.current.and_then(|i| f.results.get(i));
