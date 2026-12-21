@@ -393,7 +393,7 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
         Some(Catalog::Failed(why)) => {
             list = list.child(
                 div()
-                    .text_color(theme.error)
+                    .text_color(theme.warning)
                     .whitespace_normal()
                     .child(format!("{} · {why}", t("assistant.statusUnavailable"))),
             );
@@ -507,7 +507,7 @@ fn option(
         .when(selected, |d| {
             d.bg(theme.selected).font_weight(gpui::FontWeight::SEMIBOLD)
         })
-        .hover(move |s| s.bg(theme.hover))
+        .hover(move |s| s.bg(theme.selected))
         .focus(move |s| s.border_1().border_color(theme.primary))
         .child(if selected {
             format!("✓ {body}")
@@ -631,7 +631,7 @@ fn control(
         .rounded_md()
         .cursor_pointer()
         .text_color(theme.primary)
-        .hover(move |s| s.bg(theme.hover))
+        .hover(move |s| s.bg(theme.selected))
         .focus(move |s| s.border_1().border_color(theme.primary))
         .child(body)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
@@ -729,7 +729,7 @@ fn secret_control(
         .rounded_md()
         .cursor_pointer()
         .text_color(theme.primary)
-        .hover(move |s| s.bg(theme.hover))
+        .hover(move |s| s.bg(theme.selected))
         .focus(move |s| s.border_1().border_color(theme.primary))
         .child(body)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
@@ -881,7 +881,7 @@ fn guide(window_id: u64, theme: Theme, viewer: Option<Entity<Viewer>>, cx: &App)
                                 .rounded_md()
                                 .cursor_pointer()
                                 .text_color(theme.primary)
-                                .hover(move |s| s.bg(theme.hover))
+                                .hover(move |s| s.bg(theme.selected))
                                 .focus(move |s| s.border_1().border_color(theme.primary))
                                 .child(label)
                                 .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
@@ -945,7 +945,7 @@ fn guide(window_id: u64, theme: Theme, viewer: Option<Entity<Viewer>>, cx: &App)
             d.child(
                 div()
                     .text_xs()
-                    .text_color(theme.error)
+                    .text_color(theme.warning)
                     .whitespace_normal()
                     .child(format!("{}: {error}", t("settings.agentMcpStatusError"))),
             )
@@ -1219,7 +1219,7 @@ pub fn mount(
                 let (who, color) = match message.role {
                     Role::User => (text(cx, "assistant.roleUser"), theme.text),
                     Role::Assistant => (text(cx, "assistant.roleAssistant"), theme.text),
-                    Role::Notice => (String::new(), theme.error),
+                    Role::Notice => (String::new(), theme.warning),
                 };
                 let body = message
                     .notice
@@ -1502,7 +1502,7 @@ pub fn mount(
                     .role(A11y::Alert)
                     .aria_label(SharedString::from(error.clone()))
                     .text_xs()
-                    .text_color(theme.error)
+                    .text_color(theme.warning)
                     .whitespace_normal()
                     .child(error),
             )

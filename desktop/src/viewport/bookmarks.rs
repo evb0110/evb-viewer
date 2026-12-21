@@ -452,7 +452,7 @@ impl Viewer {
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
                 .when(enabled, |b| {
-                    b.cursor_pointer().hover(move |s| s.bg(theme.hover))
+                    b.cursor_pointer().hover(move |s| s.bg(theme.selected))
                 })
                 .child(strings.text(key).to_owned())
         };
@@ -578,7 +578,7 @@ impl Viewer {
                 .rounded_md()
                 .text_sm()
                 .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover))
+                .hover(move |s| s.bg(theme.selected))
                 .on_mouse_down(MouseButton::Left, {
                     let focus = focus.clone();
                     move |_: &MouseDownEvent, window, cx| window.focus(&focus, cx)
