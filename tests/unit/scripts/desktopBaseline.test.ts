@@ -2,7 +2,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
-import { runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
+import { pairedHasFailure, runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
+import { METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 import { evaluateCycles, evaluateTeardown, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
 import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
@@ -232,5 +233,147 @@ const timer = setInterval(() => {
         const result = await measureDesktopCycles(binary, join(directory, 'P02.pdf'), directory);
         expect(result.retainedCycles).toEqual([]);
         expect(Number.isFinite(result.growthPercent)).toBe(true);
+    });
+
+    it('compares capture and jump windows on the same sub-millisecond clock without false Date.now truncation overlaps', async () => {
+        const target: TPilotLane =
+            process.platform === 'linux'
+                ? { platform: 'linux', display: 'x11', renderer: 'default' }
+                : process.platform === 'win32'
+                  ? { platform: 'win32', finalBatch: true }
+                  : { platform: 'darwin' };
+        const displayServer = target.platform === 'linux' ? target.display : target.platform === 'win32' ? 'windows' : 'macos';
+        const out = await createTestTemporaryDirectory('evb-subms-');
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        // Force a real wall-clock millisecond where Date.now() truncates a fractional epoch downward
+        // (simulating paintEpochMs = X.75 ms followed immediately by capture start at X.85 ms).
+        const baseMs = 1_797_817_500_467;
+        let fakeNow = baseMs + 0.2;
+        vi.spyOn(Date, 'now').mockImplementation(() => Math.floor(fakeNow));
+        vi.spyOn(performance, 'timeOrigin', 'get').mockReturnValue(baseMs);
+        vi.spyOn(performance, 'now').mockImplementation(() => fakeNow - baseMs);
+        vi.spyOn(memory, 'sampleProcessTreeMemory').mockImplementation(async () => ({
+            atEpochMs: fakeNow,
+            bytes: 1024 * 1024,
+            privateCommitBytes: null,
+            pids: [1],
+        }));
+        vi.spyOn(captures, 'matchCaptureToEnginePage').mockImplementation(async ({ page }) => ({
+            page,
+            pass: true,
+            score: 1,
+            neighbourScores: [],
+        }));
+        const makeSubMsSession = (native: boolean) => async (): Promise<IAppSession> => ({
+            rootPid: 1,
+            processStartEpochMs: fakeNow,
+            clockOffsetMs: 0,
+            waitForShellSignal: async () => fakeNow + 10,
+            waitForFirstPageSignal: async () => (native ? fakeNow + 20 : null),
+            waitForPageReady: async () => {
+                // Paint completed at X.75 ms; capture starts immediately at X.85 ms (same integer ms).
+                fakeNow = Math.floor(fakeNow) + 10.75;
+                const readyAt = fakeNow;
+                fakeNow += 0.1;
+                return readyAt;
+            },
+            waitForViewSettled: async () => fakeNow,
+            pageCount: async () => 80,
+            capturePage: async (page) => {
+                fakeNow += 50;
+                return {
+                    png: Uint8Array.of(page),
+                    pageFraction: { top: 0, left: 0, bottom: 1, right: 1 },
+                };
+            },
+            startVisualTrace: async () => {},
+            pauseVisualTrace: async () => fakeNow,
+            resumeVisualTrace: async () => fakeNow,
+            stopVisualTrace: async () => [
+                { atEpochMs: baseMs + 1, scroll: { top: 0, left: 0 }, visible: [1], blank: [], stale: [] },
+                { atEpochMs: baseMs + 2, scroll: { top: 0, left: 0 }, visible: [1], blank: [], stale: [] },
+            ],
+            wheel: async () => {},
+            setZoom: async () => {},
+            fitWidth: async () => {},
+            goToPage: async () => {
+                fakeNow += 10;
+            },
+            describe: async () => ({
+                displayServer,
+                backend: 'metal',
+                adapter: 'Apple Paravirtual device',
+                software: false,
+            }),
+            stop: async () => {},
+        });
+        vi.mocked(electronAppUnderTest.launch).mockImplementation(makeSubMsSession(false));
+        const originalSetTimeout = globalThis.setTimeout;
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void) =>
+            originalSetTimeout(fn, 0)) as typeof setTimeout);
+        const results = await runDesktopPilot(out, target, { name: 'evb-viewer-next', launch: makeSubMsSession(true) }, ['P05']);
+        expect(results[0]!.failures).toEqual([]);
+        expect(pairedHasFailure(results)).toBe(false);
+    });
+
+    it('treats P05 Electron firstSignalMs as N/A only for that one-sided case and fails on any other incomplete metric', () => {
+        const fullMetric = (
+            key: 'firstSignalMs' | 'slowestJumpMs',
+            status: 'within-screen' | 'incomplete',
+            eValues: Array<number | null> = [1, 1, 1, 1, 1],
+        ) => ({
+            key,
+            label: METRICS[key].label,
+            raw: eValues.map((e, i) => ({ run: i + 1, a: key === 'firstSignalMs' ? null : 1, e, valid: false, ratio: null })),
+            aMedian: key === 'firstSignalMs' ? null : 1,
+            eMedian: eValues.every((e) => e !== null) ? 1 : null,
+            matched: status === 'within-screen' ? 5 : 0,
+            pairedRatio: null,
+            status,
+        });
+        const p05Ok = {
+            caseId: 'P05' as const,
+            attempts: 5,
+            failures: [],
+            metrics: [fullMetric('firstSignalMs', 'incomplete'), fullMetric('slowestJumpMs', 'within-screen')],
+        };
+        expect(pairedHasFailure([p05Ok])).toBe(false);
+        // Missing even one native P05 startup sample must still fail.
+        expect(
+            pairedHasFailure([
+                {
+                    ...p05Ok,
+                    metrics: [fullMetric('firstSignalMs', 'incomplete', [1, 1, null, 1, 1]), fullMetric('slowestJumpMs', 'within-screen')],
+                },
+            ]),
+        ).toBe(true);
+        // Any other incomplete metric on P05 or another case must still fail.
+        expect(
+            pairedHasFailure([
+                {
+                    ...p05Ok,
+                    metrics: [fullMetric('firstSignalMs', 'incomplete'), fullMetric('slowestJumpMs', 'incomplete')],
+                },
+            ]),
+        ).toBe(true);
+        expect(
+            pairedHasFailure([
+                {
+                    caseId: 'P02' as const,
+                    attempts: 5,
+                    failures: [],
+                    metrics: [fullMetric('firstSignalMs', 'incomplete')],
+                },
+            ]),
+        ).toBe(true);
+        // Any run failure must still fail.
+        expect(
+            pairedHasFailure([
+                {
+                    ...p05Ok,
+                    failures: [{ app: 'evb-viewer-next', run: 5, warmup: false, reason: 'Capture isolation not confirmed' }],
+                },
+            ]),
+        ).toBe(true);
     });
 });

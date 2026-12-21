@@ -1205,4 +1205,156 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[gpui::test]
+    fn presenting_opening_indicator_dismisses_on_next_frame_without_waiting_for_settle(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("presenting-dismiss");
+        let path = dir.join("sample.pdf");
+        let log_path = dir.join("viewer.jsonl");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let pages = vec![
+            PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            4
+        ];
+
+        let mut options = test_options();
+        options.log = Some(log_path.clone());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900.0, 672.0),
+                cx,
+            );
+        });
+
+        let paints = Arc::new(AtomicUsize::new(0));
+        let paints_for_view = paints.clone();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), None, cx));
+            let reader = Reader::inert(grant.clone(), pages.clone());
+            let (client, _rx) = reader.subscribe();
+            let viewer = cx.new(|cx| {
+                let mut viewer = Viewer::new(options.clone(), "tab-1".into(), window, cx);
+                viewer.tab.shared = Some(shared);
+                viewer.tab.attached = true;
+                viewer.status = Status::Presenting;
+                viewer.rested = false;
+                viewer.document = Some(Document {
+                    grant: grant.clone(),
+                    id: 1,
+                    name: "sample.pdf".into(),
+                    path: path.clone(),
+                    search: None,
+                    revision: Arc::from("rev-1"),
+                    pages: pages.clone(),
+                    session: client,
+                    text: Layer::default(),
+                    tiles: Tiles::default(),
+                    source: Source::Pdf(json!({"intent": "display"})),
+                    appearance: 0,
+                    edits: None,
+                    changed_pages: Default::default(),
+                    _pump: Task::ready(()),
+                    labels: PageLabels::default(),
+                });
+                viewer
+            });
+            let observe = cx.observe(&viewer, |_, _, cx| cx.notify());
+            PaintCounter {
+                viewer,
+                paints: paints_for_view,
+                _observe: observe,
+            }
+        });
+
+        // Initial draw plans the visible tiles while the opening modal is shown.
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let viewer = cx.update(|_, cx| host.read(cx).viewer.clone());
+        assert!(
+            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_some())),
+            "opening indicator must show while tiles are still missing"
+        );
+
+        // Fulfill every planned tile and notify for the frame that draws the page.
+        cx.update(|_, cx| {
+            viewer.update(cx, |viewer, cx| {
+                let mut generation = 1u64;
+                while let Some(key) = viewer
+                    .document
+                    .as_mut()
+                    .and_then(|doc| doc.tiles.next_request(generation, &viewer.ledger))
+                {
+                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::new(1, 1),
+                    )]));
+                    let doc = viewer.document.as_mut().unwrap();
+                    let delivered = doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                    assert!(matches!(delivered, crate::tiles::Delivery::Ready(_)));
+                    doc.tiles.uploaded(&key, image);
+                    generation += 1;
+                }
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Frame N painted the tiles under the opening indicator. It must have flipped
+        // status to Open without emitting "rest" yet, and scheduled a next-frame repaint
+        // outside DrawPhase::Paint without advancing the clock or waiting for navigation_tick.
+        assert!(
+            cx.update(|_, cx| viewer.update(cx, |v, cx| v.opening_indicator(cx).is_none())),
+            "opening indicator state should already clear after the visible tiles paint"
+        );
+        assert!(
+            !cx.update(|_, cx| viewer.read(cx).rested),
+            "rest must not be logged on the frame that still painted the opening modal"
+        );
+        let paints_before_dismiss = paints.load(Ordering::Relaxed);
+        let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(
+            scheduled >= 1,
+            "Presenting -> Open must schedule a next-frame repaint outside DrawPhase::Paint"
+        );
+        cx.run_until_parked();
+
+        // Frame N+1 draws cleanly without the opening modal, emits rest, and stops animating.
+        assert_eq!(
+            paints.load(Ordering::Relaxed),
+            paints_before_dismiss + 1,
+            "the clean frame without the opening modal must actually paint immediately"
+        );
+        assert!(
+            cx.update(|_, cx| viewer.read(cx).rested),
+            "rest should fire on the clean frame after the opening modal is gone"
+        );
+        let logged = fs::read_to_string(&log_path).unwrap_or_default();
+        assert_eq!(
+            logged
+                .lines()
+                .filter(|l| l.contains("\"event\":\"rest\""))
+                .count(),
+            1,
+            "exactly one rest event should be logged once the clean frame paints"
+        );
+        assert_eq!(
+            cx.update(|window, cx| window.simulate_next_frame(cx)),
+            0,
+            "no further animation frame should remain queued once settled"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

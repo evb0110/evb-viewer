@@ -72,7 +72,10 @@ async function frame(index) {
         const [x, y, w, h] = device;
         const left = Math.max(vx, x);
         const top = Math.max(vy, y);
-        const width = Math.min(vx + vw, x + w) - left;
+        // The vertical overlay scrollbar (14 logical px at the viewport's right edge)
+        // paints over pages wider than the viewport whenever content scrolls vertically.
+        const scrollbar = (h > vh || opened.pages > 1) && vh > toDevice(24) ? toDevice(14) : 0;
+        const width = Math.min(vx + vw - scrollbar, x + w) - left;
         const rows = Math.min(vy + vh, y + h) - top;
         if (width < 8 || rows < 8) {
             continue;
