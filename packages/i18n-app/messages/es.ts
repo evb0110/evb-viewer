@@ -2363,8 +2363,8 @@ export default {
 
             openPermissionDenied: 'El sistema denegó el acceso a «{name}».',
             openLimit: plural({
-                one: 'Puedes abrir hasta {limit} archivos a la vez. Se omitió {count} archivo.',
-                other: 'Puedes abrir hasta {limit} archivos a la vez. Se omitieron {count} archivos.',
+                one: 'Has seleccionado {count} archivo y has superado el límite de {limit}. No se ha abierto ningún archivo.',
+                other: 'Has seleccionado {count} archivos y has superado el límite de {limit}. No se ha abierto ningún archivo.',
             }),
             openNotFound: 'No se pudo abrir «{name}». El archivo puede haber sido movido, eliminado o su almacenamiento fue borrado.',
             passwordPromptTitle: 'Se requiere una contraseña',

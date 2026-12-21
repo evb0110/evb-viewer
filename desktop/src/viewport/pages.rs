@@ -50,6 +50,34 @@ impl Selection {
         }
     }
 
+    /// Toggles one-based `page` via its checkbox without clearing other selected pages.
+    pub fn toggle(&mut self, page: usize) {
+        if !self.pages.remove(&page) {
+            self.pages.insert(page);
+        }
+        self.anchor = Some(page);
+    }
+
+    /// Selects every page `1..=count` (SB-T9).
+    pub fn select_all(&mut self, count: usize) {
+        self.pages = (1..=count).collect();
+        self.anchor = (count > 0).then_some(1);
+    }
+
+    /// Inverts the selection across `1..=count` (SB-T9).
+    pub fn invert(&mut self, count: usize) {
+        self.pages = (1..=count)
+            .filter(|page| !self.pages.contains(page))
+            .collect();
+        self.anchor = self.pages.iter().next().copied();
+    }
+
+    /// Clears the selection (SB-T9 / selection bar Deselect).
+    pub fn clear(&mut self) {
+        self.pages.clear();
+        self.anchor = None;
+    }
+
     /// The same pages after a change of the bytes: each where `map` put it. A page the change removed
     /// leaves the selection (Electron's `remapSelectedPages`).
     pub fn follow(&mut self, map: &PageMap) {
@@ -360,6 +388,27 @@ impl Viewer {
         self.insert_pages_at(after, before, generation, cx);
     }
 
+    /// Inserts dropped files directly after the first `after` pages of the bytes of
+    /// `generation` (ED-31, SB-T9). Returns `true` when the files were accepted.
+    pub(super) fn insert_files_at(
+        &mut self,
+        after: u32,
+        sources: Vec<std::path::PathBuf>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor.blocked()
+            || sources.is_empty()
+            || !sources
+                .iter()
+                .all(|path| crate::pilot_edit::combine::combinable(path))
+        {
+            return false;
+        }
+        self.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+        true
+    }
+
     /// A PDF from the picker goes in after the first `after` pages of the bytes of `generation`.
     pub(super) fn insert_pages_at(
         &mut self,
@@ -522,6 +571,21 @@ mod tests {
         );
         assert_eq!(selection.pages, (2..=7).collect());
         selection.click(5, Modifiers::default());
+        assert!(selection.pages.is_empty());
+    }
+
+    /// SB-T9: Select All, Invert, Toggle and Clear operate across `1..=count`.
+    #[test]
+    fn select_all_invert_toggle_and_clear_page_selection() {
+        let mut selection = Selection::default();
+        selection.toggle(2);
+        selection.toggle(4);
+        assert_eq!(selection.pages, BTreeSet::from([2, 4]));
+        selection.invert(5);
+        assert_eq!(selection.pages, BTreeSet::from([1, 3, 5]));
+        selection.select_all(5);
+        assert_eq!(selection.pages, BTreeSet::from([1, 2, 3, 4, 5]));
+        selection.clear();
         assert!(selection.pages.is_empty());
     }
 

@@ -2339,8 +2339,8 @@ export default {
 
             openPermissionDenied: 'The system denied access to “{name}”.',
             openLimit: plural({
-                one: 'You can open up to {limit} files at a time. {count} file was skipped.',
-                other: 'You can open up to {limit} files at a time. {count} files were skipped.',
+                one: 'You tried to open {count} file, exceeding the limit of {limit}. No files were opened.',
+                other: 'You tried to open {count} files, exceeding the limit of {limit}. No files were opened.',
             }),
             openNotFound: '"{name}" could not be opened. The file may have been moved, deleted, or its storage was cleared.',
             passwordPromptTitle: 'Password required',

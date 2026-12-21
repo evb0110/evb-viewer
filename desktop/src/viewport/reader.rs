@@ -554,9 +554,9 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
 }
 
 /// Maximum pipelined tile requests the shared reader keeps in flight on one
-/// view process (B1 measured 2 vs 1 and 3 on BGK: 2 cuts settle time without
-/// extra engine processes or RSS; 3 adds no further gain).
-const PIPELINE_DEPTH: usize = 2;
+/// view process: viewport tiles cap at 2 while the separate thumbnail lane
+/// pipelines up to 1/2/4 renders by tier (B1, B4 SB-T4).
+const PIPELINE_DEPTH: usize = 4;
 
 fn run(
     mut session: Session,

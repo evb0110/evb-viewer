@@ -3,10 +3,12 @@
 //! colours through `shell::theme::Theme` and never names the library.
 pub mod chrome;
 pub mod menu;
+pub mod slider;
 pub mod tokens;
 pub mod tooltip;
 
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
+pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 pub use tooltip::tooltip;
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};

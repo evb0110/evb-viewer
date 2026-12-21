@@ -155,6 +155,7 @@ pub(super) const SWATCHES: [&str; 9] = [
 #[derive(Default)]
 pub(super) struct Editor {
     tools: bool,
+    pub(super) sliders: Vec<super::styles::ToolSlider>,
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,

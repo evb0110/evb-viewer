@@ -1,61 +1,197 @@
-//! The thumbnail rail (M15): one small raster per page, requested through
-//! the document's tile cache after every visible page tile (section 5.5,
-//! demand-first thumbnails), so it shares the view's ledger share and its
-//! tiles retire with the rest. `rail_element` is the one mount point: the
-//! per-tab sidebar (M14) shows it as its page list while no query narrows it.
-//!
-//! The rail takes the keyboard (M16, AT03): Up and Down, Page Up and Page
-//! Down, Home and End go to another page as a click does, the rail follows
-//! the page, and the current thumbnail is the focused rail's active
-//! descendant with its page number and the page count.
-//!
-//! Page operations (M18) act on the rail's selection: the platform's primary modifier toggles a page,
-//! Shift takes a range, a drag moves the selection (or the page dragged) to the slot it is dropped in,
-//! Delete removes the targets and Alt+Up or Alt+Down moves them one place. A right-click opens the
-//! command list on that page, or on the selection when it holds the page.
-use super::{Placed, Viewer, pages::Selection};
+//! The thumbnail rail (M15, B4): virtualized page thumbnails with a separate
+//! tier-scheduled render lane (1/2/4 concurrent renders, 700/420 px normal and
+//! 320/120 px low-tier overscan, 32 px raster width buckets), non-blanking
+//! adopted stand-ins across Save/page-op reopens and edits (SB-T7), auto-follow
+//! with 700 ms manual cooldown / 160 ms programmatic guard / comfort inset /
+//! centring (SB-T6), rail scrollbar and 40 px / 6 px per 16 ms drag auto-scroll
+//! (SB-T8, ED-30), Select All / Invert / selection bar / checkboxes / visible
+//! page labels (SB-T9, SB-T10), and external file drop insertion at the target
+//! slot (ED-31).
+use super::{Placed, Source, Viewer, pages::Selection};
 use crate::{
-    layout::pixel_grid,
-    shell::{settings::Settings, theme::Theme},
+    shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Window, canvas, div, fill,
-    point, prelude::*, px, rgb, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Task, Window, canvas, div,
+    fill, point, prelude::*, px, rgb, size,
+};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
 };
 
-/// Margin around and between thumbnails, logical pixels.
+/// Margin around thumbnails, logical pixels.
 const MARGIN: f32 = 10.0;
 const GAP: f32 = 12.0;
+/// Space reserved beneath each thumbnail for its visible page number / label (SB-T10).
+const LABEL_HEIGHT: f32 = 20.0;
+/// Width reserved on the right edge for the rail scrollbar (SB-T8).
+const SCROLLBAR_WIDTH: f32 = 10.0;
+const MIN_THUMB: f64 = 24.0;
 /// How far a press moves before it is a drag, logical pixels.
 const DRAG_START: f32 = 6.0;
+/// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
+pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
+/// Auto-follow timing constants (`documentThumbnailViewport.ts`, SB-T6).
+pub(super) const AUTO_FOLLOW_COOLDOWN: Duration = Duration::from_millis(700);
+pub(super) const PROGRAMMATIC_SCROLL_GUARD: Duration = Duration::from_millis(160);
+const COMFORT_PADDING_MIN_PX: f64 = 16.0;
+const COMFORT_PADDING_MAX_PX: f64 = 48.0;
+/// Edge auto-scroll constants during thumbnail reorder drag (`usePageDragDrop.ts:82-85`, ED-30).
+pub(super) const AUTO_SCROLL_ZONE_PX: f32 = 40.0;
+pub(super) const AUTO_SCROLL_STEP_PX: f32 = 6.0;
+const AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
+pub(super) fn raster_width_bucket(css_width: f64, scale_factor: f64) -> u32 {
+    let raw = (css_width * scale_factor).max(1.0);
+    let bucket = f64::from(RASTER_WIDTH_BUCKET);
+    ((raw / bucket).ceil() as u32).max(1) * RASTER_WIDTH_BUCKET
+}
+
+/// Comfort padding inside the thumbnail viewport (`getDocumentThumbnailComfortPadding`, SB-T6).
+pub(super) fn comfort_padding(viewport_height: f64) -> f64 {
+    (viewport_height * 0.12)
+        .round()
+        .clamp(COMFORT_PADDING_MIN_PX, COMFORT_PADDING_MAX_PX)
+}
+
+/// Shared current-page reveal policy (`resolveDocumentThumbnailRevealScrollTop`, SB-T6).
+/// Returns `None` when the page already lies within the comfort viewport; centres
+/// distant pages and shifts nearby pages just enough to restore the comfort inset.
+pub(super) fn resolve_reveal_scroll_top(
+    scroll_top: f64,
+    viewport_height: f64,
+    content_height: f64,
+    page_top: f64,
+    page_height: f64,
+) -> Option<f64> {
+    if viewport_height <= 0.0 {
+        return None;
+    }
+    let padding = comfort_padding(viewport_height);
+    let viewport_bottom = scroll_top + viewport_height;
+    let max_scroll = (content_height - viewport_height).max(0.0);
+    let page_bottom = page_top + page_height.max(1.0);
+    if page_top >= scroll_top + padding && page_bottom <= viewport_bottom - padding {
+        return None;
+    }
+    let target = if page_bottom <= scroll_top || page_top >= viewport_bottom {
+        page_top - ((viewport_height - page_height) / 2.0).max(0.0)
+    } else if page_top < scroll_top + padding {
+        page_top - padding
+    } else {
+        page_bottom + padding - viewport_height
+    };
+    Some(target.clamp(0.0, max_scroll))
+}
+
+/// Edge auto-scroll delta per 16 ms tick during thumbnail reorder drag (ED-30, SB-T8).
+pub(super) fn drag_edge_delta(pointer_y: f32, rail_top: f32, rail_height: f32) -> f32 {
+    if rail_height <= 0.0 {
+        return 0.0;
+    }
+    if pointer_y < rail_top + AUTO_SCROLL_ZONE_PX {
+        -AUTO_SCROLL_STEP_PX
+    } else if pointer_y > rail_top + rail_height - AUTO_SCROLL_ZONE_PX {
+        AUTO_SCROLL_STEP_PX
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RailBar {
+    viewport: f64,
+    range: f64,
+    top: f64,
+    length: f64,
+}
+
+impl RailBar {
+    fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
+        if content <= viewport || viewport <= MIN_THUMB {
+            return None;
+        }
+        let range = content - viewport;
+        let length = (viewport * viewport / content).max(MIN_THUMB);
+        let top = (viewport - length) * (scroll / range).clamp(0.0, 1.0);
+        Some(Self {
+            viewport,
+            range,
+            top,
+            length,
+        })
+    }
+
+    fn scroll_at(&self, y: f64, grab: f64) -> f64 {
+        ((y - grab) / (self.viewport - self.length).max(1.0)).clamp(0.0, 1.0) * self.range
+    }
+
+    fn page_delta(&self, y: f64) -> f64 {
+        if y < self.top {
+            -self.viewport
+        } else if y >= self.top + self.length {
+            self.viewport
+        } else {
+            0.0
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Item {
     page: usize,
+    /// Thumbnail image bounds in window logical pixels.
     bounds: Bounds<Pixels>,
+    /// Whether the item intersects the visible rail viewport (vs virtual overscan).
+    visible: bool,
     key: Option<TileKey>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RailLayoutKey {
+    document_id: u64,
+    pages_generation: u64,
+    rotation: u16,
+    inner_quarter_px: u32,
 }
 
 #[derive(Default)]
 pub(super) struct Rail {
     /// Scroll offset of the rail, logical pixels.
     scroll: f32,
-    /// The page the rail last scrolled into view.
+    /// The page the rail last followed into view.
     followed: usize,
+    /// Manual rail interaction cooldown deadline (700 ms, SB-T6).
+    manual_cooldown_until: Option<Instant>,
+    /// Programmatic auto-follow scroll guard deadline (160 ms, SB-T6).
+    programmatic_guard_until: Option<Instant>,
     origin: Point<Pixels>,
     items: Vec<Item>,
-    wanted: Vec<TileKey>,
+    /// Visible thumbnails ordered by distance from rail centre, then page (SB-T4).
+    wanted_visible: Vec<TileKey>,
+    /// Render-overscan thumbnails ordered by distance from rail centre, then page (SB-T5).
+    wanted_overscan: Vec<TileKey>,
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
     pub(super) selection: Selection,
-    /// Every thumbnail's top and height in rail content pixels, for a drop.
-    tops: Vec<(f64, f64)>,
+    /// Cached row metrics `(row_top, thumb_height, css_scale)` for O(1) virtualized lookup.
+    layout_key: Option<RailLayoutKey>,
+    tops: Vec<(f64, f64, f64)>,
+    content_height: f64,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
     /// A drag in progress: the zero-based slot it would drop into.
     dropping: Option<u32>,
+    /// Last pointer Y during reorder drag, for edge auto-scroll and wheel updates (ED-30).
+    drag_pointer_y: Option<f32>,
+    /// 16 ms timer driving edge auto-scroll during reorder drag (ED-30).
+    auto_scroll_task: Option<Task<()>>,
+    /// Active drag on the rail scrollbar thumb (grab offset inside thumb, SB-T8).
+    thumb_drag: Option<f64>,
     /// The press that ended a drag also ends in a click: that click does nothing.
     dragged: bool,
     /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
@@ -63,9 +199,14 @@ pub(super) struct Rail {
 }
 
 impl Rail {
-    /// The thumbnail tiles the rail shows now, lowest priority.
+    /// Visible thumbnail tiles wanted now (rank 0, distance-ordered).
     pub(super) fn wanted(&self) -> &[TileKey] {
-        &self.wanted
+        &self.wanted_visible
+    }
+
+    /// Render-overscan thumbnail tiles wanted behind the visible set (rank 1).
+    pub(super) fn wanted_overscan(&self) -> &[TileKey] {
+        &self.wanted_overscan
     }
 
     /// Keys the rail painted this frame, for the frame's residency pass.
@@ -79,10 +220,11 @@ impl Rail {
         Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from))
     }
 
-    /// Page and window logical bounds of each thumbnail, for the lanes.
+    /// Page and window logical bounds of each visible thumbnail, for the lanes.
     pub(super) fn logged(&self) -> Vec<(usize, [f32; 4])> {
         self.items
             .iter()
+            .filter(|item| item.visible)
             .map(|item| {
                 let b = item.bounds;
                 let rect = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
@@ -91,121 +233,317 @@ impl Rail {
             .collect()
     }
 
+    pub(super) fn scroll_top(&self) -> f32 {
+        self.scroll
+    }
+
+    pub(super) fn dropping_slot(&self) -> Option<u32> {
+        self.dropping
+    }
+
     /// The rail is not shown: it wants no thumbnails.
     pub(super) fn hide(&mut self) {
         self.items.clear();
-        self.wanted.clear();
+        self.wanted_visible.clear();
+        self.wanted_overscan.clear();
+        self.auto_scroll_task = None;
+        self.drag_pointer_y = None;
+        self.thumb_drag = None;
     }
 
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
 
-    /// The slot before which a drop at rail content height `y` lands, zero-based.
-    fn slot_at(&self, y: f64) -> u32 {
-        self.tops
-            .iter()
-            .position(|(top, height)| y < top + height / 2.0)
-            .unwrap_or(self.tops.len()) as u32
+    fn note_manual_interaction(&mut self, now: Instant) {
+        self.programmatic_guard_until = None;
+        self.manual_cooldown_until = Some(now + AUTO_FOLLOW_COOLDOWN);
+    }
+
+    fn row_total_height(thumb_height: f64) -> f64 {
+        thumb_height + f64::from(LABEL_HEIGHT)
+    }
+
+    fn bar(&self) -> Option<RailBar> {
+        let shown = self.shown?;
+        RailBar::new(
+            f64::from(f32::from(shown.size.height)),
+            self.content_height,
+            f64::from(self.scroll),
+        )
+    }
+
+    /// The slot before which a drop at rail content height `y` lands, zero-based (O(log n)).
+    pub(super) fn slot_at(&self, y: f64) -> u32 {
+        let idx = self
+            .tops
+            .partition_point(|&(top, height, _)| top + Self::row_total_height(height) / 2.0 <= y);
+        idx.min(self.tops.len()) as u32
+    }
+
+    /// Half-open index range of rows intersecting `[min_y, max_y]` (O(log n)).
+    fn range_for_band(&self, min_y: f64, max_y: f64) -> std::ops::Range<usize> {
+        let start = self
+            .tops
+            .partition_point(|&(top, height, _)| top + Self::row_total_height(height) < min_y);
+        let end = self.tops.partition_point(|&(top, _, _)| top <= max_y);
+        start..end.max(start)
     }
 }
 
 impl Viewer {
-    /// Lays out the rail in `bounds` and decides which thumbnails it wants.
-    /// Returns whether the visible thumbnails changed since the last layout.
+    fn ensure_rail_layout(&mut self, inner: f64) {
+        let (doc_id, pages_gen) = self.layout_identity();
+        let key = RailLayoutKey {
+            document_id: doc_id,
+            pages_generation: pages_gen,
+            rotation: self.rotation,
+            inner_quarter_px: (inner * 4.0).round().max(1.0) as u32,
+        };
+        if self.rail.layout_key == Some(key) && self.rail.tops.len() == self.pages().len() {
+            return;
+        }
+        let mut y = f64::from(MARGIN);
+        let tops: Vec<(f64, f64, f64)> = self
+            .pages()
+            .iter()
+            .map(|page| {
+                let (width, height) = page.turned_size(self.rotation);
+                let scale = if width > 0.0 { inner / width } else { 0.0 };
+                let thumb_h = (height * scale).max(1.0);
+                let top = y;
+                y += Rail::row_total_height(thumb_h) + f64::from(GAP);
+                (top, thumb_h, scale)
+            })
+            .collect();
+        self.rail.content_height = tops.last().map_or(0.0, |&(top, height, _)| {
+            top + Rail::row_total_height(height) + f64::from(MARGIN)
+        });
+        self.rail.tops = tops;
+        self.rail.layout_key = Some(key);
+    }
+
+    fn thumbnail_key_for(&self, index: usize, inner: f64, scale_factor: f32) -> Option<TileKey> {
+        let page_box = self.pages().get(index)?;
+        let (turned_w, turned_h) = page_box.turned_size(self.rotation);
+        if turned_w <= 0.0 || turned_h <= 0.0 {
+            return None;
+        }
+        let sf = f64::from(scale_factor);
+        let tile_cap = self.options.tile.max(RASTER_WIDTH_BUCKET);
+        let bucket_w = raster_width_bucket(inner, sf).min(tile_cap);
+        let mut scale = f64::from(bucket_w) / turned_w;
+        let mut pixel_w = bucket_w;
+        let mut pixel_h = (turned_h * scale).round().max(1.0) as u32;
+        if pixel_h > tile_cap {
+            scale = f64::from(tile_cap) / turned_h;
+            pixel_h = tile_cap;
+            pixel_w = (turned_w * scale).round().max(1.0) as u32;
+        }
+        let placed = Placed {
+            page: index + 1,
+            origin: (0, 0),
+            raster: (pixel_w, pixel_h),
+            scale,
+            rotation: (page_box.rotation + self.rotation) % 360,
+        };
+        let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
+        tiles::grid(pixel_w, pixel_h, full, tile_cap)
+            .first()
+            .and_then(|rect| self.key(&placed, *rect))
+    }
+
+    /// Lays out the virtualized rail in `bounds` with tier-derived virtual and
+    /// render overscan, distance-ordered demand, and SB-T6 auto-follow.
+    /// Returns whether the mounted items changed since the last layout.
     fn prepare_rail(&mut self, bounds: Bounds<Pixels>, scale_factor: f32) -> bool {
         self.rail.shown = Some(bounds);
-        let sf = f64::from(scale_factor);
-        let inner = f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN).max(1.0);
-        let tops: Vec<(f64, f64, f64)> = {
-            let mut y = f64::from(MARGIN);
-            self.pages()
-                .iter()
-                .map(|page| {
-                    let (width, height) = page.turned_size(self.rotation);
-                    let scale = if width > 0.0 { inner / width } else { 0.0 };
-                    let top = y;
-                    y += height * scale + f64::from(GAP);
-                    (top, height * scale, scale)
-                })
-                .collect()
-        };
-        self.rail.tops = tops
-            .iter()
-            .map(|(top, height, _)| (*top, *height))
-            .collect();
-        let content = tops
-            .last()
-            .map_or(0.0, |(top, height, _)| top + height + f64::from(MARGIN));
+        let inner =
+            f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN - SCROLLBAR_WIDTH).max(1.0);
+        self.ensure_rail_layout(inner);
+        let content = self.rail.content_height;
         let visible = f64::from(f32::from(bounds.size.height));
-        // Follow the current page once each time it changes.
-        if self.rail.followed != self.page
-            && let Some((top, height, _)) = tops.get(self.page.wrapping_sub(1))
-        {
-            let scroll = f64::from(self.rail.scroll);
-            if *top < scroll || top + height > scroll + visible {
-                self.rail.scroll = (top - f64::from(MARGIN)) as f32;
+        let now = Instant::now();
+
+        // SB-T6: follow the current page with 700 ms manual cooldown, 160 ms
+        // programmatic guard, comfort inset, centring for distant pages, and A1 Motion.
+        if self.rail.followed != self.page {
+            let cooldown_active = self
+                .rail
+                .manual_cooldown_until
+                .is_some_and(|until| now < until);
+            if cooldown_active {
+                // Respect manual rail scrolling without yanking back once the cooldown ends.
+                self.rail.followed = self.page;
+            } else if !self.motion().moving {
+                if let Some(&(top, height, _)) = self.rail.tops.get(self.page.wrapping_sub(1))
+                    && let Some(next_scroll) = resolve_reveal_scroll_top(
+                        f64::from(self.rail.scroll),
+                        visible,
+                        content,
+                        top,
+                        Rail::row_total_height(height),
+                    )
+                {
+                    self.rail.scroll = next_scroll as f32;
+                    self.rail.programmatic_guard_until = Some(now + PROGRAMMATIC_SCROLL_GUARD);
+                }
+                self.rail.followed = self.page;
             }
-            self.rail.followed = self.page;
         }
-        self.rail.scroll = self
-            .rail
-            .scroll
-            .clamp(0.0, (content - visible).max(0.0) as f32);
+
+        let max_scroll = (content - visible).max(0.0) as f32;
+        self.rail.scroll = self.rail.scroll.clamp(0.0, max_scroll);
         let scroll = f64::from(self.rail.scroll);
-        let mut items = Vec::new();
-        let mut wanted = Vec::new();
-        for (index, (top, height, scale)) in tops.iter().enumerate() {
-            if top + height < scroll || *top > scroll + visible || *scale <= 0.0 {
+        let policy = self.ledger.policy();
+        let virtual_overscan = f64::from(policy.thumbnail_virtual_overscan_px);
+        let render_overscan = f64::from(policy.thumbnail_render_overscan_px);
+
+        let virtual_range = self.rail.range_for_band(
+            scroll - virtual_overscan,
+            scroll + visible + virtual_overscan,
+        );
+        let render_range = self
+            .rail
+            .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
+
+        let centre_y = scroll + visible / 2.0;
+        let mut items = Vec::with_capacity(virtual_range.len());
+        let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+        let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+
+        for index in virtual_range {
+            let (top, height, scale) = self.rail.tops[index];
+            if scale <= 0.0 {
                 continue;
             }
-            let page = index + 1;
-            let grid = pixel_grid(inner, *height, sf);
-            let placed = Placed {
-                page,
-                origin: (0, 0),
-                raster: (grid.pixel_width, grid.pixel_height),
-                scale: scale * sf,
-                rotation: (self.pages()[index].rotation + self.rotation) % 360,
+            let total_h = Rail::row_total_height(height);
+            let is_visible = top + total_h >= scroll && top <= scroll + visible;
+            let in_render_band = render_range.contains(&index);
+            let key = if in_render_band {
+                self.thumbnail_key_for(index, inner, scale_factor)
+            } else {
+                None
             };
-            let full = [
-                0,
-                0,
-                i64::from(grid.pixel_width),
-                i64::from(grid.pixel_height),
-            ];
-            // A thumbnail is one tile: the sidebar is narrower than any tile size.
-            let key = tiles::grid(grid.pixel_width, grid.pixel_height, full, self.options.tile)
-                .first()
-                .and_then(|rect| self.key(&placed, *rect));
-            wanted.extend(key.clone());
+            if let Some(tile_key) = &key {
+                let mid = top + total_h / 2.0;
+                let dist = ((mid - centre_y).abs() * 100.0).round() as u64;
+                if is_visible {
+                    visible_demand.push((dist, index, tile_key.clone()));
+                } else {
+                    overscan_demand.push((dist, index, tile_key.clone()));
+                }
+            }
             items.push(Item {
-                page,
+                page: index + 1,
                 bounds: Bounds::new(
                     point(
                         bounds.origin.x + px(MARGIN),
                         bounds.origin.y + px((top - scroll) as f32),
                     ),
-                    size(
-                        px(grid.pixel_width as f32 / scale_factor),
-                        px(grid.pixel_height as f32 / scale_factor),
-                    ),
+                    size(px(inner as f32), px(height as f32)),
                 ),
+                visible: is_visible,
                 key,
             });
         }
-        let changed = self.rail.origin != bounds.origin
-            || self.rail.items.len() != items.len()
-            || self
-                .rail
-                .items
-                .iter()
-                .zip(&items)
-                .any(|(a, b)| a.page != b.page || a.bounds != b.bounds);
+
+        visible_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
+        overscan_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
+        let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
+        let wanted_overscan: Vec<TileKey> =
+            overscan_demand.into_iter().map(|(_, _, k)| k).collect();
+
+        let changed =
+            self.rail.origin != bounds.origin
+                || self.rail.items.len() != items.len()
+                || self.rail.wanted_visible != wanted_visible
+                || self.rail.wanted_overscan != wanted_overscan
+                || self.rail.items.iter().zip(&items).any(|(a, b)| {
+                    a.page != b.page || a.bounds != b.bounds || a.visible != b.visible
+                });
         self.rail.origin = bounds.origin;
         self.rail.items = items;
-        self.rail.wanted = wanted;
+        self.rail.wanted_visible = wanted_visible;
+        self.rail.wanted_overscan = wanted_overscan;
         changed
+    }
+
+    fn sync_rail_auto_scroll(&mut self, cx: &mut Context<Self>) {
+        let active_step = self
+            .rail
+            .dropping
+            .and(self.rail.drag_pointer_y)
+            .zip(self.rail.shown)
+            .map(|(py, shown)| {
+                drag_edge_delta(py, f32::from(shown.origin.y), f32::from(shown.size.height))
+            })
+            .unwrap_or(0.0);
+        if active_step == 0.0 {
+            self.rail.auto_scroll_task = None;
+            return;
+        }
+        if self.rail.auto_scroll_task.is_some() {
+            return;
+        }
+        self.rail.auto_scroll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTO_SCROLL_INTERVAL).await;
+                let keep = this
+                    .update(cx, |viewer, cx| viewer.tick_rail_auto_scroll(cx))
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn tick_rail_auto_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(_), Some(pointer_y), Some(shown)) = (
+            self.rail.dropping,
+            self.rail.drag_pointer_y,
+            self.rail.shown,
+        ) else {
+            self.rail.auto_scroll_task = None;
+            return false;
+        };
+        let step = drag_edge_delta(
+            pointer_y,
+            f32::from(shown.origin.y),
+            f32::from(shown.size.height),
+        );
+        if step == 0.0 {
+            self.rail.auto_scroll_task = None;
+            return false;
+        }
+        let visible = f64::from(f32::from(shown.size.height));
+        let max_scroll = (self.rail.content_height - visible).max(0.0) as f32;
+        self.rail.scroll = (self.rail.scroll + step).clamp(0.0, max_scroll);
+        self.rail.note_manual_interaction(Instant::now());
+        self.rested = false;
+        let content_y =
+            f64::from(pointer_y - f32::from(self.rail.origin.y)) + f64::from(self.rail.scroll);
+        self.rail.dropping = Some(self.rail.slot_at(content_y));
+        cx.notify();
+        true
+    }
+
+    /// External file drop over the thumbnail rail at window logical `y` inserts
+    /// combinable files directly at the hovered page slot (ED-31, SB-T9).
+    pub(super) fn drop_external_files_at_y(
+        &mut self,
+        y: Pixels,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.accepts_input() {
+            return false;
+        }
+        let content_y = f64::from(f32::from(y - self.rail.origin.y)) + f64::from(self.rail.scroll);
+        let slot = self.rail.slot_at(content_y);
+        let generation = self.shown_generation();
+        self.insert_files_at(slot, paths, generation, cx)
     }
 
     fn rail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,6 +552,26 @@ impl Viewer {
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let target = self.document.as_ref().map(|doc| doc.id);
+        let primary = if cfg!(target_os = "macos") {
+            m.platform && !m.control && !m.alt
+        } else {
+            m.control && !m.platform && !m.alt
+        };
+        // SB-T9: Ctrl/Cmd+A selects all pages; Escape clears page selection.
+        if primary && key.eq_ignore_ascii_case("a") && !m.shift && count > 0 {
+            self.rail.selection.select_all(count);
+            self.rested = false;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && !m.modified() && !self.rail.selection.pages.is_empty() {
+            self.rail.selection.clear();
+            self.rested = false;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         // M18: the page list's own page operations.
         let action = match key {
             "up" if m.alt && !m.control && !m.platform && !m.shift => Some(Action::MovePagesUp),
@@ -243,6 +601,201 @@ impl Viewer {
         cx.stop_propagation();
     }
 
+    fn selection_bar_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let selected_count = self.rail.selection.pages.len();
+        if selected_count == 0 {
+            return None;
+        }
+        let count = self.pages().len();
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let strings = &active.strings;
+        let is_djvu = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)));
+        let busy = self.editor.blocked();
+        let ops_disabled = is_djvu || busy;
+        let target = self.document.as_ref().map(|doc| doc.id);
+
+        let selected_label = strings.count("pageOps.pagesSelected", selected_count);
+        let deselect_label = strings.text("pageOps.deselect").to_owned();
+        let select_all_label = strings.text("pageOps.selectAll").to_owned();
+        let invert_label = strings.text("pageOps.invertSelection").to_owned();
+        let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
+        let rotate_cw_label = strings.text("pageOps.rotateCw").to_owned();
+        let extract_label = strings.text("pageOps.extractPages").to_owned();
+        let export_label = strings.text("pageOps.exportPages").to_owned();
+        let delete_label = strings.text("pageOps.deletePages").to_owned();
+
+        let action_btn =
+            |id: &'static str, label: String, glyph: &'static str, danger: bool, action: Action| {
+                let fg = if ops_disabled {
+                    theme.muted.opacity(0.5)
+                } else if danger {
+                    theme.error
+                } else {
+                    theme.text
+                };
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(fg)
+                    .when(!ops_disabled, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(theme.selected))
+                            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                                viewer.dispatch(
+                                    action,
+                                    crate::shell::commands::Origin::Toolbar,
+                                    target,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    })
+                    .child(glyph)
+            };
+
+        Some(
+            div()
+                .id("page-selection-bar")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.elevated)
+                .text_xs()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("page-selection-status")
+                                .role(Role::Status)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(selected_label),
+                        )
+                        .child(
+                            div()
+                                .id("page-selection-deselect")
+                                .role(Role::Button)
+                                .aria_label(deselect_label.clone())
+                                .text_color(theme.primary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                    viewer.rail.selection.clear();
+                                    viewer.rested = false;
+                                    cx.notify();
+                                }))
+                                .child(deselect_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("page-selection-all")
+                                .role(Role::Button)
+                                .aria_label(select_all_label.clone())
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_color(theme.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.selected))
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                    viewer.rail.selection.select_all(count);
+                                    viewer.rested = false;
+                                    cx.notify();
+                                }))
+                                .child(select_all_label),
+                        )
+                        .child(
+                            div()
+                                .id("page-selection-invert")
+                                .role(Role::Button)
+                                .aria_label(invert_label.clone())
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_color(theme.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.selected))
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                    viewer.rail.selection.invert(count);
+                                    viewer.rested = false;
+                                    cx.notify();
+                                }))
+                                .child(invert_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(action_btn(
+                            "page-selection-rotate-ccw",
+                            rotate_ccw_label,
+                            "↺",
+                            false,
+                            Action::RotatePagesCounterclockwise,
+                        ))
+                        .child(action_btn(
+                            "page-selection-rotate-cw",
+                            rotate_cw_label,
+                            "↻",
+                            false,
+                            Action::RotatePagesClockwise,
+                        ))
+                        .child(action_btn(
+                            "page-selection-extract",
+                            extract_label,
+                            "⤓",
+                            false,
+                            Action::ExtractPages,
+                        ))
+                        .child(action_btn(
+                            "page-selection-export",
+                            export_label,
+                            "🖼",
+                            false,
+                            Action::ExportImages,
+                        ))
+                        .child(action_btn(
+                            "page-selection-delete",
+                            delete_label,
+                            "✕",
+                            true,
+                            Action::DeletePages,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The thumbnails of the open document, as the sidebar's page list.
     pub(super) fn rail_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let document = self.document.as_ref()?;
@@ -253,37 +806,58 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let page_word = active.strings.text("annotations.page").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
+        let deselect_word = active
+            .strings
+            .text("pageOps.deselectPageTooltip")
+            .to_owned();
+        let retry_word = active.strings.text("common.retry").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
-        // One accessible, clickable item per thumbnail of the last layout.
+        let selection_bar = self.selection_bar_element(cx);
+
+        // One accessible, clickable composite row per virtualized thumbnail.
         let items: Vec<_> = self
             .rail
             .items
             .iter()
             .map(|item| {
                 let page = item.page;
-                let name = match document.labels.label(page) {
+                let is_selected = self.rail.selection.pages.contains(&page);
+                let is_current = page == self.page;
+                let display_label = match document.labels.label(page) {
                     Some(printed) if printed != page.to_string() => {
-                        format!("{page_word} {printed} ({page})")
+                        format!("{printed} ({page})")
                     }
-                    _ => format!("{page_word} {page}"),
+                    _ => page.to_string(),
                 };
+                let name = format!("{page_word} {display_label}");
                 let at = item.bounds.origin - self.rail.origin;
+                let failed = item
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| document.tiles.thumbnail_failed(key));
+                let check_label = if is_selected {
+                    deselect_word.clone()
+                } else {
+                    selected_word.clone()
+                };
                 div()
                     .id(("thumbnail", page))
                     .role(Role::ListItem)
                     .aria_label(name)
-                    .aria_selected(page == self.page)
+                    .aria_selected(is_current)
                     // AccessKit counts positions from 0 and reads the
                     // size from the list.
                     .aria_position_in_set(page - 1)
-                    .when(page == self.page, |item| item.aria_active_descendant())
+                    .when(is_current, |item| item.aria_active_descendant())
                     .absolute()
                     .left(at.x)
                     .top(at.y)
                     .w(item.bounds.size.width)
-                    .h(item.bounds.size.height)
+                    .h(item.bounds.size.height + px(LABEL_HEIGHT))
+                    .flex()
+                    .flex_col()
                     .cursor_pointer()
-                    .aria_description(if self.rail.selection.pages.contains(&page) {
+                    .aria_description(if is_selected {
                         selected_word.clone()
                     } else {
                         String::new()
@@ -319,144 +893,507 @@ impl Viewer {
                         }
                         cx.notify();
                     }))
+                    .child(
+                        div()
+                            .relative()
+                            .w(item.bounds.size.width)
+                            .h(item.bounds.size.height)
+                            // Inventory Pages pane: per-row selection checkbox.
+                            .child(
+                                div()
+                                    .id(("thumb-check", page))
+                                    .role(Role::CheckBox)
+                                    .aria_label(check_label)
+                                    .aria_selected(is_selected)
+                                    .absolute()
+                                    .top(px(4.0))
+                                    .left(px(4.0))
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(if is_selected {
+                                        theme.primary
+                                    } else {
+                                        theme.border
+                                    })
+                                    .bg(if is_selected {
+                                        theme.primary
+                                    } else {
+                                        theme.chrome.opacity(0.92)
+                                    })
+                                    .text_xs()
+                                    .text_color(if is_selected {
+                                        theme.chrome
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        viewer.rail.selection.toggle(page);
+                                        viewer.rested = false;
+                                        cx.notify();
+                                    }))
+                                    .child(if is_selected { "✓" } else { "" }),
+                            )
+                            // SB-T4: surface retry control after 3 consecutive failures.
+                            .when(failed, |el| {
+                                el.child(
+                                    div()
+                                        .id(("thumb-retry", page))
+                                        .role(Role::Button)
+                                        .aria_label(retry_word.clone())
+                                        .absolute()
+                                        .bottom(px(4.0))
+                                        .right(px(4.0))
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(theme.elevated)
+                                        .border_1()
+                                        .border_color(theme.error)
+                                        .text_xs()
+                                        .text_color(theme.error)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(doc) = viewer.document.as_mut() {
+                                                doc.tiles.retry_failed_thumbnails();
+                                            }
+                                            viewer.rested = false;
+                                            cx.notify();
+                                        }))
+                                        .child(retry_word.clone()),
+                                )
+                            }),
+                    )
+                    // SB-T10: visible page number or printed label below each thumbnail.
+                    .child(
+                        div()
+                            .id(("thumb-label", page))
+                            .w_full()
+                            .h(px(LABEL_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(if is_current {
+                                theme.primary
+                            } else {
+                                theme.muted
+                            })
+                            .when(is_current, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .child(display_label),
+                    )
             })
             .collect();
-        Some(
-            div()
-                .id("thumbnails")
-                .role(Role::List)
-                .aria_label(label)
-                .aria_size_of_set(count)
-                .track_focus(&focus)
-                .on_key_down(cx.listener(Self::rail_key))
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
-                    let delta = event.delta.pixel_delta(px(super::LINE));
-                    viewer.rail.scroll -= f32::from(delta.y);
-                    cx.notify();
-                }))
-                .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                    let Some((_, start)) = viewer.rail.press else {
+
+        let rail = div()
+            .id("thumbnails")
+            .role(Role::List)
+            .aria_label(label)
+            .aria_size_of_set(count)
+            .track_focus(&focus)
+            .on_key_down(cx.listener(Self::rail_key))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            // ED-31 / SB-T9: dropping combinable files onto the rail inserts at that slot.
+            .on_drop(
+                cx.listener(|viewer, paths: &gpui::ExternalPaths, window, cx| {
+                    if viewer.drop_external_files_at_y(
+                        window.mouse_position().y,
+                        paths.paths().to_vec(),
+                        cx,
+                    ) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(super::LINE));
+                viewer.rail.scroll -= f32::from(delta.y);
+                viewer.rail.note_manual_interaction(Instant::now());
+                viewer.rested = false;
+                // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
+                if viewer.rail.dropping.is_some()
+                    && let Some(py) = viewer.rail.drag_pointer_y
+                {
+                    let content_y = f64::from(py - f32::from(viewer.rail.origin.y))
+                        + f64::from(viewer.rail.scroll);
+                    viewer.rail.dropping = Some(viewer.rail.slot_at(content_y));
+                }
+                cx.notify();
+            }))
+            // SB-T8: rail scrollbar track click and thumb drag.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|viewer, event: &MouseDownEvent, _, cx| {
+                    let Some(shown) = viewer.rail.shown else {
                         return;
                     };
-                    if !event.dragging() {
-                        viewer.rail.press = None;
-                        viewer.rail.dropping = None;
-                        return;
-                    }
-                    let moved = event.position - start;
-                    if viewer.rail.dropping.is_none()
-                        && f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START
+                    if f32::from(event.position.x)
+                        < f32::from(shown.right()) - SCROLLBAR_WIDTH - 2.0
                     {
                         return;
                     }
-                    let y = f64::from(f32::from(event.position.y - viewer.rail.origin.y))
-                        + f64::from(viewer.rail.scroll);
-                    viewer.rail.dropping = Some(viewer.rail.slot_at(y));
+                    let Some(bar) = viewer.rail.bar() else {
+                        return;
+                    };
+                    let y = f64::from(f32::from(event.position.y - shown.origin.y));
+                    let delta = bar.page_delta(y);
+                    viewer.rail.note_manual_interaction(Instant::now());
+                    if delta == 0.0 {
+                        viewer.rail.thumb_drag = Some(y - bar.top);
+                    } else {
+                        viewer.rail.scroll =
+                            (f64::from(viewer.rail.scroll) + delta).clamp(0.0, bar.range) as f32;
+                        viewer.rested = false;
+                    }
+                    cx.stop_propagation();
                     cx.notify();
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                        let press = viewer.rail.press.take();
-                        let Some(slot) = viewer.rail.dropping.take() else {
-                            return;
-                        };
-                        viewer.rail.dragged = true;
-                        let Some((page, _)) = press else {
-                            return;
-                        };
-                        // A drag of a selected page moves the selection, any other only itself.
-                        let targets = viewer.page_targets_at(page);
-                        viewer.drop_pages(targets, slot, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if let Some(grab) = viewer.rail.thumb_drag {
+                    if !event.dragging() {
+                        viewer.rail.thumb_drag = None;
+                        return;
+                    }
+                    if let (Some(shown), Some(bar)) = (viewer.rail.shown, viewer.rail.bar()) {
+                        let y = f64::from(f32::from(event.position.y - shown.origin.y));
+                        viewer.rail.scroll = bar.scroll_at(y, grab) as f32;
+                        viewer.rail.note_manual_interaction(Instant::now());
+                        viewer.rested = false;
                         cx.notify();
-                    }),
-                )
-                .child(
-                    canvas(
-                        {
-                            let entity = entity.clone();
-                            move |bounds, window, cx| {
-                                let scale_factor = window.scale_factor();
-                                entity.update(cx, |viewer, cx| {
-                                    if viewer.prepare_rail(bounds, scale_factor) {
-                                        // The accessible items follow the new layout.
-                                        cx.notify();
-                                    }
-                                })
+                    }
+                    return;
+                }
+                let Some((_, start)) = viewer.rail.press else {
+                    return;
+                };
+                if !event.dragging() {
+                    viewer.rail.press = None;
+                    viewer.rail.dropping = None;
+                    viewer.rail.drag_pointer_y = None;
+                    viewer.rail.auto_scroll_task = None;
+                    return;
+                }
+                let moved = event.position - start;
+                if viewer.rail.dropping.is_none()
+                    && f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START
+                {
+                    return;
+                }
+                let py = f32::from(event.position.y);
+                viewer.rail.drag_pointer_y = Some(py);
+                let y =
+                    f64::from(py - f32::from(viewer.rail.origin.y)) + f64::from(viewer.rail.scroll);
+                viewer.rail.dropping = Some(viewer.rail.slot_at(y));
+                viewer.sync_rail_auto_scroll(cx);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                    if viewer.rail.thumb_drag.take().is_some() {
+                        return;
+                    }
+                    let press = viewer.rail.press.take();
+                    viewer.rail.drag_pointer_y = None;
+                    viewer.rail.auto_scroll_task = None;
+                    let Some(slot) = viewer.rail.dropping.take() else {
+                        return;
+                    };
+                    viewer.rail.dragged = true;
+                    let Some((page, _)) = press else {
+                        return;
+                    };
+                    // A drag of a selected page moves the selection, any other only itself.
+                    let targets = viewer.page_targets_at(page);
+                    viewer.drop_pages(targets, slot, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                canvas(
+                    {
+                        let entity = entity.clone();
+                        move |bounds, window, cx| {
+                            let scale_factor = window.scale_factor();
+                            entity.update(cx, |viewer, cx| {
+                                if viewer.prepare_rail(bounds, scale_factor) {
+                                    // The accessible items and tile plan follow the new layout.
+                                    cx.notify();
+                                }
+                            })
+                        }
+                    },
+                    move |bounds, (), window, cx| {
+                        let mut painted = Vec::new();
+                        let viewer = entity.read(cx);
+                        let Some(document) = &viewer.document else {
+                            return;
+                        };
+                        let dropping = viewer.rail.dropping;
+                        for item in &viewer.rail.items {
+                            if !item.visible {
+                                continue;
                             }
-                        },
-                        move |_, (), window, cx| {
-                            let mut painted = Vec::new();
-                            let viewer = entity.read(cx);
-                            let Some(document) = &viewer.document else {
-                                return;
-                            };
-                            let dropping = viewer.rail.dropping;
-                            for item in &viewer.rail.items {
-                                if viewer.rail.selection.pages.contains(&item.page) {
-                                    let ring = Bounds::new(
-                                        item.bounds.origin - point(px(5.0), px(5.0)),
-                                        item.bounds.size + size(px(10.0), px(10.0)),
-                                    );
-                                    window.paint_quad(fill(ring, theme.selected));
-                                }
-                                if item.page == viewer.page {
-                                    let ring = Bounds::new(
-                                        item.bounds.origin - point(px(3.0), px(3.0)),
-                                        item.bounds.size + size(px(6.0), px(6.0)),
-                                    );
-                                    window.paint_quad(fill(ring, theme.primary));
-                                }
-                                window.paint_quad(fill(item.bounds, rgb(0xffffff)));
-                                if let Some(key) = &item.key
-                                    && let Some(image) = document.tiles.image(key)
-                                    && window
-                                        .paint_image(
-                                            item.bounds,
-                                            item.bounds,
-                                            Default::default(),
-                                            image.clone(),
-                                            0,
-                                            false,
-                                        )
-                                        .is_ok()
-                                {
-                                    painted.push(key.clone());
-                                }
-                                // The slot a drop lands in: a bar above its page, or below the last.
-                                let bar = |y: Pixels| {
-                                    Bounds::new(
-                                        point(item.bounds.origin.x, y - px(2.0)),
-                                        size(item.bounds.size.width, px(4.0)),
+                            if viewer.rail.selection.pages.contains(&item.page) {
+                                let ring = Bounds::new(
+                                    item.bounds.origin - point(px(5.0), px(5.0)),
+                                    item.bounds.size + size(px(10.0), px(10.0)),
+                                );
+                                window.paint_quad(fill(ring, theme.selected));
+                            }
+                            if item.page == viewer.page {
+                                let ring = Bounds::new(
+                                    item.bounds.origin - point(px(3.0), px(3.0)),
+                                    item.bounds.size + size(px(6.0), px(6.0)),
+                                );
+                                window.paint_quad(fill(ring, theme.primary));
+                            }
+                            window.paint_quad(fill(item.bounds, rgb(0xffffff)));
+                            // SB-T7: paint exact key, larger bucket, or adopted stand-in without blanking.
+                            if let Some(key) = &item.key
+                                && let Some((painted_key, image)) =
+                                    document.tiles.thumbnail_image(key)
+                                && window
+                                    .paint_image(
+                                        item.bounds,
+                                        item.bounds,
+                                        Default::default(),
+                                        image.clone(),
+                                        0,
+                                        false,
                                     )
-                                };
-                                if dropping == Some(item.page as u32 - 1) {
-                                    window.paint_quad(fill(
-                                        bar(item.bounds.origin.y - px(GAP / 2.0)),
-                                        theme.primary,
-                                    ));
-                                } else if dropping == Some(item.page as u32)
-                                    && item.page == viewer.rail.tops.len()
-                                {
-                                    window.paint_quad(fill(
-                                        bar(item.bounds.bottom() + px(GAP / 2.0)),
-                                        theme.primary,
-                                    ));
-                                }
+                                    .is_ok()
+                            {
+                                painted.push(painted_key.clone());
                             }
-                            entity.update(cx, |viewer, _| viewer.rail.painted = painted);
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
+                            // The slot a drop lands in: a bar above its page, or below the last.
+                            let bar = |y: Pixels| {
+                                Bounds::new(
+                                    point(item.bounds.origin.x, y - px(2.0)),
+                                    size(item.bounds.size.width, px(4.0)),
+                                )
+                            };
+                            if dropping == Some(item.page as u32 - 1) {
+                                window.paint_quad(fill(
+                                    bar(item.bounds.origin.y - px(GAP / 2.0)),
+                                    theme.primary,
+                                ));
+                            } else if dropping == Some(item.page as u32)
+                                && item.page == viewer.rail.tops.len()
+                            {
+                                window.paint_quad(fill(
+                                    bar(item.bounds.bottom() + px(LABEL_HEIGHT + GAP / 2.0)),
+                                    theme.primary,
+                                ));
+                            }
+                        }
+                        // SB-T8: paint the rail vertical scrollbar on the right edge.
+                        if let Some(bar) = viewer.rail.bar() {
+                            let origin = point(bounds.right() - px(SCROLLBAR_WIDTH), bounds.top());
+                            let track =
+                                Bounds::new(origin, size(px(SCROLLBAR_WIDTH), bounds.size.height));
+                            let thumb = Bounds::new(
+                                origin + point(px(2.0), px(bar.top as f32)),
+                                size(px(SCROLLBAR_WIDTH - 4.0), px(bar.length as f32)),
+                            );
+                            let color = if viewer.rail.thumb_drag.is_some() {
+                                theme.primary
+                            } else {
+                                theme.muted.opacity(0.65)
+                            };
+                            window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
+                            window.paint_quad(fill(thumb, color).corner_radii(px(3.0)));
+                        }
+                        entity.update(cx, |viewer, _| viewer.rail.painted = painted);
+                    },
                 )
-                .children(items)
+                .absolute()
+                .size_full(),
+            )
+            .children(items);
+
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .gap_1()
+                .children(selection_bar)
+                .child(rail)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SB-T4 / §7 Second review: thumbnail raster width rounds up to 32 px buckets.
+    #[test]
+    fn raster_width_quantizes_up_to_32_px_buckets() {
+        assert_eq!(raster_width_bucket(160.0, 1.0), 160);
+        assert_eq!(raster_width_bucket(161.0, 1.0), 192);
+        assert_eq!(raster_width_bucket(170.0, 2.0), 352);
+        assert_eq!(raster_width_bucket(1.0, 1.0), 32);
+    }
+
+    /// SB-T6: auto-follow keeps pages inside comfort inset still, centres distant
+    /// pages, and shifts nearby pages just enough to restore comfort padding.
+    #[test]
+    fn auto_follow_centres_distant_pages_and_keeps_comfort_inset() {
+        // Viewport height 500 -> comfort padding = round(60) clamped to 48 px.
+        assert_eq!(comfort_padding(500.0), 48.0);
+        assert_eq!(comfort_padding(100.0), 16.0);
+
+        // Already inside [100 + 48, 600 - 48] = [148, 552] -> None.
+        assert_eq!(
+            resolve_reveal_scroll_top(100.0, 500.0, 5000.0, 200.0, 200.0),
+            None
+        );
+        // Distant page at top = 2000, height = 200 -> centred at 2000 - (500 - 200)/2 = 1850.
+        assert_eq!(
+            resolve_reveal_scroll_top(100.0, 500.0, 5000.0, 2000.0, 200.0),
+            Some(1850.0)
+        );
+        // Partially above comfort inset (top = 120 < 148, bottom = 320 > 100) -> 120 - 48 = 72.
+        assert_eq!(
+            resolve_reveal_scroll_top(100.0, 500.0, 5000.0, 120.0, 200.0),
+            Some(72.0)
+        );
+        // Partially below comfort inset (top = 420 < 600, bottom = 620 > 552) -> 620 + 48 - 500 = 168.
+        assert_eq!(
+            resolve_reveal_scroll_top(100.0, 500.0, 5000.0, 420.0, 200.0),
+            Some(168.0)
+        );
+    }
+
+    /// ED-30 / SB-T8: drag auto-scroll activates in the 40 px top/bottom edge zone
+    /// at a constant 6 px per tick and stays 0 in the interior.
+    #[test]
+    fn drag_edge_auto_scroll_uses_40_px_zone_and_6_px_step() {
+        assert_eq!(drag_edge_delta(110.0, 100.0, 500.0), -6.0);
+        assert_eq!(drag_edge_delta(139.5, 100.0, 500.0), -6.0);
+        assert_eq!(drag_edge_delta(140.0, 100.0, 500.0), 0.0);
+        assert_eq!(drag_edge_delta(350.0, 100.0, 500.0), 0.0);
+        assert_eq!(drag_edge_delta(560.0, 100.0, 500.0), 0.0);
+        assert_eq!(drag_edge_delta(560.5, 100.0, 500.0), 6.0);
+        assert_eq!(drag_edge_delta(599.0, 100.0, 500.0), 6.0);
+    }
+
+    /// SB-T4 / SB-T5 / SB-T6: on a 21,601-page document, `prepare_rail` mounts only a
+    /// bounded virtualized window, emits 32 px bucketed keys with visible rows before
+    /// render overscan, and respects the 700 ms manual auto-follow cooldown.
+    #[gpui::test]
+    fn rail_virtualizes_21601_pages_with_32px_buckets_and_manual_cooldown(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, _cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 21_601];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(200.), px(600.)));
+            viewer.prepare_rail(rail_bounds, 2.0);
+            assert!(
+                viewer.rail.items.len() < 30,
+                "virtualized rail should mount <30 rows on 21,601 pages, got {}",
+                viewer.rail.items.len()
+            );
+            assert!(!viewer.rail.wanted_visible.is_empty());
+            assert!(!viewer.rail.wanted_overscan.is_empty());
+            for key in viewer
+                .rail
+                .wanted_visible
+                .iter()
+                .chain(&viewer.rail.wanted_overscan)
+            {
+                assert_eq!(
+                    key.raster.0 % RASTER_WIDTH_BUCKET,
+                    0,
+                    "thumbnail width {} must be a multiple of 32 px",
+                    key.raster.0
+                );
+            }
+
+            // Manual rail scroll suppresses auto-follow during the 700 ms cooldown.
+            viewer.rail.scroll = 50_000.0;
+            viewer.rail.note_manual_interaction(Instant::now());
+            viewer.page = 10;
+            viewer.prepare_rail(rail_bounds, 2.0);
+            assert!(
+                (viewer.rail.scroll - 50_000.0).abs() < 1.0,
+                "manual cooldown must stop auto-follow from yanking rail back"
+            );
+
+            // After cooldown expires, jumping to a distant page centres it.
+            viewer.rail.manual_cooldown_until = None;
+            viewer.page = 500;
+            viewer.prepare_rail(rail_bounds, 2.0);
+            let (top500, h500, _) = viewer.rail.tops[499];
+            let mid500 = top500 + Rail::row_total_height(h500) / 2.0;
+            let rail_mid = f64::from(viewer.rail.scroll) + 300.0;
+            assert!(
+                (mid500 - rail_mid).abs() < 4.0,
+                "distant page 500 should be centred in rail (page mid {mid500}, rail mid {rail_mid})"
+            );
+
+            // ED-31: slot_at maps pointer Y + scroll to exact insertion slot across scrolled rail.
+            let (top500, h500, _) = viewer.rail.tops[499];
+            assert_eq!(viewer.rail.slot_at(top500 + 2.0), 499);
+            assert_eq!(
+                viewer
+                    .rail
+                    .slot_at(top500 + Rail::row_total_height(h500) - 2.0),
+                500
+            );
+        });
+    }
+
+    /// SB-T9: platform SelectAll (`Ctrl/Cmd+A`) selects all pages when the thumbnail rail has focus.
+    #[gpui::test]
+    fn select_all_command_selects_all_pages_when_rail_focused(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::Action;
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            let rail_focus = viewer.tab.sidebar.as_ref().unwrap().focuses.rail.clone();
+            window.focus(&rail_focus, cx);
+            let count = viewer.pages().len();
+            assert!(count > 0);
+            viewer.platform(Action::SelectAll, window, cx);
+            assert_eq!(viewer.rail.selection.pages.len(), count);
+        });
     }
 }

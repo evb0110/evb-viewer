@@ -639,6 +639,22 @@ describe('release policy', () => {
         expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
+        const toolchainsStep = native.steps.find((step) => step.id === 'toolchains');
+        expect(toolchainsStep?.run).toContain('cd native && rustc -Vv');
+        expect(toolchainsStep?.run).toContain('cd desktop && rustc -Vv');
+        expect(toolchainsStep?.run).toContain('profile=release');
+        const rustCacheStep = native.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
+        expect(rustCacheStep?.with?.['shared-key']).toBe('release-deps-v1-release-${{ steps.toolchains.outputs.triple }}');
+        expect(rustCacheStep?.with?.['env-vars']).toBe('EVB_RELEASE_CACHE_FINGERPRINT');
+        expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain('profile=release');
+        expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain('${{ steps.toolchains.outputs.triple }}');
+        expect(rustCacheStep?.env?.EVB_RELEASE_CACHE_FINGERPRINT).toContain('${{ steps.toolchains.outputs.fingerprint }}');
+        expect(String(rustCacheStep?.with?.['cache-all-crates'])).toBe('false');
+        expect(String(rustCacheStep?.with?.['save-if'])).toContain(
+            "github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request'",
+        );
+        expect(workflow.on).not.toHaveProperty('pull_request');
+        expect(workflow.on).not.toHaveProperty('pull_request_target');
         expect(native.steps.some((step) => step.run?.includes('scripts/release/rehearsal/nativeDrill.ts'))).toBe(true);
         expect(native.if).toContain("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
         expect(native.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
