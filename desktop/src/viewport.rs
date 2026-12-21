@@ -278,6 +278,7 @@ impl Opened {
                         Ok((component, fact))
                     })
                     .collect::<Result<_, Error>>()?;
+                view.outline = Arc::new(opened.outline);
                 (Some(view), pages, opened.session)
             } else {
                 let sizes = engine::read_page_sizes(&path)?;

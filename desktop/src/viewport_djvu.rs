@@ -27,6 +27,8 @@ pub struct Djvu {
     zones: BTreeMap<u32, Option<Arc<DjvuZones>>>,
     /// The zone read in flight: its generation and page.
     reading: Option<(u64, u32)>,
+    /// Normalized read-only outline entries from `{"op": "outline"}` (SB-B3).
+    pub outline: Arc<Vec<Value>>,
     /// Where this frame placed each page, for painting matches.
     pub places: BTreeMap<u32, crate::selection::layer::Placement>,
 }
@@ -76,6 +78,7 @@ impl Djvu {
                 unavailable,
                 zones: BTreeMap::new(),
                 reading: None,
+                outline: Arc::default(),
                 places: BTreeMap::new(),
             },
             pages,

@@ -60,6 +60,7 @@ impl Book {
             session,
             document,
             grants,
+            ..
         } = djvu::open(path.clone(), "djvu-check".into(), REPLY_TIMEOUT)?;
         Ok(Self {
             path,
