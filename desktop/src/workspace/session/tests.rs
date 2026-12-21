@@ -1384,13 +1384,13 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| viewer.update(cx, |v, _| v.set_editor_busy_for_test(false)));
     assert!(cx.read(can_restart));
 
-    // 4. Open non-Updates dialog (Go to Page) refuses.
-    let go_to_page = if cfg!(target_os = "macos") {
-        "cmd-g"
+    // 4. Open non-Updates modal dialog (Print) refuses.
+    let print = if cfg!(target_os = "macos") {
+        "cmd-p"
     } else {
-        "ctrl-g"
+        "ctrl-p"
     };
-    cx.simulate_keystrokes(handle.window(), go_to_page);
+    cx.simulate_keystrokes(handle.window(), print);
     cx.run_until_parked();
     assert_refused("open dialog", cx);
     cx.simulate_keystrokes(handle.window(), "escape");

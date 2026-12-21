@@ -3680,7 +3680,10 @@ impl Render for Viewer {
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
             self.close_menu(window, cx);
+            self.close_page_editor(false, window, cx);
+            self.close_zoom_popover(false, window, cx);
         }
+        self.sync_inline_editors(window, cx);
         // Only shown tabs render (`health.rs`); a view shown again takes
         // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
@@ -3986,11 +3989,17 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
-                viewer.commit_page(window, cx)
+                viewer.commit_page_editor(true, window, cx)
             }))
-            .on_action(
-                cx.listener(|viewer, _: &field::CancelPage, window, cx| viewer.dismiss(window, cx)),
-            )
+            .on_action(cx.listener(|viewer, _: &field::CancelPage, window, cx| {
+                viewer.cancel_page_editor(true, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CommitZoom, window, cx| {
+                viewer.commit_zoom_custom(window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelZoom, window, cx| {
+                viewer.close_zoom_popover(true, window, cx)
+            }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
             }))
@@ -4052,6 +4061,7 @@ impl Render for Viewer {
             .child(status_bar)
             .children(hint)
             .children(modal)
+            .children(self.zoom_popover_layer(window, cx))
             .children(self.controls.menu_layer(cx))
     }
 }
