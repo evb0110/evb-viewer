@@ -541,6 +541,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn crop_review_keeps_margin_keys_and_closes_without_applying(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, point};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-review", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut crop = CropDialog::new(
+                    Targets {
+                        pages: vec![0],
+                        generation: 0,
+                    },
+                    1,
+                    viewer.pages(),
+                );
+                crop.stage = Stage::Edit;
+                viewer.show_panel(Panel::Crop(crop), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right shift-right left tab shift-tab");
+        let close = cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let (selected, crop) = viewer.crop_dialog().unwrap();
+                assert_eq!(*selected, 0);
+                assert_eq!(crop.value(0), 10.);
+                assert!(
+                    viewer
+                        .controls
+                        .dialog
+                        .as_ref()
+                        .unwrap()
+                        .focus
+                        .is_focused(window)
+                );
+                let frame = viewer.sidebar_bounds["reader-dialog"];
+                frame.top_right() + point(px(-38.), px(30.))
+            })
+        });
+        cx.simulate_click(close, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.controls.dialog_kind(), None);
+            assert!(!viewer.edit_snapshot().unwrap().1.dirty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn crop_cycles_even_odd_and_a_bounded_page_range(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             let crop = CropDialog::new(
