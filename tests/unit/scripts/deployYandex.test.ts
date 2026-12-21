@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { browserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
-import { batches, isPublishedToMirror, mirrorWasmKeys, publicVerificationAssets, publishBuild } from '../../../scripts/deployYandex';
+import {
+    batches,
+    createMirrorPublisher,
+    isPublishedToMirror,
+    mirrorWasmKeys,
+    publicVerificationAssets,
+    publishBuild,
+} from '../../../scripts/deployYandex';
 
 const ENGINE_BINARY = browserWasmPath('evb-engine.wasm').slice(1);
 const THREADED_BINARY = browserWasmPath('evb-engine-threads.wasm').slice(1);
@@ -123,6 +130,38 @@ describe('Yandex mirror public verification', () => {
             ),
         ).rejects.toThrow(`Public asset mismatch: ${ENGINE_BINARY}`);
         expect(published).toEqual([]);
+    });
+
+    it('reads upload responses to their end, because a cancelled one resets its HTTP/2 stream', async () => {
+        const cancelled: string[] = [];
+        const read: string[] = [];
+        const reply = (status: number, method: string) =>
+            new Response(
+                new ReadableStream(
+                    {
+                        pull(controller) {
+                            controller.enqueue(new TextEncoder().encode('<reply/>'));
+                            controller.close();
+                            read.push(method);
+                        },
+                        cancel() {
+                            cancelled.push(method);
+                        },
+                    },
+                    { highWaterMark: 0 },
+                ),
+                { status },
+            );
+        const publisher = createMirrorPublisher(
+            async (method) => reply(method === 'GET' ? 404 : 200, method),
+            'mirror',
+            'https://mirror.example',
+        );
+
+        await publisher.put({ key: '_nuxt/app.js', body: Buffer.from('app'), sha256: 'a'.repeat(64) });
+
+        expect(cancelled).toEqual([]);
+        expect(read).toEqual(['GET', 'PUT']);
     });
 
     it('runs sliding concurrency without chunk barriers, preserves output order, and stops dispatching after an error', async () => {
