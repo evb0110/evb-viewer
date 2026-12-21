@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px, rgba,
+    SharedString, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -615,7 +615,7 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x141c254f))
+            .bg(theme.scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
