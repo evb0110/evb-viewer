@@ -92,9 +92,7 @@ jobs:
           ref: main
           persist-credentials: false
           filter: blob:none
-          sparse-checkout: |
-            scripts/ci/prune-main-caches.mjs
-            scripts/ci/lanes.ts
+          sparse-checkout: scripts/ci
 
       - name: Prune superseded main Rust caches
         env:

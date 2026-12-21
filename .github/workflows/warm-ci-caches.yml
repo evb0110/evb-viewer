@@ -63,9 +63,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout: |
-            package.json
-            scripts/ci/lanes.ts
+          sparse-checkout: scripts/ci
 
       - name: Scope cache warmers
         id: scope
