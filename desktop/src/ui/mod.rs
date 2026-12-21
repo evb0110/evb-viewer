@@ -5,6 +5,7 @@ pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
+pub mod icon_button;
 pub mod markdown;
 pub mod menu;
 pub mod menu_bar;
@@ -22,6 +23,8 @@ pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
+#[allow(unused_imports)]
+pub use icon_button::IconButton;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
 #[allow(unused_imports)]
@@ -38,7 +41,8 @@ pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
 };
-pub use tooltip::tooltip;
+#[allow(unused_imports)]
+pub use tooltip::{TOOLTIP_DELAY, dismiss_active_tooltips, tooltip, tooltip_with_detail};
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
