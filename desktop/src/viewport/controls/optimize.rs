@@ -783,24 +783,23 @@ impl Viewer {
             return;
         };
         dialog.preview = None;
+        let made = made.unwrap_or_default();
         let target = destination.clone();
         let task = cx.background_executor().spawn(async move {
             // The candidate's scratch lives until the copy is written.
-            optimize::save_copy(&candidate.output.path, &target, &source).map(|()| *candidate)
+            let written = optimize::save_copy(&candidate.output.path, &target, &source);
+            (written.map(|()| *candidate), source)
         });
         cx.spawn(async move |this, cx| {
-            let written = task.await;
+            let (written, source) = task.await;
             let _ = this.update(cx, |viewer, cx| match written {
-                Ok(candidate) => {
-                    viewer.record(
-                        json!({"event": "optimize-saved", "original": candidate.original,
-                        "optimized": candidate.optimized,
-                        "name": destination.file_name().unwrap_or_default().to_string_lossy()}),
-                    );
-                    viewer.controls.dialog = None;
-                    // The tab continues with the smaller file; the source stays as it was.
-                    viewer.open(destination, cx);
-                }
+                Ok(candidate) => viewer.optimize_written(
+                    (candidate.original, candidate.optimized),
+                    made,
+                    &source,
+                    destination,
+                    cx,
+                ),
                 Err(error) => {
                     viewer.record(json!({"event": "optimize-save-failed", "code": error.code}));
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
@@ -812,6 +811,47 @@ impl Viewer {
             });
         })
         .detach();
+    }
+
+    /// The copy of `source` at generation `made` is on disk.
+    fn optimize_written(
+        &mut self,
+        sizes: (u64, u64),
+        made: u64,
+        source: &std::path::Path,
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let (original, optimized) = sizes;
+        self.record(
+            json!({"event": "optimize-saved", "original": original, "optimized": optimized,
+            "name": destination.file_name().unwrap_or_default().to_string_lossy()}),
+        );
+        let current = self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            candidate_is_current(
+                Some(made),
+                shared.generation,
+                shared.dirty(),
+                &shared.destination(),
+                source,
+            )
+        });
+        if current {
+            self.controls.dialog = None;
+            // The tab continues with the smaller file; the source stays as it was.
+            self.open(destination, cx);
+            return;
+        }
+        // Edited meanwhile: the copy is saved, and the tab keeps the edits.
+        let sizes = text(cx, "optimizePdf.savedSizes")
+            .replace("{original}", &optimize::size(original))
+            .replace("{optimized}", &optimize::size(optimized))
+            .replace("{percent}", &optimize::reduction(original, optimized));
+        if let Some((_, dialog)) = self.optimize_dialog() {
+            dialog.state = State::Notice("optimizePdf.successTitle", sizes, None);
+        }
+        cx.notify();
     }
 
     pub(super) fn optimize_overlay(
@@ -1314,5 +1354,31 @@ mod tests {
             !candidate_is_current(Some(4), 4, false, Path::new("/tmp/other.pdf"), &src),
             "destination change while chooser was open must refuse save"
         );
+    }
+
+    #[gpui::test]
+    fn a_copy_saved_after_an_edit_leaves_the_tab_on_its_document(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-stale", cx);
+        let path = |cx: &App| view.read(cx).shared().unwrap().read(cx).destination();
+        let source = cx.read(path);
+        let copy = dir.join("sample-optimized.pdf");
+        std::fs::copy(&source, &copy).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                // The document moved on while the copy was written.
+                viewer.optimize_written((200, 100), generation + 1, &source, copy.clone(), cx);
+                let (_, dialog) = viewer.optimize_dialog().expect("the report");
+                assert!(matches!(
+                    &dialog.state,
+                    State::Notice("optimizePdf.successTitle", message, None)
+                        if message.contains("50%")
+                ));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(path), source);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

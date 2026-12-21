@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use futures::{StreamExt, channel::oneshot};
-use gpui::{App, Context};
+use gpui::Context;
 use serde_json::json;
 
 const PREFS_DEBOUNCE_MS: u64 = 300;
@@ -378,36 +378,61 @@ impl SharedDocument {
                 if document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                match saved {
-                    Ok(saved) => {
-                        document.scan.load_state = LoadState::Loaded;
-                        document.scan.sha256 = sha256;
-                        if let Some(saved) = saved {
-                            let loaded = saved.options_for(document.scan.sha256.as_deref());
-                            document.scan.apply_loaded(loaded);
-                        }
-                        session::log(
-                            json!({"event": "scan-settings-read", "known": document.scan.sha256.is_some(),
-                                "pages": document.scan.options.page_overrides.len()}),
-                            cx,
-                        );
-                        if document.scan.has_pending_prefs() {
-                            document.schedule_scan_save(cx);
-                        }
-                    }
-                    Err(error) => {
-                        document.scan.load_state = LoadState::Failed;
-                        session::log(
-                            json!({"event": "scan-settings-read-failed", "error": error.to_string()}),
-                            cx,
-                        );
-                    }
-                }
+                document.finish_scan_load(sha256, saved, cx);
                 document.ensure_scan_detection(pages, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn finish_scan_load(
+        &mut self,
+        sha256: Option<String>,
+        saved: std::io::Result<Option<preferences::Saved>>,
+        cx: &mut Context<Self>,
+    ) {
+        match saved {
+            Ok(saved) => {
+                self.scan.load_state = LoadState::Loaded;
+                self.scan.sha256 = sha256;
+                if let Some(saved) = saved {
+                    let loaded = saved.options_for(self.scan.sha256.as_deref());
+                    self.scan.apply_loaded(loaded);
+                }
+                session::log(
+                    json!({"event": "scan-settings-read", "known": self.scan.sha256.is_some(),
+                        "pages": self.scan.options.page_overrides.len()}),
+                    cx,
+                );
+                if self.scan.has_pending_prefs() {
+                    self.schedule_scan_save(cx);
+                }
+            }
+            Err(error) => {
+                self.scan.load_state = LoadState::Failed;
+                session::log(
+                    json!({"event": "scan-settings-read-failed", "error": error.to_string()}),
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// A flush cannot wait for the background read: an edit made before it
+    /// finished is merged with the saved choices now, so it can be written.
+    fn load_for_flush(&mut self, cx: &mut Context<Self>) {
+        if self.scan.load_state == LoadState::Loaded
+            || self.scan.prefs_dirty <= self.scan.prefs_saved
+        {
+            return;
+        }
+        let Some(profile) = session::profile(cx) else {
+            return;
+        };
+        let sha256 = preferences::sha256(&self.view_path()).ok();
+        let saved = preferences::load(&profile, preferences::now_ms()).map(Some);
+        self.finish_scan_load(sha256, saved, cx);
     }
 
     /// Marks the choices dirty and writes them once edits rest, so a run of steps writes once.
@@ -512,7 +537,15 @@ impl SharedDocument {
     /// Cancels any debounce timer and writes pending scan preferences immediately.
     pub fn flush_scan_preferences(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
+        self.load_for_flush(cx);
         self.scan.saves += 1;
+        // Unreadable saved choices are left alone, and the edit stays unwritten.
+        if self.scan.load_state == LoadState::Failed
+            && self.scan.prefs_dirty > self.scan.prefs_saved
+        {
+            let _ = tx.send(false);
+            return rx;
+        }
         if session::profile(cx).is_none()
             || (!self.scan.has_pending_prefs() && !self.scan.prefs_writing)
         {
@@ -526,7 +559,8 @@ impl SharedDocument {
 
     /// Synchronous flush when the document's last view detaches so closing within the 300 ms
     /// debounce never drops edits (PR-S03).
-    pub fn flush_scan_preferences_sync(&mut self, cx: &App) {
+    pub fn flush_scan_preferences_sync(&mut self, cx: &mut Context<Self>) {
+        self.load_for_flush(cx);
         self.scan.saves += 1;
         if !self.scan.has_pending_prefs() {
             return;
@@ -589,7 +623,7 @@ mod tests {
         scan::settings::{Binarization, LayoutMode, Options, PageLayout},
         workspace::recent::Recent,
     };
-    use gpui::AppContext;
+    use gpui::{App, AppContext};
     use std::fs;
 
     fn install_test_session(profile: std::path::PathBuf, cx: &mut App) {
@@ -670,6 +704,57 @@ mod tests {
         assert!(!on_disk.crop);
         assert_eq!(on_disk.page(2).rotation_degrees, 90);
         assert!(on_disk.page(3).excluded);
+    }
+
+    #[gpui::test]
+    fn a_flush_during_the_load_writes_the_edit_before_it_reports_success(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, b"%PDF-1.4 synthetic early flush bytes").unwrap();
+        let hash = preferences::sha256(&pdf).unwrap();
+        let stored = Options {
+            binarization: Binarization::Wolf,
+            ..Default::default()
+        };
+        preferences::update(&profile, &stored, Some(&hash), 1_000.0).unwrap();
+        let on_disk = || {
+            preferences::load(&profile, 2_000.0)
+                .unwrap()
+                .options_for(Some(&hash))
+        };
+
+        for sync in [false, true] {
+            preferences::update(&profile, &stored, Some(&hash), 1_000.0).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                cx.new(|cx| SharedDocument::new(pdf.clone(), "rev".into(), None, cx))
+            });
+            let receipt = cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.open_scan(3, cx);
+                    doc.edit_scan(3, |options| options.crop = false, cx);
+                    assert_eq!(doc.scan.load_state, LoadState::Loading);
+                    if sync {
+                        doc.flush_scan_preferences_sync(cx);
+                        None
+                    } else {
+                        Some(doc.flush_scan_preferences(cx))
+                    }
+                })
+            });
+            if let Some(mut receipt) = receipt {
+                cx.run_until_parked();
+                assert_eq!(receipt.try_recv().unwrap(), Some(true));
+            }
+            let saved = on_disk();
+            assert!(!saved.crop, "sync {sync}");
+            assert_eq!(saved.binarization, Binarization::Wolf, "sync {sync}");
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]
