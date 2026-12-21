@@ -6,8 +6,10 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { writeDesktopEngineHoldHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import {
     createAnnotatedLinkFixturePdf,
     createFixturePath,
@@ -173,7 +175,9 @@ async function waitForCloseTabState(session: IElectronE2ESession): Promise<IClos
     return state;
 }
 
-const djvuFixture = resolveDjvuFixturePath();
+const djvuFixture = resolveDjvuFixturePath({
+    corpusFixturePath: resolve(process.cwd(), 'tests', 'fixtures', 'djvu', 'sources', 'browser-tiff-5-pages.djvu'),
+});
 const runDjvuSmokeOrSkip = selectFixtureDescribe(describe, djvuFixture);
 
 async function readViewerSmokeSnapshot(session: IElectronE2ESession) {
@@ -1288,13 +1292,33 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
         }
 
         const destinationPath = resolve(process.cwd(), '.devkit', 'tmp', `djvu-conversion-modal-${Date.now()}.pdf`);
+        const holdDir = mkdtempSync(join(tmpdir(), 'evb-viewer-smoke-djvu-hold-'));
+        const armed = join(holdDir, 'armed');
+        const held = join(holdDir, 'held');
+        const released = join(holdDir, 'released');
+        writeFileSync(armed, 'hold djvu-to-pdf result during modal cancel and tab switch');
+        const holdEnv = writeDesktopEngineHoldHook(join(holdDir, 'djvu-hold.cjs'), {
+            armedPath: armed,
+            heldPath: held,
+            releasedPath: released,
+            operations: ['djvu-to-pdf'],
+            consumeArmed: false,
+            onlyOnSuccess: true,
+        });
         mkdirSync(dirname(destinationPath), { recursive: true });
-        onTestFinished(() => rm(destinationPath, { force: true }));
+        onTestFinished(async () => {
+            writeFileSync(released, 'release djvu-to-pdf hold on teardown');
+            await rm(destinationPath, { force: true });
+            rmSync(holdDir, { recursive: true, force: true });
+        });
 
         session = await sessionFixture.restart({
             clean: true,
             sessionName: () => `e2e-djvu-conversion-modal-${Date.now()}`,
-            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destinationPath },
+            extraEnv: {
+                EVB_E2E_SAVE_DIALOG_PATH: destinationPath,
+                ...holdEnv,
+            },
         });
 
         await session.page.setViewport(DJVU_VIDEO_LIKE_VIEWPORT);

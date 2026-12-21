@@ -15,7 +15,7 @@ import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userI
 
 const PAGE_JUMP_PDF_ENV_VAR = 'EVB_E2E_PAGE_JUMP_PDF_PATH';
 const PAGE_JUMP_PDF_OVERRIDE = process.env[PAGE_JUMP_PDF_ENV_VAR]?.trim() ?? null;
-const GENERATED_PAGE_JUMP_PAGE_COUNT = 431;
+const GENERATED_PAGE_JUMP_PAGE_COUNT = 24;
 const TRACE_OUTPUT_PATH = resolve(process.cwd(), '.devkit', 'pdf-page-100-jump-trace.json');
 const NEXT_PREV_TRACE_OUTPUT_PATH = resolve(process.cwd(), '.devkit', 'pdf-next-prev-10-to-7-trace.json');
 interface IVisiblePageState {

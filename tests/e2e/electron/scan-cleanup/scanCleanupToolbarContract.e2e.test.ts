@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, describe, expect, it } from 'vitest';
 import type { Page } from 'puppeteer-core';
-import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { encodePng } from '@scripts/lib/raster-io-codec.mjs';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { activateWorkspaceTab } from '@tests/e2e/electron/helpers/workspaceTabs';
 import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
-import { copyProjectFixture, readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
+import { readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { installCommittedSurfaceSampler, stopCommittedSurfaceSampler } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
 import {
@@ -21,45 +23,105 @@ import {
 import { readWorkspaceStateValues, waitForWorkspaceToolbarIdle } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR } from '@contracts/scan-cleanup/toolbarSelectors';
 
-describe('scan cleanup completion Save As', () => {
-    const startCleanupSession = async (savedPath: string, sourcePath: string) => {
-        const session = await startElectronE2ESession(`e2e-scan-cleanup-save-as-${Date.now()}`, {
-            clean: true,
-            initialOpenPaths: [sourcePath],
-            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: savedPath },
-        });
-        try {
-            const { page } = session;
-            await waitForPdfLoaded(page, 90_000);
-            await waitForViewerInteractive(page, 90_000);
-            await clickVisibleToolbarButton(page, 'Clean up scan…');
-            await page.waitForSelector('.scan-cleanup-surface', {
-                timeout: 10_000,
-                visible: true,
-            });
-            await waitForFunctionInPage(
-                page,
-                (primaryActionSelector: string) => {
-                    const action = document.querySelector<HTMLButtonElement>(primaryActionSelector);
-                    return action?.disabled === false && (action.textContent ?? '').includes('Clean up');
-                },
-                { timeout: 120_000 },
-                SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
-            );
-            await clickAsUser(page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
-            await waitForFunctionInPage(
-                page,
-                () =>
-                    Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]')).some(
-                        (title) => (title.textContent ?? '').trim() === 'Scan cleanup complete',
-                    ),
-                { timeout: 180_000 },
-            );
-            return session;
-        } catch (error) {
-            await session.stop({ preserveArtifacts: true });
-            throw error;
+async function createLightweightTwoPageScanPdf(outputPath: string) {
+    const pdf = await PDFDocument.create();
+    pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
+    pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
+    // Two distinct lightweight scanned pages (portrait + slightly tinted verso)
+    // keep cleanup deterministic and fast while exercising multi-page output.
+    const specs = [
+        { width: 420, height: 560, paper: 236, accent: [175, 42, 42] as const },
+        { width: 420, height: 560, paper: 226, accent: [42, 130, 62] as const },
+    ];
+    for (const [pageIndex, spec] of specs.entries()) {
+        const data = new Uint8Array(spec.width * spec.height * 3);
+        const paperRow = new Uint8Array(spec.width * 3);
+        const inkRow = new Uint8Array(spec.width * 3);
+        const markerRow = new Uint8Array(spec.width * 3);
+        for (let x = 0; x < spec.width; x += 1) {
+            const shade = spec.paper + Math.floor((12 * x) / spec.width);
+            const ink = x > 44 && x < 372 - pageIndex * 24 && x % 19 < 12;
+            const marker = x > 50 + pageIndex * 40 && x < 140 + pageIndex * 40;
+            for (let channel = 0; channel < 3; channel += 1) {
+                paperRow[x * 3 + channel] = shade;
+                inkRow[x * 3 + channel] = ink ? 26 + pageIndex * 10 : shade;
+                markerRow[x * 3 + channel] = marker ? spec.accent[channel]! : shade;
+            }
         }
+        for (let y = 0; y < spec.height; y += 1) {
+            const isInk = y > 90 && y < 480 && y % 26 < 6;
+            const isMarker = y > 32 && y < 62;
+            data.set(isInk ? inkRow : isMarker ? markerRow : paperRow, y * spec.width * 3);
+        }
+        const image = await pdf.embedPng(
+            encodePng({
+                width: spec.width,
+                height: spec.height,
+                data,
+                channels: 3,
+                depth: 8,
+            }),
+        );
+        pdf.addPage([210, 280]).drawImage(image, {
+            x: 0,
+            y: 0,
+            width: 210,
+            height: 280,
+        });
+    }
+    writeFileSync(outputPath, await pdf.save());
+    return outputPath;
+}
+
+describe('scan cleanup completion Save As', () => {
+    const saveDir = join(tmpdir(), `scan-cleanup-save-as-suite-${Date.now()}-${process.pid}`);
+    const savedPath = join(saveDir, 'saved-from-toast.pdf');
+    mkdirSync(saveDir, { recursive: true });
+    const sessionFixture = createElectronE2ESessionFixture({
+        sessionName: () => `e2e-scan-cleanup-save-as-${Date.now()}`,
+        restartBeforeEach: false,
+        extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: savedPath },
+    });
+
+    afterAll(async () => {
+        await sessionFixture.stop();
+        await rm(saveDir, {
+            recursive: true,
+            force: true,
+        });
+    });
+
+    const runCleanupToToast = async (sourcePath: string) => {
+        rmSync(savedPath, { force: true });
+        const session = await sessionFixture.resetForE2E();
+        const { page } = session;
+        await openPdfInApp(page, sourcePath, 90_000);
+        await waitForPdfLoaded(page, 90_000);
+        await waitForViewerInteractive(page, 90_000);
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
+        await page.waitForSelector('.scan-cleanup-surface', {
+            timeout: 10_000,
+            visible: true,
+        });
+        await waitForFunctionInPage(
+            page,
+            (primaryActionSelector: string) => {
+                const action = document.querySelector<HTMLButtonElement>(primaryActionSelector);
+                return action?.disabled === false && (action.textContent ?? '').includes('Clean up');
+            },
+            { timeout: 120_000 },
+            SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
+        );
+        await clickAsUser(page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
+        await waitForFunctionInPage(
+            page,
+            () =>
+                Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]')).some(
+                    (title) => (title.textContent ?? '').trim() === 'Scan cleanup complete',
+                ),
+            { timeout: 180_000 },
+        );
+        return session;
     };
     const clickToastSaveAs = (page: Page) =>
         clickFoundAsUser(
@@ -73,10 +135,8 @@ describe('scan cleanup completion Save As', () => {
         );
 
     it('refuses a reopened file at the completed output path', async () => {
-        const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-reopened-save-as-'));
-        const savedPath = join(scratch, 'must-not-save-replacement.pdf');
-        const sourcePath = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'scan-cleanup-reopened-source.pdf');
-        const session = await startCleanupSession(savedPath, sourcePath);
+        const sourcePath = await createLightweightTwoPageScanPdf(join(saveDir, `scan-cleanup-reopened-source-${Date.now()}.pdf`));
+        const session = await runCleanupToToast(sourcePath);
         try {
             const outputPath = (await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath;
             if (typeof outputPath !== 'string') {
@@ -115,23 +175,25 @@ describe('scan cleanup completion Save As', () => {
                     saved: false,
                 });
         } finally {
-            await session.stop();
-            await rm(scratch, {
-                recursive: true,
-                force: true,
-            });
+            await rm(sourcePath, { force: true });
         }
     });
 
     it('saves the cleaned output, not the tab that is active when the toast is clicked', async () => {
         for (const leaveDuringSave of [false, true]) {
-            const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-save-as-'));
-            const savedPath = join(scratch, 'saved-from-toast.pdf');
-            const sourcePath = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'scan-cleanup-save-as-source.pdf');
+            const sourcePath = await createLightweightTwoPageScanPdf(
+                join(saveDir, `scan-cleanup-save-as-source-${leaveDuringSave ? 'leave' : 'stay'}-${Date.now()}.pdf`),
+            );
             const sourceSha = createHash('sha256').update(readFileSync(sourcePath)).digest('hex');
-            let session: Awaited<ReturnType<typeof startCleanupSession>> | undefined;
+            let session: Awaited<ReturnType<typeof runCleanupToToast>> | undefined;
+            const settlementErrors: string[] = [];
+            const onConsole = (message: { text(): string }) => {
+                if (/recovery settlement failed|Recovery protection is unavailable/u.test(message.text())) {
+                    settlementErrors.push(message.text());
+                }
+            };
             try {
-                session = await startCleanupSession(savedPath, sourcePath);
+                session = await runCleanupToToast(sourcePath);
                 await setTabMemoryPolicyForE2E(session.page, 'aggressive');
                 const outputPath = (await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath;
                 if (typeof outputPath !== 'string' || !outputPath.endsWith('— cleaned.pdf')) {
@@ -144,12 +206,7 @@ describe('scan cleanup completion Save As', () => {
                 } else {
                     await waitForPdfLoaded(session.page, 30_000);
                 }
-                const settlementErrors: string[] = [];
-                session.page.on('console', (message) => {
-                    if (/recovery settlement failed|Recovery protection is unavailable/u.test(message.text())) {
-                        settlementErrors.push(message.text());
-                    }
-                });
+                session.page.on('console', onConsole);
                 // The continuous oracle starts after the output paints; the
                 // navigation variant also records its intentional tab changes.
                 await installCommittedSurfaceSampler(session.page, { sampleCanvasPixels: true });
@@ -196,12 +253,9 @@ describe('scan cleanup completion Save As', () => {
                     expect.soft(blankFrames, 'Save As must keep the cleaned page visible throughout publication').toEqual([]);
                 }
             } finally {
-                await session?.stop({ preserveArtifacts: true });
+                session?.page.off('console', onConsole);
                 await rm(sourcePath, { force: true });
-                await rm(scratch, {
-                    recursive: true,
-                    force: true,
-                });
+                rmSync(savedPath, { force: true });
             }
         }
     });

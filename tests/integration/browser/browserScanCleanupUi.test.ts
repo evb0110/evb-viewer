@@ -522,8 +522,16 @@ describe('browser Scan Cleanup workspace', () => {
             try {
                 const page = await context.newPage();
                 const pdf = await PDFDocument.create();
-                for (let index = 0; index < 12; index += 1) {
-                    pdf.addPage([612, 792]).drawText(`Cleanup page ${String(index + 1)}`, { x: 60, y: 700 });
+                const pageSizes: ReadonlyArray<readonly [number, number]> = [
+                    [612, 792],
+                    [792, 612],
+                    [420, 595],
+                    [612, 792],
+                    [595, 842],
+                    [612, 792],
+                ];
+                for (const [index, [width, height]] of pageSizes.entries()) {
+                    pdf.addPage([width, height]).drawText(`Cleanup page ${String(index + 1)}`, { x: 60, y: height - 92 });
                 }
                 await openPdfFromChooser(page, {
                     name: 'compact-cleanup.pdf',
@@ -580,7 +588,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await controls.getByRole('button', { name: 'Pages', exact: true }).tap();
                 const sourcePages = controls.getByRole('grid', { name: 'Source pages' });
                 await sourcePages.waitFor({ state: 'visible' });
-                expect(await sourcePages.getAttribute('aria-rowcount')).toBe('12');
+                expect(await sourcePages.getAttribute('aria-rowcount')).toBe('6');
                 const selectedRow = sourcePages.getByRole('row', { name: 'Go to page 1', exact: true, selected: true });
                 await selectedRow.waitFor({ state: 'visible' });
                 const pageToggle = selectedRow.getByRole('gridcell').getByRole('switch').first();

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import { decodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId } from '@contracts/shared';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { writeDesktopEngineHoldHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { readPdfAnnotationIndex } from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
 import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
@@ -22,10 +23,10 @@ import {
 } from '@tests/e2e/electron/helpers/viewerCore';
 import { activateWorkspaceTab, createNewWorkspaceTab } from '@tests/e2e/electron/helpers/workspaceTabs';
 
-// Eighty 500 dpi JB2 pages of a real Syriac edition (Wright, 1898) keep the
-// conversion running for seconds after the tab goes cold.
-const sourcePath = resolve('tests/fixtures/electron/djvu-fixtures/eusebius-syriac-1898-80-pages.djvu');
-const SOURCE_PAGE_COUNT = 80;
+// Lightweight 5-page DjVu held deterministically at its engine result boundary
+// so the tab goes cold mid-conversion without burning time on an 80-page scan.
+const sourcePath = resolve('tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu');
+const SOURCE_PAGE_COUNT = 5;
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const sourceSha = sha256(sourcePath);
 
@@ -106,69 +107,89 @@ describe('DjVu conversion lifecycle', () => {
 
     // Issue 979: a New Tab that makes the converting tab cold must not discard its conversion.
     it('saves the conversion of a tab made cold by New Tab and shows it when the tab returns', async () => {
+        const armed = join(switchRoot, 'djvu-convert.armed');
+        const held = join(switchRoot, 'djvu-convert.held');
+        const released = join(switchRoot, 'djvu-convert.released');
+        writeFileSync(armed, 'hold djvu-to-pdf result until converting tab goes cold');
+        const holdEnv = writeDesktopEngineHoldHook(join(switchRoot, 'djvu-convert-hold.cjs'), {
+            armedPath: armed,
+            heldPath: held,
+            releasedPath: released,
+            operations: ['djvu-to-pdf'],
+            consumeArmed: true,
+            onlyOnSuccess: true,
+        });
         // Its own app: an earlier test's session may run with the image combiner off.
         const session = await sessions.start({
             clean: true,
             sessionName: () => `e2e-djvu-lifecycle-switch-${Date.now()}`,
-            extraEnv: conversionEnv(switchRoot),
+            extraEnv: {
+                ...conversionEnv(switchRoot),
+                ...holdEnv,
+            },
         });
         const savePath = join(switchRoot, 'converted.pdf');
-        // Warm cap 0: the inactive DjVu tab's viewer unmounts.
-        await setTabMemoryPolicyForE2E(session.page, 'aggressive');
-        await startConversion(session, switchRoot);
-        const djvuTabId = await readActiveTabId(session.page);
+        try {
+            // Warm cap 0: the inactive DjVu tab's viewer unmounts.
+            await setTabMemoryPolicyForE2E(session.page, 'aggressive');
+            await startConversion(session, switchRoot);
+            const djvuTabId = await readActiveTabId(session.page);
 
-        await createNewWorkspaceTab(session);
-        const newTabId = await readActiveTabId(session.page);
-        expect(newTabId).not.toBe(djvuTabId);
-        await waitForFunctionInPage(
-            session.page,
-            (tabId: string) => document.querySelector(`.workspace-host[data-workspace-tab-id="${CSS.escape(tabId)}"]`) === null,
-            { timeout: 30_000 },
-            djvuTabId,
-        );
-        expect(listExportScratch(switchRoot), 'the conversion is still running when its tab goes cold').not.toEqual([]);
+            await createNewWorkspaceTab(session);
+            const newTabId = await readActiveTabId(session.page);
+            expect(newTabId).not.toBe(djvuTabId);
+            await waitForFunctionInPage(
+                session.page,
+                (tabId: string) => document.querySelector(`.workspace-host[data-workspace-tab-id="${CSS.escape(tabId)}"]`) === null,
+                { timeout: 30_000 },
+                djvuTabId,
+            );
+            expect(listExportScratch(switchRoot), 'the conversion is still running when its tab goes cold').not.toEqual([]);
+            writeFileSync(released, 'release djvu-to-pdf result after tab went cold');
 
-        await expect
-            .poll(() => listExportScratch(switchRoot), {
-                timeout: 420_000,
-                interval: 1_000,
-            })
-            .toEqual([]);
-        expect(existsSync(savePath), 'the finished conversion left a PDF at the chosen path').toBe(true);
-        const savedBytes = readFileSync(savePath);
-        expect(savedBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
-        expect(savedBytes.subarray(-1024).toString('latin1')).toContain('%%EOF');
-        expect((await readPdfAnnotationIndex(savePath)).pageCount).toBe(SOURCE_PAGE_COUNT);
-        expect(sha256(sourcePath)).toBe(sourceSha);
-        // The cold tab adopts the saved PDF, its title naming it, while the new tab stays selected.
-        await waitForFunctionInPage(
-            session.page,
-            (args: { tabId: string; newTabId: string; fileName: string }) => {
-                const tab = document.querySelector<HTMLElement>(`.tab-list .tab[data-tab-id="${CSS.escape(args.tabId)}"]`);
-                const newTab = document.querySelector<HTMLElement>(`.tab-list .tab[data-tab-id="${CSS.escape(args.newTabId)}"]`);
-                return (
-                    tab?.querySelector('.tab-label')?.textContent?.trim() === args.fileName &&
-                    tab.getAttribute('aria-selected') !== 'true' &&
-                    newTab?.getAttribute('aria-selected') === 'true'
-                );
-            },
-            { timeout: 30_000 },
-            {
-                tabId: djvuTabId,
-                newTabId,
-                fileName: basename(savePath),
-            },
-        );
-        // Finishing in the background does not take the reader away from the new tab.
-        expect(await readActiveTabId(session.page)).toBe(newTabId);
+            await expect
+                .poll(() => listExportScratch(switchRoot), {
+                    timeout: 120_000,
+                    interval: 250,
+                })
+                .toEqual([]);
+            expect(existsSync(savePath), 'the finished conversion left a PDF at the chosen path').toBe(true);
+            const savedBytes = readFileSync(savePath);
+            expect(savedBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+            expect(savedBytes.subarray(-1024).toString('latin1')).toContain('%%EOF');
+            expect((await readPdfAnnotationIndex(savePath)).pageCount).toBe(SOURCE_PAGE_COUNT);
+            expect(sha256(sourcePath)).toBe(sourceSha);
+            // The cold tab adopts the saved PDF, its title naming it, while the new tab stays selected.
+            await waitForFunctionInPage(
+                session.page,
+                (args: { tabId: string; newTabId: string; fileName: string }) => {
+                    const tab = document.querySelector<HTMLElement>(`.tab-list .tab[data-tab-id="${CSS.escape(args.tabId)}"]`);
+                    const newTab = document.querySelector<HTMLElement>(`.tab-list .tab[data-tab-id="${CSS.escape(args.newTabId)}"]`);
+                    return (
+                        tab?.querySelector('.tab-label')?.textContent?.trim() === args.fileName &&
+                        tab.getAttribute('aria-selected') !== 'true' &&
+                        newTab?.getAttribute('aria-selected') === 'true'
+                    );
+                },
+                { timeout: 30_000 },
+                {
+                    tabId: djvuTabId,
+                    newTabId,
+                    fileName: basename(savePath),
+                },
+            );
+            // Finishing in the background does not take the reader away from the new tab.
+            expect(await readActiveTabId(session.page)).toBe(newTabId);
 
-        await activateWorkspaceTab(session, 0);
-        expect(await readActiveTabId(session.page)).toBe(djvuTabId);
-        await waitForActiveDocumentSource(session.page, savePath, 120_000);
-        await waitForPdfLoaded(session.page, 120_000);
-        expect((await readToolbarPageIndicator(session.page)).totalPagesText).toContain(String(SOURCE_PAGE_COUNT));
-        expect(await session.page.$('.editor-pane.is-active .djvu-banner')).toBeNull();
+            await activateWorkspaceTab(session, 0);
+            expect(await readActiveTabId(session.page)).toBe(djvuTabId);
+            await waitForActiveDocumentSource(session.page, savePath, 120_000);
+            await waitForPdfLoaded(session.page, 120_000);
+            expect((await readToolbarPageIndicator(session.page)).totalPagesText).toContain(String(SOURCE_PAGE_COUNT));
+            expect(await session.page.$('.editor-pane.is-active .djvu-banner')).toBeNull();
+        } finally {
+            writeFileSync(released, 'ensure djvu-to-pdf hold releases on teardown');
+        }
     });
 
     // The app's temp folder is tmpfs and the destination is on another device, as

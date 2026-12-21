@@ -102,17 +102,17 @@ describe('Electron E2E - page numbering start limit', () => {
 
     it('keeps the label of a page the edit did not touch when one page is renumbered and saved', async () => {
         const { page } = sessions.getSession();
-        const fixture = await createPageLabelRangesFixturePdf(`page-label-untouched-${Date.now()}.pdf`, 150, [
+        const fixture = await createPageLabelRangesFixturePdf(`page-label-untouched-${Date.now()}.pdf`, 6, [
             {
                 startPage: 1,
                 style: 'A',
-                startNumber: 1,
+                startNumber: 109,
             },
         ]);
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openPagesPanel(page);
-        // Page 110 is "FFFFF" and page 111 "GGGGG" before the edit; only page 110 gets a decimal label.
+        // Page 2 is "FFFFF" (110) and page 3 "GGGGG" (111) before the edit; only page 2 gets a decimal label.
         await clickAsUser(page, '#page-label-style-input');
         await clickFoundAsUser(
             page,
@@ -124,7 +124,7 @@ describe('Electron E2E - page numbering start limit', () => {
             { description: 'Decimal numbering style' },
         );
         await clickAsUser(page, '#page-label-range-input');
-        await page.keyboard.type('110');
+        await page.keyboard.type('2');
         await expect
             .poll(
                 () => page.$eval(`${PAGES_PANEL} .pdf-sidebar-pages-primary-button`, (button) => (button as HTMLButtonElement).disabled),
@@ -134,14 +134,14 @@ describe('Electron E2E - page numbering start limit', () => {
         // Setup only: the typed range can push Apply below the sidebar's fold; the click itself is still a trusted click.
         await page.$eval(`${PAGES_PANEL} .pdf-sidebar-pages-primary-button`, (button) => button.scrollIntoView({ block: 'center' }));
         await clickAsUser(page, `${PAGES_PANEL} .pdf-sidebar-pages-primary-button`);
-        await goToPageViaToolbar(page, 111);
-        await waitForToolbarCurrentPage(page, 111);
+        await goToPageViaToolbar(page, 3);
+        await waitForToolbarCurrentPage(page, 3);
         await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, { timeout: 15_000 }).toBe('GGGGG');
         const saved = await saveViaVisibleToolbar(page, 30_000, fixture);
         expect(saved.detail.path).toBeTruthy();
         const ranges = await readSavedPageLabelRanges(fixture);
-        expect(ranges.find((range) => range.startPage === 111)).toEqual({
-            startPage: 111,
+        expect(ranges.find((range) => range.startPage === 3)).toEqual({
+            startPage: 3,
             style: '/A',
             startNumber: 111,
         });
