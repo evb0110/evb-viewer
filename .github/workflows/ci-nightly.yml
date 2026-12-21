@@ -279,10 +279,12 @@ jobs:
       matrix:
         include:
           - shard: scan-cleanup
-            cache_key: arm64-scan-cleanup
+            cache_key: arm64-native-test-fast
+            save_cache: false
             needs_pdf_tools: false
           - shard: workspace-other
-            cache_key: arm64-other
+            cache_key: arm64-native-test-fast
+            save_cache: true
             needs_pdf_tools: true
 
     steps:
@@ -371,7 +373,7 @@ jobs:
         with:
           workspaces: native -> target
           shared-key: ${{ matrix.cache_key }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save_cache }}
 
       - name: Rust tests
         env:
@@ -380,7 +382,7 @@ jobs:
           if [ "$SHARD" = "scan-cleanup" ]; then
             RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
           else
-            cargo nextest run --manifest-path native/Cargo.toml --locked --workspace --exclude evb-scan-cleanup
+            cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
           fi
 
   nightly_rust_fuzz:
@@ -1205,6 +1207,84 @@ jobs:
             .tmp/android-e2e/*.txt
           if-no-files-found: ignore
 
+  # ARM64 Linux and ARM64 Windows native desktop builds moved out of PR CI to
+  # keep 2+ GB of rarely-used target caches from evicting main's WASM/Rust
+  # caches. Run nightly without persisting target caches so regressions still
+  # surface visibly in ci-nightly-failure.
+  nightly_desktop_native_arm64:
+    name: Desktop Native ARM64 (${{ matrix.target }})
+    if: ${{ inputs.warm_caches_only != true }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /electron/features/agent/t3ModelManifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install Linux build libraries
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install the desktop toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add llvm-tools
+          rustup target add "$TARGET"
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Release build
+        run: cargo build --locked --release --target "$TARGET"
+
+      - name: Build report
+        run: node scripts/build-report.mjs --target "$TARGET"
+
   # A scheduled red nobody sees is no check at all: every scheduled run keeps
   # one ci-nightly-failure issue open while any job fails and closes it on
   # the first fully green run.
@@ -1222,6 +1302,7 @@ jobs:
       - nightly_electron_e2e_macos_extended
       - nightly_android_build
       - nightly_android_e2e
+      - nightly_desktop_native_arm64
       - warm_windows_arm64_cache
       - check_ubuntu_dependency_caches
       - warm_ubuntu_dependency_caches

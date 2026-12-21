@@ -197,7 +197,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
-          shared-key: ${{ runner.arch == 'ARM64' && 'arm64-other' || 'other' }}
+          shared-key: ${{ runner.arch == 'ARM64' && 'arm64-native-test-fast' || 'native-test-fast' }}
           save-if: 'false'
 
       - name: Restore cargo-nextest archive (read-only)
@@ -271,10 +271,10 @@ jobs:
             if [ "$INPUT_FILTER" = "evb-scan-cleanup" ]; then
               RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
             else
-              cargo nextest run --manifest-path native/Cargo.toml --locked -p "$INPUT_FILTER"
+              cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p "$INPUT_FILTER"
             fi
           else
-            cargo nextest run --manifest-path native/Cargo.toml --locked --workspace --exclude evb-scan-cleanup
+            cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
             RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
           fi
 

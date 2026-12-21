@@ -166,6 +166,10 @@ export function getCargoFingerprintEnvironment(env) {
         'SDKROOT',
     ]);
     const prefixes = ['AR_', 'CARGO_', 'EVB_CARGO_', 'CC_', 'CFLAGS_', 'CXX_', 'CXXFLAGS_', 'LDFLAGS_', 'OPENSSL_', 'PKG_CONFIG_', 'RUST'];
+    // EVB_CARGO_NODE is only the host Node executable path used to launch the
+    // rustc wrapper script (which varies between hostedtoolcache and toolchain-v1
+    // cache hits) and is not a compiler input.
+    const ignoredKeys = new Set(['EVB_CARGO_NODE']);
     // Cargo's release profile defaults to incremental=false, so CARGO_INCREMENTAL=0
     // (exported by Swatinem/rust-cache on CI cache misses) is a no-op unless
     // release incremental compilation is explicitly configured.
@@ -173,6 +177,9 @@ export function getCargoFingerprintEnvironment(env) {
     return Object.fromEntries(
         Object.entries(env)
             .filter(([key, value]) => {
+                if (ignoredKeys.has(key)) {
+                    return false;
+                }
                 if (ignoreDefaultNoIncremental && key === 'CARGO_INCREMENTAL' && value === '0') {
                     return false;
                 }

@@ -8,28 +8,40 @@ import {
 import { describe, expect, it } from 'vitest';
 
 describe('prune-main-caches classification', () => {
-    it('classifies anchored desktop-native and native Rust main cache keys', () => {
+    it('classifies anchored desktop-native, native Rust, WASM Rust, rolling, and retired main cache keys', () => {
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984')).toBe(
             'desktop-native:x86_64-unknown-linux-gnu-Linux-x64',
-        );
-        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-pc-windows-msvc-Windows_NT-arm64-3daeeec9-9d45c004')).toBe(
-            'desktop-native:aarch64-pc-windows-msvc-Windows_NT-arm64',
         );
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-apple-darwin-Darwin-arm64-5470a344-2ea39984')).toBe(
             'desktop-native:aarch64-apple-darwin-Darwin-arm64',
         );
-        expect(classifyMainRustCacheFamily('v0-rust-other-Linux-x64-0dd2f6ac-3f846d66')).toBe('native-x64:other');
+        expect(classifyMainRustCacheFamily('v0-rust-native-test-fast-Linux-x64-0dd2f6ac-3f846d66')).toBe('native-x64:native-test-fast');
         expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-catastrophe-Linux-x64-0dd2f6ac-3f846d66')).toBe(
             'native-x64:scan-cleanup-catastrophe',
         );
-        expect(classifyMainRustCacheFamily('v0-rust-arm64-other-Linux-arm64-0dd2f6ac-3f846d66')).toBe('native-arm64:arm64-other');
+        expect(classifyMainRustCacheFamily('v0-rust-windows-native-ci-Windows_NT-x64-0dd2f6ac-3f846d66')).toBe(
+            'native-win-x64:windows-native-ci',
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-arm64-native-test-fast-Linux-arm64-0dd2f6ac-3f846d66')).toBe(
+            'native-arm64:arm64-native-test-fast',
+        );
+        expect(
+            classifyMainRustCacheFamily(
+                'v2-rust-wasm-6e920e18bd86871b05a92eac61198170df7c8a17633d7c950e8ad0abd2de8c33-Linux-x64-0dd2f6ac-a6b332cc',
+            ),
+        ).toBe('rust-wasm:Linux-x64');
+        expect(classifyMainRustCacheFamily('vitest-modules-unit-app-v1-Linux-X64-abc-123')).toBe('rolling:vitest-modules-unit-app-v1');
+        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-pc-windows-msvc-Windows_NT-arm64-3daeeec9-9d45c004')).toMatch(
+            /^retired:/u,
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-other-Linux-x64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
+        expect(classifyMainRustCacheFamily('v0-rust-arm64-other-Linux-arm64-0dd2f6ac-3f846d66')).toMatch(/^retired:/u);
     });
 
     it('never classifies lookup-only WASM, apt, toolchain, pnpm, gradle, or unknown caches', () => {
         for (const key of [
             'wasm-v6-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-ffb28b57',
             'wasm-simd-oracle-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-2083514b',
-            'v2-rust-wasm-6e920e18bd86871b05a92eac61198170df7c8a17633d7c950e8ad0abd2de8c33-Linux-x64-0dd2f6ac-a6b332cc',
             'apt-debs-v2-Linux-X64-resolute-20261214.36.1-pdf-ffmpeg-47e6177f2c3f5052-5014569a',
             'toolchain-v1-Linux-X64-node-26.13.0-pnpm-none',
             'pnpm-store-v2-Linux-x64-642fc4d8058e8d73',
@@ -105,7 +117,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
                             {
                                 id: 201,
                                 ref: MAIN_REF,
-                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-11111111',
+                                key: 'v0-rust-native-test-fast-Linux-x64-0dd2f6ac-11111111',
                                 version: 'v1',
                                 size_in_bytes: 900_000_000,
                                 created_at: '2026-12-20T01:00:00Z',
@@ -113,7 +125,7 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
                             {
                                 id: 202,
                                 ref: MAIN_REF,
-                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-22222222',
+                                key: 'v0-rust-native-test-fast-Linux-x64-0dd2f6ac-22222222',
                                 version: 'v1',
                                 size_in_bytes: 910_000_000,
                                 created_at: '2026-12-20T02:00:00Z',
@@ -121,10 +133,18 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
                             {
                                 id: 203,
                                 ref: MAIN_REF,
-                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-33333333',
+                                key: 'v0-rust-native-test-fast-Linux-x64-0dd2f6ac-33333333',
                                 version: 'v1',
                                 size_in_bytes: 920_000_000,
                                 created_at: '2026-12-20T03:00:00Z',
+                            },
+                            {
+                                id: 204,
+                                ref: MAIN_REF,
+                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-44444444',
+                                version: 'v1',
+                                size_in_bytes: 724_000_000,
+                                created_at: '2026-12-20T04:00:00Z',
                             },
                         ],
                     }),
@@ -143,12 +163,12 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
         };
 
         const dry = executeMainCachePrune({ repo: CANONICAL_REPOSITORY, dryRun: true, runCommand: runner });
-        expect(dry.prunedCount).toBe(2);
+        expect(dry.prunedCount).toBe(3);
         expect(deletedIds).toEqual([]);
 
         const applied = executeMainCachePrune({ repo: CANONICAL_REPOSITORY, dryRun: false, runCommand: runner });
-        expect(applied.prunedCount).toBe(1);
+        expect(applied.prunedCount).toBe(2);
         expect(applied.alreadyGoneCount).toBe(1);
-        expect(deletedIds.sort((a, b) => a - b)).toEqual([201, 202]);
+        expect(deletedIds.sort((a, b) => a - b)).toEqual([201, 202, 204]);
     });
 });
