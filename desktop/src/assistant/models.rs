@@ -8,8 +8,13 @@
 //! longer lists falls back to its default, and an effort or speed reaches a
 //! provider only when the chosen model reports it.
 use super::providers::Driver;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effort {
@@ -37,13 +42,92 @@ pub struct Model {
 /// Electron's starting effort and speed (`ASSISTANT_DEFAULT_EFFORT`, `standard`).
 pub const DEFAULT_EFFORT: &str = "medium";
 
-/// The user's choice for one instance. Kept for the app's lifetime only:
-/// Electron's renderer selection and favorites are a disclosed reset.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The user's choice for one instance, persisted in Next's own profile (W38).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Choice {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub fast: bool,
+}
+
+/// Persisted assistant model choices and favorites in `<profile>/assistant/preferences.json` (W38).
+/// Stored strictly under Next's profile directory (D29).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preferences {
+    pub version: u32,
+    pub choices: HashMap<String, Choice>,
+    pub favorites: HashMap<String, Vec<String>>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            choices: HashMap::new(),
+            favorites: HashMap::new(),
+        }
+    }
+}
+
+impl Preferences {
+    pub fn path(profile: &Path) -> PathBuf {
+        profile.join("assistant").join("preferences.json")
+    }
+
+    pub fn load(profile: &Path) -> Self {
+        let path = Self::path(profile);
+        let Ok(bytes) = std::fs::read(path) else {
+            return Self::default();
+        };
+        let Ok(mut prefs) = serde_json::from_slice::<Self>(&bytes) else {
+            return Self::default();
+        };
+        if prefs.version != 1 {
+            return Self::default();
+        }
+        for list in prefs.favorites.values_mut() {
+            list.retain(|id| !id.trim().is_empty());
+        }
+        prefs
+    }
+
+    pub fn save(&self, profile: &Path) -> std::io::Result<()> {
+        let dir = profile.join("assistant");
+        crate::store::fsio::ensure_dir(&dir)?;
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        crate::store::fsio::write_atomic(&Self::path(profile), &bytes)
+    }
+
+    pub fn is_favorite(
+        favorites: &HashMap<String, Vec<String>>,
+        instance_id: &str,
+        model_id: &str,
+    ) -> bool {
+        favorites
+            .get(instance_id)
+            .is_some_and(|list| list.iter().any(|id| id == model_id))
+    }
+
+    pub fn toggle_favorite(
+        favorites: &mut HashMap<String, Vec<String>>,
+        instance_id: &str,
+        model_id: &str,
+    ) -> bool {
+        let list = favorites.entry(instance_id.to_owned()).or_default();
+        if let Some(index) = list.iter().position(|id| id == model_id) {
+            list.remove(index);
+            if list.is_empty() {
+                favorites.remove(instance_id);
+            }
+            false
+        } else {
+            list.push(model_id.to_owned());
+            true
+        }
+    }
 }
 
 /// What one turn passes to its provider.
@@ -664,5 +748,50 @@ mod tests {
             merged.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
             ["B", "X"]
         );
+    }
+
+    #[test]
+    fn preferences_round_trip_choices_and_favorites_across_reloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Preferences::default();
+        prefs.choices.insert(
+            "codex".into(),
+            Choice {
+                model: Some("gpt-6.1-sol".into()),
+                effort: Some("high".into()),
+                fast: true,
+            },
+        );
+        assert!(Preferences::toggle_favorite(
+            &mut prefs.favorites,
+            "codex",
+            "gpt-6.1-sol"
+        ));
+        assert!(Preferences::is_favorite(
+            &prefs.favorites,
+            "codex",
+            "gpt-6.1-sol"
+        ));
+        prefs.save(dir.path()).unwrap();
+
+        let reloaded = Preferences::load(dir.path());
+        assert_eq!(reloaded, prefs);
+        assert!(Preferences::is_favorite(
+            &reloaded.favorites,
+            "codex",
+            "gpt-6.1-sol"
+        ));
+
+        let mut updated = reloaded;
+        assert!(!Preferences::toggle_favorite(
+            &mut updated.favorites,
+            "codex",
+            "gpt-6.1-sol"
+        ));
+        assert!(!Preferences::is_favorite(
+            &updated.favorites,
+            "codex",
+            "gpt-6.1-sol"
+        ));
     }
 }

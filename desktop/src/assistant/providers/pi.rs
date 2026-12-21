@@ -254,13 +254,23 @@ fn pump(
             _ if !state.lock().unwrap().verified => continue,
             "message_update" => {
                 let delta = &message["assistantMessageEvent"];
+                let item_id = message["messageId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        delta["contentIndex"]
+                            .as_u64()
+                            .map(|index| format!("pi-block-{index}"))
+                    });
                 match delta["type"].as_str() {
-                    Some("text_delta") => {
-                        Event::Delta(delta["delta"].as_str().unwrap_or_default().to_owned())
-                    }
-                    Some("text_end") if delta["content"].is_string() => {
-                        Event::Message(delta["content"].as_str().unwrap_or_default().to_owned())
-                    }
+                    Some("text_delta") => Event::Delta {
+                        item_id,
+                        text: delta["delta"].as_str().unwrap_or_default().to_owned(),
+                    },
+                    Some("text_end") if delta["content"].is_string() => Event::Message {
+                        item_id,
+                        text: delta["content"].as_str().unwrap_or_default().to_owned(),
+                    },
                     _ => continue,
                 }
             }

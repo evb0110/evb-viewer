@@ -218,6 +218,7 @@ fn pump(
         reason
     };
     let mut checked = false;
+    let mut current_message_id: Option<String> = None;
     let reason = loop {
         let line = match received.recv() {
             Ok(Line::Text(line)) => line,
@@ -278,14 +279,22 @@ fn pump(
             }
             "stream_event" => {
                 let event = &message["event"];
-                if event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta"
+                if event["type"] == "message_start" {
+                    current_message_id = event["message"]["id"].as_str().map(str::to_owned);
+                    continue;
+                } else if event["type"] == "message_stop" {
+                    current_message_id = None;
+                    continue;
+                } else if event["type"] == "content_block_delta"
+                    && event["delta"]["type"] == "text_delta"
                 {
-                    Event::Delta(
-                        event["delta"]["text"]
+                    Event::Delta {
+                        item_id: current_message_id.clone(),
+                        text: event["delta"]["text"]
                             .as_str()
                             .unwrap_or_default()
                             .to_owned(),
-                    )
+                    }
                 } else if event["type"] == "content_block_start"
                     && event["content_block"]["type"] == "tool_use"
                 {
@@ -304,9 +313,14 @@ fn pump(
                 if text.is_empty() {
                     continue;
                 }
-                Event::Message(text)
+                let item_id = message["message"]["id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| current_message_id.clone());
+                Event::Message { item_id, text }
             }
             "result" => {
+                current_message_id = None;
                 let mut s = state.lock().unwrap();
                 s.busy = false;
                 let interrupted = std::mem::take(&mut s.interrupting);

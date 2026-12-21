@@ -1317,7 +1317,7 @@ impl Viewer {
                 status_box = status_box.child(
                     div()
                         .id("update-dialog-progress")
-                        .role(Role::ProgressBar)
+                        .role(Role::Status)
                         .aria_label(text(cx, "settings.updates"))
                         .w_full()
                         .h(px(6. * scale))
