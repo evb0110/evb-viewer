@@ -123,6 +123,25 @@ impl Frame {
         candidate(lo)
     }
 
+    /// Measure the pointer angle in physical page units, including for a
+    /// non-square page viewed sideways. Shift snaps the final orientation.
+    pub fn turn_drag(
+        self,
+        start: [f64; 2],
+        end: [f64; 2],
+        snap: bool,
+    ) -> Option<Map<String, Value>> {
+        let [cx, cy] = self.at([0., 0.]);
+        let angle = |[x, y]: [f64; 2]| ((y - cy) * self.h).atan2((x - cx) * self.w);
+        let delta = (angle(end) - angle(start)).to_degrees();
+        let target = self.rotation + delta;
+        self.turned(if snap {
+            (target / 15.).round() * 15. - self.rotation
+        } else {
+            delta
+        })
+    }
+
     pub fn turned(self, degrees: f64) -> Option<Map<String, Value>> {
         let rotation = (self.rotation + degrees).rem_euclid(360.);
         let visible = Self { rotation, ..self }.visible();

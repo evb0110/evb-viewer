@@ -84,15 +84,87 @@ impl Sketch {
 /// A raster can be placed at several orientations on the same page.
 type Orientations = [Option<Arc<RenderImage>>; 4];
 
+struct Preview {
+    source: gpui::ImageId,
+    rotation: f64,
+    extent: [u32; 2],
+    pixels: Arc<RenderImage>,
+}
+
 #[derive(Default)]
-pub(super) struct Rasters(HashMap<String, Orientations>);
+pub(super) struct Rasters {
+    turns: HashMap<String, Orientations>,
+    previews: HashMap<String, Preview>,
+}
 
 impl Rasters {
-    /// The decoded image of a pending raster; `None` while it cannot be decoded.
-    pub(super) fn get(&mut self, image: &Value, rotation: u16) -> Option<Arc<RenderImage>> {
+    /// GPUI stretches a sprite to an axis-aligned rectangle. For free turns
+    /// rotate at the placed aspect ratio first, leaving the saved bytes alone.
+    /// Keep only the latest preview per placement as the pointer moves.
+    pub(super) fn get(
+        &mut self,
+        id: &str,
+        image: &Value,
+        rotation: f64,
+        extent: [u32; 2],
+    ) -> Option<Arc<RenderImage>> {
+        let rotation = rotation.rem_euclid(360.);
+        if rotation % 90. == 0. {
+            self.previews.remove(id);
+            return self.quarter_turn(image, rotation as u16);
+        }
+        let source = self.quarter_turn(image, 0)?;
+        if let Some(preview) = self.previews.get(id)
+            && preview.source == source.id
+            && preview.rotation == rotation
+            && preview.extent == extent
+        {
+            return Some(preview.pixels.clone());
+        }
+        let size = source.size(0);
+        let input = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+            size.width.0 as u32,
+            size.height.0 as u32,
+            source.as_bytes(0)?,
+        )?;
+        let [w, h] = extent.map(|n| n.max(1) as f32);
+        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
+        let width = w * cos.abs() + h * sin.abs();
+        let height = h * cos.abs() + w * sin.abs();
+        // A screen preview stays bounded even at the highest PDF zoom.
+        let scale = (1024. / width.max(height)).min(1.);
+        let (cols, rows) = (
+            (width * scale).ceil() as u32,
+            (height * scale).ceil() as u32,
+        );
+        let rotated = image::RgbaImage::from_fn(cols, rows, |i, j| {
+            let x = ((i as f32 + 0.5) / cols as f32 - 0.5) * width;
+            let y = ((j as f32 + 0.5) / rows as f32 - 0.5) * height;
+            let u = (x * cos + y * sin) / w + 0.5;
+            let v = (y * cos - x * sin) / h + 0.5;
+            image::imageops::sample_bilinear(&input, u, v).unwrap_or(image::Rgba([0; 4]))
+        });
+        let pixels = Arc::new(RenderImage::new([image::Frame::new(rotated)]));
+        self.previews.insert(
+            id.to_owned(),
+            Preview {
+                source: source.id,
+                rotation,
+                extent,
+                pixels: pixels.clone(),
+            },
+        );
+        Some(pixels)
+    }
+
+    fn quarter_turn(&mut self, image: &Value, rotation: u16) -> Option<Arc<RenderImage>> {
         let digest = image.get("sha256")?.as_str()?;
         let index = usize::from(rotation / 90);
-        if let Some(found) = self.0.get(digest).and_then(|images| images[index].as_ref()) {
+        if let Some(found) = self
+            .turns
+            .get(digest)
+            .and_then(|images| images[index].as_ref())
+        {
             return Some(found.clone());
         }
         use base64::Engine as _;
@@ -111,7 +183,7 @@ impl Rasters {
             _ => pixels,
         });
         let decoded = Arc::new(RenderImage::new([frame]));
-        self.0.entry(digest.to_owned()).or_default()[index] = Some(decoded.clone());
+        self.turns.entry(digest.to_owned()).or_default()[index] = Some(decoded.clone());
         Some(decoded)
     }
 }
@@ -319,5 +391,42 @@ impl Viewer {
             }
             None => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_free_turn_rotates_the_preview_without_reusing_the_quarter_turn_slot() {
+        let mut png = Vec::new();
+        let pixels = image::RgbaImage::from_fn(80, 40, |x, _| {
+            if x < 40 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 255, 255])
+            }
+        });
+        pixels
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let image = crate::pilot_edit::raster(&png).unwrap();
+        let mut rasters = Rasters::default();
+        let turned = rasters.get("one", &image, 120., [80, 40]).unwrap();
+        let quarter = rasters.get("one", &image, 90., [80, 40]).unwrap();
+        assert_eq!(quarter.size(0).width.0, 40);
+        assert_eq!(quarter.size(0).height.0, 80);
+        assert_eq!(turned.as_bytes(0).unwrap()[3], 0);
+        let size = turned.size(0);
+        let sample = |u: f32, v: f32| {
+            let x = (size.width.0 as f32 * u) as usize;
+            let y = (size.height.0 as f32 * v) as usize;
+            let start = 4 * (y * size.width.0 as usize + x);
+            &turned.as_bytes(0).unwrap()[start..start + 4]
+        };
+        // BGRA. A clockwise turn puts the right (blue) half at bottom left.
+        assert_eq!(sample(0.35, 0.70), [255, 0, 0, 255]);
+        assert_eq!(sample(0.65, 0.30), [0, 0, 255, 255]);
     }
 }

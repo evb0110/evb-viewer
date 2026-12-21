@@ -21,7 +21,15 @@ use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla,
 use serde_json::{Value, json};
 
 mod eraser;
+mod placement;
 pub(super) use eraser::Eraser;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    Move,
+    Resize(Handle),
+    Rotate,
+}
 
 /// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,26 +41,31 @@ pub(super) struct Carry {
     /// Keep the original press in window coordinates until the pointer
     /// moves six logical pixels. Scrolling the page is not a drag.
     press: Option<Point<Pixels>>,
-    handle: Option<Handle>,
-    lock_aspect: bool,
+    grip: Grip,
+    shift: bool,
 }
 
 impl Carry {
     fn resize(&self, entity: &Entity, page: PageBox) -> Option<Rect> {
+        let Grip::Resize(handle) = self.grip else {
+            return None;
+        };
         Some(Frame::of(entity, page)?.resize(
-            self.handle?,
+            handle,
             self.offset(),
-            self.lock_aspect && entity.kind == Kind::PlacedImage,
+            self.shift && entity.kind == Kind::PlacedImage,
         ))
     }
 
     /// The same preview is used for an existing selection and a new paste.
     fn patch(&self, entity: &Entity, page: PageBox) -> Option<serde_json::Map<String, Value>> {
-        if self.handle.is_some() {
-            kinds::resized(entity, self.resize(entity, page)?)
-        } else {
-            let (dx, dy) = self.offset();
-            kinds::translated(entity, dx, dy)
+        match self.grip {
+            Grip::Resize(_) => kinds::resized(entity, self.resize(entity, page)?),
+            Grip::Rotate => Frame::of(entity, page)?.turn_drag(self.start, self.last, self.shift),
+            Grip::Move => {
+                let (dx, dy) = self.offset();
+                kinds::translated(entity, dx, dy)
+            }
         }
     }
 
@@ -155,8 +168,8 @@ impl Viewer {
             };
             selected
         };
-        let handle = handle_at(doc, entity, position);
-        if handle.is_none() && !placing {
+        let grip = grip_at(doc, entity, position, placing);
+        if grip == Grip::Move && !placing {
             return false;
         }
         let page_index = entity.page_index;
@@ -165,7 +178,7 @@ impl Viewer {
         };
         let page = doc.pages[page_index as usize];
         let at = marker_point(page, pdf);
-        if handle.is_none() && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
+        if grip == Grip::Move && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
             return true;
         }
         self.editor.carry = Some(Carry {
@@ -174,8 +187,8 @@ impl Viewer {
             start: at,
             last: at,
             press: Some(position),
-            handle,
-            lock_aspect: false,
+            grip,
+            shift: false,
         });
         true
     }
@@ -275,8 +288,8 @@ impl Viewer {
                 start: at,
                 last: at,
                 press: Some(position),
-                handle: None,
-                lock_aspect: false,
+                grip: Grip::Move,
+                shift: false,
             });
         }
         movable
@@ -309,8 +322,8 @@ impl Viewer {
             .pdf_point_on(carry.page_index as usize + 1, position)
         {
             carry.last = marker_point(page, pdf);
-            carry.lock_aspect = shift;
-            if carry.handle.is_none()
+            carry.shift = shift;
+            if carry.grip == Grip::Move
                 && let Some(edits) = &doc.edits
             {
                 let (dx, dy) = self
@@ -358,7 +371,7 @@ impl Viewer {
             }
             return true;
         }
-        if carry.handle.is_some() {
+        if matches!(carry.grip, Grip::Resize(_)) {
             let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
                 return true;
             };
@@ -922,18 +935,18 @@ fn paint_raster(
     let Some(frame) = Frame::of(entity, placed.page) else {
         return false;
     };
-    let rotation = (view_rotation + frame.rotation as u16) % 360;
-    let Some(image) = rasters.borrow_mut().get(&entity.fields["image"], rotation) else {
+    let corners = frame_corners(&placed, frame);
+    let extent =
+        [1, 3].map(|i| (distance(corners[0], corners[i]) * window.scale_factor()).round() as u32);
+    let Some(image) = rasters.borrow_mut().get(
+        &entity.identity.id,
+        &entity.fields["image"],
+        f64::from(view_rotation) + frame.rotation,
+        extent,
+    ) else {
         return false;
     };
-    let corners = frame_corners(&placed, frame);
-    let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
-        (a.min(f32::from(p.x)), b.max(f32::from(p.x)))
-    });
-    let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
-        (a.min(f32::from(p.y)), b.max(f32::from(p.y)))
-    });
-    let bounds = gpui::Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)));
+    let bounds = placement::enclosing(corners);
     let clip = placed.placement.bounds;
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), image, 0, false);
@@ -945,15 +958,22 @@ fn frame_corners(placed: &Placed, frame: Frame) -> [Point<Pixels>; 4] {
     [0, 2, 4, 6].map(|i| placed.window(frame.at(HANDLES[i])))
 }
 
-fn handle_at(doc: &Document, entity: &Entity, position: Point<Pixels>) -> Option<Handle> {
-    let placed = Placed::of(doc, entity)?;
-    let frame = Frame::of(entity, placed.page)?;
+fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bool) -> Grip {
+    let Some(placed) = Placed::of(doc, entity) else {
+        return Grip::Move;
+    };
+    let Some(frame) = Frame::of(entity, placed.page) else {
+        return Grip::Move;
+    };
+    if placing && placement::rotate_handle(&placed, frame).contains(&position) {
+        return Grip::Rotate;
+    }
     HANDLES
         .into_iter()
         .map(|handle| (handle, distance(position, placed.window(frame.at(handle)))))
         .filter(|(_, d)| *d <= 9.)
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(handle, _)| handle)
+        .map_or(Grip::Move, |(handle, _)| Grip::Resize(handle))
 }
 
 /// Use the same painted handle points for hit-testing and resizing.
