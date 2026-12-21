@@ -31,6 +31,8 @@ impl LinkTarget {
 pub(crate) struct Destination {
     left: Option<f64>,
     top: Option<f64>,
+    /// FitR's opposite corner: right, bottom.
+    far: Option<[f64; 2]>,
 }
 
 impl Destination {
@@ -39,10 +41,20 @@ impl Destination {
             Some("XYZ") => Self {
                 left: dest[2].as_f64(),
                 top: dest[3].as_f64(),
+                far: None,
             },
-            Some("FitH") => Self {
-                left: None,
+            Some("FitH" | "FitBH") => Self {
                 top: dest[2].as_f64(),
+                ..Self::default()
+            },
+            // [left, bottom, right, top]
+            Some("FitR") => match (dest[4].as_f64(), dest[3].as_f64()) {
+                (Some(right), Some(bottom)) => Self {
+                    left: dest[2].as_f64(),
+                    top: dest[5].as_f64(),
+                    far: Some([right, bottom]),
+                },
+                _ => Self::default(),
             },
             _ => Self::default(),
         }
@@ -57,11 +69,14 @@ impl Destination {
             1.,
             (page.rotation + rotation) % 360,
         );
-        let offset = if b != 0. {
+        let mut offset = if b != 0. {
             b * self.left?
         } else {
             d * self.top?
         };
+        if let Some([right, bottom]) = self.far {
+            offset = offset.min(if b != 0. { b * right } else { d * bottom });
+        }
         Some(((offset + y) / height).clamp(0., 1.))
     }
 }

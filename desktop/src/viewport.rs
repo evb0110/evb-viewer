@@ -1942,7 +1942,13 @@ impl Viewer {
             let (first, last) = self.row();
             let forward = dy > 0.0 && self.scroll.top >= max_top && last < self.pages().len();
             let backward = dy < 0.0 && self.scroll.top <= 0.0 && first > 1;
-            if forward || backward {
+            // Stable never turns on a mostly horizontal wheel packet: it is
+            // wobble in a gesture that already turned, or an ordinary pan.
+            let sideways = wheel.is_some() && (dy == 0.0 || dy.abs() < dx.abs());
+            if sideways && self.wheel.turned() {
+                return;
+            }
+            if !sideways && (forward || backward) {
                 if wheel.is_some_and(|(now, discrete)| !self.wheel.turn(now, dy, discrete)) {
                     return;
                 }
@@ -1953,7 +1959,7 @@ impl Viewer {
                 }
                 return;
             }
-            if dy != 0.0 {
+            if !sideways && dy != 0.0 {
                 self.wheel.interior();
             }
         }
