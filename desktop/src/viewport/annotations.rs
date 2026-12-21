@@ -43,6 +43,16 @@ impl Carry {
         ))
     }
 
+    /// The same preview is used for an existing selection and a new paste.
+    fn patch(&self, entity: &Entity, page: PageBox) -> Option<serde_json::Map<String, Value>> {
+        if self.handle.is_some() {
+            kinds::resized(entity, self.resize(entity, page)?)
+        } else {
+            let (dx, dy) = self.offset();
+            kinds::translated(entity, dx, dy)
+        }
+    }
+
     fn offset(&self) -> (f64, f64) {
         (self.last[0] - self.start[0], self.last[1] - self.start[1])
     }
@@ -109,36 +119,47 @@ impl Viewer {
 
     /// The selected frame owns its handles, including a Shift-press
     /// to preserve image proportions instead of toggling selection.
-    pub(super) fn resize_from(&mut self, position: Point<Pixels>) -> bool {
-        if self.editor.selected.len() != 1 || self.editor.blocked() || !self.editable() {
-            return false;
-        }
+    pub(super) fn frame_pointer(&mut self, position: Point<Pixels>) -> bool {
         let Some(doc) = &self.document else {
             return false;
         };
-        let Some(entity) = doc
-            .edits
-            .as_ref()
-            .and_then(|e| e.get(&self.editor.selected[0]))
-            .filter(|entity| kinds::resizable(entity))
-        else {
-            return false;
+        let placing = self.editor.image.is_some();
+        let entity = if let Some(draft) = &self.editor.image {
+            draft
+        } else {
+            if self.editor.selected.len() != 1 || self.editor.blocked() || !self.editable() {
+                return false;
+            }
+            let Some(selected) = doc
+                .edits
+                .as_ref()
+                .and_then(|edits| edits.get(&self.editor.selected[0]))
+                .filter(|e| kinds::resizable(e))
+            else {
+                return false;
+            };
+            selected
         };
-        let Some(handle) = handle_at(doc, entity, position) else {
+        let handle = handle_at(doc, entity, position);
+        if handle.is_none() && !placing {
             return false;
-        };
+        }
         let page_index = entity.page_index;
         let Some(pdf) = doc.text.pdf_point_on(page_index as usize + 1, position) else {
-            return false;
+            return placing;
         };
-        let at = marker_point(doc.pages[page_index as usize], pdf);
+        let page = doc.pages[page_index as usize];
+        let at = marker_point(page, pdf);
+        if handle.is_none() && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
+            return true;
+        }
         self.editor.carry = Some(Carry {
             id: entity.identity.id.clone(),
             page_index,
             start: at,
             last: at,
             press: Some(position),
-            handle: Some(handle),
+            handle,
             lock_aspect: false,
         });
         true
@@ -260,7 +281,9 @@ impl Viewer {
                 return true;
             }
             carry.press = None;
-            doc.refresh_slices(Some(&self.editor.selected));
+            if self.editor.image.is_none() {
+                doc.refresh_slices(Some(&self.editor.selected));
+            }
         }
         let Some(page) = doc.pages.get(carry.page_index as usize).copied() else {
             return false;
@@ -277,10 +300,10 @@ impl Viewer {
             {
                 let (dx, dy) = self
                     .editor
-                    .selected
+                    .image
                     .iter()
-                    .filter_map(|id| {
-                        let entity = edits.get(id)?;
+                    .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+                    .filter_map(|entity| {
                         Some(Frame::of(entity, doc.pages[entity.page_index as usize])?.visible())
                     })
                     .fold(carry.offset(), |delta, bounds| {
@@ -296,6 +319,7 @@ impl Viewer {
     pub(super) fn take_carry(&mut self) -> Option<Carry> {
         let carry = self.editor.carry.take()?;
         if carry.press.is_none()
+            && self.editor.image.is_none()
             && let Some(doc) = &mut self.document
         {
             doc.refresh_slices(None);
@@ -310,6 +334,13 @@ impl Viewer {
         };
         let (dx, dy) = carry.offset();
         if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+            return true;
+        }
+        if let Some(draft) = self.editor.image.as_mut() {
+            let page = self.document.as_ref().unwrap().pages[carry.page_index as usize];
+            if let Some(patch) = carry.patch(draft, page) {
+                draft.fields.extend(patch);
+            }
             return true;
         }
         if carry.handle.is_some() {
@@ -426,6 +457,13 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.editor.image.is_some() {
+            if matches!(key, "enter" | "escape") {
+                self.finish_image(key == "enter", cx);
+                return true;
+            }
+            return false;
+        }
         if self.editor.selected.is_empty() {
             return false;
         }
@@ -469,30 +507,28 @@ impl Viewer {
                 paint_entity(window, doc, entity, 1.0);
             }
         }
-        for id in &self.editor.selected {
-            let Some(entity) = edits.get(id) else {
-                continue;
-            };
+        for entity in self
+            .editor
+            .image
+            .iter()
+            .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+        {
+            let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
             let Some(carry) = carry else {
-                outline(window, doc, entity, self.editor.selected.len() == 1);
+                if self.editor.image.is_some() {
+                    paint_raster(window, doc, entity, self.rotation, &self.editor.rasters);
+                }
+                outline(window, doc, entity, handles);
                 continue;
             };
-            let (dx, dy) = carry.offset();
             let mut moved = entity.clone();
-            let patch = if carry.handle.is_some() {
-                carry
-                    .resize(entity, doc.pages[entity.page_index as usize])
-                    .and_then(|rect| kinds::resized(entity, rect))
-            } else {
-                kinds::translated(entity, dx, dy)
-            };
-            if let Some(patch) = patch {
+            if let Some(patch) = carry.patch(entity, doc.pages[entity.page_index as usize]) {
                 moved.fields.extend(patch);
             }
             if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
                 paint_entity(window, doc, &moved, 0.7);
             }
-            outline(window, doc, &moved, self.editor.selected.len() == 1);
+            outline(window, doc, &moved, handles);
         }
         if let Some((number, rect)) = self.label_preview(window, cx)
             && let Some(placement) = doc.text.placement(number)

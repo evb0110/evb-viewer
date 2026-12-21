@@ -521,7 +521,8 @@ fn shapes_and_a_placed_image_save_once_and_move_after_reopen() {
     image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([(x * 6) as u8, 80, 200, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
-    let placed = session.place_image(0, page, &png).unwrap();
+    let draft = PilotEdit::image_draft(0, page, &png).unwrap();
+    let placed = session.accept_image(draft).unwrap();
     let mut shapes = Vec::new();
     for (tool, extra) in [
         ("rectangle", json!({})),

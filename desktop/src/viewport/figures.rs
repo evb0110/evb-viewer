@@ -2,7 +2,7 @@
 //! ellipse in the dragged box, a line or an arrow from the press to the release. An image comes from a file
 //! or the clipboard and is placed on the page in view, centred, at its natural size up to half the page;
 //! its bytes stay with the annotation until Save writes them, so the source may go away.
-use super::{Viewer, editor::Tool, styles::Setting};
+use super::{PilotEdit, Viewer, editor::Tool, styles::Setting};
 use crate::{
     history::annotations::Kind, pilot_edit::geometry::marker_point, shell::commands::Action,
 };
@@ -192,28 +192,51 @@ impl Viewer {
         true
     }
 
-    /// Places an image's `bytes` (PNG or JPEG) on the page in view, selected for moving and resizing.
+    /// A paste or file choice opens a placement draft. The document
+    /// and its linked views see only the final geometry, on Apply.
     pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let Some(doc) = &self.document else {
+        if self.editor.blocked() || !self.editable() {
+            return;
+        }
+        let Some(doc) = &mut self.document else {
             return;
         };
         let page_index = self.page.saturating_sub(1) as u32;
         let Some(page) = doc.pages.get(page_index as usize).copied() else {
             return;
         };
-        let Some(mut edits) = doc.edits.clone() else {
-            return;
-        };
-        edits.set_author(crate::shell::settings::Settings::author_name(cx));
-        match edits.place_image(page_index, page, &bytes) {
-            Ok(id) => {
-                self.commit_edits(edits, cx);
-                self.editor.select(Some(id));
-                self.record(
-                    json!({"event":"image-added","page":page_index + 1,"bytes":bytes.len()}),
-                );
+        match PilotEdit::image_draft(page_index, page, &bytes) {
+            Ok(image) => {
+                doc.text.clear();
+                self.editor.tool = None;
+                self.editor.select(None);
+                self.editor.image = Some(image);
+                self.record(json!({"event":"image-draft","page":page_index+1}));
             }
             Err(error) => self.editor.feedback(error.message),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_image(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let Some(image) = self.editor.image.take() else {
+            return;
+        };
+        self.editor.carry = None;
+        if apply && let Some((_, mut edits)) = self.edit_snapshot() {
+            edits.set_author(crate::shell::settings::Settings::author_name(cx));
+            let page = image.page_index + 1;
+            let bytes = image.fields["image"]["byteLength"].as_u64();
+            match edits.accept_image(image) {
+                Ok(id) => {
+                    self.commit_edits(edits, cx);
+                    self.editor.select(Some(id));
+                    self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
+                }
+                Err(error) => self.editor.feedback(error.message),
+            }
+        } else {
+            self.record(json!({"event":"image-cancelled"}));
         }
         cx.notify();
     }

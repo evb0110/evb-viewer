@@ -9,6 +9,70 @@ use std::fs;
 const ID: &str = "evb-shape:square";
 
 #[gpui::test]
+fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("pending-image", cx);
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(160, 80, |x, _| image::Rgba([x as u8, 42, 90, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+            viewer.jump(1);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    for key in ["escape", "enter"] {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                viewer.place_image(png.clone(), cx);
+            })
+        });
+        cx.run_until_parked();
+        clean(&view, cx);
+        let p = at(&view, cx, 0.5, 0.5);
+        let q = at(&view, cx, 0.35, 0.30);
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        cx.simulate_mouse_move(q, Left, Modifiers::none());
+        cx.simulate_mouse_up(q, Left, Modifiers::none());
+        let button = cx
+            .read(|cx| {
+                view.read(cx)
+                    .style_buttons
+                    .iter()
+                    .find(|(id, _)| *id == "style-turn-right")
+                    .map(|(_, rect)| rect.center())
+            })
+            .unwrap();
+        cx.simulate_click(button, Modifiers::none());
+        clean(&view, cx);
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        if key == "escape" {
+            clean(&view, cx);
+        }
+    }
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let stamp = edits.live().next().unwrap();
+        assert_eq!(stamp.fields["rotation"], 90);
+        let rect = crate::pilot_edit::kinds::bounds(stamp).unwrap();
+        assert!(
+            (rect.left + rect.width / 2. - 0.35).abs() < 0.001,
+            "{rect:?}"
+        );
+        assert!((rect.top + rect.height / 2. - 0.30).abs() < 0.001);
+        assert!(edits.undo() && !edits.dirty());
+        assert_eq!(edits.live().count(), 0);
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn shift_on_an_image_grip_resizes_in_its_turned_axes(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("stamp-grip", cx);
     cx.update(|_,cx|view.update(cx,|viewer,cx|{
