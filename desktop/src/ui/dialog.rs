@@ -197,6 +197,7 @@ impl Dialog {
     }
 
     /// The keys moved the selection to a button.
+    #[allow(dead_code)]
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
         self
