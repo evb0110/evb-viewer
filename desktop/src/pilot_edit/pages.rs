@@ -261,6 +261,7 @@ impl Removal {
 /// A read-only operation freezes the same edit plan as Extract. Applying it creates a private
 /// PDF and never advances the save frontier or adopts a working revision.
 pub struct OutputEdits {
+    document: Arc<Slot>,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
     metadata: serde_json::Map<String, Value>,
@@ -276,6 +277,7 @@ impl PilotEdit {
             .into_iter()
             .partition(|entity| entity.deleted);
         OutputEdits {
+            document: self.document.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
             metadata: self
@@ -290,6 +292,7 @@ impl PilotEdit {
 impl OutputEdits {
     pub fn apply(&self, input: &Path) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
+            &self.document,
             input,
             &self.deletes,
             &self.written,
@@ -302,6 +305,7 @@ impl OutputEdits {
 /// The current bytes with every unsaved edit in them, read where `input` is: `input` itself when there
 /// is none. The private copy lives in the returned scratch.
 fn with_edits(
+    slot: &Slot,
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
@@ -311,7 +315,7 @@ fn with_edits(
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, None)?;
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot))?;
     Ok((Some(scratch), output))
 }
 
@@ -436,7 +440,7 @@ impl PageTicket {
             (None, Some(destination)) => PathBuf::from(destination),
             (None, None) => source.clone(),
         };
-        let (_edited, base) = with_edits(&input, &deletes, &written, &metadata, &pages)?;
+        let (_edited, base) = with_edits(&document, &input, &deletes, &written, &metadata, &pages)?;
         if page_count(&base)? != count {
             return Err(Error::new(
                 "revision",

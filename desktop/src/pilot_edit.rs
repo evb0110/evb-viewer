@@ -39,6 +39,7 @@ mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
+mod original_labels;
 pub mod optimize;
 pub use kinds::{
     AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_SCAN_PAGES,
@@ -153,7 +154,8 @@ struct Slot {
     directory: Mutex<Option<DocumentDirectory>>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
-    opened: Option<File>,
+    opened: Option<Mutex<File>>,
+    originals: std::sync::OnceLock<original_labels::Originals>,
 }
 
 #[derive(Clone)]
@@ -392,11 +394,12 @@ fn ensure_directory<'a>(
             let opened = document
                 .opened
                 .as_ref()
+                .map(|file| file.lock().unwrap())
                 .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
                 .ok_or_else(changed)?;
             let mut copy = |out: &mut File| {
                 use std::io::{Seek, SeekFrom};
-                let mut reader = opened;
+                let mut reader = &*opened;
                 reader.seek(SeekFrom::Start(0))?;
                 std::io::copy(&mut reader, out).map(drop)
             };
@@ -428,7 +431,8 @@ impl PilotEdit {
         Self {
             source,
             document: Arc::new(Slot {
-                opened,
+                opened: opened.map(Mutex::new),
+                originals: Default::default(),
                 store,
                 directory: Mutex::new(None),
             }),
@@ -480,6 +484,7 @@ impl PilotEdit {
     /// (only the working one while the working bytes hold unpublished edits). Recovered edits keep their
     /// fields and bind to the object the read reports for their identity.
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
+        self.remember_labels(&entities, revision);
         self.history
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
@@ -1540,8 +1545,9 @@ impl SaveTicket {
         crate::store::drill::delay_at("save-run");
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
-                Ok(document) => publish(
-                    document,
+                Ok(directory) => publish(
+                    directory,
+                    &document,
                     save_as.as_deref(),
                     &deletes,
                     &written,
@@ -1671,6 +1677,7 @@ fn try_optimize_save_as(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
+    slot: &Slot,
     save_as: Option<&Path>,
     deletes: &[Removal],
     written: &[Entity],
@@ -1698,7 +1705,7 @@ fn publish(
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         None
     } else {
-        match write(&input, deletes, written, metadata, pages, None) {
+        match write(&input, deletes, written, metadata, pages, Some(slot)) {
             Ok(output) => Some(output),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -1723,7 +1730,7 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, None);
+                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
                 rebuilt = Some(repaired);
                 match written {
                     Ok(output) => Some(output),
@@ -1866,7 +1873,7 @@ fn write(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    lease: Option<store::lease::ReadLease>,
+    slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let targets = resolve_targets(input, deletes)?;
     let (first, mut remaining) = kinds::batch(written, &targets, metadata);
@@ -1874,14 +1881,13 @@ fn write(
     if let Value::Object(payload) = &mut payload {
         payload.extend(metadata.clone());
     }
-    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload)?;
-    drop(lease);
+    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload, slot)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     while !remaining.is_empty() {
         let (batch, tail) = kinds::batch(remaining, &[], &serde_json::Map::new());
         let payload = kinds::payload(batch, &[], pages)?;
-        let (next, path, created) = write_batch(&output, batch, payload)?;
+        let (next, path, created) = write_batch(&output, batch, payload, slot)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -1894,13 +1900,20 @@ fn write_batch(
     input: &Path,
     written: &[Entity],
     mut payload: Value,
+    slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let scratch = Scratch::create()?;
+    let source = match slot {
+        Some(slot) => slot.restore_labels(&mut payload, written, &scratch)?,
+        None => None,
+    };
+    let mut inputs = vec![input];
+    inputs.extend(source.as_deref());
     payload["modifiedAt"] = modified_at().into();
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let scratch = Scratch::create()?;
-    let result = engine::run(&[input], &scratch, job)?;
+    let result = engine::run(&inputs, &scratch, job)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
