@@ -258,6 +258,12 @@ The UI also bundles Noto Sans variable WOFF2 webfonts under
 - Claude message identity and tool completion adapt `assistantTextFromSdkMessage`,
   `emitAssistantTextArtifacts`, `claudeToolResultEntriesFromMessage` and `settleToolCall`
   in `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` at that revision.
+- `electron/features/agent/t3ModelManifest.json` is copied unchanged from
+  upstream `apps/server/src/provider/model-manifest.json` and is also embedded
+  into the native desktop assistant (`desktop/src/assistant/models.rs`). The
+  native assistant (`desktop/src/assistant/`) also follows the same provider
+  instance ordering and Pi MCP extension contract
+  (`scripts/evb-pi-mcp-extension.mjs`, `desktop/src/assistant/mcp/contract.json`).
 - EVB uses installed provider executables, preserves its own app-server transport,
   document tools and lifecycle, and keeps provider configuration independent in EVB's own settings.
 - Adapted chat UI areas, rewritten as Vue in `app/modules/agent-panel`: work-log

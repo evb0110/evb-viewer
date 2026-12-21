@@ -436,4 +436,23 @@ describe('web deploy assets check', () => {
         expect(consolidatedNotice).toContain('Rich Felker');
         expect(consolidatedNotice).toContain('LICENSE: wasi-libc & musl');
     });
+
+    it('attributes T3 Code across root, desktop, and consolidated third-party notices', async () => {
+        const rootNotice = await readFile(path.resolve('NOTICE'), 'utf8');
+        const repoNotice = await readFile(path.resolve('THIRD_PARTY_NOTICES.md'), 'utf8');
+        const desktopNotice = await readFile(path.resolve('resources/third-party-notices/THIRD-PARTY-NOTICES.md'), 'utf8');
+        const consolidatedNotice = await readFile(path.resolve('public/licenses/THIRD-PARTY-NOTICES.txt'), 'utf8');
+        const t3License = await readFile(path.resolve('resources/third-party-notices/licenses/T3-Code-MIT.txt'), 'utf8');
+
+        for (const text of [rootNotice, repoNotice, desktopNotice, consolidatedNotice]) {
+            expect(text).toContain('pingdotgg/t3code');
+            expect(text).toContain('T3 Tools Inc.');
+        }
+        for (const text of [repoNotice, desktopNotice, consolidatedNotice]) {
+            expect(text).toContain('desktop/src/assistant/models.rs');
+            expect(text).toContain('t3ModelManifest.json');
+        }
+        expect(t3License).toContain('Copyright (c) 2026 T3 Tools Inc.');
+        expect(consolidatedNotice).toContain('LICENSE: T3 Code');
+    });
 });
