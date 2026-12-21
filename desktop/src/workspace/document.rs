@@ -326,6 +326,26 @@ impl SharedDocument {
         session::forget(cx.entity_id(), cx);
     }
 
+    /// Retires explicitly discarded unsaved edits right before an irrevocable
+    /// update restart so the reopened tab comes back clean from disk.
+    pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
+        self.ocr.cancel();
+        self.scan.stop_all();
+        self.drafts.reset();
+        self.settle_flushes();
+        self.notes.clear();
+        if let Some(edits) = self.edits.take() {
+            self.working = None;
+            self.directory = None;
+            if let Err(error) = edits.retire(true) {
+                eprintln!(
+                    "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"
+                );
+            }
+        }
+        cx.notify();
+    }
+
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
         // Editing waits while a page operation runs; its result replaces the live state.

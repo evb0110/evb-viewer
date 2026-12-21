@@ -8,6 +8,7 @@ pub enum Scope {
     Tab,
     Window,
     Quit,
+    UpdateRestart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,14 @@ impl Confirmations {
                 .note
                 .as_ref()
                 .is_none_or(|(tab, note)| self.notes.get(tab) == Some(note))
+    }
+
+    pub fn covers_document(&self, key: u64, generation: u64) -> bool {
+        self.documents.get(&key) == Some(&generation)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.documents.is_empty() && self.notes.is_empty()
     }
 }
 

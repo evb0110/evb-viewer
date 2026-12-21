@@ -167,6 +167,15 @@ impl Trace {
     }
 }
 
+type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
+
+struct Restarting {
+    answers: Confirmations,
+    /// Called once every window is ready and checkpoints have flushed (`true`),
+    /// or when a busy state or preservation write failure holds the restart (`false`).
+    on_ready: Option<RestartReady>,
+}
+
 pub struct Session {
     writer: Option<Writer>,
     pub store: Option<Store>,
@@ -181,6 +190,7 @@ pub struct Session {
     log: Option<Rc<Trace>>,
     pub(crate) viewer_log: Option<Rc<Trace>>,
     quitting: Option<Confirmations>,
+    restarting: Option<Restarting>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
     pub options: Options,
@@ -227,6 +237,7 @@ pub fn install(
         log,
         viewer_log,
         quitting: None,
+        restarting: None,
         front: None,
         options,
         size,
@@ -463,7 +474,7 @@ pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
         .collect()
 }
 
-/// A restart may not skip a failed claim, a non-workspace window or a tab.
+/// A restart may not skip a failed claim, a non-workspace window or a busy tab.
 pub fn can_restart(cx: &App) -> bool {
     let session = cx.global::<Session>();
     let windows = workspaces(cx);
@@ -698,6 +709,7 @@ pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
 /// Obtain every answer before releasing any window. While a prompt is
 /// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
+    crate::application::update::interrupt_install(cx);
     if !is_quitting(cx) {
         // A prompt can wait for the reader while the system ends the session.
         write_checkpoints(cx);
@@ -752,6 +764,135 @@ fn continue_quit(cx: &mut App) {
 pub fn cancel_quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
     crate::application::shutdown::quit_cancelled();
+}
+
+/// Starts update-restart preservation (W45): checks that no window or tab is
+/// busy, prompts for any dirty documents through the existing `prepare_close`
+/// flow, then flushes settings, drafts and window checkpoints without retiring
+/// them so the next launch reopens the same tabs at the same page and zoom.
+pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
+    if !can_restart(cx) {
+        on_ready(false, cx);
+        return;
+    }
+    cx.global_mut::<Session>().restarting = Some(Restarting {
+        answers: Confirmations::default(),
+        on_ready: Some(Box::new(on_ready)),
+    });
+    continue_update_restart(cx);
+}
+
+pub fn confirm_update_restart(changes: &Changes, cx: &mut App) {
+    if let Some(restarting) = &mut cx.global_mut::<Session>().restarting {
+        restarting.answers.record(changes);
+        cx.defer(continue_update_restart);
+    }
+}
+
+fn continue_update_restart(cx: &mut App) {
+    let Some(mut restarting) = cx.global_mut::<Session>().restarting.take() else {
+        return;
+    };
+    if !can_restart(cx) {
+        if let Some(on_ready) = restarting.on_ready.take() {
+            on_ready(false, cx);
+        }
+        return;
+    }
+    let windows = workspaces(cx);
+    for handle in &windows {
+        let decision = handle.update(cx, |workspace, window, cx| {
+            let decision =
+                workspace.prepare_close(Scope::UpdateRestart, &restarting.answers, window, cx);
+            if decision == Decision::Prompted {
+                window.activate_window();
+            }
+            decision
+        });
+        match decision {
+            Ok(Decision::Ready) => {}
+            Ok(Decision::Prompted) => {
+                cx.global_mut::<Session>().restarting = Some(restarting);
+                return;
+            }
+            Ok(Decision::Blocked) | Err(_) => {
+                if let Some(on_ready) = restarting.on_ready.take() {
+                    on_ready(false, cx);
+                }
+                return;
+            }
+        }
+    }
+    let on_ready = restarting.on_ready.take();
+    // Keep the confirmed discard answers until either `finish_update_restart`
+    // commits the irrevocable exit or cancellation drops them untouched.
+    cx.global_mut::<Session>().restarting = Some(restarting);
+    let preserved = preserve(cx);
+    cx.spawn(async move |cx| {
+        let written = preserved.await;
+        cx.update(|cx| {
+            if cx.global::<Session>().restarting.is_none() {
+                return;
+            }
+            if !written {
+                cx.global_mut::<Session>().restarting = None;
+            }
+            if let Some(on_ready) = on_ready {
+                on_ready(written, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Cancels an update restart (user chose Cancel, Save failed, or an external
+/// event interrupted the install). Dismisses any open update-restart prompt
+/// and leaves every document's unsaved edits untouched.
+pub fn cancel_update_restart(cx: &mut App) {
+    if cx.global_mut::<Session>().restarting.take().is_none() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.dismiss_update_restart_prompt(window, cx);
+        });
+    }
+    crate::application::update::cancel_restart(cx);
+}
+
+/// Drops pending update-restart answers without invoking updater cancellation
+/// (used after a recheck failure or refusal once the updater has left
+/// `Preserving`).
+pub fn clear_update_restart(cx: &mut App) {
+    if !cx.has_global::<Session>() || cx.global_mut::<Session>().restarting.take().is_none() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.dismiss_update_restart_prompt(window, cx);
+        });
+    }
+}
+
+/// Runs once `Event::Exit` commits the update restart: retires any documents
+/// the user explicitly chose Don't Save on and updates the window checkpoints
+/// before `shutdown::relaunch` flushes and exits.
+pub fn finish_update_restart(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let Some(restarting) = cx.global_mut::<Session>().restarting.take() else {
+        return;
+    };
+    if restarting.answers.is_empty() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.discard_for_update_restart(&restarting.answers, window, cx);
+        });
+    }
+    write_checkpoints(cx);
 }
 
 /// A document directory reopened at start-up, its recovery run.

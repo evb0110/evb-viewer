@@ -272,6 +272,11 @@ impl Editor {
         self.busy
     }
 
+    #[cfg(test)]
+    pub(super) fn set_busy_for_test(&mut self, busy: bool) {
+        self.busy = busy;
+    }
+
     /// The note being written, for a crash checkpoint or a tab move.
     pub(super) fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         let draft = self.draft.as_ref()?;

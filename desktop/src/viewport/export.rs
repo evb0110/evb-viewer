@@ -77,6 +77,11 @@ impl Viewer {
         self.export.running.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
+        self.export.running = running.then_some((Running::SystemPrint, 0, 1));
+    }
+
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
     }

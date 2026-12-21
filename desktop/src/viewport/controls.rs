@@ -216,17 +216,63 @@ impl Choice {
 }
 
 impl Viewer {
-    pub(crate) fn can_restart(&self) -> bool {
-        self.document.is_none()
-            && matches!(self.status, Status::Empty)
+    pub(crate) fn can_restart(&self, cx: &App) -> bool {
+        !matches!(self.status, Status::Opening)
+            && !self.reopening()
             && !self.controls.picker
+            && self.controls.closing.is_none()
             && !self.editor.busy()
             && !self.editor.composing()
+            && self.editor.image.is_none()
+            && !self.exporting()
+            && !self.converting()
+            && !matches!(self.capture, super::capture::Capture::Copying)
+            && !self.review_applying()
             && self
                 .controls
                 .dialog
                 .as_ref()
                 .is_none_or(|dialog| matches!(dialog.panel, Panel::Updates))
+            && self.owner().is_none_or(|shared| {
+                let doc = shared.read(cx);
+                !doc.saving
+                    && !doc.paging
+                    && !doc.correcting
+                    && !doc.ocr.active()
+                    && doc.scan.detecting.is_none()
+                    && doc.scan.run.is_none()
+            })
+            && !crate::assistant::runtime::working(&self.tab.id, self, cx)
+    }
+
+    /// Dismisses an update-restart confirmation dialog when the restart is
+    /// cancelled externally (for example, by a new file activation or Cancel).
+    pub(crate) fn dismiss_update_restart_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.controls.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::ConfirmClose {
+                scope: Scope::UpdateRestart,
+                ..
+            })
+        ) && let Some(dialog) = self.controls.dialog.take()
+        {
+            window.focus(&dialog.previous, cx);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_kind(&self) -> Option<&'static str> {
+        self.controls.dialog_kind()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_editor_busy_for_test(&mut self, busy: bool) {
+        self.editor.set_busy_for_test(busy);
     }
 
     pub(crate) fn vacant(&self) -> bool {
@@ -394,13 +440,17 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
-        if !update::accepting(cx)
-            || !self.accepts_input()
-            || cx.global::<Settings>().saving
-            || self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).saving && !survives)
-        {
+        let blocked = if scope == Scope::UpdateRestart {
+            !self.can_restart(cx) || cx.global::<Settings>().saving
+        } else {
+            !update::accepting(cx)
+                || !self.accepts_input()
+                || cx.global::<Settings>().saving
+                || self
+                    .shared()
+                    .is_some_and(|shared| shared.read(cx).saving && !survives)
+        };
+        if blocked {
             return Decision::Blocked;
         }
         let changes = Changes {
@@ -422,7 +472,11 @@ impl Viewer {
         {
             self.controls.closing = Some((scope, changes));
             self.save_guarded(protected::Saving::Save, window, cx);
-            return Decision::Blocked;
+            return if scope == Scope::UpdateRestart {
+                Decision::Prompted
+            } else {
+                Decision::Blocked
+            };
         }
         self.show_panel(
             Panel::ConfirmClose {

@@ -1035,3 +1035,385 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
     assert_eq!(after[2].len(), 1, "the new view is in the pane below");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// W45: one clean open PDF tab (alongside Settings) does not block an update
+/// restart, writes a durable checkpoint recording its exact page and zoom, and
+/// restores through the normal W12 session claim.
+#[gpui::test]
+fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-clean-restart");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("clean.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 5]);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
+            &checkpoint::TabState {
+                current_page: Some(3),
+                zoom: Some(1.5),
+                zoom_mode: Some("custom".into()),
+                ..Default::default()
+            },
+        ));
+        window::open(options, vec![seed, Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+
+    // Open Settings in the blank tab, mirroring Settings -> Updates -> Install and Restart.
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, window, cx| {
+            let (active, tabs) = workspace.agent_tabs();
+            let active = active.unwrap();
+            let viewer = tabs.into_iter().find(|(id, ..)| *id == active).unwrap().3;
+            viewer.update(cx, |viewer, cx| viewer.open_settings_page(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        cx.read(can_restart),
+        "a clean open PDF tab alongside Settings must allow update restart"
+    );
+
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
+    assert_eq!(ready.get(), Some(true), "clean tab update restart proceeds");
+
+    let found = checkpoints.read_all().unwrap();
+    assert_eq!(found.len(), 1, "one window checkpoint written");
+    let stored = found[0].1.clone().unwrap().unwrap();
+    assert!(!stored.workspace.restoring);
+    let expected = path.to_string_lossy().into_owned();
+    let pdf_tab = stored
+        .workspace
+        .tabs
+        .iter()
+        .find(|tab| tab.source_ref.as_deref() == Some(expected.as_str()))
+        .expect("checkpoint lists the open clean PDF");
+    assert_eq!(pdf_tab.current_page, Some(3));
+    assert_eq!(pdf_tab.zoom_mode.as_deref(), Some("custom"));
+    assert_eq!(pdf_tab.zoom, Some(1.5));
+
+    // Normal W12 session restore claims the same tab at the same page and zoom.
+    let claimed = claim(&checkpoints).unwrap();
+    assert_eq!(claimed.claim.windows.len(), 1);
+    let restored = claimed.claim.windows[0]
+        .workspace
+        .tabs
+        .iter()
+        .find(|tab| tab.source_ref.as_deref() == Some(expected.as_str()))
+        .expect("W12 claim keeps the clean PDF tab");
+    assert_eq!(restored.current_page, Some(3));
+    assert_eq!(restored.zoom, Some(1.5));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// W45: a dirty tab goes through the existing close-prompt flow (`prepare_close`)
+/// for Cancel, Don't Save and Save instead of silently discarding edits.
+#[gpui::test]
+fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-dirty-restart");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("dirty.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 3]);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        draft.text = "Unsaved edit".into();
+        edits.accept_sticky(draft).unwrap();
+        assert!(edits.dirty());
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
+            &checkpoint::TabState {
+                current_page: Some(2),
+                zoom: Some(1.25),
+                zoom_mode: Some("custom".into()),
+                ..Default::default()
+            },
+        ));
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    // 1. Update restart prompts with ConfirmClose; Cancel keeps the edits and aborts restart.
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ready.get(), None, "dirty tab must wait on ConfirmClose");
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    assert_eq!(ready.get(), None, "Cancel must not proceed with restart");
+    assert!(
+        cx.read(|cx| cx.global::<Session>().restarting.is_none()),
+        "Cancel clears restart state"
+    );
+    assert!(
+        cx.read(|cx| shared.read(cx).dirty()),
+        "Cancel must keep unsaved edits intact"
+    );
+
+    // 2. Don't Save proceeds, and finish_update_restart retires the discarded dirty working copy
+    //    while keeping the disk-backed tab clean at page 2 / zoom 1.25.
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(handle.window(), "down down enter");
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
+    assert_eq!(ready.get(), Some(true), "Don't Save completes preservation");
+    // Before Event::Exit, edits are still untouched in case recheck fails.
+    assert!(cx.read(|cx| shared.read(cx).dirty()));
+
+    cx.update(finish_update_restart);
+    for _ in 0..5 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
+    assert!(
+        !cx.read(|cx| shared.read(cx).dirty()),
+        "finish_update_restart retires confirmed Don't Save edits"
+    );
+    let claimed = claim(&checkpoints).unwrap();
+    assert!(
+        claimed.recovered.is_empty(),
+        "discarded edits must not be recovered after update restart"
+    );
+    let expected = path.to_string_lossy().into_owned();
+    let restored = claimed.claim.windows[0]
+        .workspace
+        .tabs
+        .iter()
+        .find(|tab| tab.source_ref.as_deref() == Some(expected.as_str()))
+        .expect("disk-backed tab still reopens clean");
+    assert_eq!(restored.current_page, Some(2));
+    assert_eq!(restored.zoom, Some(1.25));
+
+    // 3. Save on a newly generated (requires_save_as) dirty tab opens the Save As picker;
+    //    cancelling the picker cancels the update restart without discarding the document.
+    let gen_source = root.join("generated-src.pdf");
+    std::fs::write(&gen_source, b"%PDF-1.4\n").unwrap();
+    let generated = cx.update(|cx| {
+        let name = root.join("Combined.pdf");
+        let edits = PilotEdit::generated_in(&store, name.clone(), &gen_source).unwrap();
+        let doc = document::recovered(name, edits, Default::default(), cx);
+        let working = doc.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(doc.clone());
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![seed], None, cx);
+        doc
+    });
+    cx.run_until_parked();
+    let gen_handle = cx.read(|cx| workspaces(cx)[1]);
+    let save_ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let save_ready = save_ready.clone();
+        begin_update_restart(move |written, _| save_ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    let gen_viewer = gen_handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    assert_eq!(
+        cx.read(|cx| gen_viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(gen_handle.window(), "down enter");
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "Save on requires_save_as tab opens Save As picker"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(
+        save_ready.get(),
+        None,
+        "cancelled Save As must cancel restart"
+    );
+    assert!(cx.read(|cx| generated.read(cx).dirty()));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// W45: busy states that cannot be checkpointed (composing text, open dialog,
+/// editor busy, running export, running OCR) are refused without prompting.
+#[gpui::test]
+fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-busy-restart");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("busy.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        draft.text = "Dirty edit".into();
+        edits.accept_sticky(draft).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    let assert_refused = |label: &str, cx: &mut gpui::TestAppContext| {
+        assert!(!cx.read(can_restart), "{label}: can_restart must be false");
+        let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+        cx.update(|cx| {
+            let ready = ready.clone();
+            begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(ready.get(), Some(false), "{label}: restart must be refused");
+        assert_ne!(
+            cx.read(|cx| viewer.read(cx).dialog_kind()),
+            Some("confirm-close"),
+            "{label}: busy tab must refuse without prompting ConfirmClose"
+        );
+    };
+
+    // 1. Running OCR refuses even on a dirty tab without showing ConfirmClose.
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status =
+                crate::ocr::session::Status::Running(crate::ocr::run::Phase::Preparing);
+        });
+    });
+    assert_refused("running OCR", cx);
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = crate::ocr::session::Status::Idle;
+        });
+    });
+    assert!(cx.read(can_restart));
+
+    // 2. Running export refuses.
+    cx.update(|cx| viewer.update(cx, |v, _| v.set_exporting_for_test(true)));
+    assert_refused("running export", cx);
+    cx.update(|cx| viewer.update(cx, |v, _| v.set_exporting_for_test(false)));
+    assert!(cx.read(can_restart));
+
+    // 3. Editor busy refuses.
+    cx.update(|cx| viewer.update(cx, |v, _| v.set_editor_busy_for_test(true)));
+    assert_refused("editor busy", cx);
+    cx.update(|cx| viewer.update(cx, |v, _| v.set_editor_busy_for_test(false)));
+    assert!(cx.read(can_restart));
+
+    // 4. Open non-Updates dialog (Go to Page) refuses.
+    let go_to_page = if cfg!(target_os = "macos") {
+        "cmd-g"
+    } else {
+        "ctrl-g"
+    };
+    cx.simulate_keystrokes(handle.window(), go_to_page);
+    cx.run_until_parked();
+    assert_refused("open dialog", cx);
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    assert!(cx.read(can_restart));
+
+    // 5. Composing text (open sticky note draft) refuses.
+    let note_root = root.join("composing.pdf");
+    std::fs::write(&note_root, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(note_root.clone(), page);
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = "Composing".into();
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.note = Some(note);
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    assert_refused("composing text", cx);
+
+    std::fs::remove_dir_all(root).unwrap();
+}

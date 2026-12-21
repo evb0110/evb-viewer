@@ -554,6 +554,10 @@ impl Viewer {
         self.tab.settled
     }
 
+    pub(super) fn reopening(&self) -> bool {
+        self.tab.reopening
+    }
+
     pub fn opened_ok(&self) -> bool {
         self.tab.opened_ok
     }
