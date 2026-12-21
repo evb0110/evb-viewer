@@ -1765,7 +1765,7 @@ impl Viewer {
     }
 
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(LINE));
+        let delta = wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
         if let Some(pilot) = &mut self.pilot {
