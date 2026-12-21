@@ -144,37 +144,41 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');
     });
 
-    it('judges second-window teardown after warmup by after-close growth and what the last close kept', () => {
+    it('judges second-window teardown after warmup by after-close growth and late-cycle kept fraction', () => {
         const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
             mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
             memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
         });
         // One-time warmup can settle on cycle 1 or cycle 2 (glibc M_MMAP_THRESHOLD):
-        // idle=100, closed(1)=100, closed(2)=125, closed(3..9)=120 (median 2..4 = 120),
-        // open(10)=160, closed(10)=130 -> keptFraction = (130 - 120) / (160 - 120) = 0.25.
+        // idle=100, closed(1)=100, closed(2)=125, closed(3..7)=120 (median 2..4 = 120),
+        // open(8..10)=160, closed(8..10)=130 -> keptFraction = (130 - 120) / (160 - 120) = 0.25.
         const samples = [
             sample('idle', 0, 100),
             sample('open', 1, 140),
             sample('closed', 1, 100),
             sample('open', 2, 160),
             sample('closed', 2, 125),
-            ...Array.from({ length: 7 }, (_, index) => [sample('open', index + 3, 160), sample('closed', index + 3, 120)]).flat(),
-            sample('open', 10, 160),
-            sample('closed', 10, 130),
+            ...Array.from({ length: 5 }, (_, index) => [sample('open', index + 3, 160), sample('closed', index + 3, 120)]).flat(),
+            ...Array.from({ length: 3 }, (_, index) => [sample('open', index + 8, 160), sample('closed', index + 8, 130)]).flat(),
         ];
         expect(evaluateTeardown(samples)).toMatchObject({
             idleBytes: 100,
             warmupBaselineBytes: 120,
             warmupDeltaBytes: 20,
-            growthPercent: 0,
             keptFraction: 0.25,
             investigate: false,
         });
-        samples[20]!.memory.bytes = 145;
-        expect(evaluateTeardown(samples)).toMatchObject({ investigate: true });
+        // One single-cycle PSS step on cycle 10 does not move the cycles 8-10 median.
+        samples[20]!.memory.bytes = 190;
+        expect(evaluateTeardown(samples)).toMatchObject({ keptFraction: 0.25, investigate: false });
+        // Sustained retention across late cycles (8-10) over 50% of open delta flags investigation.
+        samples[16]!.memory.bytes = 141;
+        samples[18]!.memory.bytes = 141;
         samples[20]!.memory.bytes = 141;
         expect(evaluateTeardown(samples).keptFraction).toBeCloseTo(0.525);
         expect(evaluateTeardown(samples).investigate).toBe(true);
+        samples[16]!.memory.bytes = 130;
+        samples[18]!.memory.bytes = 130;
         samples[20]!.memory.bytes = 130;
         samples[4]!.mark.windows = 2;
         expect(() => evaluateTeardown(samples)).toThrow('one window left');

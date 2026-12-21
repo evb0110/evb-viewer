@@ -40,16 +40,19 @@ interface IMarked<TMark> {
     readonly memory: IProcessTreeMemorySample;
 }
 
+function medianOfThree(values: readonly number[]) {
+    return [...values].sort((a, b) => a - b)[1]!;
+}
+
 /**
  * G09 growth from the median of cycles 2–4 to the median of cycles 8–10, more
  * than 10% to investigate. Single samples let one cycle's working-set dip trip
  * the rule: on Windows cycle 3 fell 4 MiB below its neighbours in every series (M07).
  */
 function cycleGrowth(bytesByCycle: readonly number[]) {
-    const median = (values: readonly number[]) => [...values].sort((a, b) => a - b)[1]!;
-    const early = median(bytesByCycle.slice(1, 4));
-    const late = median(bytesByCycle.slice(7, 10));
-    return { early, growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
+    const early = medianOfThree(bytesByCycle.slice(1, 4));
+    const late = medianOfThree(bytesByCycle.slice(7, 10));
+    return { early, late, growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
 }
 
 export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cycleSchema>>[]) {
@@ -69,9 +72,12 @@ export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cy
  * Memory returns when closing the second window gives back what opening it
  * took, cycle after cycle: the after-close samples follow the G09 rule of
  * `cycleGrowth` (cycles 2–4 vs 8–10, past one-time swapchain/LLVM/glibc
- * arena warmup) and the last close keeps at most half of what the last open
- * added above that same post-warmup closed baseline (`early`, median of
- * cycles 2–4).
+ * arena warmup) and the late closes (median of cycles 8–10) keep at most half
+ * of what the late opens (median of cycles 8–10) added above that same
+ * post-warmup closed baseline (`early`, median of cycles 2–4). Using the
+ * cycles 8–10 median also prevents a single-cycle shared-page PSS step (for
+ * example another process exiting on a shared Linux host) from tripping the
+ * rule without sustained retention.
  */
 export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[], reader = false) {
     const expected = [
@@ -90,8 +96,11 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
     }
     const bytes = (phase: 'open' | 'closed', cycle: number) => samples[phase === 'open' ? 2 * cycle - 1 : 2 * cycle]!.memory.bytes;
     const idle = samples[0]!.memory.bytes;
-    const { early: warmupBaseline, growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
-    const keptFraction = (bytes('closed', CYCLES) - warmupBaseline) / Math.max(1, bytes('open', CYCLES) - warmupBaseline);
+    const closedByCycle = Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1));
+    const openByCycle = Array.from({ length: CYCLES }, (_, i) => bytes('open', i + 1));
+    const { early: warmupBaseline, late: lateClosed, growthPercent, grew } = cycleGrowth(closedByCycle);
+    const lateOpen = medianOfThree(openByCycle.slice(7, 10));
+    const keptFraction = (lateClosed - warmupBaseline) / Math.max(1, lateOpen - warmupBaseline);
     const retained = reader ? checkReaders(samples) : [];
     return {
         idleBytes: idle,
