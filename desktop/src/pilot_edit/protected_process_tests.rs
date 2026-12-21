@@ -244,11 +244,10 @@ fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_sto
 fn a_direct_encrypt_dictionary_opens_displays_and_saves() {
     let (docs, store) = root("direct-encrypt");
     let source = docs.join("direct.pdf");
-    fs::write(
-        &source,
-        include_bytes!("../../../native/pdf-page-ops/fixtures/direct-encrypt.pdf"),
-    )
-    .unwrap();
+    // Read when run: hosted desktop jobs compile this from a checkout without `native/`.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../native/pdf-page-ops/fixtures/direct-encrypt.pdf");
+    fs::copy(fixture, &source).unwrap();
     let original = fs::read(&source).unwrap();
     for wrong in [None, Some(secret("Test"))] {
         assert!(matches!(
