@@ -730,6 +730,7 @@ impl Viewer {
                 }
                 Panel::PrintConfirm { .. } => self.print_cancelled(cx),
                 Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
+                Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 // Closing the dialog stops its run: nothing it made opens.
