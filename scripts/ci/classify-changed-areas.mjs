@@ -148,6 +148,7 @@ const ANDROID_PATTERNS = Object.freeze([
     'scripts/build-android-web.mjs',
     'scripts/lib/clientShellBundle.mjs',
     'tests/integration/android/**',
+    '.github/actions/setup-android/**',
 ]);
 
 // Nothing outside the extension imports it; its sources are bundled only by
@@ -269,10 +270,16 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.coderabbit.yaml',
     '.fallowrc.json',
     '.github/workflows/ci-nightly.yml',
+    '.github/workflows/cut-release.yml',
     '.github/workflows/dependency-audit.yml',
     '.github/workflows/cache-cleanup.yml',
     '.github/workflows/offload.yml',
     '.github/workflows/process-safety-platform.yml',
+    '.github/workflows/release.yml',
+    '.github/workflows/store-appx.yml',
+    '.github/workflows/warm-ci-caches.yml',
+    '.github/actions/setup-cargo-deny/**',
+    '.github/actions/setup-release-env/**',
     'scripts/release/**',
     'scripts/run-all-gates.mjs',
     'scripts/ci/ci-health.mjs',
@@ -467,8 +474,8 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {'none' | 'neutral' | 'full'} TDesktopScope */
 /** @typedef {{os: string, target: string, mode: 'full' | 'check', label: string}} IDesktopNativeMatrixEntry */
-/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], desktop_scope: TDesktopScope, desktop_windows_exe: boolean, docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, readFile?: (file: string) => string | null, prBody?: string, prLabels?: readonly string[], lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
+/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], desktop_scope: TDesktopScope, desktop_windows_exe: boolean, docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean, desktopOnly?: boolean, desktopFocus?: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, ref?: string, desktopFocus?: boolean, fileExists?: (file: string) => boolean, readFile?: (file: string) => string | null, prBody?: string, prLabels?: readonly string[], lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], selected_ci_jobs: string[], packaged_smoke: boolean, needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_native: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -1032,13 +1039,20 @@ export function requireWorkflowGates(needs, event) {
     const verifiedTree = JSON.parse(outputs.verified_tree ?? 'null');
     const docsOnly = JSON.parse(outputs.docs_only ?? 'null');
     const desktopOnly = JSON.parse(outputs.desktop_only ?? 'false');
+    const desktopFocusRaw = outputs.desktop_focus;
+    const desktopFocus = desktopFocusRaw === 'true';
     if (
         !isUniqueSubset(selected, CANONICAL_JOB_ORDER) ||
         typeof verifiedTree !== 'boolean' ||
         typeof docsOnly !== 'boolean' ||
-        typeof desktopOnly !== 'boolean'
+        typeof desktopOnly !== 'boolean' ||
+        (desktopFocusRaw !== undefined && desktopFocusRaw !== 'true' && desktopFocusRaw !== 'false')
     ) {
         throw new Error('Invalid changed-area job selection');
+    }
+    const fullRunEvent = event === 'workflow_dispatch' || event === 'schedule';
+    if (desktopFocus && (fullRunEvent || process.env.EVB_CI_DESKTOP_FOCUS === 'false')) {
+        throw new Error('Incomplete changed-area job selection');
     }
     /** @type {Set<string>} */
     const jobs = new Set(selected);
@@ -1072,17 +1086,29 @@ export function requireWorkflowGates(needs, event) {
     }
     const reusedBaseline = hasValidReuse && event === 'pull_request' && !verifiedTree && !docsOnly && !desktopOnly;
     const wasmBypassed = wasmCacheHit || (reusedBaseline && reusedWasmAttempt !== '');
+    const nativeFocusOnly =
+        desktopFocus &&
+        !verifiedTree &&
+        !docsOnly &&
+        !desktopOnly &&
+        !reusedBaseline &&
+        jobs.has('rust') &&
+        [...jobs].every(
+            (job) => job === 'publication_policy' || job === 'rust' || job === 'scan_cleanup_catastrophe' || job === 'desktop_native',
+        );
     const coreJobs = verifiedTree
-        ? wasmCacheHit
+        ? wasmCacheHit || desktopFocus
             ? []
             : ['build_wasm']
         : docsOnly
           ? ['lint']
           : desktopOnly
             ? ['desktop_native']
-            : reusedBaseline
-              ? []
-              : ['lint', 'typecheck', 'unit_app', 'unit'];
+            : nativeFocusOnly
+              ? ['rust']
+              : reusedBaseline
+                ? []
+                : ['lint', 'typecheck', 'unit_app', 'unit'];
     const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
     const verifiedTreeCatastropheValid =
         !verifiedTree ||
@@ -1102,7 +1128,7 @@ export function requireWorkflowGates(needs, event) {
         (verifiedTree && (docsOnly || event !== 'push' || [...jobs].some((job) => !VERIFIED_TREE_ALLOWED_JOBS.has(job)))) ||
         (docsOnly && jobs.size !== 1 + Number(publicationRequired)) ||
         (desktopOnly && (docsOnly || verifiedTree || jobs.size !== 1 + Number(publicationRequired))) ||
-        (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
+        (fullRunEvent && jobs.size !== ALL_GATED_JOBS.length)
     ) {
         throw new Error('Incomplete changed-area job selection');
     }
@@ -1320,10 +1346,12 @@ function selectRustTests(files, loadWorkspace) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
+    const fullRunEvent = event === 'workflow_dispatch' || event === 'schedule';
+    const desktopFocus = !fullRunEvent && options.desktopFocus === true;
     const includePublicationPolicy = event === 'pull_request' || event === 'push';
     const normalizedFiles = files?.map(normalizePath).filter(Boolean);
     const docsOnly =
-        event !== 'workflow_dispatch' &&
+        !fullRunEvent &&
         options.verifiedTree !== true &&
         Boolean(normalizedFiles?.length && normalizedFiles.every((file) => matchesAny(file, DOCS_PATTERNS) && isDocsPath(file)));
     if (docsOnly) {
@@ -1340,6 +1368,7 @@ export function classifyChangedFiles(files, options = {}) {
             desktop_scope: 'none',
             desktop_windows_exe: false,
             docsOnly,
+            ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
@@ -1351,7 +1380,7 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const desktopOnly =
-        event !== 'workflow_dispatch' &&
+        !fullRunEvent &&
         options.verifiedTree !== true &&
         Boolean(
             normalizedFiles?.some((file) => matchesAny(file, DESKTOP_NATIVE_PATTERNS)) &&
@@ -1379,6 +1408,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...desktopScope,
             docsOnly,
             desktopOnly,
+            ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
@@ -1389,10 +1419,77 @@ export function classifyChangedFiles(files, options = {}) {
         };
     }
 
+    // Under DESKTOP_FOCUS (EVB Viewer Next parity programme), edits confined to
+    // native/ Rust sources (optionally paired with desktop/ or docs/) run only
+    // publication_policy, Rust tests (+ scan_cleanup_catastrophe when relevant),
+    // and desktop_native when desktop/ changed. Android, web/WASM, and Electron
+    // lanes stay off per-push and run on their own source changes, daily on
+    // main (`schedule` + `ci-nightly.yml`), and in full before Stable releases.
+    const isNativeFocusCodeFile = (/** @type {string} */ file) =>
+        !isDocsPath(file) &&
+        !matchesAny(file, DESKTOP_NATIVE_PATTERNS) &&
+        !matchesAny(file, NATIVE_FUZZ_PATTERNS) &&
+        matchesAny(file, ['native/**', ...RUST_WORKSPACE_PATTERNS]);
+    const nativeOnlyFocus =
+        desktopFocus &&
+        options.verifiedTree !== true &&
+        Boolean(
+            normalizedFiles?.length &&
+            normalizedFiles.some((file) => isNativeFocusCodeFile(file)) &&
+            normalizedFiles.every(
+                (file) =>
+                    isDocsPath(file) ||
+                    matchesAny(file, DESKTOP_NATIVE_PATTERNS) ||
+                    matchesAny(file, NATIVE_FUZZ_PATTERNS) ||
+                    matchesAny(file, ['native/**', ...RUST_WORKSPACE_PATTERNS]),
+            ),
+        );
+    if (nativeOnlyFocus && normalizedFiles) {
+        const selected = new Set(['rust']);
+        if (includePublicationPolicy) {
+            selected.add('publication_policy');
+        }
+        const hasDesktopFiles = normalizedFiles.some((file) => matchesAny(file, DESKTOP_NATIVE_PATTERNS));
+        if (hasDesktopFiles) {
+            selected.add('desktop_native');
+        }
+        const rustTests =
+            event === 'pull_request' ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace) : fullRustTests;
+        if (rustTests.rust_catastrophe) {
+            selected.add('scan_cleanup_catastrophe');
+        }
+        const finalSelected = finalizeSelectedJobs(selected);
+        const desktopScope = selectDesktopScope(normalizedFiles, {
+            event,
+            desktopSelected: hasDesktopFiles,
+            fellBackToAll: false,
+            readFile: options.readFile,
+            prBody: options.prBody,
+            prLabels: options.prLabels,
+        });
+        return {
+            ...rustTests,
+            rust_proved_shards: [],
+            rust_shards: expandRustShardMatrix(true, rustTests.rust_crates),
+            browser_specs: [],
+            desktop_crates: selectDesktopCrates(normalizedFiles, event, hasDesktopFiles, false),
+            ...desktopScope,
+            docsOnly: false,
+            desktopFocus: true,
+            fallback_reasons: [],
+            lanes: [],
+            packaged_smoke: false,
+            reusedBaseline: null,
+            selected: finalSelected,
+            verifiedTree: false,
+            wasmCacheHit: false,
+        };
+    }
+
     const availableLanes = options.lanes ?? listRequiredElectronE2ELanes();
     const allLaneNames = availableLanes.map((lane) => lane.name).sort();
 
-    if (event === 'workflow_dispatch') {
+    if (fullRunEvent) {
         return {
             ...fullRustTests,
             rust_proved_shards: [],
@@ -1413,8 +1510,10 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     if (options.verifiedTree === true) {
+        const mergedSelection = classifyChangedFiles(files, { lanes: availableLanes, desktopFocus });
+        const needsVerifiedWasm = !desktopFocus || mergedSelection.selected.includes('build_wasm');
         const bypassVerifiedWasm = event === 'push' && options.wasmCacheHit === true;
-        const selected = new Set(bypassVerifiedWasm ? [] : ['build_wasm']);
+        const selected = new Set(!needsVerifiedWasm || bypassVerifiedWasm ? [] : ['build_wasm']);
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
@@ -1430,7 +1529,7 @@ export function classifyChangedFiles(files, options = {}) {
         // minus shards already identically proved by the PR run, and fall back
         // to the full matrix when workspace/dependency files changed so main's
         // Rust dependency cache stays warm.
-        if (classifyChangedFiles(files, { lanes: availableLanes }).selected.includes('rust')) {
+        if (mergedSelection.selected.includes('rust')) {
             const reuseAllowed =
                 Array.isArray(normalizedFiles) &&
                 !normalizedFiles.some((file) => matchesAny(file, RUST_WORKSPACE_PATTERNS) && !matchesAny(file, DESKTOP_NATIVE_PATTERNS));
@@ -1471,13 +1570,14 @@ export function classifyChangedFiles(files, options = {}) {
             desktop_scope: 'none',
             desktop_windows_exe: false,
             docsOnly,
+            ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
             reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
-            wasmCacheHit: bypassVerifiedWasm,
+            wasmCacheHit: needsVerifiedWasm && bypassVerifiedWasm,
         };
     }
 
@@ -1732,14 +1832,20 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         if (matchesAny(file, NATIVE_PATTERNS)) {
-            addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
-            selectAllRealAppTests();
-            recordFallback(file, 'NATIVE_PATTERNS', 'all_real_app_tests');
+            if (desktopFocus) {
+                selected.add('rust');
+            } else {
+                addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
+                selectAllRealAppTests();
+                recordFallback(file, 'NATIVE_PATTERNS', 'all_real_app_tests');
+            }
             matched = true;
         }
 
         if (matchesAny(file, [...SCAN_CLEANUP_PATTERNS, ...WASM_ARTIFACT_PATTERNS])) {
-            selected.add('scan_cleanup_oracles');
+            if (!desktopFocus || !file.startsWith('native/')) {
+                selected.add('scan_cleanup_oracles');
+            }
             matched = true;
         }
 
@@ -1856,6 +1962,7 @@ export function classifyChangedFiles(files, options = {}) {
             desktop_crates: selectDesktopCrates(normalizedFiles, event, finalSelected.includes('desktop_native'), false),
             ...desktopScope,
             docsOnly,
+            ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: fallbackReasons,
             lanes: [...selectedLanes].sort(),
             packaged_smoke: packagedSmoke,
@@ -2239,7 +2346,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
 
     /** @type {string[] | null} */
     let files = null;
-    if (event !== 'workflow_dispatch') {
+    if (event !== 'workflow_dispatch' && event !== 'schedule') {
         files =
             explicitFiles.length > 0
                 ? explicitFiles
@@ -2259,6 +2366,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
             ? { runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit }
             : null;
     const wasmCacheHit = readSingleArg(argv, 'wasm-cache-hit') === 'true';
+    const desktopFocus = (readSingleArg(argv, 'desktop-focus') ?? process.env.EVB_CI_DESKTOP_FOCUS ?? 'false') === 'true';
 
     const provedRust = isVerifiedTree ? parseProvedRustArg(readSingleArg(argv, 'proved-rust')) : null;
     const prBody = readSingleArg(argv, 'pr-body') ?? process.env.PR_BODY ?? '';
@@ -2279,6 +2387,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     const selection = classifyChangedFiles(files, {
         event,
         ...(process.env.GITHUB_REF ? { ref: process.env.GITHUB_REF } : {}),
+        desktopFocus,
         prBody,
         prLabels,
         provedRust,
@@ -2286,13 +2395,14 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         verifiedTree: isVerifiedTree,
         wasmCacheHit,
     });
-    const { docsOnly, desktopOnly = false, reusedBaseline, ...selectionSummary } = selection;
+    const { docsOnly, desktopOnly = false, desktopFocus: activeDesktopFocus = false, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
     const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.desktop_scope);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
         `desktop_only=${JSON.stringify(desktopOnly)}`,
+        `desktop_focus=${JSON.stringify(activeDesktopFocus)}`,
         `verified_tree=${JSON.stringify(selection.verifiedTree)}`,
         `wasm_cache_hit=${JSON.stringify(selection.wasmCacheHit)}`,
         `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes))}`,
@@ -2328,6 +2438,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
                 ...selectionSummary,
                 ...(docsOnly ? { docsOnly } : {}),
                 ...(desktopOnly ? { desktopOnly } : {}),
+                ...(activeDesktopFocus ? { desktopFocus: activeDesktopFocus } : {}),
                 ...(reusedBaseline ? { reusedBaseline } : {}),
             },
             null,

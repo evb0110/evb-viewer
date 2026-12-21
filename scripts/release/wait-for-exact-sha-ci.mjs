@@ -60,6 +60,86 @@ function isMainPushRun(runInfo) {
     return runInfo.head_branch === 'main' && (!runInfo.event || runInfo.event === 'push');
 }
 
+const DESKTOP_FOCUS_TRUE_PATTERN = /^\s*DESKTOP_FOCUS:\s*['"]?true['"]?\s*(?:#.*)?$/mu;
+
+/**
+ * Reports whether `.github/workflows/ci.yml` at `targetSha` enables the
+ * EVB Viewer Next `DESKTOP_FOCUS` per-push shortcut.
+ * @param {string} targetSha
+ * @param {TCommandRunner} [runCommand]
+ * @returns {boolean}
+ */
+export function isDesktopFocusEnabledAtCommit(targetSha, runCommand = defaultCommandRunner) {
+    const workflowYaml = runCommand('git', ['show', `${targetSha}:.github/workflows/ci.yml`]);
+    return DESKTOP_FOCUS_TRUE_PATTERN.test(workflowYaml);
+}
+
+/**
+ * Finds the latest `ci.yml` full cross-product run (`workflow_dispatch` or
+ * `schedule`, both of which ignore `DESKTOP_FOCUS`) on `main` for `targetSha`.
+ * @param {string} targetSha
+ * @param {TCommandRunner} [runCommand]
+ * @returns {IWorkflowRun | null}
+ */
+export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner) {
+    const payload = runCommand('gh', [
+        'api',
+        '-H',
+        'Accept: application/vnd.github+json',
+        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=main&per_page=20`,
+    ]);
+    const workflowRuns = JSON.parse(payload)?.workflow_runs;
+    if (!Array.isArray(workflowRuns)) {
+        throw new Error('Unexpected GitHub API response while looking up exact-SHA full CI runs');
+    }
+    return (
+        workflowRuns
+            .filter(
+                (runInfo) =>
+                    runInfo &&
+                    runInfo.head_branch === 'main' &&
+                    runInfo.head_sha === targetSha &&
+                    (runInfo.event === 'workflow_dispatch' || runInfo.event === 'schedule'),
+            )
+            .sort((left, right) => (left.run_number ?? 0) - (right.run_number ?? 0))
+            .at(-1) ?? null
+    );
+}
+
+/**
+ * Guards Stable, Electron Nightly, and Android releases while `DESKTOP_FOCUS`
+ * is active in `ci.yml`: requires a completed green exact-SHA full `ci.yml`
+ * run (`workflow_dispatch` or `schedule`) with a green `gates_ok` aggregate so
+ * Stable/Electron/Android never ship without Android, web/WASM, and Electron
+ * verification. Returns `{ required: false, run: null }` once `DESKTOP_FOCUS`
+ * is flipped back to `'false'`.
+ * @param {string} targetSha
+ * @param {TCommandRunner} [runCommand]
+ * @returns {{required: boolean, run: IWorkflowRun | null}}
+ */
+export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultCommandRunner) {
+    if (!isDesktopFocusEnabledAtCommit(targetSha, runCommand)) {
+        return { required: false, run: null };
+    }
+    const fullRun = findLatestFullCiRun(targetSha, runCommand);
+    if (!fullRun || fullRun.status !== 'completed' || fullRun.conclusion !== 'success') {
+        throw new Error(
+            `DESKTOP_FOCUS is enabled in .github/workflows/ci.yml at ${targetSha}. ` +
+                'Stable, Electron Nightly, and Android releases require a completed green full ci.yml run ' +
+                `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping DESKTOP_FOCUS to 'false'. ` +
+                'Dispatch one with: gh workflow run ci.yml --ref main',
+        );
+    }
+    const gatesConclusion = readGatesOkConclusion(fullRun.id, runCommand);
+    if (gatesConclusion !== 'success') {
+        throw new Error(
+            `Full ci.yml ${describeRun(fullRun)} for ${targetSha} did not contain a successful gates_ok ` +
+                `aggregate (saw '${gatesConclusion ?? 'no gates_ok job'}').`,
+        );
+    }
+    return { required: true, run: fullRun };
+}
+
 /** @param {string} targetSha @param {TCommandRunner} [runCommand] @returns {IWorkflowRun | null} */
 export function findLatestMatchingRun(targetSha, runCommand = defaultCommandRunner) {
     const payload = runCommand('gh', [

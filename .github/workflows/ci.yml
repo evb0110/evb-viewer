@@ -23,6 +23,11 @@ on:
     # queued main runs short (~30s verified_tree, ~3.5m overlapping desktop).
     # The release cutter trusts only push runs, so a path filter would leave
     # commits it cannot release from.
+  schedule:
+    # Daily full cross-product run on main (ignores DESKTOP_FOCUS): verifies
+    # Android Build + AOSP E2E, Electron E2E, Browser Integration, Scan Cleanup
+    # Oracles, Windows Atomic PDF Replacement, WASM, Rust, and Desktop Native.
+    - cron: '15 3 * * *'
   workflow_dispatch:
 
 # The one required CI verdict: gates_ok. A release is cut from a commit whose
@@ -50,6 +55,14 @@ env:
   NODE_VERSION: '26.13.0'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   EVB_E2E_PRESERVE_ARTIFACTS: '0'
+  # EVB Viewer Next (GPUI) parity programme shortcut authorized by the owner
+  # (2026-12-21): per-push PR and main gating covers what EVB Viewer Next needs
+  # (desktop_native, native/ Rust tests, publication policy, docs, and touched
+  # TS lint/typecheck) without triggering Android, web/WASM, or Electron lanes
+  # on native/** changes. Android/web/Electron still run per push when their own
+  # sources change, daily on main via `schedule` + ci-nightly.yml, and in full
+  # before any Stable/Android release. Flip to 'false' to end the shortcut.
+  DESKTOP_FOCUS: 'true'
 
 jobs:
   publication_policy:
@@ -103,6 +116,7 @@ jobs:
       selected: ${{ steps.classify.outputs.selected }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
       desktop_only: ${{ steps.classify.outputs.desktop_only }}
+      desktop_focus: ${{ steps.classify.outputs.desktop_focus }}
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
       wasm_cache_hit: ${{ steps.classify.outputs.wasm_cache_hit }}
       wasm_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_cache_lookup.outputs.cache-primary-key || steps.wasm_pr_cache_lookup.outputs.cache-primary-key }}
@@ -240,6 +254,7 @@ jobs:
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
+          EVB_CI_DESKTOP_FOCUS: ${{ env.DESKTOP_FOCUS }}
           WASM_CACHE_HIT: ${{ (((github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -288,7 +303,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --desktop-focus="$EVB_CI_DESKTOP_FOCUS" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
   build_wasm:
     name: Build Browser WASM
@@ -1100,6 +1115,7 @@ jobs:
       # Match native/Cargo.toml's debug = false in CI so desktop debug/test builds
       # link faster and stay well within the 10 GB cache ceiling.
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
 
     steps:
       - name: Checkout
@@ -1174,18 +1190,19 @@ jobs:
           path: .cache/apt-desktop-debs
           key: ${{ steps.desktop_apt_cache.outputs.cache-primary-key }}
 
-      - name: Install the desktop toolchain
-        run: rustup toolchain install --profile minimal
-
-      - name: Exclude workspace and Cargo from Windows Defender
+      - name: Disable Windows Defender real-time scanning on ephemeral runner
         if: ${{ runner.os == 'Windows' }}
         shell: pwsh
         run: |
           try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
             Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
           } catch {
-            Write-Host "::warning::Add-MpPreference skipped: $_"
+            Write-Host "::warning::Windows Defender tuning skipped: $_"
           }
+
+      - name: Install the desktop toolchain
+        run: rustup toolchain install --profile minimal
 
       - name: Enable lld-link on Windows
         if: ${{ runner.os == 'Windows' }}
@@ -1302,19 +1319,20 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
+      - name: Disable Windows Defender real-time scanning on ephemeral runner
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Windows Defender tuning skipped: $_"
+          }
+
       - name: Install the desktop toolchain
         run: |
           rustup toolchain install --profile minimal
           rustup component add llvm-tools
-
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Add-MpPreference skipped: $_"
-          }
 
       - name: Enable lld-link on Windows
         run: |
@@ -1569,13 +1587,14 @@ jobs:
             !/landing/public/films/
           sparse-checkout-cone-mode: false
 
-      - name: Exclude workspace and Cargo from Windows Defender
+      - name: Disable Windows Defender real-time scanning on ephemeral runner
         shell: pwsh
         run: |
           try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
             Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
           } catch {
-            Write-Host "::warning::Add-MpPreference skipped: $_"
+            Write-Host "::warning::Windows Defender tuning skipped: $_"
           }
 
       - name: Setup CI environment
@@ -2426,6 +2445,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          EVB_CI_DESKTOP_FOCUS: ${{ env.DESKTOP_FOCUS }}
         run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates
 
       # Cross-run consumers (baseline reuse, promotion, nightly) verify this
@@ -2504,3 +2524,59 @@ jobs:
           path: ${{ runner.temp }}/ci-exact-head-receipt.json
           retention-days: 7
           if-no-files-found: error
+
+  notify_scheduled_failure:
+    name: Report scheduled full-CI failure
+    if: ${{ always() && github.event_name == 'schedule' && needs.gates_ok.result != 'success' }}
+    needs: [gates_ok]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: File or update daily full-CI failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed_jobs="$(gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name != "Report scheduled full-CI failure" and .name != "gates_ok" and .conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion // .status)"')"
+          if [ -z "$failed_jobs" ]; then
+            failed_jobs="- gates_ok (or upstream job did not succeed)"
+          fi
+          last_green="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""')"
+          if [ -n "$last_green" ]; then
+            commit_range="${last_green:0:10}..${HEAD_SHA:0:10} (${GITHUB_SERVER_URL}/${GH_REPO}/compare/${last_green}...${HEAD_SHA})"
+          else
+            commit_range="${HEAD_SHA:0:10} (no prior green scheduled run found)"
+          fi
+          body="$(printf '%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n' \
+            "The daily full cross-product CI run on \`main\` failed. This blocks the next Stable/Android release (not EVB Viewer Next desktop work)." \
+            "- **Run:** ${RUN_URL}" \
+            "- **Commit range since last green daily run:** ${commit_range}" \
+            "### Failing jobs" \
+            "${failed_jobs}" \
+            "Inspect the failing job logs above and route a fix before cutting Stable.")"
+          gh label create ci-daily-failure --color B60205 --description "Daily full cross-product CI failure on main" 2>/dev/null || true
+          existing="$(gh issue list --state open --label ci-daily-failure --limit 1 --json number --jq '.[0].number // ""')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Daily full CI failed on main (${HEAD_SHA:0:10})" --label ci-daily-failure --body "$body"
+          fi

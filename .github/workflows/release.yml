@@ -222,6 +222,9 @@ jobs:
             echo '::error::Release tag commit is not reachable from protected main.'
             exit 1
           fi
+          if [[ "$desktop" == electron && "$drill" != true ]]; then
+            node --input-type=module -e 'import {requireFullCiForDesktopFocus} from "./scripts/release/wait-for-exact-sha-ci.mjs"; requireFullCiForDesktopFocus(process.argv[1]);' "$TARGET_SHA"
+          fi
           {
             echo "channel=$EVB_RELEASE_CHANNEL"
             echo "desktop=$desktop"
