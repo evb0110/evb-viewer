@@ -246,6 +246,105 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_change_keeps_each_panes_resolved_query_flags_and_ordinal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{Event, Hit, Offset, Query, Viewer, search};
+        use crate::history::pages::PageMap;
+
+        // Three matches in the next window. Picking the middle one detects
+        // both a return to the first and a fallback to the last.
+        let answer = |view: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
+            let found = view.found().unwrap();
+            let results = (0..3)
+                .map(|index| Hit {
+                    page_number: 1,
+                    page_match_index: 500 + index,
+                    match_index: 500 + index,
+                    start_offset: 3000 + 6 * index,
+                    end_offset: 3005 + 6 * index,
+                    excerpt: Excerpt {
+                        matched: format!("Seek{index}"),
+                        before: String::new(),
+                        after: String::new(),
+                        prefix: false,
+                        suffix: false,
+                    },
+                })
+                .collect();
+            view.search_event(
+                found.document,
+                Event::Results {
+                    generation: found.generation,
+                    window: search::Window {
+                        results,
+                        truncated: false,
+                        page_count: 4,
+                    },
+                    elapsed: Default::default(),
+                    provisional: false,
+                },
+                cx,
+            );
+        };
+        let regex = Query {
+            text: "Seek[0-9]".into(),
+            match_case: true,
+            whole_word: true,
+            use_regex: true,
+        };
+        let (linked, cx) = super::super::tab::tests::linked(cx, "search-rerun");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = linked.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+        let requests = cx.update(|window, cx| {
+            let _initial = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            a.update(cx, |view, cx| {
+                view.focus_search(window, cx);
+                view.run_search(r#"" Row ""#, cx);
+                assert_eq!(view.found().unwrap().query.text, " Row ");
+            });
+            b.update(cx, |view, cx| {
+                view.focus_search(window, cx);
+                for option in 0..3 {
+                    view.toggle_option(option, cx);
+                }
+                view.run_search(&regex.text, cx);
+                answer(view, cx);
+                view.select_match(1, cx);
+                assert_eq!(view.current_mark_json()["ordinal"], 501);
+            });
+            shared.update(cx, |doc, cx| {
+                let requests = doc.search.observe_requests(&revision);
+                doc.commit_moved(PageMap::touch(4, &[0]).unwrap(), cx);
+                requests
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(a.read(cx).shown_generation(), shared.read(cx).generation);
+            assert_eq!(b.read(cx).shown_generation(), shared.read(cx).generation);
+            assert!(requests().is_some() && requests().is_some());
+            b.update(cx, |view, cx| {
+                let found = view.found().unwrap();
+                assert_eq!(found.query, regex);
+                assert_eq!(found.offset, Offset::At(500));
+                answer(view, cx);
+                assert_eq!(view.current_mark_json()["ordinal"], 501);
+            });
+            assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
         cx: &mut gpui::TestAppContext,
     ) {

@@ -3011,34 +3011,6 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    #[gpui::test]
-    fn a_page_change_reruns_the_resolved_literal_verbatim(cx: &mut TestAppContext) {
-        use crate::history::pages::PageMap;
-        let (linked, cx) = linked(cx, "rerun-literal");
-        let (shared, tab, dir) = cx.update(|window, cx| {
-            let linked = linked.read(cx);
-            let (shared, tab, dir) = (linked.shared.clone(), linked.b.clone(), linked.dir.clone());
-            tab.update(cx, |view, cx| {
-                view.toggle_sidebar(window, cx);
-                view.run_search(r#"" Row ""#, cx);
-                assert_eq!(view.found().unwrap().query_text(), " Row ");
-            });
-            (shared, tab, dir)
-        });
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.commit_moved(PageMap::touch(4, &[0]).unwrap(), cx)
-            });
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            let view = tab.read(cx);
-            assert_eq!(view.shown_generation(), shared.read(cx).generation);
-            assert_eq!(view.found().unwrap().query_text(), " Row ");
-        });
-        let _ = fs::remove_dir_all(dir);
-    }
-
     /// A reopen that fails leaves the view on the bytes it shows: its commands stay refused, and the
     /// next reopen that succeeds carries the selection. A view that missed more page maps than the
     /// document keeps drops its selection instead of guessing.
