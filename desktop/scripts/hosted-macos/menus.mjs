@@ -16,6 +16,8 @@ const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
         edit: text['menu.edit'],
         selectAll: text['menu.selectAll'],
         pages: text['menu.pages'],
+        annotate: text['mobile.annotate'],
+        scanAndOcr: text['toolbar.scanAndOcr'],
         numberPages: text['pageNumbering.numberPages'],
         applicationMenu: text['toolbar.appMenu'],
         view: text['menu.view'],

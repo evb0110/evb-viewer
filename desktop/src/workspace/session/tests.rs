@@ -1632,3 +1632,168 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     assert!(cx.read(|cx| toasts.read(cx).is_empty()));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Owner-reported C4 macOS menu bug: opening a PDF into a blank or new tab,
+/// finishing load, switching tabs, restoring a session, and activating a
+/// window must rebuild the live menu set immediately without requiring a
+/// toolbar click or other interaction.
+#[gpui::test]
+fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("c4-live-menu-sync");
+    let pdf_a = root.join("alpha.pdf");
+    let pdf_b = root.join("beta.pdf");
+    std::fs::write(&pdf_a, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&pdf_b, b"%PDF-1.4\n").unwrap();
+
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let options = Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let menu_names = |cx: &gpui::App| -> Vec<String> {
+        cx.get_menus()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.name.to_string())
+            .collect()
+    };
+
+    // 1. Open a window via async TabSeed { path } (the session-restore & open_prepared path):
+    //    Viewer starts as Status::Opening (document: None), renders frame 1 with no document
+    //    menus, then finishes loading asynchronously and emits TabEvent::Ready.
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        install(
+            Some(root.clone()),
+            None,
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        // Register an inert reader so `Opened::open(path)` resolves asynchronously on the
+        // background executor just like a real PDF file load.
+        let _keep_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(pdf_a.clone(), vec![page; 2]);
+        std::mem::forget(_keep_a);
+        let mut seed = Seed::of(crate::viewport::TabSeed {
+            path: Some(pdf_a.clone()),
+            ..Default::default()
+        });
+        seed.tab.tab_id = Some("tab-async".into());
+        window::open(options.clone(), vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+
+    let names = cx.read(menu_names);
+    assert!(
+        names.iter().any(|n| n == "Pages")
+            && names.iter().any(|n| n == "Annotate")
+            && names.iter().any(|n| n == "Scan & OCR"),
+        "async document load finishing after tab open must immediately rebuild menus to include Pages, Annotate, Scan & OCR: {names:?}"
+    );
+
+    // 2. Also verify opening a document into a vacant tab, tab switches, and window activation.
+    let win_a = cx.read(|cx| workspaces(cx)[0]);
+    let pdf_tab = cx.read(|cx| win_a.read(cx).unwrap().agent_tabs().0.unwrap().clone());
+
+    // 3. Switch to a new blank tab -> document menus disappear; switch back -> they return.
+    cx.update(|cx| {
+        win_a
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx);
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let names = cx.read(menu_names);
+    assert!(
+        !names.iter().any(|n| n == "Pages"),
+        "switching to a blank tab must remove Pages menu immediately: {names:?}"
+    );
+
+    // Open a PDF into that vacant blank tab via open_prepared (async path) -> menus return.
+    cx.update(|cx| {
+        let _keep_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(pdf_b.clone(), vec![page; 2]);
+        std::mem::forget(_keep_b);
+        win_a
+            .update(cx, |workspace, window, cx| {
+                workspace.open_prepared(pdf_b.clone(), window, cx);
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let names = cx.read(menu_names);
+    assert!(
+        names.iter().any(|n| n == "Pages")
+            && names.iter().any(|n| n == "Annotate")
+            && names.iter().any(|n| n == "Scan & OCR"),
+        "opening a PDF into a vacant tab via open_prepared must expose Pages, Annotate, Scan & OCR immediately: {names:?}"
+    );
+
+    // Switch back to first PDF tab -> document menus stay present.
+    cx.update(|cx| {
+        win_a
+            .update(cx, |workspace, window, cx| {
+                assert!(workspace.activate_tab(&pdf_tab, window, cx));
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let names = cx.read(menu_names);
+    assert!(
+        names.iter().any(|n| n == "Pages")
+            && names.iter().any(|n| n == "Annotate")
+            && names.iter().any(|n| n == "Scan & OCR"),
+        "switching back to PDF tab must keep Pages, Annotate, Scan & OCR: {names:?}"
+    );
+
+    // 4. Open a second blank window (takes front -> Pages disappears), then activate win_a
+    //    again -> Pages, Annotate, Scan & OCR return immediately.
+    cx.update(|cx| {
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let names = cx.read(menu_names);
+    assert!(
+        !names.iter().any(|n| n == "Pages"),
+        "front blank window must clear Pages menu: {names:?}"
+    );
+    cx.update(|cx| {
+        win_a
+            .window()
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let names = cx.read(menu_names);
+    assert!(
+        names.iter().any(|n| n == "Pages")
+            && names.iter().any(|n| n == "Annotate")
+            && names.iter().any(|n| n == "Scan & OCR"),
+        "activating a PDF window must rebuild menus immediately: {names:?}"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
