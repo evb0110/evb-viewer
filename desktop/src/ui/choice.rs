@@ -21,6 +21,7 @@ pub struct ChoiceRow {
     id: ElementId,
     label: SharedString,
     selected: bool,
+    keyboard_focus: bool,
     press: Press,
 }
 
@@ -35,8 +36,15 @@ impl ChoiceRow {
             id: id.into(),
             label: label.into(),
             selected,
+            keyboard_focus: false,
             press: Box::new(press),
         }
+    }
+
+    /// Mark the standalone row under the caller's keyboard cursor. The caller keeps focus.
+    pub fn keyboard_focus(mut self, active: bool) -> Self {
+        self.keyboard_focus = active;
+        self
     }
 
     fn control(self, role: Role) -> Stateful<Div> {
@@ -59,7 +67,7 @@ impl ChoiceRow {
 }
 
 impl RenderOnce for ChoiceRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
@@ -70,6 +78,7 @@ impl RenderOnce for ChoiceRow {
         };
         let label = self.label.clone();
         let selected = self.selected;
+        let focused = self.keyboard_focus && window.last_input_was_keyboard();
         self.control(Role::Button)
             .rounded(pad(tokens::CONTROL_RADIUS))
             .px(pad(tokens::SPACE_6XL))
@@ -89,6 +98,14 @@ impl RenderOnce for ChoiceRow {
                 },
                 |row| row.hover(move |s| s.bg(rgba(colors.chrome_hover))),
             )
+            .when(focused, |row| {
+                // Reserve the outline inside the padding so focus cannot reflow the label.
+                row.aria_active_descendant()
+                    .border(pad(tokens::DROP_INDICATOR_HEIGHT))
+                    .border_color(theme.primary)
+                    .px(pad(tokens::SPACE_6XL - tokens::DROP_INDICATOR_HEIGHT))
+                    .py(pad(tokens::SPACE_LG - tokens::DROP_INDICATOR_HEIGHT))
+            })
             .child(div().min_w_0().whitespace_normal().child(label))
     }
 }
@@ -212,7 +229,7 @@ mod tests {
                 ChoiceRow::new(
                     ("choice", index),
                     "Option",
-                    index == 0,
+                    index != 1,
                     move |_, _: &mut App| {
                         events.borrow_mut().push(index);
                     },
@@ -227,8 +244,55 @@ mod tests {
                         .option(option(0))
                         .option(option(1)),
                 )
-                .child(option(2))
+                .child(option(2).keyboard_focus(true))
+                .child(option(3))
         }
+    }
+
+    #[gpui::test]
+    fn keyboard_outline_is_opt_in_and_click_restores_the_leading_accent(cx: &mut TestAppContext) {
+        use gpui::{Edges, ScaledPixels, VisualTestContext};
+        use gpui_component::ActiveTheme;
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            ui::install(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host::default());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let active = cx.debug_bounds("choice-2").unwrap();
+        let other = cx.debug_bounds("choice-3").unwrap();
+        let check = |cx: &mut VisualTestContext, keyboard| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                let width = ScaledPixels(2. * scale);
+                let accent = Edges {
+                    left: width,
+                    ..Default::default()
+                };
+                for (bounds, widths) in [
+                    (active, if keyboard { Edges::all(width) } else { accent }),
+                    (other, accent),
+                ] {
+                    assert!(
+                        window.painted_quads().iter().any(|quad| {
+                            quad.bounds == bounds.scale(scale)
+                                && quad.border_color == cx.theme().primary
+                                && quad.border_widths == widths
+                        }),
+                        "expected {widths:?} at {bounds:?}"
+                    );
+                }
+            });
+        };
+        cx.simulate_keystrokes("tab");
+        check(cx, true);
+        cx.simulate_click(active.center(), Modifiers::none());
+        check(cx, false);
     }
 
     #[gpui::test]
