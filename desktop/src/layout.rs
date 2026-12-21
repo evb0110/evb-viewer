@@ -164,6 +164,11 @@ pub fn step_zoom(scale: f64, direction: i8) -> f64 {
 /// and A4+A3 foldouts (2x) inside Fit Width while preventing a few wrong-DPI
 /// oversized scans from shrinking an entire document.
 pub const FIT_WIDTH_OUTLIER_FACTOR: f64 = 2.0;
+/// D48: Maximum aspect-ratio deviation (`±10%` of the document's median page
+/// aspect `h / w`) for a `> 2x` width outlier to be treated as a same-shape
+/// wrong-DPI scan and downscaled view-only to the median page width in
+/// continuous layout.
+pub const SAME_SHAPE_OUTLIER_ASPECT_TOLERANCE: f64 = 0.10;
 const FIT_WIDTH_OUTLIER_EPSILON: f64 = 1e-6;
 
 /// Standard median of positive finite values (average of the two middle items
@@ -179,6 +184,51 @@ fn median_positive(values: &mut [f64]) -> f64 {
     } else {
         0.5 * (values[mid - 1] + values[mid])
     }
+}
+
+/// Scales same-shape extreme width outliers (`width > 2x` median page width and
+/// aspect ratio `h / w` within `±10%` of the median page aspect) down to the
+/// median page width (view-only per-page scale factors, D48). Genuine wide
+/// foldouts with different aspect ratios stay at scale `1.0`.
+pub fn normalize_same_shape_outlier_pages(pages: &[(f64, f64)]) -> (Vec<(f64, f64)>, Vec<f64>) {
+    let mut widths: Vec<f64> = pages
+        .iter()
+        .map(|&(w, _)| w)
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .collect();
+    let mut aspects: Vec<f64> = pages
+        .iter()
+        .filter_map(|&(w, h)| {
+            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some(h / w)
+        })
+        .collect();
+    if widths.is_empty() || aspects.is_empty() {
+        return (pages.to_vec(), vec![1.0; pages.len()]);
+    }
+    let median_w = median_positive(&mut widths);
+    let median_aspect = median_positive(&mut aspects);
+    let width_cap = median_w * FIT_WIDTH_OUTLIER_FACTOR * (1.0 + FIT_WIDTH_OUTLIER_EPSILON);
+    let min_aspect =
+        median_aspect * (1.0 - SAME_SHAPE_OUTLIER_ASPECT_TOLERANCE - FIT_WIDTH_OUTLIER_EPSILON);
+    let max_aspect =
+        median_aspect * (1.0 + SAME_SHAPE_OUTLIER_ASPECT_TOLERANCE + FIT_WIDTH_OUTLIER_EPSILON);
+    let mut sizes = Vec::with_capacity(pages.len());
+    let mut scales = Vec::with_capacity(pages.len());
+    for &(w, h) in pages {
+        let factor = if w.is_finite()
+            && h.is_finite()
+            && w > width_cap
+            && h > 0.0
+            && (min_aspect..=max_aspect).contains(&(h / w))
+        {
+            median_w / w
+        } else {
+            1.0
+        };
+        sizes.push((w * factor, h * factor));
+        scales.push(factor);
+    }
+    (sizes, scales)
 }
 
 /// Computes the continuous Fit Width base row width `(columns, base_width)` for
@@ -349,6 +399,7 @@ struct MetricsKey {
     pages_generation: u64,
     rotation: u16,
     equalize_widths: bool,
+    normalize_same_shape_outliers: bool,
     view_mode: ViewMode,
 }
 
@@ -390,6 +441,7 @@ impl LayoutCache {
         self.geometry = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_metrics(
         &mut self,
         document_id: u64,
@@ -397,13 +449,16 @@ impl LayoutCache {
         pages: &[PageBox],
         rotation: u16,
         equalize_widths: bool,
+        normalize_same_shape_outliers: bool,
         view_mode: ViewMode,
     ) -> MetricsKey {
+        let normalize_same_shape_outliers = normalize_same_shape_outliers && !equalize_widths;
         let key = MetricsKey {
             document_id,
             pages_generation,
             rotation,
             equalize_widths,
+            normalize_same_shape_outliers,
             view_mode,
         };
         if self.metrics_key == Some(key) && self.sizes.len() == pages.len() {
@@ -415,6 +470,8 @@ impl LayoutCache {
             .collect();
         let (sizes, page_scales) = if equalize_widths {
             equalize_page_sizes(&raw)
+        } else if normalize_same_shape_outliers {
+            normalize_same_shape_outlier_pages(&raw)
         } else {
             let ones = vec![1.0; raw.len()];
             (raw, ones)
@@ -430,8 +487,9 @@ impl LayoutCache {
         key
     }
 
-    /// Ensures cached page metrics and per-page equalization scale factors are
-    /// up to date for the current document state.
+    /// Ensures cached page metrics and per-page equalization / outlier scale factors
+    /// are up to date for the current document state.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_metrics(
         &mut self,
         document_id: u64,
@@ -439,6 +497,7 @@ impl LayoutCache {
         pages: &[PageBox],
         rotation: u16,
         equalize_widths: bool,
+        normalize_same_shape_outliers: bool,
         view_mode: ViewMode,
     ) {
         self.ensure_metrics(
@@ -447,11 +506,13 @@ impl LayoutCache {
             pages,
             rotation,
             equalize_widths,
+            normalize_same_shape_outliers,
             view_mode,
         );
     }
 
-    /// Per-page equalization scale factor for one-based `page` (`1.0` when equalization is off).
+    /// Per-page equalization / D48 same-shape outlier scale factor for one-based
+    /// `page` (`1.0` when neither applies).
     pub fn page_scale(&self, page: usize) -> f64 {
         page.checked_sub(1)
             .and_then(|index| self.page_scales.get(index).copied())
@@ -478,6 +539,7 @@ impl LayoutCache {
             pages,
             rotation,
             equalize_widths,
+            continuous && !equalize_widths,
             view_mode,
         );
         if continuous
@@ -526,6 +588,7 @@ impl LayoutCache {
             pages,
             rotation,
             equalize_widths,
+            false,
             view_mode,
         );
         let total = self.sizes.len();
@@ -559,21 +622,22 @@ impl LayoutCache {
         scale_factor: f32,
         navigation_top_inset: f64,
     ) -> Arc<Geometry> {
+        let target_row_height = if continuous {
+            target_row_height.filter(|height| height.is_finite() && *height > 0.0)
+        } else {
+            None
+        };
         let metrics = self.ensure_metrics(
             document_id,
             pages_generation,
             pages,
             rotation,
             equalize_widths,
+            continuous && !equalize_widths && target_row_height.is_none(),
             view_mode,
         );
         let (first, last) = view_mode.row_bounds(page, self.sizes.len());
         let row_start = if continuous { 0 } else { first };
-        let target_row_height = if continuous {
-            target_row_height.filter(|height| height.is_finite() && *height > 0.0)
-        } else {
-            None
-        };
         let key = GeometryKey {
             metrics,
             continuous,
@@ -2279,19 +2343,129 @@ mod tests {
         let p5_top = geom.page_rects[4].top - geom.inset_top;
         let (min5, max5) = geom.visible_horizontal_bounds(p5_top, None);
         assert!(
-            max5 - min5 > 5000.0,
-            "outlier page 5 must scroll horizontally across its full width"
+            max5 - min5 < 1.0,
+            "same-shape 8.87x outlier page 5 is downscaled to median width and needs no horizontal scroll"
+        );
+        close(
+            geom.page_rects[4].width,
+            geom.page_rects[0].width,
+            "same-shape wrong-DPI outlier renders at median page width in continuous layout",
+        );
+        close(
+            cache.page_scale(5),
+            500.0 / 4435.0,
+            "same-shape outlier keeps exact median/width per-page scale",
+        );
+        // Different-shape outlier (page 3: 1005x700, aspect 0.697 vs median 1.40 -> outside ±10%)
+        // stays at scale 1.0 and scrolls sideways.
+        close(
+            cache.page_scale(3),
+            1.0,
+            "different-shape wide page (>10% aspect diff) is NOT downscaled",
+        );
+        let p3_top = geom.page_rects[2].top - geom.inset_top;
+        let (min3, max3) = geom.visible_horizontal_bounds(p3_top, None);
+        assert!(
+            max3 - min3 > 900.0,
+            "different-shape wide foldout page 3 scrolls horizontally across its full width"
         );
         let (back_min, back_max) = geom.visible_horizontal_bounds(p1_top, None);
         close(
             back_min,
             min1,
-            "returning from outlier to ordinary page re-centers",
+            "returning from wide foldout to ordinary page re-centers",
         );
         close(
             back_max,
             min1,
-            "returning from outlier to ordinary page does not stay stranded",
+            "returning from wide foldout to ordinary page does not stay stranded",
+        );
+
+        // 7. Aspect tolerance boundary (±10%): +9.9% downscales, +10.1% does not.
+        // Also persists at manual zoom (no jump to 9x), while paged & Fit Height stay unchanged.
+        let boundary = vec![
+            page(500.0, 700.0), // aspect 1.40
+            page(500.0, 700.0),
+            page(500.0, 700.0),
+            page(2000.0, 2000.0 * 1.40 * 1.099), // +9.9% aspect -> same-shape -> downscale
+            page(2000.0, 2000.0 * 1.40 * 1.101), // +10.1% aspect -> different-shape -> keep 1.0
+        ];
+        let g_manual = cache.geometry(
+            6,
+            1,
+            &boundary,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            1,
+            1.5,
+            None,
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        close(
+            cache.page_scale(4),
+            500.0 / 2000.0,
+            "+9.9% aspect outlier downscales at manual zoom",
+        );
+        close(
+            cache.page_scale(5),
+            1.0,
+            "+10.1% aspect outlier keeps scale 1.0",
+        );
+        close(
+            g_manual.page_rects[3].width,
+            500.0 * 1.5,
+            "downscaled outlier width stays ordinary at manual zoom",
+        );
+        close(
+            g_manual.page_rects[4].width,
+            2000.0 * 1.5,
+            "different-shape outlier keeps full width at manual zoom",
+        );
+
+        // Paged mode and Fit Height do NOT downscale same-shape outliers.
+        let _ = cache.geometry(
+            6,
+            1,
+            &boundary,
+            0,
+            false,
+            ViewMode::Single,
+            false,
+            4,
+            1.5,
+            None,
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        close(
+            cache.page_scale(4),
+            1.0,
+            "paged mode leaves same-shape outlier unscaled",
+        );
+        let _ = cache.geometry(
+            6,
+            1,
+            &boundary,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            4,
+            1.0,
+            Some(760.0),
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        close(
+            cache.page_scale(4),
+            1.0,
+            "continuous Fit Height leaves same-shape outlier unscaled",
         );
     }
 }

@@ -1629,6 +1629,13 @@ impl Viewer {
         self.view_mode.row_bounds(self.page, self.pages().len())
     }
 
+    /// D48: view-only per-page downscaling of same-shape `> 2x` width outliers
+    /// applies in continuous layout at every zoom except Fit Height and explicit
+    /// `equalizePageWidths`.
+    fn normalize_same_shape_outliers(&self) -> bool {
+        self.continuous && !self.equalize_widths && self.zoom != Zoom::FitHeight
+    }
+
     /// Available row height for per-row continuous Fit Height (Stable `c83d153aeb`,
     /// `2267dd90d3`: active in continuous Fit Height regardless of `equalize_widths`).
     fn per_row_fit_height(&self, viewport: (f64, f64)) -> Option<f64> {
@@ -2431,6 +2438,7 @@ impl Viewer {
             pages,
             self.rotation,
             self.equalize_widths,
+            self.normalize_same_shape_outliers(),
             self.view_mode,
         );
         let cache = self.layout_cache.borrow();
@@ -4527,6 +4535,60 @@ mod tests {
             let focus_manual_again = viewer.focus_state(window, cx);
             assert!(!focus_manual_again.fit_width);
             assert!(!focus_manual_again.fit_height);
+
+            // D48 same-shape outlier downscale: wrong-DPI scan (4956x7040, aspect within ±10%
+            // of 559x788) scales to ordinary width in continuous Fit Width AND manual zoom,
+            // while keeping real PDF page coordinates for annotations/selection placement.
+            let book = PageBox {
+                view_box: [0.0, 0.0, 559.0, 788.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let wrong_dpi = PageBox {
+                view_box: [0.0, 0.0, 4956.0, 7040.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let mut book_pages = vec![book; 12];
+            book_pages[4] = wrong_dpi; // page 5: 8.87x width, aspect ratio 1.0077 (same shape)
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = book_pages;
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.set_continuous(true);
+            viewer.set_equalize_widths(false);
+            viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+            viewer.jump(5);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let book_fw = (1432.0 - 40.0) / 559.0;
+            assert!((viewer.scale(viewer.viewport) - book_fw).abs() < 1e-6);
+            let geom_fw = viewer.geometry.as_ref().unwrap();
+            assert!((geom_fw.page_rects[4].width - geom_fw.page_rects[0].width).abs() <= 1.0);
+
+            // Stepping away from Fit Width to manual zoom keeps the downscale (no 9x jump).
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geom_man = viewer.geometry.as_ref().unwrap();
+            assert!((geom_man.page_rects[4].width - 559.0 * 2.0).abs() <= 1.0);
+
+            // Annotation placement on the scaled outlier uses real PDF coordinates [0..4956, 0..7040].
+            let doc = viewer.document.as_ref().unwrap();
+            let placement = doc
+                .text
+                .placement(5)
+                .expect("scaled outlier page 5 must have an active placement");
+            assert_eq!(placement.view, [0.0, 0.0, 4956.0, 7040.0]);
+            let draft =
+                crate::pilot_edit::NoteDraft::sticky(4, wrong_dpi, [2478.0, 3520.0], "#ffd400")
+                    .expect("valid sticky note in real PDF coordinates");
+            let anchor = doc
+                .note_anchor(&draft)
+                .expect("note anchor on scaled outlier page");
+            let center = placement.bounds.center();
+            assert!(
+                (f32::from(anchor.x) - f32::from(center.x)).abs() <= 1.5
+                    && (f32::from(anchor.y) - f32::from(center.y)).abs() <= 1.5,
+                "real PDF center (2478, 3520) must map to scaled screen center {center:?}, got {anchor:?}"
+            );
         });
     }
 
