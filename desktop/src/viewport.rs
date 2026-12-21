@@ -602,6 +602,8 @@ pub struct Viewer {
     released: bool,
     /// Read-ahead tiles of the last plan, just past the viewport.
     ahead: Vec<TileKey>,
+    /// Render-overscan rail thumbnails of the last plan (SB-T5).
+    rail_overscan: Vec<TileKey>,
     hand: bool,
     drag: Option<Drag>,
     /// Zoom to Area is armed for the next drag.
@@ -678,6 +680,7 @@ impl Viewer {
             released: false,
             tab: tab::Tab::default(),
             ahead: Vec::new(),
+            rail_overscan: Vec::new(),
             hand: false,
             drag: None,
             area_armed: false,
@@ -726,6 +729,8 @@ impl Viewer {
             "tier": viewer.ledger.pool().tier().map(Tier::name),
             "cpuBytes": viewer.ledger.policy().cpu_bytes, "gpuBytes": viewer.ledger.policy().gpu_bytes,
             "inFlight": viewer.ledger.policy().in_flight, "readAhead": viewer.ledger.policy().read_ahead,
+            "thumbnailInFlight": viewer.ledger.policy().thumbnail_in_flight,
+            "thumbnailOverscan": [viewer.ledger.policy().thumbnail_virtual_overscan_px, viewer.ledger.policy().thumbnail_render_overscan_px],
             "windows": viewer.ledger.pool().windows(), "share": viewer.ledger.share()}}),
         );
         // G08: a view that does not come to rest is recovered once, then
@@ -1191,9 +1196,13 @@ impl Viewer {
                         view.refuse(key.page);
                         replan = true;
                     }
-                    document
-                        .tiles
-                        .delivered(generation, false, &mut self.ledger);
+                    if error.code == "cancelled" {
+                        document.tiles.cancelled(generation, &mut self.ledger);
+                    } else {
+                        document
+                            .tiles
+                            .delivered(generation, false, &mut self.ledger);
+                    }
                 }
                 if error.code != "cancelled" {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
@@ -1314,6 +1323,7 @@ impl Viewer {
         self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
+        self.rail_overscan.clear();
         self.rail.clear();
         self.drag = None;
         cx.notify();
@@ -1344,6 +1354,7 @@ impl Viewer {
         self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
+        self.rail_overscan.clear();
         self.rail.clear();
         self.drag = None;
         Some(tiles)
@@ -1369,6 +1380,7 @@ impl Viewer {
         self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
+        self.rail_overscan.clear();
         self.rail.clear();
         self.drag = None;
         self.rested = false;
@@ -2231,8 +2243,9 @@ impl Viewer {
             keys
         };
         let viewport_wanted = tiles_of(self, placed);
-        // Demand-first thumbnails, after every visible page tile.
+        // Demand-first thumbnails: visible (rank 0) and render overscan (rank 1, SB-T4/T5).
         let rail_wanted = self.rail.wanted().to_vec();
+        let rail_overscan = self.rail.wanted_overscan().to_vec();
         let mut wanted = viewport_wanted.clone();
         wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
@@ -2248,14 +2261,18 @@ impl Viewer {
             // and this one must shed down to its share.
             document.tiles.missing() > 0 || self.ledger.over_share()
         });
-        if changed || retry || ahead != self.ahead {
+        if changed || retry || ahead != self.ahead || rail_overscan != self.rail_overscan {
             self.ahead = ahead.clone();
+            self.rail_overscan = rail_overscan.clone();
             if let Some(document) = self.document.as_mut() {
                 // Always preempt stale read-ahead when any visible tile is still
-                // needed; once visible tiles are ready, keep still-wanted ahead tiles.
-                let keep = if document.tiles.all_ready(&wanted) {
-                    let mut all = Vec::with_capacity(wanted.len() + ahead.len());
+                // needed; once visible tiles are ready, keep still-wanted ahead
+                // and rail overscan tiles.
+                let keep = if document.tiles.all_ready(&viewport_wanted) {
+                    let mut all =
+                        Vec::with_capacity(wanted.len() + rail_overscan.len() + ahead.len());
                     all.extend(wanted.iter().cloned());
+                    all.extend(rail_overscan.iter().cloned());
                     all.extend(ahead.iter().cloned());
                     all
                 } else {
@@ -2265,6 +2282,7 @@ impl Viewer {
                 document.tiles.plan_with_rail(
                     viewport_wanted,
                     rail_wanted,
+                    rail_overscan,
                     ahead,
                     &mut self.ledger,
                 );
@@ -2444,55 +2462,77 @@ impl Viewer {
         if document.session.process_id() == 0 {
             return;
         }
+        // SB-T4: expire any thumbnail render that exceeded the 30 s timeout.
+        let _ = document
+            .tiles
+            .expire_timed_out_thumbnails(Instant::now(), &mut self.ledger);
         let mut failed = None;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
+        let max_rail_in_flight = self.ledger.policy().thumbnail_in_flight.max(1);
+        let send_tile =
+            |document: &mut Document, key: TileKey, next_id: u64| -> Result<(), String> {
+                let Source::Pdf(slice) = &document.source else {
+                    return document
+                        .session
+                        .render_djvu(key, next_id)
+                        .map_err(|error| error.to_string());
+                };
+                let Some(page) = document.pages.get(key.page as usize - 1) else {
+                    return Err("A tile requests an absent page".to_string());
+                };
+                let (mut matrix, _, _) = page_transform(
+                    page.view_box,
+                    page.user_unit,
+                    f64::from_bits(key.scale),
+                    key.rotation,
+                );
+                matrix[4] -= f64::from(key.rect[0]);
+                matrix[5] -= f64::from(key.rect[1]);
+                let request = TileRequest {
+                    generation: next_id,
+                    page: key.page,
+                    matrix,
+                    width: key.rect[2],
+                    height: key.rect[3],
+                    slice: document
+                        .changed_pages
+                        .get(&key.page)
+                        .map_or(slice, |(edited, _)| edited)
+                        .clone(),
+                };
+                document
+                    .session
+                    .render(
+                        key,
+                        request,
+                        document
+                            .edits
+                            .as_ref()
+                            .map(PilotEdit::appearances)
+                            .unwrap_or_default(),
+                    )
+                    .map_err(|error| error.to_string())
+            };
         while document.tiles.in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
             let Some(key) = document.tiles.next_request(next_id, &self.ledger) else {
                 break;
             };
             self.tile_request_id = next_id;
-            let Source::Pdf(slice) = &document.source else {
-                if let Err(error) = document.session.render_djvu(key, next_id) {
-                    failed = Some(error.to_string());
-                    break;
-                }
-                continue;
-            };
-            let Some(page) = document.pages.get(key.page as usize - 1) else {
-                failed = Some("A tile requests an absent page".to_string());
+            if let Err(error) = send_tile(document, key, next_id) {
+                failed = Some(error);
+                break;
+            }
+        }
+        // SB-T4: separate thumbnail lane with tier concurrency (1/2/4), visible before overscan.
+        while failed.is_none() && document.tiles.rail_in_flight_len() < max_rail_in_flight {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(key) = document.tiles.next_rail_request(next_id, &self.ledger) else {
                 break;
             };
-            let (mut matrix, _, _) = page_transform(
-                page.view_box,
-                page.user_unit,
-                f64::from_bits(key.scale),
-                key.rotation,
-            );
-            matrix[4] -= f64::from(key.rect[0]);
-            matrix[5] -= f64::from(key.rect[1]);
-            let request = TileRequest {
-                generation: next_id,
-                page: key.page,
-                matrix,
-                width: key.rect[2],
-                height: key.rect[3],
-                slice: document
-                    .changed_pages
-                    .get(&key.page)
-                    .map_or(slice, |(edited, _)| edited)
-                    .clone(),
-            };
-            if let Err(error) = document.session.render(
-                key,
-                request,
-                document
-                    .edits
-                    .as_ref()
-                    .map(PilotEdit::appearances)
-                    .unwrap_or_default(),
-            ) {
-                failed = Some(error.to_string());
+            self.tile_request_id = next_id;
+            if let Err(error) = send_tile(document, key, next_id) {
+                failed = Some(error);
                 break;
             }
         }
@@ -2852,6 +2892,8 @@ impl Viewer {
                 (id.clone(), json!({"rect": rect, "replies": replies}))
             }).collect::<serde_json::Map<String, Value>>(),
         });
+        line["railScroll"] = json!(self.rail.scroll_top());
+        line["railDropping"] = json!(self.rail.dropping_slot());
         if let Some(Document {
             source: Source::Djvu(view),
             session,
@@ -3381,6 +3423,7 @@ mod tests {
             in_flight: 1,
             read_ahead: true,
             read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
         });
         let key = TileKey {
             document: 1,
