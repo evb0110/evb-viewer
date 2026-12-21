@@ -30,6 +30,16 @@ pub fn validate(path: &Path) -> Result<PathBuf, RevealError> {
     Ok(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
 }
 
+/// Opens a saved file in its default application when it is a valid on-disk file.
+pub fn open_saved_file(path: &Path, cx: &mut App) -> Result<(), RevealError> {
+    let valid = validate(path)?;
+    #[cfg(not(test))]
+    cx.open_with_system(&valid);
+    #[cfg(test)]
+    let _ = (&valid, cx);
+    Ok(())
+}
+
 /// Reveals `path` in the OS file manager when it is a valid on-disk file.
 pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
     let has_session = cx.has_global::<session::Session>();
