@@ -15,23 +15,23 @@ use crate::{
     jobs::{self, Stop},
     ocr::session::fill,
     scan::{
-        job::Summary,
-        job::{self, Layout, Preview},
+        findings::{self, FindingAnswer},
+        job::{self, Layout, Preview, Summary},
         review::{Ended, RunEnd},
         settings::{
-            Alignment, Binarization, Despeckle, Half, LayoutMode, MARGIN_MAX_MM, Margins, Options,
-            OutputMode, PageLayout, ReadingOrder, Rect,
+            Alignment, Binarization, CopyScope, Despeckle, Half, LayoutMode, MARGIN_MAX_MM,
+            Margins, Options, OutputMode, PageLayout, PageOverride, ReadingOrder, Rect,
         },
     },
     shell::{settings::Settings, theme::Theme},
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, SharedString,
-    Task, Window, canvas, div, fill as fill_quad, point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role,
+    SharedString, Task, Window, canvas, div, fill as fill_quad, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 const RAIL: f32 = 320.;
 const PAGE_LIST: f32 = 150.;
@@ -76,6 +76,38 @@ impl Side {
     }
 }
 
+/// Which pages the Page section's controls edit (PR-S06).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum EditScope {
+    #[default]
+    Page,
+    Selected,
+    All,
+}
+
+impl EditScope {
+    const ALL: &[Self] = &[Self::Page, Self::Selected, Self::All];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScopeValue<T> {
+    Empty,
+    Uniform(T),
+    Mixed,
+}
+
+fn resolve_mixed<T: PartialEq>(values: impl IntoIterator<Item = T>) -> ScopeValue<T> {
+    let mut iter = values.into_iter();
+    let Some(first) = iter.next() else {
+        return ScopeValue::Empty;
+    };
+    if iter.all(|v| v == first) {
+        ScopeValue::Uniform(first)
+    } else {
+        ScopeValue::Mixed
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Back,
@@ -100,6 +132,11 @@ enum Act {
     Thickness,
     ResetDocument,
     Page,
+    PrevFlagged,
+    NextFlagged,
+    FindingAction(FindingAnswer),
+    PageScope,
+    CopyToScope,
     Rotation,
     PageLayout,
     PageOutput,
@@ -123,10 +160,12 @@ struct Row {
     act: Act,
     label: String,
     value: String,
-    toggled: Option<bool>,
+    toggled: Option<accesskit::Toggled>,
     enabled: bool,
     /// A heading shown above the row.
     section: Option<String>,
+    /// An explanatory notice shown above the row (such as a page finding hint).
+    notice: Option<String>,
 }
 
 /// A rectangle in normalized coordinates of the turned page.
@@ -226,6 +265,14 @@ pub(super) struct Workspace {
     focus: Option<FocusHandle>,
     row: usize,
     page: u32,
+    /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
+    selected: BTreeSet<u32>,
+    /// Anchor page for Shift+click range selection.
+    anchor: Option<u32>,
+    /// Active scope for per-page controls.
+    scope: EditScope,
+    /// Target scope for "Copy this page's settings to…".
+    copy_scope: CopyScope,
     shown: Option<Rendered>,
     /// The preview asked for and its stop, while it is waited for or renders.
     pending: Option<(Key, Stop)>,
@@ -305,6 +352,15 @@ fn despeckle_key(level: Despeckle) -> &'static str {
         Despeckle::Cautious => "scanCleanup.advanced.despeckle.cautious",
         Despeckle::Normal => "scanCleanup.advanced.despeckle.normal",
         Despeckle::Aggressive => "scanCleanup.advanced.despeckle.aggressive",
+    }
+}
+
+fn copy_scope_key(scope: CopyScope) -> &'static str {
+    match scope {
+        CopyScope::All => "scanCleanup.settings.applyScopes.allPages",
+        CopyScope::Selected => "scanCleanup.settings.applyScopes.selectedPages",
+        CopyScope::FromHere => "scanCleanup.settings.applyScopes.fromHere",
+        CopyScope::EveryOther => "scanCleanup.settings.applyScopes.everyOther",
     }
 }
 
@@ -432,10 +488,13 @@ impl Viewer {
             return;
         };
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        let page = self.page.max(1) as u32;
         self.scan = Workspace {
             open: true,
             focus: Some(focus.clone()),
-            page: self.page.max(1) as u32,
+            page,
+            selected: BTreeSet::from([page]),
+            anchor: Some(page),
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
@@ -493,10 +552,13 @@ impl Viewer {
             return;
         };
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        let page = self.page.max(1) as u32;
         self.scan = Workspace {
             open: true,
             focus: Some(focus),
-            page: self.page.max(1) as u32,
+            page,
+            selected: BTreeSet::from([page]),
+            anchor: Some(page),
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
@@ -524,6 +586,112 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
+    fn scan_selected_pages(&self) -> Vec<u32> {
+        let total = self.scan_page_count();
+        let mut selected: Vec<u32> = self
+            .scan
+            .selected
+            .iter()
+            .copied()
+            .filter(|&p| p >= 1 && p <= total)
+            .collect();
+        if selected.is_empty() {
+            selected.push(self.scan.page.clamp(1, total));
+        }
+        selected
+    }
+
+    /// `None` means All pages (`page_override_defaults` + existing overrides); `Some(pages)` means
+    /// those explicit 1-based pages.
+    fn scan_scope_pages(&self) -> Option<Vec<u32>> {
+        match self.scan.scope {
+            EditScope::All => None,
+            EditScope::Selected => Some(self.scan_selected_pages()),
+            EditScope::Page => {
+                let selected = self.scan_selected_pages();
+                if selected.len() >= 2 {
+                    Some(selected)
+                } else {
+                    Some(vec![self.scan.page.clamp(1, self.scan_page_count())])
+                }
+            }
+        }
+    }
+
+    /// Effective `PageOverride`s across the active scope for mixed-value display.
+    fn scan_scope_overrides(&self, options: &Options) -> Vec<PageOverride> {
+        match self.scan_scope_pages() {
+            Some(pages) => pages.into_iter().map(|p| options.page(p)).collect(),
+            None => {
+                let mut overrides = vec![options.page_override_defaults.clone()];
+                overrides.extend(options.page_overrides.values().cloned());
+                overrides
+            }
+        }
+    }
+
+    fn scan_edit_scope(&mut self, mut edit: impl FnMut(&mut PageOverride), cx: &mut Context<Self>) {
+        let target = self.scan_scope_pages();
+        self.scan_edit(
+            |options| match &target {
+                None => options.edit_all_pages(&mut edit),
+                Some(pages) => options.edit_pages(pages.iter().copied(), &mut edit),
+            },
+            cx,
+        );
+    }
+
+    fn scan_select_page(&mut self, page: u32, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let total = self.scan_page_count();
+        let page = page.clamp(1, total);
+        let toggle = modifiers.control || modifiers.platform;
+        if modifiers.shift {
+            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
+            let (start, end) = (anchor.min(page), anchor.max(page));
+            if !toggle {
+                self.scan.selected.clear();
+            }
+            for p in start..=end {
+                self.scan.selected.insert(p);
+            }
+            if self.scan.selected.len() >= 2 {
+                self.scan.scope = EditScope::Selected;
+            }
+        } else if toggle {
+            if self.scan.selected.is_empty() {
+                self.scan.selected.insert(self.scan.page.clamp(1, total));
+            }
+            if !self.scan.selected.remove(&page) || self.scan.selected.is_empty() {
+                self.scan.selected.insert(page);
+            }
+            self.scan.anchor = Some(page);
+            if self.scan.selected.len() >= 2 {
+                self.scan.scope = EditScope::Selected;
+            } else if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
+            }
+        } else {
+            self.scan.selected.clear();
+            self.scan.selected.insert(page);
+            self.scan.anchor = Some(page);
+            if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
+            }
+        }
+        if page != self.scan.page {
+            self.scan.page = page;
+            self.scan.drag = None;
+            self.record(
+                json!({"event": "scan-page", "page": page, "selected": self.scan.selected.len()}),
+            );
+        } else {
+            self.record(
+                json!({"event": "scan-select", "page": page, "selected": self.scan.selected.len()}),
+            );
+        }
+        cx.notify();
+    }
+
     /// The control rows, in keyboard order.
     fn scan_rows(&self, cx: &App) -> Vec<Row> {
         let Some(shared) = self.shared() else {
@@ -543,6 +711,9 @@ impl Viewer {
         };
         let page = self.scan.page;
         let page_override = options.page(page);
+        let selected_pages = self.scan_selected_pages();
+        let scope_overrides = self.scan_scope_overrides(options);
+        let mixed_label = t("scanCleanup.settings.mixed");
         let row = |act, label: String, value: String| Row {
             act,
             label,
@@ -550,9 +721,14 @@ impl Viewer {
             toggled: None,
             enabled: true,
             section: None,
+            notice: None,
         };
         let toggle = |act, label: String, on: bool| Row {
-            toggled: Some(on),
+            toggled: Some(if on {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            }),
             value: on_off(on),
             ..row(act, label, String::new())
         };
@@ -569,25 +745,22 @@ impl Viewer {
         ];
         let generation = document.generation;
         let detecting = review.detecting.is_some();
-        if review.run.is_some() {
+        if review.run.is_some() || review.has_queued_run() {
             rows.push(row(Act::StopRun, t("common.cancel"), String::new()));
         } else {
-            let ready = review.current(generation).is_some() && !detecting;
-            rows.push(Row {
-                enabled: ready,
-                ..row(Act::CleanUp, t("scanCleanup.cleanUp"), String::new())
-            });
-            rows.push(Row {
-                enabled: ready,
-                ..row(
-                    Act::CleanUpPage,
-                    fill(
-                        strings.text("scanCleanup.cleanUpPage"),
-                        &[("page", self.scan.page.to_string())],
-                    ),
-                    String::new(),
+            rows.push(row(Act::CleanUp, t("scanCleanup.cleanUp"), String::new()));
+            let clean_pages_label = if selected_pages.len() >= 2 {
+                fill(
+                    strings.text("scanCleanup.cleanUpPages"),
+                    &[("count", selected_pages.len().to_string())],
                 )
-            });
+            } else {
+                fill(
+                    strings.text("scanCleanup.cleanUpPage"),
+                    &[("page", self.scan.page.to_string())],
+                )
+            };
+            rows.push(row(Act::CleanUpPage, clean_pages_label, String::new()));
         }
         if detecting || review.ended(generation).is_some() {
             rows.push(row(
@@ -687,49 +860,169 @@ impl Viewer {
                     String::new(),
                 )
             },
-            Row {
-                section: Some(fill(
-                    strings.text("scanCleanup.settings.tabs.page"),
-                    &[("page", page.to_string())],
-                )),
-                ..row(
-                    Act::Page,
-                    t("scanCleanup.pages.title"),
-                    fill(
-                        strings.text("scanCleanup.preview.page"),
-                        &[
-                            ("page", page.to_string()),
-                            ("total", self.scan_page_count().to_string()),
-                        ],
-                    ),
-                )
-            },
+        ]);
+
+        let page_section_heading = match self.scan.scope {
+            EditScope::All => t("scanCleanup.settings.applyScopes.allPages"),
+            EditScope::Selected => fill(
+                strings.text("scanCleanup.settings.tabs.pages"),
+                &[("count", selected_pages.len().to_string())],
+            ),
+            EditScope::Page if selected_pages.len() >= 2 => fill(
+                strings.text("scanCleanup.settings.tabs.pages"),
+                &[("count", selected_pages.len().to_string())],
+            ),
+            EditScope::Page => fill(
+                strings.text("scanCleanup.settings.tabs.page"),
+                &[("page", page.to_string())],
+            ),
+        };
+        rows.push(Row {
+            section: Some(page_section_heading),
+            ..row(
+                Act::Page,
+                t("scanCleanup.pages.title"),
+                fill(
+                    strings.text("scanCleanup.preview.page"),
+                    &[
+                        ("page", page.to_string()),
+                        ("total", self.scan_page_count().to_string()),
+                    ],
+                ),
+            )
+        });
+
+        let records = review.current(generation);
+        let flagged = findings::flagged_pages(
+            self.scan_page_count(),
+            records.map(Arc::as_ref),
+            options,
+            &review.acknowledged_size_pages,
+        );
+        if !flagged.is_empty() {
+            let needs_review = fill(
+                strings.text("scanCleanup.pages.needsReview"),
+                &[("count", flagged.len().to_string())],
+            );
+            rows.push(row(
+                Act::PrevFlagged,
+                format!("← {needs_review}"),
+                String::new(),
+            ));
+            rows.push(row(
+                Act::NextFlagged,
+                format!("→ {needs_review}"),
+                String::new(),
+            ));
+        }
+
+        let current_record = records.and_then(|r| r.page(page));
+        let current_size = options
+            .match_page_size
+            .then(|| records.and_then(|r| r.size_review(page)))
+            .flatten();
+        let current_findings = findings::page_findings(
+            current_record,
+            &page_override,
+            current_size,
+            review.acknowledged_size_pages.contains(&page),
+        );
+        for finding in current_findings {
+            let hint = findings::hint_text(finding, current_record, current_size, strings);
+            let mut notice = Some(format!(
+                "{} — {hint}",
+                t(findings::summary_key(finding, current_size))
+            ));
+            for answer in findings::answers(finding, current_record, current_size) {
+                rows.push(Row {
+                    notice: notice.take(),
+                    ..row(
+                        Act::FindingAction(answer),
+                        t(findings::answer_label_key(
+                            answer,
+                            current_record,
+                            current_size,
+                        )),
+                        String::new(),
+                    )
+                });
+            }
+        }
+
+        let scope_value = match self.scan.scope {
+            EditScope::Page => fill(
+                strings.text("scanCleanup.settings.tabs.page"),
+                &[("page", page.to_string())],
+            ),
+            EditScope::Selected => fill(
+                strings.text("scanCleanup.settings.tabs.pages"),
+                &[("count", selected_pages.len().to_string())],
+            ),
+            EditScope::All => t("scanCleanup.settings.applyScopes.allPages"),
+        };
+        rows.push(row(
+            Act::PageScope,
+            t("scanCleanup.settings.override"),
+            scope_value,
+        ));
+        rows.push(row(
+            Act::CopyToScope,
+            t("scanCleanup.settings.applyThisPageTo"),
+            t(copy_scope_key(self.scan.copy_scope)),
+        ));
+
+        let rotation_val = match resolve_mixed(scope_overrides.iter().map(|p| p.rotation_degrees)) {
+            ScopeValue::Uniform(deg) => fill(
+                strings.text("scanCleanup.settings.rotationDegrees"),
+                &[("value", deg.to_string())],
+            ),
+            ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+        };
+        let layout_val = match resolve_mixed(scope_overrides.iter().map(|p| p.layout_override)) {
+            ScopeValue::Uniform(layout) => t(page_layout_key(layout)),
+            ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+        };
+        let output_val = match resolve_mixed(scope_overrides.iter().map(|p| p.output_mode_override))
+        {
+            ScopeValue::Uniform(None) => t("scanCleanup.pages.outputModeFollowDocument"),
+            ScopeValue::Uniform(Some(mode)) => t(output_key(mode)),
+            ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+        };
+        let (include_toggled, include_val) =
+            match resolve_mixed(scope_overrides.iter().map(|p| !p.excluded)) {
+                ScopeValue::Uniform(included) => (
+                    if included {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    },
+                    on_off(included),
+                ),
+                ScopeValue::Mixed | ScopeValue::Empty => {
+                    (accesskit::Toggled::Mixed, mixed_label.clone())
+                }
+            };
+
+        rows.extend([
             row(
                 Act::Rotation,
                 t("scanCleanup.settings.rotation"),
-                fill(
-                    strings.text("scanCleanup.settings.rotationDegrees"),
-                    &[("value", page_override.rotation_degrees.to_string())],
-                ),
+                rotation_val,
             ),
-            row(
-                Act::PageLayout,
-                t("scanCleanup.layout.label"),
-                t(page_layout_key(page_override.layout_override)),
-            ),
+            row(Act::PageLayout, t("scanCleanup.layout.label"), layout_val),
             row(
                 Act::PageOutput,
                 t("scanCleanup.output.pageLabel"),
-                page_override.output_mode_override.map_or_else(
-                    || t("scanCleanup.pages.outputModeFollowDocument"),
-                    |m| t(output_key(m)),
-                ),
+                output_val,
             ),
-            toggle(
-                Act::Include,
-                t("scanCleanup.pages.includeInOutput"),
-                !page_override.excluded,
-            ),
+            Row {
+                toggled: Some(include_toggled),
+                ..row(
+                    Act::Include,
+                    t("scanCleanup.pages.includeInOutput"),
+                    include_val,
+                )
+            },
         ]);
         if let Some(shown) = self.scan_current_preview() {
             for output in &shown.outputs {
@@ -767,13 +1060,26 @@ impl Viewer {
                 }
             }
         }
-        rows.push(Row {
-            enabled: page_override != Default::default(),
-            ..row(
-                Act::ResetPage,
+        let (reset_label, reset_enabled) = match self.scan_scope_pages() {
+            None => (
                 t("scanCleanup.settings.resetPage"),
-                String::new(),
-            )
+                !options.page_override_defaults.is_default() || !options.page_overrides.is_empty(),
+            ),
+            Some(pages) if pages.len() >= 2 => (
+                fill(
+                    strings.text("scanCleanup.settings.resetPages"),
+                    &[("count", pages.len().to_string())],
+                ),
+                pages.iter().any(|p| options.page_overrides.contains_key(p)),
+            ),
+            Some(_) => (
+                t("scanCleanup.settings.resetPage"),
+                options.page_overrides.contains_key(&page),
+            ),
+        };
+        rows.push(Row {
+            enabled: reset_enabled,
+            ..row(Act::ResetPage, reset_label, String::new())
         });
         rows
     }
@@ -848,6 +1154,12 @@ impl Viewer {
 
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
         let page = page.clamp(1, self.scan_page_count());
+        self.scan.selected.clear();
+        self.scan.selected.insert(page);
+        self.scan.anchor = Some(page);
+        if self.scan.scope == EditScope::Selected {
+            self.scan.scope = EditScope::Page;
+        }
         if page != self.scan.page {
             self.scan.page = page;
             self.scan.drag = None;
@@ -890,12 +1202,13 @@ impl Viewer {
                 if delta == 0
                     && let Some(shared) = self.shared().cloned()
                 {
-                    let pages = (act == Act::CleanUpPage).then(|| vec![page]);
+                    let total = self.scan_page_count();
+                    let pages = (act == Act::CleanUpPage).then(|| self.scan_selected_pages());
                     let source = cx.weak_entity();
                     let started = shared.update(cx, |document, cx| {
-                        document.start_scan_run(pages, source, cx)
+                        document.start_scan_run(pages.clone(), total, source, cx)
                     });
-                    self.record(json!({"event": "scan-run", "page": (act == Act::CleanUpPage).then_some(page),
+                    self.record(json!({"event": "scan-run", "pages": pages,
                         "refused": started.err()}));
                     self.scan.refused = started.err();
                 }
@@ -973,35 +1286,123 @@ impl Viewer {
                 }
             }
             Act::Page => self.scan_page_to(page.saturating_add_signed(forward), cx),
-            Act::Rotation => self.scan_edit(
-                |o| {
-                    o.edit_page(page, |p| {
-                        let turn = (i32::from(p.rotation_degrees) + 90 * forward).rem_euclid(360);
-                        p.rotate_to(turn as u16)
-                    })
-                },
-                cx,
-            ),
-            Act::PageLayout => self.scan_edit(
-                |o| {
-                    o.edit_page(page, |p| {
-                        p.layout_override = cycle(PageLayout::ALL, p.layout_override, forward)
-                    })
-                },
-                cx,
-            ),
-            Act::PageOutput => self.scan_edit(
-                |o| {
-                    o.edit_page(page, |p| {
-                        let all: Vec<Option<OutputMode>> = std::iter::once(None)
-                            .chain(OutputMode::ALL[1..].iter().copied().map(Some))
-                            .collect();
-                        p.output_mode_override = cycle(&all, p.output_mode_override, forward)
-                    })
-                },
-                cx,
-            ),
-            Act::Include => self.scan_edit(|o| o.edit_page(page, |p| p.excluded = !p.excluded), cx),
+            Act::PrevFlagged | Act::NextFlagged => {
+                if delta == 0
+                    && let Some(shared) = self.shared()
+                {
+                    let document = shared.read(cx);
+                    let flagged = findings::flagged_pages(
+                        self.scan_page_count(),
+                        document.scan.current(document.generation).map(Arc::as_ref),
+                        &document.scan.options,
+                        &document.scan.acknowledged_size_pages,
+                    );
+                    if let Some(target) =
+                        findings::step_flagged_page(page, &flagged, act == Act::NextFlagged)
+                    {
+                        self.scan_page_to(target, cx);
+                    }
+                }
+            }
+            Act::FindingAction(answer) => {
+                if delta == 0 {
+                    match answer {
+                        FindingAnswer::CheckCrop(half) => {
+                            let rows = self.scan_rows(cx);
+                            if let Some(target_row) = rows
+                                .iter()
+                                .position(|r| r.act == Act::ContentBox(half))
+                                .or_else(|| {
+                                    rows.iter()
+                                        .position(|r| r.act == Act::Edge(half, Side::Left))
+                                })
+                            {
+                                self.scan.row = target_row;
+                                self.record(json!({"event": "scan-finding-check-crop", "page": page, "half": half.id()}));
+                            }
+                        }
+                        FindingAnswer::KeepThisSize => {
+                            if let Some(shared) = self.shared().cloned() {
+                                shared.update(cx, |document, cx| {
+                                    if document.scan.acknowledge_size_page(page) {
+                                        cx.notify();
+                                    }
+                                });
+                                self.record(
+                                    json!({"event": "scan-finding-keep-size", "page": page}),
+                                );
+                            }
+                        }
+                        other => {
+                            let record = self.shared().and_then(|shared| {
+                                let doc = shared.read(cx);
+                                doc.scan
+                                    .current(doc.generation)
+                                    .and_then(|r| r.page(page))
+                                    .cloned()
+                            });
+                            self.scan_edit(
+                                |options| {
+                                    options.edit_page(page, |p| {
+                                        findings::apply_override_answer(other, record.as_ref(), p);
+                                    })
+                                },
+                                cx,
+                            );
+                            self.record(json!({"event": "scan-finding-answer", "page": page, "answer": format!("{other:?}")}));
+                        }
+                    }
+                }
+            }
+            Act::PageScope => {
+                self.scan.scope = cycle(EditScope::ALL, self.scan.scope, forward);
+                self.record(
+                    json!({"event": "scan-scope", "scope": format!("{:?}", self.scan.scope)}),
+                );
+            }
+            Act::CopyToScope => {
+                if delta != 0 {
+                    self.scan.copy_scope = cycle(CopyScope::ALL, self.scan.copy_scope, delta);
+                } else {
+                    let total = self.scan_page_count();
+                    let selected = self.scan_selected_pages();
+                    let copy_scope = self.scan.copy_scope;
+                    self.scan_edit(
+                        |o| o.copy_page_to_scope(page, total, &selected, copy_scope),
+                        cx,
+                    );
+                    self.record(json!({"event": "scan-copy-scope", "page": page, "scope": format!("{copy_scope:?}")}));
+                }
+            }
+            Act::Rotation => {
+                let options = self.scan_options(cx);
+                let current = options.page(page).rotation_degrees;
+                let turn = (i32::from(current) + 90 * forward).rem_euclid(360) as u16;
+                self.scan_edit_scope(|p| p.rotate_to(turn), cx);
+            }
+            Act::PageLayout => {
+                let options = self.scan_options(cx);
+                let next = cycle(PageLayout::ALL, options.page(page).layout_override, forward);
+                self.scan_edit_scope(|p| p.layout_override = next, cx);
+            }
+            Act::PageOutput => {
+                let options = self.scan_options(cx);
+                let all: Vec<Option<OutputMode>> = std::iter::once(None)
+                    .chain(OutputMode::ALL[1..].iter().copied().map(Some))
+                    .collect();
+                let next = cycle(&all, options.page(page).output_mode_override, forward);
+                self.scan_edit_scope(|p| p.output_mode_override = next, cx);
+            }
+            Act::Include => {
+                let options = self.scan_options(cx);
+                let scope_overrides = self.scan_scope_overrides(&options);
+                let next_excluded = match resolve_mixed(scope_overrides.iter().map(|p| !p.excluded))
+                {
+                    ScopeValue::Uniform(included) => included,
+                    ScopeValue::Mixed | ScopeValue::Empty => false,
+                };
+                self.scan_edit_scope(|p| p.excluded = next_excluded, cx);
+            }
             Act::ContentBox(half) => {
                 if delta == 0 {
                     self.scan_edit(
@@ -1033,7 +1434,17 @@ impl Viewer {
             }
             Act::ResetPage => {
                 if delta == 0 {
-                    self.scan_edit(|o| o.set_page(page, Default::default()), cx)
+                    let target = self.scan_scope_pages();
+                    self.scan_edit(
+                        |o| match &target {
+                            None => {
+                                o.page_override_defaults = PageOverride::default();
+                                o.page_overrides.clear();
+                            }
+                            Some(pages) => o.reset_pages(pages.iter().copied()),
+                        },
+                        cx,
+                    )
                 }
             }
         }
@@ -1222,6 +1633,24 @@ impl Viewer {
                 ),
                 false,
             ));
+        }
+        if document.scan.has_queued_run() {
+            let status = if let Some(detecting) = &document.scan.detecting {
+                format!(
+                    "{} · {} · {}/{}",
+                    strings.text("scanCleanup.cleanUp"),
+                    strings.text("scanCleanup.pages.detecting"),
+                    detecting.done,
+                    detecting.total
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    strings.text("scanCleanup.cleanUp"),
+                    strings.text("scanCleanup.pages.detecting")
+                )
+            };
+            return Some((status, false));
         }
         if let Some(key) = self.scan.refused {
             return Some((strings.text(key).to_owned(), true));
@@ -1452,13 +1881,14 @@ impl Viewer {
 
     fn scan_page_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let strings = cx.global::<Settings>().active.strings.clone();
-        let (records, options) = self
+        let (records, options, acknowledged_sizes) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
                 (
                     document.scan.current(document.generation).cloned(),
                     document.scan.options.clone(),
+                    document.scan.acknowledged_size_pages.clone(),
                 )
             })
             .unwrap_or_default();
@@ -1485,7 +1915,18 @@ impl Viewer {
             .overflow_y_scroll();
         for page in first..=last {
             let record = records.as_ref().and_then(|r| r.page(page));
+            let size_review = options
+                .match_page_size
+                .then(|| records.as_ref().and_then(|r| r.size_review(page)))
+                .flatten();
             let own = options.page(page);
+            let page_findings = findings::page_findings(
+                record,
+                &own,
+                size_review,
+                acknowledged_sizes.contains(&page),
+            );
+            let flagged = !page_findings.is_empty();
             let mut facts = vec![page.to_string()];
             if let Some(record) = record {
                 facts.push(
@@ -1504,43 +1945,56 @@ impl Viewer {
             if own.excluded {
                 facts.push(strings.text("scanCleanup.pages.excludedBadge").to_owned());
             }
-            let customized = own != Default::default();
+            let customized = options.page_overrides.contains_key(&page);
             let label = facts.join(" · ");
-            let selected = page == self.scan.page;
+            let is_leader = page == self.scan.page;
+            let is_selected = is_leader || self.scan.selected.contains(&page);
+            let mut aria_parts = vec![label.clone()];
+            if let Some(&first_finding) = page_findings.first() {
+                aria_parts.push(
+                    strings
+                        .text(findings::summary_key(first_finding, size_review))
+                        .to_owned(),
+                );
+            }
+            if customized {
+                aria_parts.push(
+                    strings
+                        .text("scanCleanup.settings.scope.pageCustomized")
+                        .to_owned(),
+                );
+            }
+            let prefix = match (flagged, customized) {
+                (true, true) => "⚠ ● ",
+                (true, false) => "⚠ ",
+                (false, true) => "● ",
+                (false, false) => "",
+            };
             list = list.child(
                 div()
                     .id(("scan-page", page as usize))
                     .role(Role::ListItem)
-                    .aria_label(SharedString::from(if customized {
-                        format!(
-                            "{label} · {}",
-                            strings.text("scanCleanup.settings.scope.pageCustomized")
-                        )
-                    } else {
-                        label.clone()
-                    }))
-                    .aria_selected(selected)
+                    .aria_label(SharedString::from(aria_parts.join(" · ")))
+                    .aria_selected(is_selected)
                     .aria_position_in_set(page as usize - 1)
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .text_sm()
                     .cursor_pointer()
-                    .when(selected, |s| s.bg(theme.selected))
-                    .when(record.is_some_and(|r| r.conflict), |s| {
-                        s.border_1().border_color(theme.warning)
-                    })
+                    .when(is_selected, |s| s.bg(theme.selected))
+                    .when(flagged, |s| s.border_1().border_color(theme.warning))
+                    .when(
+                        !flagged && is_leader && self.scan.selected.len() >= 2,
+                        |s| s.border_1().border_color(theme.primary),
+                    )
                     .hover(move |s| s.bg(theme.selected))
-                    .child(if customized {
-                        format!("● {label}")
-                    } else {
-                        label
-                    })
+                    .child(format!("{prefix}{label}"))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan_page_to(page, cx)
+                    .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                        viewer.scan_select_page(page, event.modifiers(), cx)
                     })),
             );
         }
@@ -1594,6 +2048,23 @@ impl Viewer {
                         .child(section),
                 );
             }
+            if let Some(notice) = row.notice.clone() {
+                rail = rail.child(
+                    div()
+                        .id(("scan-finding-notice", index))
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(notice.clone()))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.warning)
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .whitespace_normal()
+                        .child(notice),
+                );
+            }
             rail = rail.child(self.scan_row(index, row, focused && index == selected, theme, cx));
         }
         rail.into_any_element()
@@ -1619,6 +2090,9 @@ impl Viewer {
                 | Act::StopRun
                 | Act::ResetDocument
                 | Act::ResetPage
+                | Act::PrevFlagged
+                | Act::NextFlagged
+                | Act::FindingAction(_)
                 | Act::ContentBox(_)
         ) && row.toggled.is_none();
         let aria = if row.value.is_empty() {
@@ -1676,13 +2150,7 @@ impl Viewer {
             .role(role)
             .aria_label(SharedString::from(aria))
             .aria_selected(current)
-            .when_some(row.toggled, |s, on| {
-                s.aria_toggled(if on {
-                    accesskit::Toggled::True
-                } else {
-                    accesskit::Toggled::False
-                })
-            })
+            .when_some(row.toggled, |s, toggled| s.aria_toggled(toggled))
             .when(current, |s| s.bg(theme.selected).aria_active_descendant())
             .flex()
             .justify_between()
@@ -1712,6 +2180,8 @@ impl Viewer {
                                     | Act::ReadingOrder
                                     | Act::Alignment
                                     | Act::Despeckle
+                                    | Act::PageScope
+                                    | Act::CopyToScope
                                     | Act::Rotation
                                     | Act::PageLayout
                                     | Act::PageOutput
@@ -2364,5 +2834,24 @@ mod tests {
             "expected accessibility tags notice in: {line}"
         );
         assert!(summary.lost_source_content());
+    }
+
+    #[test]
+    fn resolve_mixed_treats_none_as_a_real_value() {
+        assert_eq!(resolve_mixed(std::iter::empty::<u16>()), ScopeValue::Empty);
+        assert_eq!(
+            resolve_mixed([None::<OutputMode>, None]),
+            ScopeValue::Uniform(None)
+        );
+        assert_eq!(
+            resolve_mixed([None, Some(OutputMode::Color)]),
+            ScopeValue::Mixed
+        );
+        assert_eq!(
+            resolve_mixed([Some(OutputMode::Bw), None]),
+            ScopeValue::Mixed
+        );
+        assert_eq!(resolve_mixed([90u16, 90, 90]), ScopeValue::Uniform(90));
+        assert_eq!(resolve_mixed([0u16, 90]), ScopeValue::Mixed);
     }
 }

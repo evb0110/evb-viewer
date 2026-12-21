@@ -1,11 +1,8 @@
 //! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2), as Electron's
 //! `createScanCleanupSettingsStore.ts` keeps them: the reader's document-wide preferences, and per
-//! document (keyed by the SHA-256 of its bytes) its page overrides, margins, layout and output, kept
-//! for 180 days and at most 50 documents. A file that cannot be read is moved aside as
-//! `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
-//!
-//! Electron's `pageOverrideDefaults` (choices for all pages) has no native control yet; a stored one
-//! is kept as it is when the entry is written again.
+//! document (keyed by the SHA-256 of its bytes) its page overrides, `pageOverrideDefaults`, margins,
+//! layout and output, kept for 180 days and at most 50 documents. A file that cannot be read is
+//! moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::settings::{
     Alignment, Binarization, Despeckle, Half, LayoutMode, MARGIN_MAX_MM, Margins, Options,
     OutputMode, PageLayout, PageOverride, ReadingOrder,
@@ -262,40 +259,51 @@ pub fn merge_edits(loaded: &Options, edited: &Options) -> Options {
     if edited.skip_blank_pages != base.skip_blank_pages {
         merged.skip_blank_pages = edited.skip_blank_pages;
     }
+    if edited.page_override_defaults != base.page_override_defaults {
+        merged.page_override_defaults = merge_page_override(
+            &merged.page_override_defaults,
+            &edited.page_override_defaults,
+        );
+    }
     for (&page, edited_page) in &edited.page_overrides {
-        let mut target = merged.page(page);
-        if edited_page.rotation_degrees != 0 {
-            target.rotate_to(edited_page.rotation_degrees);
-        }
-        if edited_page.layout_override != PageLayout::Auto {
-            target.layout_override = edited_page.layout_override;
-        }
-        if edited_page.excluded {
-            target.excluded = true;
-        }
-        if let Some(split) = edited_page.manual_split {
-            target.manual_split = Some(split);
-        }
-        if let Some(skew) = edited_page.manual_skew_degrees {
-            target.manual_skew_degrees = Some(skew);
-        }
-        if let Some(output) = edited_page.output_mode_override {
-            target.output_mode_override = Some(output);
-        }
-        for half in [Half::Full, Half::Left, Half::Right] {
-            if let Some(box_rect) = edited_page.manual_content_boxes.get(half).copied() {
-                target.manual_content_boxes.set(half, Some(box_rect));
-            }
-            if let Some(alignment) = edited_page.placement_overrides.get(half).copied() {
-                target.placement_overrides.set(half, Some(alignment));
-            }
-        }
-        if let Some(page_margins) = edited_page.margins_mm {
-            target.margins_mm = Some(page_margins);
-        }
+        let target = merge_page_override(&merged.page(page), edited_page);
         merged.set_page(page, target);
     }
     merged
+}
+
+fn merge_page_override(loaded: &PageOverride, edited_page: &PageOverride) -> PageOverride {
+    let mut target = loaded.clone();
+    if edited_page.rotation_degrees != 0 {
+        target.rotate_to(edited_page.rotation_degrees);
+    }
+    if edited_page.layout_override != PageLayout::Auto {
+        target.layout_override = edited_page.layout_override;
+    }
+    if edited_page.excluded {
+        target.excluded = true;
+    }
+    if let Some(split) = edited_page.manual_split {
+        target.manual_split = Some(split);
+    }
+    if let Some(skew) = edited_page.manual_skew_degrees {
+        target.manual_skew_degrees = Some(skew);
+    }
+    if let Some(output) = edited_page.output_mode_override {
+        target.output_mode_override = Some(output);
+    }
+    for half in [Half::Full, Half::Left, Half::Right] {
+        if let Some(box_rect) = edited_page.manual_content_boxes.get(half).copied() {
+            target.manual_content_boxes.set(half, Some(box_rect));
+        }
+        if let Some(alignment) = edited_page.placement_overrides.get(half).copied() {
+            target.placement_overrides.set(half, Some(alignment));
+        }
+    }
+    if let Some(page_margins) = edited_page.margins_mm {
+        target.margins_mm = Some(page_margins);
+    }
+    target
 }
 
 impl Saved {
@@ -305,6 +313,12 @@ impl Saved {
         let Some(entry) = sha256.and_then(|key| self.documents.get(key)) else {
             return options;
         };
+        if let Some(defaults) = entry
+            .get("pageOverrideDefaults")
+            .and_then(|v| serde_json::from_value::<PageOverride>(v.clone()).ok())
+        {
+            options.page_override_defaults = defaults;
+        }
         if let Some(pages) = entry
             .get("overrides")
             .and_then(|v| serde_json::from_value::<BTreeMap<u32, PageOverride>>(v.clone()).ok())
@@ -329,6 +343,7 @@ impl Saved {
         self.preferences = Options {
             layout_mode: LayoutMode::Auto,
             output_mode: OutputMode::Auto,
+            page_override_defaults: PageOverride::default(),
             page_overrides: BTreeMap::new(),
             margins_mm: self.preferences.margins_mm,
             ..options.clone()
@@ -346,6 +361,11 @@ impl Saved {
             set(
                 "overrides",
                 (!options.page_overrides.is_empty()).then(|| json!(options.page_overrides)),
+            );
+            set(
+                "pageOverrideDefaults",
+                (!options.page_override_defaults.is_default())
+                    .then(|| json!(options.page_override_defaults)),
             );
             set(
                 "marginsMm",

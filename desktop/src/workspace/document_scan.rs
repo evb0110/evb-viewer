@@ -8,7 +8,7 @@ use crate::{
     scan::{
         job::{self, Basis},
         output, preferences,
-        review::{Ended, LoadState, PendingOutput, RunEnd},
+        review::{Ended, LoadState, PendingOutput, QueuedRun, RunEnd},
     },
 };
 use futures::{StreamExt, channel::oneshot};
@@ -40,26 +40,50 @@ fn failure(error: &crate::engine::Error) -> &'static str {
 }
 
 impl SharedDocument {
-    /// Starts cleanup of every page, or of `pages`, with the review's records. Its output opens as a new
-    /// unsaved document (D28: a store document Save As writes, not a file in a generated-output
-    /// folder); this document's bytes are never touched. Returns the error key on refusal.
+    /// Starts cleanup of every page, or of `pages`, with the review's records. If detection has not
+    /// finished for the current document bytes and choices yet, queues the cleanup and ensures
+    /// detection runs so cleanup starts automatically once detection settles (PR-S04). Its output
+    /// opens as a new unsaved document (D28: a store document Save As writes, not a file in a
+    /// generated-output folder); this document's bytes are never touched. Returns the error key on
+    /// refusal.
     pub fn start_scan_run(
         &mut self,
         pages: Option<Vec<u32>>,
+        total_pages: u32,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        if self.scan.run.is_some() {
+        if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
-        let records = self
-            .scan
-            .current(self.generation)
-            .cloned()
-            .ok_or("scanCleanup.detectAll.evidenceMissing")?;
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
         let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
+        let Some(records) = self.scan.current(self.generation).cloned() else {
+            drop(lease);
+            if self.scan.ended(self.generation).is_some() {
+                self.scan.retry();
+            }
+            self.scan.queue_run(QueuedRun {
+                pages: pages.clone(),
+                source,
+                generation: self.generation,
+                detection: self.scan.options.detection_signature(),
+                total_pages,
+            });
+            self.ensure_scan_detection(total_pages, cx);
+            if self.scan.detecting.is_none() {
+                self.scan.cancel_queued_run();
+                return Err("scanCleanup.detectAll.evidenceMissing");
+            }
+            session::log(
+                json!({"event": "scan-run-queued", "partial": pages.is_some(),
+                    "pages": pages.as_ref().map_or(total_pages, |p| p.len() as u32)}),
+                cx,
+            );
+            cx.notify();
+            return Ok(());
+        };
         let options = self.scan.options.clone();
         let total = pages
             .as_ref()
@@ -177,6 +201,13 @@ impl SharedDocument {
             self.scan.stop_run();
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
             cx.notify();
+        } else if self.scan.cancel_queued_run() {
+            self.scan.ran = Some(RunEnd::Stopped);
+            session::log(
+                json!({"event": "scan-run-stop-requested", "queued": true}),
+                cx,
+            );
+            cx.notify();
         }
     }
 
@@ -233,17 +264,57 @@ impl SharedDocument {
                     let changed = match event {
                         Event::Progress(done, total) => document.scan.progress(serial, done, total),
                         Event::Done(result) => {
-                            let outcome = match &result {
-                                Ok(_) => "ready".to_owned(),
-                                Err(Ended::Stopped) => "stopped".to_owned(),
-                                Err(Ended::Failed(code)) => format!("failed:{code}"),
+                            enum DetectionOutcome {
+                                Ready,
+                                Stopped,
+                                Failed,
+                            }
+                            let (outcome_label, outcome_kind) = match &result {
+                                Ok(_) => ("ready".to_owned(), DetectionOutcome::Ready),
+                                Err(Ended::Stopped) => {
+                                    ("stopped".to_owned(), DetectionOutcome::Stopped)
+                                }
+                                Err(Ended::Failed(code)) => {
+                                    (format!("failed:{code}"), DetectionOutcome::Failed)
+                                }
                             };
                             let settled = document.scan.settle(serial, result.map(|r| *r));
                             session::log(
-                                json!({"event": "scan-detect-finished", "outcome": outcome,
+                                json!({"event": "scan-detect-finished", "outcome": outcome_label,
                                     "current": settled}),
                                 cx,
                             );
+                            if settled && let Some(queued) = document.scan.queued_run.take() {
+                                if queued.generation != document.generation
+                                    || queued.detection
+                                        != document.scan.options.detection_signature()
+                                {
+                                    document.scan.ran = Some(RunEnd::Failed(
+                                        "scanCleanup.documentChangedBeforeRun",
+                                    ));
+                                } else {
+                                    match outcome_kind {
+                                        DetectionOutcome::Ready => {
+                                            if let Err(key) = document.start_scan_run(
+                                                queued.pages,
+                                                queued.total_pages,
+                                                queued.source,
+                                                cx,
+                                            ) {
+                                                document.scan.ran = Some(RunEnd::Failed(key));
+                                            }
+                                        }
+                                        DetectionOutcome::Stopped => {
+                                            document.scan.ran = Some(RunEnd::Stopped);
+                                        }
+                                        DetectionOutcome::Failed => {
+                                            document.scan.ran = Some(RunEnd::Failed(
+                                                "scanCleanup.detectAll.failed",
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
                             settled
                         }
                     };
@@ -476,6 +547,9 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) {
         if self.scan.edit(edit) {
+            if let Some(queued) = &mut self.scan.queued_run {
+                queued.detection = self.scan.options.detection_signature();
+            }
             self.ensure_scan_detection(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -489,6 +563,9 @@ impl SharedDocument {
             self.scan.undo()
         };
         if stepped {
+            if let Some(queued) = &mut self.scan.queued_run {
+                queued.detection = self.scan.options.detection_signature();
+            }
             self.ensure_scan_detection(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -671,5 +748,43 @@ mod tests {
             });
         });
         assert!(file.is_dir(), "failed load must not overwrite preferences");
+    }
+
+    #[gpui::test]
+    fn queued_run_prevents_duplicate_start_and_cancels_cleanly(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, b"%PDF-1.4 synthetic queued bytes").unwrap();
+
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), "rev".into(), None, cx))
+        });
+
+        let weak = gpui::WeakEntity::new_invalid();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                // Queue a run while detection has not finished yet.
+                doc.scan.queue_run(QueuedRun {
+                    pages: None,
+                    source: weak.clone(),
+                    generation: doc.generation,
+                    detection: doc.scan.options.detection_signature(),
+                    total_pages: 4,
+                });
+                assert!(doc.scan.has_queued_run());
+                // A second start while queued must be refused as already running.
+                assert_eq!(
+                    doc.start_scan_run(None, 4, weak.clone(), cx),
+                    Err("scanCleanup.errors.alreadyRunning")
+                );
+                // Stopping cancels the queued run cleanly and records RunEnd::Stopped.
+                doc.stop_scan_run(cx);
+                assert!(!doc.scan.has_queued_run());
+                assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+            });
+        });
     }
 }

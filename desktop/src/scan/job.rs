@@ -40,6 +40,138 @@ impl Layout {
     }
 }
 
+/// `IScanCleanupCohortConflict`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CohortConflict {
+    pub expected_single: bool,
+}
+
+/// `IScanCleanupKeepHalfSuggestion`: a verified cut that isolates content on one half.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SuggestedKeepHalf {
+    pub side: Half,
+    pub cutter_ratio: f64,
+}
+
+/// Which axes of the matched page size an output affects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeReviewAxes {
+    Width,
+    Height,
+    Both,
+}
+
+impl SizeReviewAxes {
+    fn parse(id: &str) -> Option<Self> {
+        Some(match id {
+            "width" => Self::Width,
+            "height" => Self::Height,
+            "both" => Self::Both,
+            _ => return None,
+        })
+    }
+}
+
+/// Role of an output in the matched-size review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeReviewRole {
+    SetsSize,
+    OversizedPeer,
+    FittedToCanvas,
+}
+
+impl SizeReviewRole {
+    fn parse(id: &str) -> Option<Self> {
+        Some(match id {
+            "sets-size" => Self::SetsSize,
+            "oversized-peer" => Self::OversizedPeer,
+            "fitted-to-canvas" => Self::FittedToCanvas,
+            _ => return None,
+        })
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::SetsSize => 0,
+            Self::OversizedPeer => 1,
+            Self::FittedToCanvas => 2,
+        }
+    }
+}
+
+/// One output's material effect on the matched page size (`IScanCleanupMatchedSizeReviewEntry`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchedSizeEntry {
+    pub page: u32,
+    pub half: Half,
+    pub axes: SizeReviewAxes,
+    pub role: SizeReviewRole,
+    pub width_points: f64,
+    pub height_points: f64,
+}
+
+/// Document-level matched-size review reported by `scan-detect` (`IScanCleanupMatchedSizeReview`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatchedSizeReview {
+    pub settled: bool,
+    pub entries: Vec<MatchedSizeEntry>,
+    pub total_count: usize,
+}
+
+impl MatchedSizeReview {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let settled = obj.get("settled").and_then(Value::as_bool).unwrap_or(false);
+        let entries = obj
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let page = item["pageNumber"]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())?;
+                        let half = match item["half"].as_str()? {
+                            "whole" | "full" => Half::Full,
+                            "left" => Half::Left,
+                            "right" => Half::Right,
+                            _ => return None,
+                        };
+                        let axes = SizeReviewAxes::parse(item["axes"].as_str()?)?;
+                        let role = SizeReviewRole::parse(item["role"].as_str()?)?;
+                        Some(MatchedSizeEntry {
+                            page,
+                            half,
+                            axes,
+                            role,
+                            width_points: item["widthPoints"].as_f64().unwrap_or(0.0),
+                            height_points: item["heightPoints"].as_f64().unwrap_or(0.0),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let total_count = obj
+            .get("totalCount")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(entries.len());
+        Some(Self {
+            settled,
+            entries,
+            total_count,
+        })
+    }
+
+    pub fn entry_for(&self, page: u32) -> Option<&MatchedSizeEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.page == page)
+            .min_by_key(|entry| entry.role.rank())
+    }
+}
+
 /// What the review shows of one page's detection record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRecord {
@@ -55,6 +187,10 @@ pub struct PageRecord {
     pub cut: Option<f64>,
     /// The sheet was kept whole although its cohort expects otherwise (`cohortConflict`).
     pub conflict: bool,
+    pub cohort_conflict: Option<CohortConflict>,
+    pub decision_basis: Option<String>,
+    pub text_axis_sideways: bool,
+    pub suggested_keep_half: Option<SuggestedKeepHalf>,
 }
 
 impl PageRecord {
@@ -76,6 +212,23 @@ impl PageRecord {
                 }
             }
         }
+        let cohort_conflict = value["cohortConflict"]
+            .as_object()
+            .map(|conflict| CohortConflict {
+                expected_single: conflict
+                    .get("expectedClassification")
+                    .and_then(Value::as_str)
+                    == Some("single"),
+            });
+        let suggested_keep_half = value["suggestedKeepHalf"].as_object().and_then(|keep| {
+            let side = match keep.get("side").and_then(Value::as_str)? {
+                "left" => Half::Left,
+                "right" => Half::Right,
+                _ => return None,
+            };
+            let cutter_ratio = keep.get("cutterRatio").and_then(Value::as_f64)?;
+            Some(SuggestedKeepHalf { side, cutter_ratio })
+        });
         Ok(Self {
             page,
             layout: value["classification"]
@@ -90,7 +243,11 @@ impl PageRecord {
             rotation,
             content,
             cut: plan["automaticSplit"]["xNormalized"].as_f64(),
-            conflict: value["cohortConflict"].is_object(),
+            conflict: cohort_conflict.is_some(),
+            cohort_conflict,
+            decision_basis: value["layoutDecisionBasis"].as_str().map(str::to_owned),
+            text_axis_sideways: value["textAxis"]["sideways"].as_bool().unwrap_or(false),
+            suggested_keep_half,
         })
     }
 
@@ -117,6 +274,8 @@ pub struct Records {
     pub calibration: String,
     /// `placementAnchorSummary`, the document's ink placement calibration.
     pub summary: Value,
+    /// `matchedSizeReview`, the settled matched-size review from detection.
+    pub matched_size_review: Option<MatchedSizeReview>,
     pub pages: Vec<PageRecord>,
 }
 
@@ -133,6 +292,13 @@ impl Records {
 
     pub fn page(&self, page: u32) -> Option<&PageRecord> {
         self.pages.get(page.checked_sub(1)? as usize)
+    }
+
+    pub fn size_review(&self, page: u32) -> Option<&MatchedSizeEntry> {
+        self.matched_size_review
+            .as_ref()
+            .filter(|review| review.settled)
+            .and_then(|review| review.entry_for(page))
     }
 
     /// The `review` a preview or a run sends with the records: the calibration only while it was
@@ -222,6 +388,7 @@ pub fn detect(
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
         summary: report["placementAnchorSummary"].clone(),
+        matched_size_review: MatchedSizeReview::from_value(&report["matchedSizeReview"]),
         pages,
     })
 }
@@ -581,5 +748,59 @@ mod tests {
         .unwrap();
         assert_eq!(clean.accessibility_tags_removed, None);
         assert!(!clean.lost_source_content());
+    }
+
+    #[test]
+    fn page_record_and_matched_size_review_read_s05_finding_fields() {
+        let value = json!({
+            "pageNumber": 3,
+            "classification": "single-uncut-page",
+            "confidence": 0.48,
+            "recommendedOutputMode": "bw",
+            "layoutDecisionBasis": "abstention-fallback",
+            "textAxis": {"sideways": true},
+            "cohortConflict": {"expectedClassification": "spread"},
+            "suggestedKeepHalf": {"side": "right", "cutterRatio": 0.52},
+            "pagePlanEvidence": {
+                "rotationDegrees": 0,
+                "automaticSplit": {"xNormalized": 0.52},
+                "outputs": {}
+            }
+        });
+        let record = PageRecord::read(&value, 3).unwrap();
+        assert!(record.conflict);
+        assert_eq!(
+            record.cohort_conflict,
+            Some(CohortConflict {
+                expected_single: false
+            })
+        );
+        assert_eq!(
+            record.decision_basis.as_deref(),
+            Some("abstention-fallback")
+        );
+        assert!(record.text_axis_sideways);
+        assert_eq!(
+            record.suggested_keep_half,
+            Some(SuggestedKeepHalf {
+                side: Half::Right,
+                cutter_ratio: 0.52
+            })
+        );
+
+        let review_json = json!({
+            "settled": true,
+            "totalCount": 2,
+            "entries": [
+                {"pageNumber": 3, "half": "left", "axes": "width", "role": "oversized-peer", "widthPoints": 400.0, "heightPoints": 600.0},
+                {"pageNumber": 3, "half": "whole", "axes": "both", "role": "sets-size", "widthPoints": 800.0, "heightPoints": 600.0}
+            ]
+        });
+        let review = MatchedSizeReview::from_value(&review_json).unwrap();
+        assert!(review.settled);
+        let entry = review.entry_for(3).unwrap();
+        assert_eq!(entry.role, SizeReviewRole::SetsSize);
+        assert_eq!(entry.axes, SizeReviewAxes::Both);
+        assert_eq!(entry.half, Half::Full);
     }
 }
