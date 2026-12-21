@@ -99,30 +99,30 @@ impl CanvasChoice {
     }
 }
 
-/// A captured outline (bookmark) context-menu action targeting `path`.
+/// An outline (bookmark) context-menu action; its target is captured beside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BookmarkChoice {
-    Edit(Vec<usize>),
-    AddSiblingAbove(Vec<usize>),
-    AddSiblingBelow(Vec<usize>),
-    AddChild(Vec<usize>),
-    ToggleBold(Vec<usize>),
-    ToggleItalic(Vec<usize>),
-    SetColor(Vec<usize>, Option<&'static str>),
-    Remove(Vec<usize>),
+    Edit,
+    AddSiblingAbove,
+    AddSiblingBelow,
+    AddChild,
+    ToggleBold,
+    ToggleItalic,
+    SetColor(Option<&'static str>),
+    Remove,
 }
 
 impl BookmarkChoice {
     pub(super) fn name(&self) -> &'static str {
         match self {
-            Self::Edit(_) => "bookmark-edit",
-            Self::AddSiblingAbove(_) => "bookmark-add-sibling-above",
-            Self::AddSiblingBelow(_) => "bookmark-add-sibling-below",
-            Self::AddChild(_) => "bookmark-add-child",
-            Self::ToggleBold(_) => "bookmark-toggle-bold",
-            Self::ToggleItalic(_) => "bookmark-toggle-italic",
-            Self::SetColor(_, _) => "bookmark-set-color",
-            Self::Remove(_) => "bookmark-remove",
+            Self::Edit => "bookmark-edit",
+            Self::AddSiblingAbove => "bookmark-add-sibling-above",
+            Self::AddSiblingBelow => "bookmark-add-sibling-below",
+            Self::AddChild => "bookmark-add-child",
+            Self::ToggleBold => "bookmark-toggle-bold",
+            Self::ToggleItalic => "bookmark-toggle-italic",
+            Self::SetColor(_) => "bookmark-set-color",
+            Self::Remove => "bookmark-remove",
         }
     }
 }
@@ -662,10 +662,14 @@ impl Viewer {
         if !editable {
             return;
         }
+        let Some(target) = self.bookmark_identity(&path) else {
+            return;
+        };
+        let item_choice = |choice| Choice::Bookmark(target.clone(), choice);
         let strings = cx.global::<Settings>().active.strings.clone();
         let color_entries: Vec<ui::MenuEntry<Choice>> = std::iter::once({
             let mut item = ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::SetColor(path.clone(), None)),
+                item_choice(BookmarkChoice::SetColor(None)),
                 strings.text("bookmarks.defaultColor"),
             );
             if color.is_none() {
@@ -677,10 +681,8 @@ impl Viewer {
             let label = strings
                 .text("bookmarks.setColor")
                 .replace("{color}", preset);
-            let mut item = ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::SetColor(path.clone(), Some(preset))),
-                label,
-            );
+            let mut item =
+                ui::MenuItem::new(item_choice(BookmarkChoice::SetColor(Some(preset))), label);
             if color
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case(preset))
@@ -693,32 +695,32 @@ impl Viewer {
 
         let entries = vec![
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::Edit(path.clone())),
+                item_choice(BookmarkChoice::Edit),
                 strings.text("bookmarks.editBookmark"),
             )
             .icon("ph:pencil-simple")
             .into(),
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::AddSiblingAbove(path.clone())),
+                item_choice(BookmarkChoice::AddSiblingAbove),
                 strings.text("bookmarks.addSiblingAbove"),
             )
             .icon("ph:plus")
             .into(),
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::AddSiblingBelow(path.clone())),
+                item_choice(BookmarkChoice::AddSiblingBelow),
                 strings.text("bookmarks.addSiblingBelow"),
             )
             .icon("ph:plus")
             .into(),
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::AddChild(path.clone())),
+                item_choice(BookmarkChoice::AddChild),
                 strings.text("bookmarks.addChild"),
             )
             .icon("ph:plus")
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::ToggleBold(path.clone())),
+                item_choice(BookmarkChoice::ToggleBold),
                 strings.text(if bold {
                     "bookmarks.disableBold"
                 } else {
@@ -729,7 +731,7 @@ impl Viewer {
             .checked(bold)
             .into(),
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::ToggleItalic(path.clone())),
+                item_choice(BookmarkChoice::ToggleItalic),
                 strings.text(if italic {
                     "bookmarks.disableItalic"
                 } else {
@@ -747,7 +749,7 @@ impl Viewer {
             },
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
-                Choice::Bookmark(BookmarkChoice::Remove(path)),
+                item_choice(BookmarkChoice::Remove),
                 strings.text("bookmarks.removeBookmark"),
             )
             .icon("ph:trash")
@@ -1006,13 +1008,17 @@ mod tests {
                 assert_eq!(names.last().copied(), Some("bookmark-remove"));
 
                 // Toggle bold, set color, add child, add sibling above, then remove.
-                viewer.apply_bookmark_choice(BookmarkChoice::ToggleBold(vec![0]), window, cx);
+                let target = viewer.bookmark_identity(&[0]).expect("target");
+                viewer.apply_bookmark_choice(target, BookmarkChoice::ToggleBold, window, cx);
+                let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(
-                    BookmarkChoice::SetColor(vec![0], Some("#1d4ed8")),
+                    target,
+                    BookmarkChoice::SetColor(Some("#1d4ed8")),
                     window,
                     cx,
                 );
-                viewer.apply_bookmark_choice(BookmarkChoice::AddChild(vec![0]), window, cx);
+                let target = viewer.bookmark_identity(&[0]).expect("target");
+                viewer.apply_bookmark_choice(target, BookmarkChoice::AddChild, window, cx);
             });
         });
         cx.run_until_parked();
@@ -1029,7 +1035,8 @@ mod tests {
                     "child bookmark must exist at [0, 0]"
                 );
 
-                viewer.apply_bookmark_choice(BookmarkChoice::AddSiblingAbove(vec![0]), window, cx);
+                let target = viewer.bookmark_identity(&[0]).expect("target");
+                viewer.apply_bookmark_choice(target, BookmarkChoice::AddSiblingAbove, window, cx);
             });
         });
         cx.run_until_parked();
@@ -1039,7 +1046,8 @@ mod tests {
                     viewer.bookmark_menu_state(&[1]).is_some(),
                     "original bookmark must shift to [1] after AddSiblingAbove"
                 );
-                viewer.apply_bookmark_choice(BookmarkChoice::Remove(vec![0]), window, cx);
+                let target = viewer.bookmark_identity(&[0]).expect("target");
+                viewer.apply_bookmark_choice(target, BookmarkChoice::Remove, window, cx);
             });
         });
         cx.run_until_parked();
@@ -1059,6 +1067,77 @@ mod tests {
                 assert!(!viewer.controls.menu_open(cx));
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_open_bookmark_menu_acts_on_its_own_bookmark_or_nothing(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("c3-bookmark-menu-stale", cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        let entry = |title: &str| serde_json::json!({"title": title, "pageIndex": 0, "items": []});
+        let (a, b) = (entry("A"), entry("B"));
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![a.clone(), b.clone()]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+                viewer.toggle_bookmark_edit_mode(window, cx);
+            });
+        });
+
+        // Another view reorders, then deletes, the entry whose menu is open.
+        for (later, left) in [(vec![b.clone(), a.clone()], "B"), (vec![b.clone()], "B")] {
+            let remove = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                    viewer.controls.choice("bookmark-remove", cx)
+                })
+            });
+            cx.update(|_, cx| {
+                shared.update(cx, |shared, cx| {
+                    let edits = shared.edits.as_mut().expect("edits");
+                    let mut next = edits.metadata().clone();
+                    next.bookmarks = Some(later);
+                    edits.set_metadata(next).expect("metadata");
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.chosen(remove.expect("remove"), window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let edits = shared.read(cx).edits.as_ref().expect("edits");
+                let items = edits.metadata().bookmarks.clone().expect("bookmarks");
+                let titles: Vec<_> = items.iter().map(|i| i["title"].clone()).collect();
+                assert_eq!(titles, [left]);
+            });
+            // Restore the starting list for the next round.
+            cx.update(|_, cx| {
+                shared.update(cx, |shared, cx| {
+                    let edits = shared.edits.as_mut().expect("edits");
+                    let mut next = edits.metadata().clone();
+                    next.bookmarks = Some(vec![a.clone(), b.clone()]);
+                    edits.set_metadata(next).expect("metadata");
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }

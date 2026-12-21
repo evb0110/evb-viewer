@@ -2,6 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
+    bookmarks::BookmarkIdentity,
     context_menu::{BookmarkChoice, CanvasChoice},
     pages::Targets,
     step_zoom,
@@ -77,7 +78,7 @@ pub(super) enum Choice {
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
-    Bookmark(BookmarkChoice),
+    Bookmark(BookmarkIdentity, BookmarkChoice),
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -263,6 +264,17 @@ impl Controls {
         menu.read(cx).values().iter().map(Choice::name).collect()
     }
 
+    /// The open menu's captured value of one command, as a later click delivers it.
+    #[cfg(test)]
+    pub(super) fn choice(&self, name: &str, cx: &App) -> Option<Choice> {
+        let (menu, _) = self.menu.as_ref()?;
+        menu.read(cx)
+            .values()
+            .iter()
+            .find(|c| c.name() == name)
+            .cloned()
+    }
+
     pub(super) fn menu_open(&self, cx: &App) -> bool {
         self.menu
             .as_ref()
@@ -314,7 +326,7 @@ impl Choice {
             Self::Dispatch(action) => action.0.name(),
             Self::Row(_) => "row",
             Self::Canvas(choice) => choice.name(),
-            Self::Bookmark(choice) => choice.name(),
+            Self::Bookmark(_, choice) => choice.name(),
         }
     }
 }
@@ -807,7 +819,9 @@ impl Viewer {
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => self.run_canvas_choice(choice, window, cx),
-            Choice::Bookmark(choice) => self.apply_bookmark_choice(choice, window, cx),
+            Choice::Bookmark(target, choice) => {
+                self.apply_bookmark_choice(target, choice, window, cx)
+            }
         }
     }
 
