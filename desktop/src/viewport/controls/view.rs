@@ -10,7 +10,7 @@ use crate::shell::{
 use crate::ui::tokens;
 use crate::workspace::{recent::Entry, session};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
+    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Role,
     SharedString, Window, div, prelude::*, px, svg,
 };
 
@@ -161,7 +161,7 @@ impl Viewer {
             .id(id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_keyshortcuts(shortcut)
+            .aria_keyshortcuts(shortcut.clone())
             .aria_selected(state.selected)
             .flex_none()
             .flex()
@@ -461,7 +461,7 @@ impl Viewer {
             .id("page-navigation")
             .role(Role::Button)
             .aria_label(label)
-            .aria_keyshortcuts(shortcut)
+            .aria_keyshortcuts(shortcut.clone())
             .aria_description(value.clone())
             .flex_none()
             .flex()
