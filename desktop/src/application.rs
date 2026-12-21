@@ -256,8 +256,7 @@ fn report_limit(attempted: usize, cx: &mut App) {
         .strings
         .count("errors.file.openLimit", attempted)
         .replace("{limit}", &MAX_FILES.to_string());
-    session::reopen(cx);
-    session::add_notice(text, cx);
+    session::with_front_window(cx, move |cx| session::add_notice(text, cx));
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {

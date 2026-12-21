@@ -507,19 +507,11 @@ pub fn reopen(cx: &mut App) {
     window::open(options, vec![Seed::blank()], None, cx);
 }
 
-/// Runs a reader/workspace command in the front workspace window, opening one
-/// first if no workspace window is currently open (macOS W21).
-pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
-    if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, window, cx| {
-            window.activate_window();
-            workspace.dispatch_viewer_action(
-                action,
-                crate::shell::commands::Origin::Platform,
-                window,
-                cx,
-            );
-        });
+/// Run once a workspace window exists. On macOS the owner can remain
+/// running after the last window closes, and opening a new one is async.
+pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'static) {
+    if front(cx).is_some() {
+        run(cx);
         return;
     }
     if !cx.has_global::<Session>() {
@@ -529,22 +521,28 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     let (ready, opened) = oneshot::channel();
     window::open(options, vec![Seed::blank()], Some(ready), cx);
     cx.spawn(async move |cx| {
-        let _ = opened.await;
-        cx.update(|cx| {
-            if let Some(handle) = front(cx) {
-                let _ = handle.update(cx, |workspace, window, cx| {
-                    window.activate_window();
-                    workspace.dispatch_viewer_action(
-                        action,
-                        crate::shell::commands::Origin::Platform,
-                        window,
-                        cx,
-                    );
-                });
-            }
-        });
+        if opened.await.is_ok() {
+            cx.update(run);
+        }
     })
     .detach();
+}
+
+/// Runs a reader/workspace command in the front workspace window.
+pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
+    with_front_window(cx, move |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                window.activate_window();
+                workspace.dispatch_viewer_action(
+                    action,
+                    crate::shell::commands::Origin::Platform,
+                    window,
+                    cx,
+                );
+            });
+        }
+    });
 }
 
 /// A duplicate normally focuses its document. Reopening from a dirty split
@@ -639,16 +637,8 @@ pub fn open_image(path: PathBuf, cx: &mut App) {
             }
             Err(error) => {
                 log(json!({"event": "open-failed", "error": error.code}), cx);
-                if front(cx).is_some() {
-                    let key = crate::application::open_error_key(&error.code, Some(&path));
-                    show_error(key, Some(path), cx);
-                } else {
-                    // The first association can fail before any window exists.
-                    // Seed the refusal itself, never a document to reopen.
-                    let mut options = cx.global::<Session>().options.clone();
-                    options.file = Some(path);
-                    window::open(options, vec![Seed::opened(Err(error))], None, cx);
-                }
+                let key = crate::application::open_error_key(&error.code, Some(&path));
+                with_front_window(cx, move |cx| show_error(key, Some(path), cx));
             }
         });
     })
