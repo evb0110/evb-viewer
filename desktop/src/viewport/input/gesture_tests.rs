@@ -532,6 +532,16 @@ fn tablet_hover_shows_the_brush_or_eraser_until_that_pen_leaves(cx: &mut gpui::T
         });
         PointerSample::new(source).dispatch(|| cx.simulate_event(exit()));
         cx.read(|cx| assert!(view.read(cx).pen_ring(cx).is_none()));
+        PointerSample::new(source).dispatch(|| {
+            cx.simulate_mouse_move(p, None, Modifiers::none());
+            cx.simulate_mouse_move(point(px(12.), px(5.)), None, Modifiers::none());
+        });
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).pen_ring(cx).is_none(),
+                "the brush stayed on the page after moving to the toolbar"
+            )
+        });
     }
     let _ = fs::remove_dir_all(dir);
 }

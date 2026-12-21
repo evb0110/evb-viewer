@@ -325,7 +325,7 @@ impl Viewer {
     }
 
     /// Page elements only get moves inside their bounds. Watch the window
-    /// for the remainder of a text drag, including moves past the edge.
+    /// for text drags and pen hover crossing the edge.
     pub(super) fn text_pointer(&self, window: &mut Window, entity: &gpui::Entity<Self>) {
         let (Some(doc), Some(area)) = (&self.document, &self.page_hitbox) else {
             return;
@@ -342,19 +342,21 @@ impl Viewer {
                 return;
             }
             viewer.update(cx, |viewer, cx| {
+                let inside = bounds.contains(&event.position);
+                if !inside && viewer.editor.pen_hover.take().is_some() {
+                    cx.notify();
+                }
                 let Some(doc) = &mut viewer.document else {
                     return;
                 };
                 if doc.text.dragging() {
                     if !event.dragging() {
                         doc.text.end();
-                    } else if bounds.contains(&event.position) {
+                    } else if inside {
                         doc.text.extend(event.position);
                     }
                     cx.notify();
-                } else if bounds.contains(&event.position)
-                    && doc.text.cursor(event.position) != cursor
-                {
+                } else if inside && doc.text.cursor(event.position) != cursor {
                     cx.notify();
                 }
             });
