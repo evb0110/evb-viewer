@@ -577,8 +577,8 @@ impl Action {
             Reader(ActualSize) => focus.actual_size,
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
-            Reader(DragMode) => focus.hand && focus.tool.is_none(),
-            Reader(TextSelect) => !focus.hand && focus.tool.is_none(),
+            Reader(DragMode) => focus.hand && focus.tool.is_none() && !focus.zoom_area,
+            Reader(TextSelect) => !focus.hand && focus.tool.is_none() && !focus.zoom_area,
             Reader(ViewMode) => focus.facing,
             ViewModeSingle => focus.view_mode == crate::layout::ViewMode::Single,
             ViewModeFacing => focus.view_mode == crate::layout::ViewMode::Facing,
@@ -1499,5 +1499,52 @@ mod tests {
                 "foreign bindings must be preserved across layout rebinds"
             );
         });
+    }
+
+    #[test]
+    fn zoom_area_and_annotation_tool_clear_text_select_and_hand_selection() {
+        let base = Focus {
+            document: Some(1),
+            pdf: true,
+            editable: true,
+            ..Focus::default()
+        };
+
+        // Default text-select mode: TextSelect selected, DragMode not.
+        assert!(Action::Reader(Command::TextSelect).state(base).selected);
+        assert!(!Action::Reader(Command::DragMode).state(base).selected);
+
+        // Annotation tool active: neither TextSelect nor DragMode is selected.
+        let annotating = Focus {
+            tool: Some(Action::Highlight),
+            ..base
+        };
+        assert!(
+            !Action::Reader(Command::TextSelect)
+                .state(annotating)
+                .selected
+        );
+        assert!(!Action::Reader(Command::DragMode).state(annotating).selected);
+        assert!(Action::Highlight.state(annotating).selected);
+
+        // Zoom to Area active (whether hand was off or on): neither TextSelect nor DragMode is selected.
+        for hand in [false, true] {
+            let zoom_area = Focus {
+                hand,
+                zoom_area: true,
+                ..base
+            };
+            assert!(Action::ZoomToArea.state(zoom_area).selected);
+            assert!(
+                !Action::Reader(Command::TextSelect)
+                    .state(zoom_area)
+                    .selected,
+                "TextSelect must not look selected while Zoom to Area is active (hand={hand})"
+            );
+            assert!(
+                !Action::Reader(Command::DragMode).state(zoom_area).selected,
+                "Hand must not look selected while Zoom to Area is active (hand={hand})"
+            );
+        }
     }
 }
