@@ -1211,6 +1211,7 @@ impl Viewer {
         let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
             "query": sidebar.text, "selected": sidebar.selected, "page": page});
         self.record(line);
+        self.search_visibility_changed(cx);
         cx.notify();
     }
 

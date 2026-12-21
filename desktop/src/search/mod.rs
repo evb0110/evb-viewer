@@ -264,6 +264,10 @@ impl Search {
         self.send(Some(request));
     }
 
+    pub fn warm(&self) {
+        self.send(None);
+    }
+
     fn send(&self, request: Option<Request>) {
         self.cancel();
         let stop = Arc::new(AtomicBool::new(false));
