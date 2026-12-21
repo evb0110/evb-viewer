@@ -2001,6 +2001,8 @@ Newest last. One or two lines each: date, stage, what was decided, the number or
 
 - 2026-12-21 · M28 · The [protected release](https://github.com/evb0110/evb-viewer/actions/runs/50735536547) shipped Next independently under D29. The public x64 installer passed 30 checks on a fresh Windows 10 guest, including Russian input, note editing, save, search, update check and uninstall. A separate run passed 56 checks covering interruption and repair with the public installer. M29 and M30 still require the owner’s decision.
 
+- 2026-12-21 · M18 · Page commands act on the pages they were chosen on (section 9.2 "Mapping"). The page list's selection follows its pages through every change, Undo, Redo and other views' changes included, and is dropped with a notice when a page map in between is no longer kept. A right-click's command list keeps the page clicked, or the selection holding it. Page commands and the crop, numbering, print and export dialogs carry the generation their pages were chosen on, and the shared document refuses a stale one (`errors.pageOps.changed`). BGK X11 lane, kernel input, 47 checks read back with pypdf and `qpdf --check`.
+
 ## 18. Needs the owner
 
 Add an item the moment you find it. None of these blocks building (AS4). Items 1–5 are waived for Nightly publication (D24) and block M29 unless the owner waives them there too.
