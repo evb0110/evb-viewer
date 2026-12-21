@@ -968,7 +968,7 @@ impl Viewer {
                     .text_color(theme.muted)
                     .flex_none()
                     .whitespace_normal()
-                    .line_clamp(4)
+                    .line_clamp(6)
                     .text_ellipsis()
                     .child(status),
             );
