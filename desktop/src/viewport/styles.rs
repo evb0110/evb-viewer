@@ -290,6 +290,30 @@ impl Viewer {
                 vec![with(TEXT_SIZE, styles.text_size, |s, v| s.text_size = v)],
                 None,
             ),
+            Tool::Highlight => (
+                vec![with(TOOL_OPACITY, styles.highlight_opacity, |s, v| {
+                    s.highlight_opacity = v
+                })],
+                None,
+            ),
+            Tool::Underline => (
+                vec![with(TOOL_OPACITY, styles.underline_opacity, |s, v| {
+                    s.underline_opacity = v
+                })],
+                None,
+            ),
+            Tool::StrikeOut => (
+                vec![with(TOOL_OPACITY, styles.strikethrough_opacity, |s, v| {
+                    s.strikethrough_opacity = v
+                })],
+                None,
+            ),
+            Tool::Squiggly => (
+                vec![with(TOOL_OPACITY, styles.squiggly_opacity, |s, v| {
+                    s.squiggly_opacity = v
+                })],
+                None,
+            ),
             Tool::Note => return None,
         };
         Some(Controls {

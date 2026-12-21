@@ -209,6 +209,7 @@ pub enum Origin {
     Menu,
     Keyboard,
     Platform,
+    Agent,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -256,6 +257,7 @@ pub struct Focus {
     pub back: bool,
     pub forward: bool,
     pub sidebar: bool,
+    pub annotations_open: bool,
     /// A Save of this document runs, perhaps from a linked view; editing goes on.
     pub saving: bool,
     pub save_failed: bool,
@@ -575,8 +577,8 @@ impl Action {
             Reader(ActualSize) => focus.actual_size,
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
-            Reader(DragMode) => focus.hand,
-            Reader(TextSelect) => !focus.hand,
+            Reader(DragMode) => focus.hand && focus.tool.is_none(),
+            Reader(TextSelect) => !focus.hand && focus.tool.is_none(),
             Reader(ViewMode) => focus.facing,
             ViewModeSingle => focus.view_mode == crate::layout::ViewMode::Single,
             ViewModeFacing => focus.view_mode == crate::layout::ViewMode::Facing,
@@ -590,9 +592,9 @@ impl Action {
             Reader(ScanCleanup) => focus.scan,
             MaximizePane => focus.pane_maximized,
             PenTabletMode => focus.pen_tablet_mode,
-            Reader(QuickNote) | TextBox | Draw | Rectangle | Circle | Line | Arrow => {
-                focus.tool == Some(self)
-            }
+            Edit => focus.annotations_open,
+            Reader(QuickNote) | Highlight | Underline | StrikeOut | Squiggly | TextBox | Draw
+            | Rectangle | Circle | Line | Arrow => focus.tool == Some(self),
             _ => false,
         };
         let (visible, available) = match self {
@@ -611,13 +613,8 @@ impl Action {
             | ZoomToArea
             | RotateLeft
             | RotateRight => (open, !focus.composing),
-            Reader(QuickNote) | Edit => (focus.pdf, editing),
-            Highlight | Underline | StrikeOut | Squiggly => {
-                (focus.pdf, editing && focus.has_selection)
-            }
-            TextBox | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
-                (focus.pdf, editing)
-            }
+            Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
+            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => (focus.pdf, editing),
             DeleteAnnotation => (focus.pdf, editing && focus.annotation),
             Copy => (open, !focus.composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),

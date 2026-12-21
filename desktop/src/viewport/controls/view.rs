@@ -142,7 +142,6 @@ impl Viewer {
         let icon = icon_override.unwrap_or(default_icon);
         let label = text(cx, key);
         let shortcut = action.hint();
-        let tip = label.clone();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let control_w = if segmented {
             (control_h * 0.85).round()
@@ -183,7 +182,7 @@ impl Viewer {
         if let Some(data) = icons::svg(icon) {
             button = button.child(svg().data(data).size(px(icon_size)).text_color(ink));
         } else {
-            button = button.child(label);
+            button = button.child(label.clone());
         }
         if state.enabled {
             button = button
@@ -206,12 +205,28 @@ impl Viewer {
                     viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
                 }));
         }
-        let diag = diagnostic_id(action);
-        track_button(
-            button.tooltip(crate::ui::tooltip(tip, shortcut.clone())),
-            diag,
-            cx,
-        )
+        let button = if action == Action::Reader(Command::QuickNote) {
+            let hint = |armed| {
+                if armed {
+                    "annotations.placeHint"
+                } else {
+                    "annotations.stickyDescription"
+                }
+            };
+            // The hover delay may have started before the click changed tools.
+            let owner = cx.weak_entity();
+            button
+                .aria_description(text(cx, hint(state.selected)))
+                .tooltip(move |window, cx| {
+                    let armed = owner.upgrade().is_some_and(|v| {
+                        v.read(cx).editor.tool == Some(super::super::editor::Tool::Note)
+                    });
+                    crate::ui::tooltip(text(cx, hint(armed)), shortcut.clone())(window, cx)
+                })
+        } else {
+            button.tooltip(crate::ui::tooltip(label, shortcut))
+        };
+        track_button(button, diagnostic_id(action), cx)
     }
 
     fn control(&self, action: Action, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
@@ -700,23 +715,6 @@ impl Viewer {
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const ANNOTATE_MENU: &[Action] = &[
-            Edit,
-            Reader(QuickNote),
-            Highlight,
-            Underline,
-            StrikeOut,
-            Squiggly,
-            TextBox,
-            Draw,
-            Rectangle,
-            Circle,
-            Line,
-            Arrow,
-            Image,
-            PasteImage,
-            PenTabletMode,
-        ];
         const SCAN_OCR_MENU: &[Action] = &[
             Reader(Ocr),
             Reader(ToggleTextReview),
@@ -946,9 +944,11 @@ impl Viewer {
                                         id: "toolbar-annotate",
                                         label_key: "mobile.annotate",
                                         icon: Some("ph:pen-nib"),
-                                        actions: ANNOTATE_MENU,
+                                        actions: super::ANNOTATE_MENU,
                                     },
-                                    focus.tool.is_some(),
+                                    focus.tool.is_some_and(|tool| {
+                                        tool != Reader(QuickNote) || !layout.interaction
+                                    }),
                                     focus.editable && !focus.composing,
                                     cx,
                                 ))
@@ -1821,6 +1821,11 @@ impl Viewer {
                 return Some(self.settings_page_element(page, theme, scale, window, cx));
             }
         }
+        if let Some(page) = &self.controls.combine_page
+            && self.controls.dialog.is_none()
+        {
+            return Some(self.combine_page_element(page, theme, scale, window, cx));
+        }
         let Some(dialog) = &self.controls.dialog else {
             if self.document.is_some()
                 || !matches!(self.status, Status::Empty)
@@ -1945,9 +1950,6 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
         }
-        if let Panel::Combine(combine) = &dialog.panel {
-            return Some(self.combine_overlay(dialog, combine, window, cx));
-        }
         if let Panel::Optimize(optimize) = &dialog.panel {
             return Some(self.optimize_overlay(dialog, optimize, window, cx));
         }
@@ -1998,12 +2000,17 @@ impl Viewer {
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
-            | Panel::Combine(_)
             | Panel::Optimize(_) => {
                 unreachable!("rendered above")
             }
         };
-        let title = text(cx, title);
+        let (title, description_override) = match &dialog.panel {
+            Panel::ConfirmClose { scope, .. } => {
+                let (t, d) = self.confirm_close_copy(*scope, cx);
+                (t, Some(d))
+            }
+            _ => (text(cx, title), None),
+        };
         let entity = cx.entity();
         let dismiss = {
             let entity = entity.clone();
@@ -2039,16 +2046,12 @@ impl Viewer {
             // A question: Stable's AppModal with its description and footer buttons.
             Panel::ConfirmClose { .. } | Panel::ClearRecent => {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
-                modal = modal
-                    .description(text(
-                        cx,
-                        if clear {
-                            "emptyState.clearHistoryConfirmDescription"
-                        } else {
-                            "tabs.confirmCloseWindowDirtyDescription"
-                        },
-                    ))
-                    .selected(Some(dialog.selected));
+                modal =
+                    modal
+                        .description(description_override.unwrap_or_else(|| {
+                            text(cx, "emptyState.clearHistoryConfirmDescription")
+                        }))
+                        .selected(Some(dialog.selected));
                 for (index, (label, _)) in rows.into_iter().enumerate() {
                     let button = match (clear, index) {
                         (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
@@ -2245,6 +2248,25 @@ impl Viewer {
         }
         Some(modal.child(list).into_any_element())
     }
+    pub(super) fn confirm_close_copy(
+        &self,
+        scope: crate::workspace::close::Scope,
+        cx: &App,
+    ) -> (String, String) {
+        let title_key = match scope {
+            crate::workspace::close::Scope::Tab => "tabs.confirmCloseDirtyTitle",
+            crate::workspace::close::Scope::Window
+            | crate::workspace::close::Scope::Quit
+            | crate::workspace::close::Scope::UpdateRestart => "tabs.confirmCloseWindowDirtyTitle",
+        };
+        let mut name = self.title(cx);
+        if name.trim().is_empty() {
+            name = text(cx, "tabs.newTab");
+        }
+        let description = text(cx, "tabs.confirmCloseDirtyDescription")
+            .replace("{name}", &format!("\u{2068}{name}\u{2069}"));
+        (text(cx, title_key), description)
+    }
 }
 
 /// Returns the on-disk path a recent-file row can reveal in the host file manager.
@@ -2318,5 +2340,48 @@ mod tests {
             bottom >= 30.0,
             "Start page must leave bottom clearance for the status bar"
         );
+    }
+
+    #[gpui::test]
+    fn confirm_close_names_the_document_across_tab_window_and_quit_scopes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::close::Scope;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("confirm-close-name", cx);
+        let expected_name = cx.read(|cx| view.read(cx).title(cx));
+        assert!(!expected_name.is_empty());
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let (tab_title, tab_desc) = viewer.confirm_close_copy(Scope::Tab, cx);
+            assert_eq!(
+                tab_title,
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("tabs.confirmCloseDirtyTitle"),
+                "single-tab close must ask about closing the tab, not the window"
+            );
+            assert!(
+                tab_desc.contains(&expected_name),
+                "tab close prompt must name {expected_name:?}: {tab_desc:?}"
+            );
+
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                let (win_title, win_desc) = viewer.confirm_close_copy(scope, cx);
+                assert_eq!(
+                    win_title,
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("tabs.confirmCloseWindowDirtyTitle"),
+                );
+                assert!(
+                    win_desc.contains(&expected_name),
+                    "scope {scope:?} close prompt must name {expected_name:?} so multi-file quit prompts are distinguishable: {win_desc:?}"
+                );
+            }
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

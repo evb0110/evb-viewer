@@ -1609,7 +1609,7 @@ impl WorkspaceWindow {
                     Ok(path) => {
                         let has_doc = self.active_viewer().is_some_and(|v| {
                             let v = v.read(cx);
-                            !v.vacant() && !v.is_settings_page()
+                            !v.vacant() && !v.is_settings_page() && !v.is_combine_page()
                         });
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
@@ -1623,6 +1623,40 @@ impl WorkspaceWindow {
                     Err(error) => {
                         eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
                     }
+                }
+            }
+            Action::CombineFiles => {
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).is_combine_page())
+                {
+                    self.activate(&tab, window, cx);
+                    return;
+                }
+                if let Some(viewer) = self.active_viewer().cloned()
+                    && viewer.read(cx).vacant()
+                {
+                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
+                    return;
+                }
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).vacant())
+                {
+                    self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
+                    }
+                    return;
+                }
+                let id = self.add(Seed::blank(), false, window, cx);
+                self.activate(&id, window, cx);
+                if let Some(viewer) = self.tabs.get(&id).cloned() {
+                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
                 }
             }
             Action::Reader(crate::shell::catalog::Command::Settings) => {

@@ -204,10 +204,12 @@ impl Viewer {
                     viewer.input("sketch-start", json!({}));
                 } else if !select && viewer.stroke_from(event.position) {
                     viewer.input("stroke-start", json!({}));
-                } else if viewer.annotation_pointer(event.position, event.click_count, window, cx) {
+                } else if !viewer.editor.tool.is_some_and(editor::Tool::markup)
+                    && viewer.annotation_pointer(event.position, event.click_count, window, cx)
+                {
                     viewer.input("annotation-carry", json!({}));
                 } else {
-                    viewer.press_text(event);
+                    viewer.press_text(event, cx);
                 }
                 cx.notify();
             }))
@@ -289,7 +291,7 @@ impl Viewer {
         area
     }
 
-    fn press_text(&mut self, event: &MouseDownEvent) {
+    fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if self.log.is_some()
             && let Some(hit) = self.point_hit(event.position)
         {
@@ -306,6 +308,9 @@ impl Viewer {
         }
         if document.text.dragging() {
             self.wheel.fence();
+        } else if event.click_count > 1 {
+            // Double and triple clicks select the word or line on press.
+            self.apply_armed_markup(cx);
         }
     }
 
@@ -316,7 +321,10 @@ impl Viewer {
         if !doc.text.dragging() {
             return;
         }
-        if let Some(key) = doc.text.release(position)
+        let link = doc.text.release(position);
+        if self.editor.tool.is_some_and(editor::Tool::markup) {
+            self.apply_armed_markup(cx);
+        } else if let Some(key) = link
             && let Some(target) = doc.text.link_target(key)
         {
             self.activate_link(target, "pointer", cx);
@@ -333,7 +341,12 @@ impl Viewer {
         if self.hand || self.capture.active() || self.area_armed || self.drag.is_some() {
             return;
         }
-        let cursor = doc.text.cursor(window.mouse_position());
+        let tool = self.editor.tool;
+        let cursor_at = move |doc: &super::Document, position| {
+            tool.filter(|_| doc.text.pdf_point(position).is_some())
+                .map_or_else(|| doc.text.cursor(position), editor::Tool::cursor)
+        };
+        let cursor = cursor_at(doc, window.mouse_position());
         window.set_cursor_style(cursor, area);
         let bounds = area.bounds;
         let viewer = entity.clone();
@@ -356,7 +369,7 @@ impl Viewer {
                         doc.text.extend(event.position);
                     }
                     cx.notify();
-                } else if inside && doc.text.cursor(event.position) != cursor {
+                } else if inside && cursor_at(doc, event.position) != cursor {
                     cx.notify();
                 }
             });
@@ -409,6 +422,199 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn annotation_parity_quick_note_leaves_the_page_and_sidebar_in_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{catalog::Command::*, commands::Action::Reader};
+        let (dir, view, cx) = editable_tab("quick-note", cx);
+        let bounds = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let v = view.read(cx);
+                (
+                    v.page_hitbox.as_ref().unwrap().bounds,
+                    v.tab.sidebar.as_ref().map(|s| (s.open, s.panel)),
+                )
+            })
+        };
+        let run = |cx: &mut VisualTestContext, action| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.platform(Reader(action), window, cx)));
+            cx.run_until_parked();
+        };
+        for open in [false, true] {
+            if open {
+                run(cx, ToggleSidebar);
+            }
+            let before = bounds(cx);
+            run(cx, QuickNote);
+            assert_eq!(bounds(cx), before);
+            cx.update(|window, cx| {
+                let focus = view.read(cx).focus_state(window, cx);
+                assert!(Reader(QuickNote).state(focus).selected);
+                assert!(!Reader(TextSelect).state(focus).selected);
+                assert!(!Reader(DragMode).state(focus).selected);
+            });
+            run(cx, QuickNote);
+            assert_eq!(bounds(cx), before);
+            cx.update(|window, cx| {
+                assert!(
+                    Reader(TextSelect)
+                        .state(view.read(cx).focus_state(window, cx))
+                        .selected
+                )
+            });
+        }
+        run(cx, DragMode);
+        run(cx, QuickNote);
+        let before = bounds(cx);
+        cx.simulate_click(before.0.center(), Modifiers::none());
+        assert_eq!(bounds(cx), before);
+        cx.read(|cx| assert!(view.read(cx).note_draft(cx).unwrap().sticky_note()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(bounds(cx), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_parity_cursor_follows_the_armed_tool_instead_of_links(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{catalog::Command::*, commands::Action::*};
+        let (dir, view, cx) = editable_tab("tool-cursor", cx);
+        for (action, expected) in [
+            (Reader(QuickNote), "Crosshair"),
+            (TextBox, "IBeam"),
+            (Rectangle, "Crosshair"),
+            (Draw, "Crosshair"),
+            (Highlight, "IBeam"),
+            (Reader(TextSelect), "PointingHand"),
+        ] {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.platform(action, window, cx)));
+            cx.run_until_parked();
+            let [start, _] = mount(&view, cx, true);
+            cx.run_until_parked();
+            cx.simulate_mouse_move(start, None, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.read(|cx| {
+                assert_eq!(
+                    cx.debug_state()["windows"][0]["cursor_style"],
+                    expected,
+                    "{action:?}"
+                )
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_parity_markup_arms_before_a_selection_and_writes_on_release(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::Action::*;
+        let (dir, view, cx) = editable_tab("arm-markup", cx);
+        for (action, subtype) in [
+            (Highlight, "Highlight"),
+            (Underline, "Underline"),
+            (StrikeOut, "StrikeOut"),
+            (Squiggly, "Squiggly"),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.platform(action, window, cx);
+                    assert!(
+                        action.state(v.focus_state(window, cx)).selected,
+                        "{action:?}"
+                    );
+                })
+            });
+            cx.run_until_parked();
+            let [start, end] = mount(&view, cx, true);
+            cx.run_until_parked();
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let (_, edits) = v.edit_snapshot().unwrap();
+                    assert_eq!(edits.live().next().unwrap().fields["subtype"], subtype);
+                    assert!(!action.state(v.focus_state(window, cx)).selected);
+                    assert_eq!(v.page, 1);
+                    v.history(false, cx);
+                    assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+                })
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_parity_agent_picking_a_tool_does_not_edit_a_prior_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("agent-tool", cx);
+        let [start, end] = mount(&view, cx, false);
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.document.as_ref().unwrap().text.has_selection());
+                for tool in [
+                    "note",
+                    "highlight",
+                    "underline",
+                    "strikethrough",
+                    "squiggly",
+                    "draw",
+                    "select",
+                ] {
+                    let input = json!({"tool":tool});
+                    let answer = v
+                        .agent_action(
+                            "annotation.select_tool",
+                            input.as_object().unwrap(),
+                            false,
+                            window,
+                            cx,
+                        )
+                        .unwrap();
+                    let crate::viewport::agent::Run::Done(value) = answer else {
+                        panic!("unexpected job")
+                    };
+                    assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0, "{tool}");
+                    assert_eq!(
+                        value["annotationTool"],
+                        if tool == "select" { "none" } else { tool }
+                    );
+                }
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_parity_annotations_command_opens_and_checks_the_actual_sidebar_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::Action::Edit;
+        let (dir, view, cx) = editable_tab("show-annotations", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.platform(Edit, window, cx);
+                assert!(
+                    v.tab.sidebar.as_ref().is_some_and(
+                        |s| s.open && s.panel == crate::viewport::tab::Panel::Annotations
+                    )
+                );
+                assert!(Edit.state(v.focus_state(window, cx)).selected);
+                v.toggle_sidebar(window, cx);
+                assert!(!Edit.state(v.focus_state(window, cx)).selected);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_note_on_selected_text_opens_its_markup_and_cancel_keeps_the_highlight(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -422,6 +628,19 @@ mod pointer_tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.platform(Action::Reader(Command::QuickNote), window, cx);
+                assert_eq!(
+                    viewer.editor.tool,
+                    Some(crate::viewport::editor::Tool::Note)
+                );
+                assert!(!viewer.editor.composing());
+                viewer.platform(Action::Reader(Command::QuickNote), window, cx);
+                viewer.run_canvas_choice(
+                    crate::viewport::context_menu::CanvasChoice::AddNoteToSelection {
+                        generation: viewer.shown_generation(),
+                    },
+                    window,
+                    cx,
+                );
                 let note = viewer
                     .editor
                     .note_draft(cx)
