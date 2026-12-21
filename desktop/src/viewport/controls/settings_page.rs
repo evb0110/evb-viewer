@@ -1120,11 +1120,13 @@ impl Viewer {
             content = content.children(visible_sections);
         }
 
+        let (top_inset, bottom_inset) = super::status_bar::settings_page_vertical_insets(scale);
         div()
             .id("settings-page")
             .absolute()
             .inset_0()
-            .top(px(40. * scale))
+            .top(px(top_inset))
+            .bottom(px(bottom_inset))
             .bg(theme.chrome)
             .overflow_y_scroll()
             .track_scroll(&page.scroll)

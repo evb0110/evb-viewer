@@ -62,31 +62,38 @@ fn start_page_vertical_insets(scale: f32) -> (f32, f32) {
 }
 
 /// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
-/// breakpoints so Page, Zoom and More tools stay visible at minimum width
-/// while secondary clusters collapse progressively into `More tools`.
+/// (`font-size: var(--app-toolbar-control-size)` = 36 px per `em`) and
+/// `PdfPageDropdown.vue` (`max-width: 520px`) breakpoints so Page, Zoom and
+/// More tools stay visible at minimum width while secondary clusters collapse
+/// progressively into `More tools`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ToolbarLayout {
+    page_edges: bool,
     edges: bool,
+    zoom_steps: bool,
     file: bool,
     history: bool,
     tasks: bool,
-    nav_history: bool,
     interaction: bool,
     fit: bool,
-    page_edges: bool,
+    nav_history: bool,
 }
 
 impl ToolbarLayout {
     fn for_width(width: f32) -> Self {
+        let em = tokens::TOOLBAR_CONTROL_SIZE;
         Self {
-            edges: width >= 540.0,
-            file: width >= 720.0,
-            history: width >= 792.0,
-            tasks: width >= 900.0,
-            interaction: width >= 1040.0,
-            nav_history: width >= 1140.0,
-            fit: width >= 1220.0,
-            page_edges: width >= 1360.0,
+            // `PdfPageDropdown.vue`: `@container (max-width: 520px)` hides First/Last carets.
+            page_edges: width > 520.0,
+            // `PdfToolbar.vue` desktop `@container` breakpoints in `em` (= 36 px at 1x scale).
+            edges: width >= 15.0 * em,
+            zoom_steps: width >= 17.0 * em,
+            file: width >= 20.0 * em,
+            history: width >= 22.0 * em,
+            tasks: width >= 28.5 * em,
+            interaction: width >= 31.0 * em,
+            fit: width >= 34.0 * em,
+            nav_history: width >= 38.0 * em,
         }
     }
 }
@@ -517,7 +524,12 @@ impl Viewer {
             .into_any_element()
     }
 
-    fn zoom_control_group(&self, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+    fn zoom_control_group(
+        &self,
+        show_steps: bool,
+        focus: Focus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -526,6 +538,8 @@ impl Viewer {
         let label = text(cx, "zoom.actualSize");
         let tip = format!("{}  {}", text(cx, "zoom.zoomIn"), self.zoom_label());
         let ink = theme.text;
+        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `160%`)
+        // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
             .id("zoom-label")
             .role(Role::Button)
@@ -534,21 +548,12 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(3.0 * scale))
-            .min_w(px(60.0 * scale))
+            .min_w(px(56.0 * scale))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
             .text_color(ink)
             .child(self.zoom_label())
-            .when_some(icons::svg("ph:caret-down"), |el, data| {
-                el.child(
-                    svg()
-                        .data(data)
-                        .size(px(11.0 * scale))
-                        .text_color(theme.muted),
-                )
-            })
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -592,15 +597,19 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-            .child(self.icon_control(Action::ZoomOut, Some("ph:minus"), true, focus, cx))
+            .when(show_steps, |group| {
+                group.child(self.icon_control(Action::ZoomOut, Some("ph:minus"), true, focus, cx))
+            })
             .child(display)
-            .child(self.icon_control(
-                Action::Reader(Command::Zoom),
-                Some("ph:plus"),
-                true,
-                focus,
-                cx,
-            ))
+            .when(show_steps, |group| {
+                group.child(self.icon_control(
+                    Action::Reader(Command::Zoom),
+                    Some("ph:plus"),
+                    true,
+                    focus,
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 
@@ -750,14 +759,20 @@ impl Viewer {
             .text_size(px(13.0 * scale));
 
         let bar = if !has_document {
+            // Stable (`PdfToolbar.vue` when `hasPdf == false`): serif `EVB Viewer`
+            // title on the left, Settings + overflow menu (and Assistant if enabled)
+            // on the right, with no Open Folder button.
             bar.child(
                 div()
                     .id("title")
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .pl(px(tokens::SPACE_SM * scale))
+                    .font_family(crate::ui::display_font(cx))
+                    .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
                     .text_color(theme.text)
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::NORMAL)
                     .child(text(cx, "app.title")),
             )
             .child(
@@ -766,7 +781,6 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                    .child(self.control(Reader(OpenFile), focus, cx))
                     .when(focus.assistant_enabled, |row| {
                         row.child(self.control(ToggleAssistant, focus, cx))
                     })
@@ -774,6 +788,7 @@ impl Viewer {
                     .child(self.icon_control(Menu, Some("ph:dots-three"), false, focus, cx)),
             )
         } else {
+            let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
             let mut left = div()
                 .flex_none()
                 .flex()
@@ -804,16 +819,30 @@ impl Viewer {
                         .child(self.control(Reader(Print), focus, cx)),
                 );
             }
+            // Stable (`PdfToolbar.vue` `.is-history-empty`): hide Undo/Redo while
+            // neither has history, preserving their layout width so the center
+            // page/zoom controls stay stationary when the first edit happens.
             if layout.history && Reader(Undo).state(focus).visible {
-                left = left.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.control(Reader(Undo), focus, cx))
-                        .child(self.control(Reader(Redo), focus, cx)),
-                );
+                let has_edit_history =
+                    Reader(Undo).state(focus).enabled || Reader(Redo).state(focus).enabled;
+                if has_edit_history {
+                    left = left.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .child(self.control(Reader(Undo), focus, cx))
+                            .child(self.control(Reader(Redo), focus, cx)),
+                    );
+                } else {
+                    left = left.child(
+                        div()
+                            .flex_none()
+                            .w(px(control_h * 2.0 + tokens::TOOLBAR_GROUP_GAP * scale))
+                            .h(px(control_h)),
+                    );
+                }
             }
 
             let mut center = div()
@@ -825,20 +854,38 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
             if layout.nav_history {
-                center = center.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.icon_control(Reader(NavigateBack), None, true, focus, cx))
-                        .child(self.icon_control(Reader(NavigateForward), None, true, focus, cx)),
-                );
+                let has_nav_history = Reader(NavigateBack).state(focus).enabled
+                    || Reader(NavigateForward).state(focus).enabled;
+                if has_nav_history {
+                    center = center.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .child(self.icon_control(Reader(NavigateBack), None, true, focus, cx))
+                            .child(self.icon_control(
+                                Reader(NavigateForward),
+                                None,
+                                true,
+                                focus,
+                                cx,
+                            )),
+                    );
+                } else {
+                    let seg_w = (control_h * 0.85).round();
+                    center = center.child(
+                        div()
+                            .flex_none()
+                            .w(px(seg_w * 2.0 + tokens::TOOLBAR_GROUP_GAP * scale))
+                            .h(px(control_h)),
+                    );
+                }
             }
 
             center = center
                 .child(self.page_control_group(layout.page_edges, focus, cx))
-                .child(self.zoom_control_group(focus, cx));
+                .child(self.zoom_control_group(layout.zoom_steps, focus, cx));
 
             if layout.fit {
                 center = center.child(
@@ -2210,38 +2257,33 @@ mod tests {
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
         let wide = ToolbarLayout::for_width(1920.0);
-        assert!(wide.edges);
-        assert!(wide.file);
-        assert!(wide.history);
-        assert!(wide.nav_history);
-        assert!(wide.tasks);
-        assert!(wide.interaction);
-        assert!(wide.fit);
-        assert!(wide.page_edges);
+        assert!(wide.edges && wide.file && wide.history && wide.nav_history);
+        assert!(wide.tasks && wide.interaction && wide.fit && wide.page_edges && wide.zoom_steps);
 
-        // At 1280 px, Undo/Redo, Back/Forward, tasks, interaction and fit are all inline,
-        // while First/Last double-carets defer until >= 1360 px to keep zero overlap.
+        // At 1280 px, Fit, Interaction, Tasks, History, File, Edges, Page edges and Zoom steps are inline,
+        // while Back/Forward (38em = 1368 px) collapses first, matching Stable's PdfToolbar.vue.
         let standard = ToolbarLayout::for_width(1280.0);
-        assert!(standard.edges && standard.file && standard.history && standard.nav_history);
-        assert!(standard.tasks && standard.interaction && standard.fit);
-        assert!(!standard.page_edges);
+        assert!(standard.edges && standard.file && standard.history && standard.tasks);
+        assert!(standard.interaction && standard.fit && standard.page_edges && standard.zoom_steps);
+        assert!(!standard.nav_history);
 
-        // At minimum width (~480 px), secondary clusters collapse while Page, Zoom and More stay.
+        // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
+        // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
+        let w1024 = ToolbarLayout::for_width(1024.0);
+        assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
+        assert!(!w1024.tasks && !w1024.interaction && !w1024.fit && !w1024.nav_history);
+
+        // At minimum width (~480 px), secondary clusters collapse while Page, Zoom display and More stay.
         let min = ToolbarLayout::for_width(480.0);
-        assert!(!min.edges);
-        assert!(!min.file);
-        assert!(!min.history);
-        assert!(!min.nav_history);
-        assert!(!min.tasks);
-        assert!(!min.interaction);
-        assert!(!min.fit);
-        assert!(!min.page_edges);
+        assert!(!min.page_edges && !min.edges && !min.zoom_steps && !min.file);
+        assert!(!min.history && !min.tasks && !min.interaction && !min.fit && !min.nav_history);
 
-        // Progressive collapse order: page_edges -> fit -> nav_history -> interaction -> tasks -> history -> file -> edges.
+        // Stable collapse order: nav_history (1368) -> fit (1224) -> interaction (1116)
+        // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
         let w1180 = ToolbarLayout::for_width(1180.0);
-        assert!(!w1180.fit && w1180.nav_history && w1180.interaction);
+        assert!(!w1180.fit && w1180.interaction && w1180.tasks);
         let w1060 = ToolbarLayout::for_width(1060.0);
-        assert!(!w1060.nav_history && w1060.interaction && w1060.tasks);
+        assert!(!w1060.interaction && w1060.tasks && w1060.history);
         let w840 = ToolbarLayout::for_width(840.0);
         assert!(!w840.tasks && w840.history && w840.file);
 

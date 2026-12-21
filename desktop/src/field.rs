@@ -195,6 +195,12 @@ pub struct Field {
     label: Option<String>,
     /// The text colour of the last render, from the active theme.
     ink: Hsla,
+    /// When true, `Field::render` omits its own outer border/background/width
+    /// so a `ui/` wrapper (such as `ui::SearchField` or `ui::text_field`)
+    /// owns the frame, leading icon, placeholder and trailing controls.
+    bare: bool,
+    font_size: f32,
+    line_height: f32,
 }
 
 impl Field {
@@ -288,6 +294,34 @@ impl Field {
         Self::new(cx.focus_handle().tab_stop(true), Mode::Probe, 200.0)
     }
 
+    /// A single-line search or input field styled for `ui::SearchField` /
+    /// `ui::text_field` (14 px text, 20 px line height, frameless so the
+    /// wrapper owns the border, leading icon, placeholder and clear button).
+    #[allow(dead_code)]
+    pub fn inline_search(text: &str, label: String, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::search(text, cx).with_inline_style();
+        field.label = Some(label);
+        field
+    }
+
+    /// Switches an existing single-line field (such as `Field::range` or
+    /// `Field::search`) to the frameless 14 px / 20 px inline style used by
+    /// `ui::SearchField` and `ui::text_field`.
+    #[allow(dead_code)]
+    pub fn with_inline_style(mut self) -> Self {
+        self.bare = true;
+        self.font_size = tokens::FONT_SIZE_SM;
+        self.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
+        self.width = 10_000.0;
+        self
+    }
+
+    /// Whether an IME composition preedit is currently active.
+    #[allow(dead_code)]
+    pub fn is_composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
     fn new(focus_handle: FocusHandle, mode: Mode, width: f32) -> Self {
         Self {
             mode,
@@ -312,6 +346,9 @@ impl Field {
             logged_layout: None,
             label: None,
             ink: colors(Theme::new(false)).text,
+            bare: false,
+            font_size: FONT_SIZE,
+            line_height: LINE_HEIGHT,
         }
     }
 
@@ -696,14 +733,28 @@ impl Field {
     }
 
     fn line_at(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>, y: Pixels) -> usize {
-        let line = (f32::from(y - bounds.top()) / LINE_HEIGHT).floor();
+        let line = (f32::from(y - bounds.top()) / self.line_height).floor();
         (self.first_line + line.max(0.0) as usize).min(layout.lines.len() - 1)
     }
 
     fn hit(&self, position: Point<Pixels>) -> Option<(usize, Affinity)> {
         let (layout, bounds) = (self.layout.as_ref()?, self.bounds?);
         let line = self.line_at(layout, bounds, position.y);
-        Some(layout.hit(line, f32::from(position.x - bounds.left())))
+        let scroll_x = self.horizontal_scroll(layout, bounds);
+        Some(layout.hit(line, f32::from(position.x - bounds.left()) + scroll_x))
+    }
+
+    fn horizontal_scroll(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>) -> f32 {
+        if !self.bare {
+            return 0.0;
+        }
+        let visible = f32::from(bounds.size.width).max(1.0);
+        let caret_x = layout.caret(self.head, self.affinity).1;
+        if caret_x > visible - 4.0 {
+            caret_x - (visible - 4.0)
+        } else {
+            0.0
+        }
     }
 
     fn on_mouse_down(
@@ -774,6 +825,7 @@ impl Field {
             self.direction,
             None,
             self.ink,
+            FONT_SIZE,
         );
         let widest = layout
             .lines
@@ -791,6 +843,7 @@ impl Field {
             self.direction,
             self.marked(),
             self.ink,
+            self.font_size,
         )
     }
 
@@ -1027,10 +1080,14 @@ impl EntityInputHandler for Field {
         let (line, start) = layout.caret(range.start, Affinity::Downstream);
         let (end_line, end) = layout.caret(range.end, Affinity::Upstream);
         let end = if end_line == line { end } else { start };
-        let top = bounds.top() + px(line_y(line, self.first_visible(&layout)));
+        let top = bounds.top() + px(line_y(line, self.first_visible(&layout), self.line_height));
+        let scroll_x = self.horizontal_scroll(&layout, bounds);
         let result = Bounds::from_corners(
-            point(bounds.left() + px(start.min(end)), top),
-            point(bounds.left() + px(start.max(end)), top + px(LINE_HEIGHT)),
+            point(bounds.left() + px(start.min(end) - scroll_x), top),
+            point(
+                bounds.left() + px(start.max(end) - scroll_x),
+                top + px(self.line_height),
+            ),
         );
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime bounds utf16={range_utf16:?} -> x={:.1} y={:.1} w={:.1} h={:.1}", f32::from(result.left()), f32::from(result.top()), f32::from(result.size.width), f32::from(result.size.height));
@@ -1050,14 +1107,16 @@ impl EntityInputHandler for Field {
         };
         let range = self.range_from_utf16(&range_utf16);
         let first = self.first_visible(&layout);
+        let scroll_x = self.horizontal_scroll(&layout, bounds);
+        let line_height = self.line_height;
         layout
             .selection_rects(&range)
             .into_iter()
             .map(|(line, left, right)| {
-                let top = bounds.top() + px(line_y(line, first));
+                let top = bounds.top() + px(line_y(line, first, line_height));
                 Bounds::from_corners(
-                    point(bounds.left() + px(left), top),
-                    point(bounds.left() + px(right), top + px(LINE_HEIGHT)),
+                    point(bounds.left() + px(left - scroll_x), top),
+                    point(bounds.left() + px(right - scroll_x), top + px(line_height)),
                 )
             })
             .collect()
@@ -1179,18 +1238,21 @@ impl Render for Field {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .flex_none()
             .overflow_hidden()
-            .w(px(self.width + 2.0 * 6.0))
-            .p(px(6.0))
-            .border_1()
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .border_color(if focused {
-                colors.focused_border
-            } else {
-                colors.border
+            .when(self.bare, |el| el.flex_1().min_w_0().w_full())
+            .when(!self.bare, |el| {
+                el.flex_none()
+                    .w(px(self.width + 2.0 * 6.0))
+                    .p(px(6.0))
+                    .border_1()
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .border_color(if focused {
+                        colors.focused_border
+                    } else {
+                        colors.border
+                    })
+                    .bg(colors.background)
             })
-            .bg(colors.background)
             .child(FieldElement {
                 field: cx.entity(),
                 access,
@@ -1271,6 +1333,7 @@ fn lay_out(
     direction: BaseDirection,
     marked: Option<&Range<usize>>,
     color: Hsla,
+    font_size: f32,
 ) -> Layout<Piece> {
     text_layout::layout(text, width, direction, &mut |text, range, rtl| {
         // One shape per face, ordered here: GPUI's Linux shaper puts the faces
@@ -1308,7 +1371,7 @@ fn lay_out(
             } else {
                 piece.to_string()
             };
-            let line = text_system.shape_line(shaped_text.into(), px(FONT_SIZE), &runs, None);
+            let line = text_system.shape_line(shaped_text.into(), px(font_size), &runs, None);
             // CoreText hangs the trailing spaces of a right-to-left line left
             // of x = 0; its width includes them.
             let glyphs = piece_glyphs(&line);
@@ -1438,8 +1501,8 @@ fn piece_glyphs(line: &ShapedLine) -> Vec<(usize, f32)> {
         .collect()
 }
 
-fn line_y(line: usize, first: usize) -> f32 {
-    LINE_HEIGHT * (line as f32 - first as f32)
+fn line_y(line: usize, first: usize, line_height: f32) -> f32 {
+    line_height * (line as f32 - first as f32)
 }
 
 struct FieldElement {
@@ -1467,18 +1530,19 @@ impl Element for FieldElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let width = self.field.read(cx).width;
+        let field = self.field.read(cx);
         let mut style = Style::default();
-        style.size.width = px(width).into();
-        let lines = if matches!(
-            self.field.read(cx).mode,
-            Mode::Page | Mode::Search | Mode::Prefix
-        ) {
+        if field.bare {
+            style.size.width = gpui::relative(1.0).into();
+        } else {
+            style.size.width = px(field.width).into();
+        }
+        let lines = if matches!(field.mode, Mode::Page | Mode::Search | Mode::Prefix) {
             1
         } else {
             VISIBLE_LINES
         };
-        style.size.height = px(LINE_HEIGHT * lines as f32).into();
+        style.size.height = px(field.line_height * lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1519,13 +1583,15 @@ impl Element for FieldElement {
         let field = self.field.read(cx);
         let focus_handle = field.focus_handle.clone();
         let selection = field.selection();
+        let line_height = field.line_height;
+        let scroll_x = field.horizontal_scroll(layout, bounds);
         let caret = layout.caret(field.head, field.affinity);
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.field.clone()),
             cx,
         );
-        let line_top = |line| bounds.top() + px(line_y(line, self.first_line));
+        let line_top = |line| bounds.top() + px(line_y(line, self.first_line, line_height));
         let visible = self.first_line..self.first_line + VISIBLE_LINES;
         for (line, left, right) in layout.selection_rects(&selection) {
             if !visible.contains(&line) {
@@ -1533,8 +1599,8 @@ impl Element for FieldElement {
             }
             window.paint_quad(fill(
                 Bounds::new(
-                    point(bounds.left() + px(left), line_top(line)),
-                    size(px(right - left), px(LINE_HEIGHT)),
+                    point(bounds.left() + px(left - scroll_x), line_top(line)),
+                    size(px(right - left), px(line_height)),
                 ),
                 rgba(0x3a7bd555),
             ));
@@ -1548,9 +1614,12 @@ impl Element for FieldElement {
         {
             for run in &line.runs {
                 for part in &run.payload.parts {
-                    let origin = point(bounds.left() + px(run.x + part.x), line_top(index));
+                    let origin = point(
+                        bounds.left() + px(run.x + part.x - scroll_x),
+                        line_top(index),
+                    );
                     part.line
-                        .paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
+                        .paint(origin, px(line_height), TextAlign::Left, None, window, cx)
                         .ok();
                 }
             }
@@ -1558,8 +1627,11 @@ impl Element for FieldElement {
         if focus_handle.is_focused(window) && selection.is_empty() {
             window.paint_quad(fill(
                 Bounds::new(
-                    point(bounds.left() + px(caret.1 - 1.0), line_top(caret.0)),
-                    size(px(2.0), px(LINE_HEIGHT)),
+                    point(
+                        bounds.left() + px(caret.1 - scroll_x - 1.0),
+                        line_top(caret.0),
+                    ),
+                    size(px(2.0), px(line_height)),
                 ),
                 colors(active_theme(cx)).caret,
             ));
@@ -1777,8 +1849,15 @@ mod tests {
         for (name, sample) in crate::probe::SAMPLES {
             for width in [200.0, 240.0, 360.0] {
                 for direction in [BaseDirection::Auto, BaseDirection::Ltr, BaseDirection::Rtl] {
-                    let layout =
-                        lay_out(&text_system, sample, width, direction, None, gpui::black());
+                    let layout = lay_out(
+                        &text_system,
+                        sample,
+                        width,
+                        direction,
+                        None,
+                        gpui::black(),
+                        FONT_SIZE,
+                    );
                     let (outside, worst) = glyph_outside(&layout);
                     assert!(outside < 0.5, "{name}, {width} px, {direction:?}: {worst}");
                 }
@@ -1792,6 +1871,7 @@ mod tests {
             BaseDirection::Auto,
             None,
             gpui::black(),
+            FONT_SIZE,
         );
         let first_line = &layout.lines[0];
         let rightmost = first_line

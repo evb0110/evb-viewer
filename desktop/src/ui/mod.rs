@@ -7,7 +7,11 @@ pub mod dialog;
 pub mod markdown;
 pub mod menu;
 pub mod menu_bar;
+pub mod search_field;
+pub mod segmented;
+pub mod select;
 pub mod slider;
+pub mod switch;
 pub mod toast;
 pub mod tokens;
 pub mod tooltip;
@@ -18,7 +22,17 @@ pub use color_picker::{
 pub use dialog::{Dialog, DialogButton};
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
+#[allow(unused_imports)]
+pub use search_field::{
+    FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
+};
+#[allow(unused_imports)]
+pub use segmented::{SegmentOption, SegmentedControl};
+#[allow(unused_imports)]
+pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
+#[allow(unused_imports)]
+pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
 };
@@ -190,6 +204,8 @@ fn sync(cx: &mut App) {
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.accent_soft;
+        theme.switch = hsla(palette.bg_accented);
+        theme.switch_thumb = colors.chrome;
         theme.list_hover = colors.hover;
         theme.list_active = colors.selected;
         theme.title_bar = colors.tab_bar;
