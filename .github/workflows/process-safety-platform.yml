@@ -14,6 +14,7 @@ on:
           - gpui-m10
           - gpui-m24
           - gpui-w42
+          - gpui-c10
       paired:
         description: Include the five paired Electron runs at the performance checkpoints (D27)
         type: boolean
@@ -86,7 +87,7 @@ jobs:
 
   gpui-macos:
     name: Hosted macOS native acceptance (${{ inputs.acceptance }})
-    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-m24' || inputs.acceptance == 'gpui-w42' }}
+    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-m24' || inputs.acceptance == 'gpui-w42' || inputs.acceptance == 'gpui-c10' }}
     runs-on: macos-15
     timeout-minutes: 180
     defaults:
@@ -226,7 +227,7 @@ jobs:
           "$RUNNER_TEMP/probe" --terminate 2>&1 | tee "$PILOT_OUT/terminate.log"
 
       - name: Prepare the engine, Electron and WASM
-        if: ${{ inputs.acceptance == 'gpui-m10' }}
+        if: ${{ inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-c10' }}
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -236,7 +237,7 @@ jobs:
           wasm: 'true'
 
       - name: Stage one engine for both applications
-        if: ${{ inputs.acceptance == 'gpui-m10' }}
+        if: ${{ inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-c10' }}
         run: |
           bash scripts/build-macos-pdf-print-dialog.sh
           EVB_BUILD_ARTIFACTS_PREPARED=1 pnpm run build:strict
@@ -250,6 +251,19 @@ jobs:
 
           printf 'PILOT_BIN=%s/bin/evb-viewer-next\nEVB_ENGINE_PATH=%s/bin/evb-engine\nPILOT_INPUTS=%s/fixtures\n' \
             "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Capture C10 light and dark macOS visual pairs (Next and Stable)
+        if: ${{ inputs.acceptance == 'gpui-c10' }}
+        timeout-minutes: 15
+        run: |
+          driver=.devkit/driver/desktop/scripts/hosted-macos
+          mkdir -m 700 "$PILOT_INPUTS"
+          cp desktop/tests/fixtures/print/marked-two-page.pdf "$PILOT_INPUTS/"
+          shasum -a 256 "$PILOT_INPUTS"/* > "$PILOT_OUT/inputs.txt"
+          result=0
+          "$RUNNER_TEMP/probe" --visual 2>&1 | tee "$PILOT_OUT/next-visual.log" || result=1
+          pnpm exec tsx "$driver/capture-stable-c10.ts" "$PILOT_INPUTS/marked-two-page.pdf" "$PILOT_OUT" 2>&1 | tee "$PILOT_OUT/stable-visual.log" || result=1
+          exit "$result"
 
       - name: Exercise first paint, zoom, edit, save, accessibility and print
         if: ${{ inputs.acceptance == 'gpui-m10' }}

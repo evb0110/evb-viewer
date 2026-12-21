@@ -90,13 +90,14 @@ func pilot() async throws {
   let root = URL(fileURLWithPath: out)
   switch Array(CommandLine.arguments.dropFirst()) {
   case ["--preflight"]: return
-  case ["--reader"], ["--edit"], ["--menus"], ["--print"], ["--terminate"]:
+  case ["--reader"], ["--edit"], ["--menus"], ["--print"], ["--terminate"], ["--visual"]:
     let driver = try Milestone(output: root, executable: URL(fileURLWithPath: bin))
     switch CommandLine.arguments[1] {
     case "--reader": try await driver.reader()
     case "--edit": try await driver.edit()
     case "--menus": try await driver.menus()
     case "--terminate": try await driver.terminate()
+    case "--visual": try await driver.visual()
     default: try driver.printCheck()
     }
     return
