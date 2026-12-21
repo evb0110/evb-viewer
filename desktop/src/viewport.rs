@@ -85,15 +85,6 @@ fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
         gpui::ScrollDelta::Pixels(_) => ZOOM_GRACE,
     }
 }
-/// Stand-in motion window until A1's `Motion` state lands (handoff 6).
-const MOTION_WINDOW: Duration = Duration::from_millis(120);
-
-/// Handoff 6 shape matching A1's `viewer.motion() -> Motion`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Motion {
-    pub moving: bool,
-    pub coasting: bool,
-}
 
 const LINE: f32 = 20.0;
 /// A zoom-to-area drag smaller than this in either direction is a click.
@@ -415,8 +406,6 @@ pub struct Viewer {
     last_scroll: Scroll,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
-    /// Stand-in motion timestamp until A1's `Motion` lands (handoff 6).
-    last_scroll_at: Option<Instant>,
     /// The page the indicator shows; in single mode the page shown.
     page: usize,
     /// The geometry of the last frame, the source of every anchor.
@@ -500,7 +489,6 @@ impl Viewer {
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
             scroll_dir: (0, 1),
-            last_scroll_at: None,
             page: 1,
             geometry: None,
             viewport: (0.0, 0.0),
@@ -968,17 +956,6 @@ impl Viewer {
         }
     }
 
-    /// Stand-in for A1's `Motion` state (handoff 6): moving when scrolled within 120 ms.
-    pub(super) fn motion(&self) -> Motion {
-        let moving = self
-            .last_scroll_at
-            .is_some_and(|at| at.elapsed() < MOTION_WINDOW);
-        Motion {
-            moving,
-            coasting: false,
-        }
-    }
-
     /// Under D33 complete reveal, an intermediate tile of an incomplete visible
     /// page cannot paint yet, so skip redundant repaints while more tiles for
     /// that page are still decoding.
@@ -1396,9 +1373,6 @@ impl Viewer {
         self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
-        if dx.abs() > 0.5 || dy.abs() > 0.5 {
-            self.last_scroll_at = Some(Instant::now());
-        }
         self.rested = false;
     }
 
@@ -3007,26 +2981,5 @@ mod tests {
         );
         assert!(ZOOM_GRACE >= Duration::from_millis(24));
         assert!(ZOOM_GRACE < Duration::from_millis(100));
-    }
-
-    #[test]
-    fn motion_stand_in_reports_moving_within_120ms_window() {
-        let now = Instant::now();
-        let moving_within = |at: Option<Instant>| {
-            let moving = at.is_some_and(|when| now.saturating_duration_since(when) < MOTION_WINDOW);
-            Motion {
-                moving,
-                coasting: false,
-            }
-        };
-        assert_eq!(
-            moving_within(None),
-            Motion {
-                moving: false,
-                coasting: false
-            }
-        );
-        assert!(moving_within(Some(now - Duration::from_millis(40))).moving);
-        assert!(!moving_within(Some(now - Duration::from_millis(120))).moving);
     }
 }
