@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
 import { requireAncestor, requireGreenPush, withdrawnTags } from './nightly-releases.mjs';
 import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
-import { waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
+import { resolvePolicyModeAtCommit, waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
+import { selectReleaseGateRequirements } from '../ci/lanes.ts';
 
 /** @param {typeof run} execute @param {string} currentRun */
 function inventory(execute, currentRun) {
@@ -103,8 +104,125 @@ export function planNext({ execute = run, date = new Date(), candidate } = {}) {
 }
 
 const VALIDATE_JOB_NAME = 'Validate release target and credentials';
+const BREAKPOINT_WORKFLOW = 'platform-breakpoint.yml';
+const BREAKPOINT_GATE_JOB_NAME = 'breakpoint_ok';
 const DEFAULT_WAIT_POLL_MS = 5_000;
 const DEFAULT_GATE_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_BREAKPOINT_TIMEOUT_MS = 25 * 60_000;
+
+/**
+ * Finds the latest `platform-breakpoint.yml` run on `main` for exact `sha`.
+ * @param {string} sha
+ * @param {typeof run} runCommand
+ * @returns {{id: number, status?: string, conclusion?: string | null, html_url?: string, run_number?: number} | null}
+ */
+function findLatestBreakpointRun(sha, runCommand) {
+    const payload = runCommand('gh', [
+        'api',
+        '-H',
+        'Accept: application/vnd.github+json',
+        `repos/{owner}/{repo}/actions/workflows/${BREAKPOINT_WORKFLOW}/runs?head_sha=${sha}&branch=main&per_page=20`,
+    ]);
+    const runs = JSON.parse(payload)?.workflow_runs;
+    if (!Array.isArray(runs)) {
+        throw new Error('Unexpected GitHub API response while listing platform-breakpoint runs');
+    }
+    return (
+        runs
+            .filter((item) => item && item.head_branch === 'main' && item.head_sha === sha)
+            .sort((left, right) => (left.run_number ?? left.id ?? 0) - (right.run_number ?? right.id ?? 0))
+            .at(-1) ?? null
+    );
+}
+
+/**
+ * Reads `breakpoint_ok` conclusion for a completed `platform-breakpoint.yml` run.
+ * @param {number} runId
+ * @param {typeof run} runCommand
+ */
+function readBreakpointOkConclusion(runId, runCommand) {
+    const payload = runCommand('gh', [
+        'api',
+        '-H',
+        'Accept: application/vnd.github+json',
+        `repos/{owner}/{repo}/actions/runs/${runId}/jobs?per_page=100`,
+    ]);
+    const jobs = JSON.parse(payload)?.jobs;
+    if (!Array.isArray(jobs)) {
+        throw new Error('Unexpected GitHub API response while reading platform-breakpoint jobs');
+    }
+    const gate = jobs.find((item) => item?.name === BREAKPOINT_GATE_JOB_NAME);
+    return gate?.status === 'completed' ? (gate.conclusion ?? null) : null;
+}
+
+/**
+ * Ensures `platform-breakpoint.yml` is green on exact candidate `sha` on `main`
+ * before dispatching a Next Nightly release. Reuses an already-green exact-SHA
+ * breakpoint run (for example from the 2-hourly schedule) or dispatches one on
+ * `main` and waits for `breakpoint_ok` to succeed.
+ * @param {{
+ *   runCommand?: typeof run | undefined,
+ *   sha: string,
+ *   pollIntervalMs?: number | undefined,
+ *   timeoutMs?: number | undefined,
+ *   nowFn?: (() => number) | undefined,
+ *   sleepFn?: ((milliseconds: number) => Promise<unknown>) | undefined,
+ *   stderr?: {write: (chunk: string) => unknown} | undefined,
+ * }} options
+ */
+export async function ensurePlatformBreakpointGreen({
+    runCommand = run,
+    sha,
+    pollIntervalMs = DEFAULT_WAIT_POLL_MS,
+    timeoutMs = DEFAULT_BREAKPOINT_TIMEOUT_MS,
+    nowFn = Date.now,
+    sleepFn = (milliseconds) => delay(milliseconds),
+    stderr = { write: (chunk) => process.stderr.write(chunk) },
+}) {
+    const startedAt = nowFn();
+    const existing = findLatestBreakpointRun(sha, runCommand);
+    if (existing?.status === 'completed' && existing.conclusion === 'success') {
+        const verdict = readBreakpointOkConclusion(existing.id, runCommand);
+        if (verdict === 'success') {
+            stderr.write(`Reusing green platform-breakpoint run ${existing.id} for ${sha}.\n`);
+            return { breakpointRunId: existing.id, breakpointUrl: existing.html_url ?? '', reusedBreakpoint: true };
+        }
+    }
+
+    let dispatched = false;
+    if (!existing || existing.status === 'completed') {
+        stderr.write(`Dispatching ${BREAKPOINT_WORKFLOW} on main for candidate ${sha}...\n`);
+        runCommand('gh', ['workflow', 'run', BREAKPOINT_WORKFLOW, '--ref', 'main']);
+        dispatched = true;
+    } else {
+        stderr.write(`Waiting for in-progress platform-breakpoint run ${existing.id} on ${sha}...\n`);
+    }
+
+    const minId = dispatched && existing ? existing.id : 0;
+    while (true) {
+        const latest = findLatestBreakpointRun(sha, runCommand);
+        if (latest && latest.id > minId && latest.status === 'completed') {
+            if (latest.conclusion !== 'success') {
+                throw new Error(
+                    `Platform breakpoint run ${latest.id} (${latest.html_url || BREAKPOINT_WORKFLOW}) for ${sha} concluded '${latest.conclusion ?? 'unknown'}'.`,
+                );
+            }
+            const verdict = readBreakpointOkConclusion(latest.id, runCommand);
+            if (verdict !== 'success') {
+                throw new Error(
+                    `Platform breakpoint run ${latest.id} for ${sha} did not produce a green ${BREAKPOINT_GATE_JOB_NAME} job (saw '${verdict ?? 'missing'}').`,
+                );
+            }
+            stderr.write(`Platform breakpoint run ${latest.id} passed for ${sha}.\n`);
+            return { breakpointRunId: latest.id, breakpointUrl: latest.html_url ?? '', reusedBreakpoint: false };
+        }
+
+        if (nowFn() - startedAt >= timeoutMs) {
+            throw new Error(`Platform breakpoint for ${sha} did not complete within ${Math.round(timeoutMs / 60_000)}m.`);
+        }
+        await sleepFn(pollIntervalMs);
+    }
+}
 
 /**
  * Polls `release.yml` until the dispatched Next run's validation gate
@@ -242,9 +360,36 @@ export async function waitAndDispatchNext({
     });
 
     execute('git', ['fetch', '--no-tags', 'origin', 'main']);
-    const currentHead = execute('git', ['rev-parse', 'origin/main']);
+    let currentHead = execute('git', ['rev-parse', 'origin/main']);
     if (currentHead !== sha) {
         throw new Error(`origin/main moved from ${sha} to ${currentHead} while waiting for CI; aborting before dispatch.`);
+    }
+
+    /** @type {{breakpointRunId?: number, breakpointUrl?: string, reusedBreakpoint?: boolean}} */
+    let breakpointInfo = {};
+    let mode = /** @type {'desktop-focus' | 'full'} */ ('full');
+    try {
+        mode = resolvePolicyModeAtCommit(sha, execute);
+    } catch {
+        mode = 'full';
+    }
+    const releaseRequirements = selectReleaseGateRequirements('nightly-next', mode);
+    if (releaseRequirements.requirePlatformBreakpoint) {
+        breakpointInfo = await ensurePlatformBreakpointGreen({
+            runCommand: execute,
+            sha,
+            pollIntervalMs,
+            nowFn,
+            sleepFn,
+            stderr,
+        });
+        execute('git', ['fetch', '--no-tags', 'origin', 'main']);
+        currentHead = execute('git', ['rev-parse', 'origin/main']);
+        if (currentHead !== sha) {
+            throw new Error(
+                `origin/main moved from ${sha} to ${currentHead} while waiting for platform-breakpoint; aborting before dispatch.`,
+            );
+        }
     }
 
     const plan = planNext({ execute, date });
@@ -269,7 +414,7 @@ export async function waitAndDispatchNext({
     ]);
 
     if (!waitGate) {
-        return { ...plan, dispatched: true, freezeOver: false };
+        return { ...plan, ...breakpointInfo, dispatched: true, freezeOver: false };
     }
 
     const gate = await waitForNextValidationGate({
@@ -283,7 +428,7 @@ export async function waitAndDispatchNext({
         stderr,
     });
     stderr.write(`FREEZE OVER: ${plan.tag} validated on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
-    return { ...plan, dispatched: true, freezeOver: true, ...gate };
+    return { ...plan, ...breakpointInfo, dispatched: true, freezeOver: true, ...gate };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

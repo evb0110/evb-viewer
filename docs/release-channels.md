@@ -153,56 +153,40 @@ and plan a fresh version. To withdraw a public release, add its full
 `next-v` tag to `NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service. Verify
 the endpoint no longer selects it and deliver a higher known-good Next build.
 
-### EVB Viewer Next PR CI and Windows artifacts
+### EVB Viewer Next CI lanes, breakpoints, and Windows artifacts
 
-- Platform-neutral `desktop/` PRs (changes confined to `desktop/src/**/*.rs` or
-  `desktop/tests/**/*.rs` without platform path tokens or `target_os` /
-  `cfg(windows)` / `cfg(unix)` / OS-crate references) run full Linux
-  `fmt`/`clippy`/`test` plus a fast cached Windows `cargo check --all-targets`.
-- Platform-sensitive `desktop/` PRs (Cargo manifests, lockfiles, `desktop/vendor/**`,
-  `desktop/updater/**`, `desktop/scripts/**`, `desktop/build.rs`, embedded
-  external inputs, deleted files, or platform-gated `.rs` files) and every
-  `main` push run all three desktop OSes plus `Desktop Native Windows Exe`
-  (`evb-viewer-next-x86_64-pc-windows-msvc`). PR and `main` CI desktop Windows
-  jobs (`desktop_native`, `desktop_native_windows_exe`, and `warm-ci-caches.yml`)
-  run on `windows-2025` for fast cache extraction, with `Desktop Native Windows Exe`
-  compiling `evb-desktop` at `opt-level=1` over `-O2` dependencies (`LTO=off`,
-  `CGU=16`) for functional `bgk-win11` D25 checks. `release.yml`, `ci-nightly.yml`,
-  `store-appx.yml`, and `offload.yml` stay on `windows-2022` and keep full
-  thin-LTO `-O3` (`CGU=1`) release builds across all five targets.
-- To request the PR-built `evb-viewer-next-x86_64-pc-windows-msvc` artifact on
-  a platform-neutral PR (for `bgk-win11` D25 checks), either apply the
-  `windows-exe` PR label or include `[windows-exe]` in the PR body. Use the
-  `all-desktop-os` label or `[all-desktop-os]` body token for the full 3-OS
-  matrix on a neutral PR, or dispatch `pnpm run ci:offload -- --lane desktop-build --target win-x64`
-  from a pushed topic branch.
+The declarative lane table in `scripts/ci/lanes.ts` (`CI_POLICY_MODE`,
+currently `'desktop-focus'`) is the single source of truth for per-push,
+breakpoint, daily, and release gates. Flip `CI_POLICY_MODE` to `'full'` to end
+the shortcut across PRs, `main`, and Stable/Android releases in one line.
 
-### Desktop-focus CI shortcut (`DESKTOP_FOCUS`)
-
-During the EVB Viewer Next (GPUI) desktop parity programme, `.github/workflows/ci.yml`
-sets a single top-level switch: `DESKTOP_FOCUS: 'true'`.
-
-- **Per-push PR and `main` gating:** `desktop/**` edits run `desktop_native`
-  (platform-scoped on PRs per the rule above, full 3-OS + Windows Exe on `main`);
-  `native/**` edits run `publication_policy` and `rust` (+ `scan_cleanup_catastrophe`
-  when `evb-scan-cleanup` is affected) without pulling in Android, web/WASM, or
-  Electron lanes; `docs/**` edits run markdown link lint + publication policy;
-  touched TypeScript files run their own lint, typecheck, and unit suites.
-- **Android, web, and Electron lanes:** still run per push whenever their own
-  sources (`android/**`, `app/**`, shared web `packages/**`, `electron/**`) change,
-  run in full every day on `main` via `ci.yml`'s `schedule` trigger (which ignores
-  `DESKTOP_FOCUS`) alongside `ci-nightly.yml`, and always run in full before any
-  Stable, Electron Nightly, or Android release.
-- **Stable and Android release safety:** while `DESKTOP_FOCUS: 'true'` is set at
-  the candidate commit, `release.yml` (`gate` job) refuses live Stable, Electron
-  Nightly, and Android releases unless an exact-SHA full `ci.yml` run
-  (`workflow_dispatch` or `schedule`) passed `gates_ok` on that commit. EVB Viewer
-  Next (`publish_next=true`) and rehearsals keep using `main`'s exact-SHA push
-  `gates_ok` verdict directly. A red daily scheduled run automatically opens or
-  comments on a `ci-daily-failure` GitHub issue with only public facts (run URL,
-  failing job names, and commit range since the last green daily run), blocking
-  the next Stable release (not Next desktop work), and automatically closes any
-  open `ci-daily-failure` issue on the next green scheduled run.
-- **How to undo:** flip `DESKTOP_FOCUS: 'true'` to `DESKTOP_FOCUS: 'false'` in
-  `.github/workflows/ci.yml` (one line) to restore full cross-product gating on
-  `native/**` pushes and normal `push`-verdict Stable cutting.
+- **Per push (PRs and `main` under `'desktop-focus'`):** platform-neutral
+  `desktop/` diffs run full Linux `fmt`/`clippy`/`test` plus a fast cached
+  Windows `cargo check` in parallel. Platform-sensitive diffs (`cfg(windows)`,
+  `cfg(target_os = "macos"/"windows")`, `desktop/vendor/gpui_platform_*`,
+  `Cargo.*`, toolchain files, `*.swift`, `desktop/scripts/package*.mjs`,
+  `windows-dll-policy.mjs`, `build-report.mjs`, `desktop/updater/**`,
+  workflow files) run all three desktop OSes plus `Desktop Native Windows Exe`.
+  `native/**` diffs run `publication_policy` and `rust` (+ `scan_cleanup_catastrophe`
+  when relevant) without pulling in Android, web/WASM, or Electron lanes.
+- **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
+  macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
+  (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
+  allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
+  macOS, and Windows. Triggered every 2 hours on `main` (skipped when `main`
+  HEAD already passed green), automatically before every Next Nightly via
+  `cut-next.mjs --wait-and-dispatch`, and via `workflow_dispatch`. A red
+  scheduled run syncs a public `ci-breakpoint-failure` GitHub issue and
+  auto-closes it on the next green run.
+- **How to get a Windows x64 executable on a branch (D25):** apply the
+  `windows-exe` PR label or add `[windows-exe]` to the PR body (`[all-desktop-os]`
+  for the full 3-OS matrix), dispatch `gh workflow run platform-breakpoint.yml --ref <branch>`
+  to upload `evb-viewer-next-x86_64-pc-windows-msvc`, or run
+  `pnpm run ci:offload -- --lane desktop-build --target win-x64`.
+- **Daily full runs and Stable/Android release safety:** Android, web/WASM, and
+  Electron lanes still run per push on their own sources, run in full daily on
+  `main` (`ci.yml` `schedule` + `ci-nightly.yml`, syncing `ci-daily-failure`),
+  and are enforced in full before any Stable, Electron Nightly, or Android
+  release (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
+  `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
+  `-O3` (`CGU=1`) release builds.

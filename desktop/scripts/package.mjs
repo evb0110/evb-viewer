@@ -25,14 +25,34 @@ const { values } = parseArgs({
         out: { type: 'string' },
         identity: { type: 'string' },
         version: { type: 'string' },
+        'check-only': { type: 'boolean', default: false },
+        'viewer-only': { type: 'boolean', default: false },
+        'allow-debug': { type: 'boolean', default: false },
     },
 });
 if (!values.bin || !values.out) {
-    throw new Error('usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|store --version V]');
+    throw new Error(
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|store --version V] [--check-only [--viewer-only] [--allow-debug]]',
+    );
+}
+const checkOnly = values['check-only'];
+const viewerOnly = values['viewer-only'];
+const allowDebug = values['allow-debug'];
+if ((viewerOnly || allowDebug) && !checkOnly) {
+    throw new Error('--viewer-only and --allow-debug require --check-only');
 }
 const bin = path.resolve(values.bin);
 const out = path.resolve(values.out);
 const plan = hostPackagePlan(values);
+if (checkOnly && plan.identity !== 'next') {
+    throw new Error('--check-only is only valid for unsigned next dry-runs');
+}
+const activePlan = viewerOnly
+    ? {
+          ...plan,
+          files: plan.files.filter(([source]) => source === 'evb-viewer-next' + plan.extension),
+      }
+    : plan;
 const { appId, productName, packageName, version, executable, prefix, identity } = plan;
 const preview = identity === 'next';
 const store = identity === 'store';
@@ -67,7 +87,7 @@ const artwork = !store ? path.join(desktop, 'assets', 'next') : path.join(root, 
 for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
     copyFileSync(path.join(artwork, icon), path.join(stage, icon));
 }
-for (const [source, destination] of plan.files) {
+for (const [source, destination] of activePlan.files) {
     const input = path.join(bin, source);
     const stat = lstatSync(input);
     if (!stat.isFile() || !stat.size) {
@@ -78,14 +98,14 @@ for (const [source, destination] of plan.files) {
 const app = path.join(payload, executable + plan.extension);
 const checkBinaries = () => {
     if (windows) {
-        checkWindowsPayload(plan, payload);
+        checkWindowsPayload(activePlan, payload);
     }
-    verifyBuild(plan, 'evb-viewer-next', report(app));
+    verifyBuild(activePlan, 'evb-viewer-next', report(app), { allowDebug });
     if (readVersion(app) !== version) {
         throw new Error('The native viewer reports a different version');
     }
-    if (plan.helper) {
-        verifyBuild(plan, plan.helper, report(path.join(payload, plan.helper + plan.extension)));
+    if (activePlan.helper) {
+        verifyBuild(activePlan, activePlan.helper, report(path.join(payload, activePlan.helper + plan.extension)), { allowDebug });
     }
 };
 checkBinaries();
@@ -95,7 +115,23 @@ const generator = path.join(desktop, 'scripts', 'notices.mjs');
 execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
 execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
 if (mac) {
-    prepareMacBundle({ plan, stage, prepackaged, resources, payload, shipping, builder });
+    prepareMacBundle({ plan: activePlan, stage, prepackaged, resources, payload, shipping, builder });
+}
+if (checkOnly) {
+    if (mac) {
+        macDmgOptions(shipping, artwork);
+    }
+    if (process.platform === 'linux') {
+        const versions = activePlan.files
+            .map(([, name]) =>
+                execFileSync('readelf', ['--version-info', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }),
+            )
+            .join('\n');
+        linuxFloor(versions, false);
+    }
+    checkBinaries();
+    console.log(`Package dry-run checks passed (${activePlan.platform}-${activePlan.arch}${viewerOnly ? ', viewer-only' : ''}).`);
+    process.exit(0);
 }
 const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
 checkBinaries();

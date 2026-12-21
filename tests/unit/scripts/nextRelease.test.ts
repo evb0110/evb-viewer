@@ -187,13 +187,18 @@ describe('EVB Viewer Next delivery', () => {
         },
     );
 
-    it('waits for exact-SHA green CI, dispatches release.yml immediately, and reports freezeOver after gate passes', async () => {
+    it('waits for exact-SHA green CI and platform-breakpoint, dispatches release.yml immediately, and reports freezeOver after gate passes', async () => {
         const expectedVersion = '0.1.636-nightly.20261221.1';
         let ciPolls = 0;
+        let breakpointPolls = 0;
+        let breakpointDispatched = false;
         let gatePolls = 0;
         let dispatchedArgs: string[] | null = null;
         const execute = (command: string, args: string[]) => {
             const line = [command, ...args].join(' ');
+            if (line.startsWith('git show ' + sha + ':scripts/ci/lanes.ts')) {
+                return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';\n";
+            }
             if (line.startsWith('git tag --list next-')) {
                 return '';
             }
@@ -215,6 +220,32 @@ describe('EVB Viewer Next delivery', () => {
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
             }
+            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
+                breakpointPolls++;
+                return JSON.stringify({
+                    workflow_runs: breakpointDispatched
+                        ? [
+                              {
+                                  id: 505,
+                                  head_branch: 'main',
+                                  head_sha: sha,
+                                  status: breakpointPolls >= 3 ? 'completed' : 'in_progress',
+                                  conclusion: breakpointPolls >= 3 ? 'success' : null,
+                                  html_url: 'https://example/bp-505',
+                              },
+                          ]
+                        : [],
+                });
+            }
+            if (line.startsWith('gh workflow run platform-breakpoint.yml --ref main')) {
+                breakpointDispatched = true;
+                return '';
+            }
+            if (line.includes('/505/jobs?')) {
+                return JSON.stringify({
+                    jobs: [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
+                });
+            }
             if (line.includes('workflows/release.yml/runs?event=workflow_dispatch')) {
                 return JSON.stringify({
                     workflow_runs: dispatchedArgs
@@ -224,9 +255,6 @@ describe('EVB Viewer Next delivery', () => {
             }
             if (line.includes('workflows/release.yml/runs?per_page=100')) {
                 return '90\tv' + version;
-            }
-            if (line.startsWith('gh run list --workflow release.yml')) {
-                return '[]';
             }
             if (line.includes('workflows/release.yml/runs?per_page=20')) {
                 return JSON.stringify({ workflow_runs: [] });
@@ -283,6 +311,7 @@ describe('EVB Viewer Next delivery', () => {
             },
             stderr: { write: (chunk) => stderrLines.push(chunk) },
         });
+        expect(breakpointDispatched).toBe(true);
         expect(dispatchedArgs).toEqual([
             'workflow',
             'run',
@@ -303,6 +332,9 @@ describe('EVB Viewer Next delivery', () => {
             version: expectedVersion,
             tag: 'next-v' + expectedVersion,
             ci: 85,
+            breakpointRunId: 505,
+            breakpointUrl: 'https://example/bp-505',
+            reusedBreakpoint: false,
             dispatched: true,
             freezeOver: true,
             releaseRunId: 777,
@@ -310,6 +342,96 @@ describe('EVB Viewer Next delivery', () => {
             gateConclusion: 'success',
         });
         expect(stderrLines.join('')).toContain('FREEZE OVER: next-v' + expectedVersion);
+    });
+
+    it('reuses a green exact-SHA platform-breakpoint run and aborts release dispatch if breakpoint fails', async () => {
+        let releaseDispatched = false;
+        const failExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.startsWith('git show ' + sha + ':scripts/ci/lanes.ts')) {
+                return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';\n";
+            }
+            if (line.startsWith('git rev-parse --verify')) {
+                return 'b'.repeat(40);
+            }
+            if (line.startsWith('git rev-parse')) {
+                return sha;
+            }
+            if (line.startsWith('git diff --numstat')) {
+                return '1\t0\tdesktop/src/main.rs';
+            }
+            if (line.startsWith('git fetch') || line.startsWith('git merge-base')) {
+                return '';
+            }
+            if (line.startsWith('gh run list --workflow release.yml')) {
+                return '[]';
+            }
+            if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        { id: 85, head_branch: 'main', head_sha: sha, event: 'push', status: 'completed', conclusion: 'success' },
+                    ],
+                });
+            }
+            if (line.includes('/85/jobs?')) {
+                return 'success';
+            }
+            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        {
+                            id: 606,
+                            head_branch: 'main',
+                            head_sha: sha,
+                            status: 'completed',
+                            conclusion: 'failure',
+                            html_url: 'https://example/bp-606',
+                        },
+                    ],
+                });
+            }
+            if (line.startsWith('gh workflow run platform-breakpoint.yml')) {
+                return '';
+            }
+            if (line.startsWith('gh workflow run release.yml')) {
+                releaseDispatched = true;
+                return '';
+            }
+            throw new Error('Unexpected command: ' + line);
+        };
+        let polls = 0;
+        const failingDispatchExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
+                polls++;
+                return JSON.stringify({
+                    workflow_runs:
+                        polls === 1
+                            ? []
+                            : [
+                                  {
+                                      id: 607,
+                                      head_branch: 'main',
+                                      head_sha: sha,
+                                      status: 'completed',
+                                      conclusion: 'failure',
+                                      html_url: 'https://example/bp-607',
+                                  },
+                              ],
+                });
+            }
+            return failExecute(command, args);
+        };
+        await expect(
+            waitAndDispatchNext({
+                execute: failingDispatchExecute,
+                date,
+                pollIntervalMs: 1000,
+                sleepFn: async () => undefined,
+                stderr: { write: () => true },
+            }),
+        ).rejects.toThrow(/Platform breakpoint run 607.*concluded 'failure'/u);
+        expect(releaseDispatched).toBe(false);
     });
 
     it('refuses to dispatch if origin/main moves while waiting for CI', async () => {

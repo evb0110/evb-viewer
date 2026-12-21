@@ -1,0 +1,529 @@
+name: Platform Breakpoint
+
+# Runs the slower cross-OS EVB Viewer Next gates (macOS clippy/tests, Windows
+# clippy/tests, Windows x64 exe + DLL policy gate, and unsigned package.mjs
+# dry-runs across Linux, macOS, and Windows) at breakpoints:
+#   1. Every 2 hours on main (skipped when main HEAD already passed green).
+#   2. Before every Next Nightly dispatch via `cut-next.mjs --wait-and-dispatch`.
+#   3. On demand via `workflow_dispatch` on main or any pushed topic branch
+#      (producing the `evb-viewer-next-x86_64-pc-windows-msvc` artifact).
+# Lane selection and tier definitions live in scripts/ci/lanes.ts.
+
+concurrency:
+  group: ${{ format('platform-breakpoint-{0}', github.ref) }}
+  cancel-in-progress: false
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  NODE_VERSION: '26.13.0'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  select:
+    name: Select Breakpoint Lanes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+      mode: ${{ steps.plan.outputs.mode }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      lanes: ${{ steps.plan.outputs.lanes }}
+
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: Select breakpoint lanes from scripts/ci/lanes.ts
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/ci/lanes.ts --select-breakpoint
+          should_run="true"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            existing_run_id="$(gh api "repos/${GH_REPO}/actions/workflows/platform-breakpoint.yml/runs?branch=main&status=completed&per_page=20" \
+              --jq ".workflow_runs[] | select(.head_sha == \"${HEAD_SHA}\" and .conclusion == \"success\") | .id" | head -n 1 || true)"
+            if [ -n "$existing_run_id" ]; then
+              verdict="$(gh api "repos/${GH_REPO}/actions/runs/${existing_run_id}/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name == "breakpoint_ok") | .conclusion' | head -n 1 || true)"
+              if [ "$verdict" = "success" ]; then
+                should_run="false"
+                echo "Skipping scheduled breakpoint: main HEAD ${HEAD_SHA:0:10} already proved green in run ${existing_run_id}."
+                echo "Skipping scheduled breakpoint: \`main\` HEAD \`${HEAD_SHA:0:10}\` already passed in run ${existing_run_id}." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
+          echo "should_run=${should_run}" >> "$GITHUB_OUTPUT"
+
+  linux_package_dry_run:
+    name: Linux Package Dry-Run
+    needs: select
+    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'linux_package_dry_run') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      CARGO_PROFILE_DEV_DEBUG: '0'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+            !/tests/fixtures/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node and packaging dependencies
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Restore desktop Linux build libraries
+        id: desktop_apt_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/apt-desktop-debs
+          key: apt-desktop-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-fontconfig-freetype-wayland-xkbcommon
+
+      - name: Install Linux build libraries
+        run: |
+          set -euo pipefail
+          pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev)
+          cache_dir="$PWD/.cache/apt-desktop-debs"
+          mkdir -p "$cache_dir"
+          empty_parts="$(mktemp -d)"
+          dl_dir=""
+          trap 'rm -rf "$empty_parts"; if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
+          if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get \
+              -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$empty_parts" \
+              -o Dpkg::Options::=--force-unsafe-io \
+              install -y --no-remove --no-install-recommends "${pkgs[@]}" "$cache_dir"/*.deb; then
+              exit 0
+            fi
+          fi
+          rm -f "$cache_dir"/*.deb "$cache_dir/checksums.sha256"
+          dl_dir="$(mktemp -d)"
+          chmod 755 "$dl_dir"
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get \
+            -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
+            install -y -q --download-only --no-install-recommends "${pkgs[@]}"
+          cp "$dl_dir"/*.deb "$cache_dir/"
+          (cd "$cache_dir" && LC_ALL=C sha256sum -- *.deb > checksums.sha256)
+          sudo DEBIAN_FRONTEND=noninteractive apt-get \
+            -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
+            -o Dpkg::Options::=--force-unsafe-io \
+            install -y -q --no-download --no-install-recommends "${pkgs[@]}"
+
+      - name: Install the desktop toolchain
+        working-directory: desktop
+        run: rustup toolchain install --profile minimal
+
+      - name: Restore Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-debug-v2-x86_64-unknown-linux-gnu
+          cache-all-crates: 'true'
+          save-if: 'false'
+
+      - name: Build viewer binary for package dry-run
+        working-directory: desktop
+        run: |
+          cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          cargo build --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next
+
+      - name: Run unsigned package.mjs check dry-run (checkBinaries, notices, glibc floor)
+        run: |
+          stage_bin="$(mktemp -d)"
+          stage_out="$(mktemp -d)/out"
+          trap 'rm -rf "$stage_bin" "$(dirname "$stage_out")"' EXIT
+          cp "desktop/target/$TARGET/debug/evb-viewer-next" "$stage_bin/evb-viewer-next"
+          node desktop/scripts/package.mjs --check-only --viewer-only --allow-debug --bin "$stage_bin" --out "$stage_out"
+
+  macos_desktop_native:
+    name: Desktop Native & Package Dry-Run (macOS)
+    needs: select
+    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'macos_desktop_native') }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      TARGET: aarch64-apple-darwin
+      CARGO_PROFILE_DEV_DEBUG: '0'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+            !/tests/fixtures/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node and packaging dependencies
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Install the desktop toolchain
+        working-directory: desktop
+        run: rustup toolchain install --profile minimal
+
+      - name: Restore Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-debug-v2-aarch64-apple-darwin
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Resolve locked dependencies offline
+        working-directory: desktop
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+
+      - name: Clippy
+        working-directory: desktop
+        run: cargo clippy --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: desktop
+        run: |
+          needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
+          if [ "$needs_desktop_integration" = "false" ]; then
+            cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
+            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
+            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
+          else
+            cargo test --locked --offline --target "$TARGET" --workspace
+          fi
+
+      - name: D09 dependency tree report
+        working-directory: desktop
+        run: node scripts/build-report.mjs --target "$TARGET" --tree-only
+
+      - name: Build viewer binary and run unsigned package.mjs check dry-run
+        run: |
+          (cd desktop && cargo build --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next)
+          stage_bin="$(mktemp -d)"
+          stage_out="$(mktemp -d)/out"
+          trap 'rm -rf "$stage_bin" "$(dirname "$stage_out")"' EXIT
+          cp "desktop/target/$TARGET/debug/evb-viewer-next" "$stage_bin/evb-viewer-next"
+          node desktop/scripts/package.mjs --check-only --viewer-only --allow-debug --bin "$stage_bin" --out "$stage_out"
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' }}
+        working-directory: desktop
+        run: rm -rf "target/$TARGET/debug/build/evb-desktop" "target/$TARGET/debug/evb-viewer-next"*
+
+  windows_desktop_native:
+    name: Desktop Native (Windows)
+    needs: select
+    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_native') }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_DEV_DEBUG: '0'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /electron/features/agent/t3ModelManifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Disable Windows Defender real-time scanning on ephemeral runner
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Windows Defender tuning skipped: $_"
+          }
+
+      - name: Install the desktop toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Enable lld-link on Windows
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-debug-v2-x86_64-pc-windows-msvc
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Resolve locked dependencies offline
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+
+      - name: Clippy
+        run: cargo clippy --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: |
+          needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
+          if [ "$needs_desktop_integration" = "false" ]; then
+            cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
+            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
+            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
+          else
+            cargo test --locked --offline --target "$TARGET" --workspace
+          fi
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: rm -rf "target/$TARGET/debug/build/evb-desktop"
+
+  windows_desktop_exe:
+    name: Desktop Native Windows Exe & Package Dry-Run
+    needs: select
+    if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_exe') }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      EVB_DESKTOP_RELEASE_OPT_LEVEL: '1'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+            !/tests/fixtures/
+          sparse-checkout-cone-mode: false
+
+      - name: Disable Windows Defender real-time scanning on ephemeral runner
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Windows Defender tuning skipped: $_"
+          }
+
+      - name: Setup Node and packaging dependencies
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Install the desktop toolchain
+        working-directory: desktop
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add llvm-tools
+
+      - name: Enable lld-link on Windows
+        shell: bash
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore Rust release dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-win-release-v2-x86_64-pc-windows-msvc
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Release build (-O1 leaf over -O2 deps)
+        working-directory: desktop
+        shell: bash
+        run: |
+          cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+          cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next --config 'profile.release.package.evb-desktop.opt-level=1'
+
+      - name: Build report and DLL policy gate
+        working-directory: desktop
+        shell: bash
+        run: node scripts/build-report.mjs --target "$TARGET"
+
+      - name: Run unsigned package.mjs check dry-run (checkWindowsPayload, checkBinaries, notices)
+        shell: bash
+        run: |
+          stage_bin="$(mktemp -d)"
+          stage_out="$(mktemp -d)/out"
+          trap 'rm -rf "$stage_bin" "$(dirname "$stage_out")"' EXIT
+          cp "desktop/target/$TARGET/release/evb-viewer-next.exe" "$stage_bin/evb-viewer-next.exe"
+          node desktop/scripts/package.mjs --check-only --viewer-only --bin "$stage_bin" --out "$stage_out"
+
+      - name: Keep the Windows x64 executable
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: evb-viewer-next-x86_64-pc-windows-msvc
+          path: desktop/target/x86_64-pc-windows-msvc/release/evb-viewer-next.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Prune leaf evb-desktop artifacts before cache save on main
+        if: ${{ github.ref == 'refs/heads/main' }}
+        working-directory: desktop
+        shell: bash
+        run: rm -rf "target/$TARGET/release/build/evb-desktop" "target/$TARGET/release/evb-viewer-next"*
+
+  breakpoint_ok:
+    name: breakpoint_ok
+    if: ${{ always() }}
+    needs:
+      - select
+      - linux_package_dry_run
+      - macos_desktop_native
+      - windows_desktop_native
+      - windows_desktop_exe
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+
+    steps:
+      - name: Verify selected breakpoint jobs and sync scheduled issue
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          SELECT_RESULT: ${{ needs.select.result }}
+          SHOULD_RUN: ${{ needs.select.outputs.should_run }}
+          REQUIRED_JOBS_JSON: ${{ needs.select.outputs.jobs }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed_summary="$(node -e '
+            const selectResult = process.env.SELECT_RESULT;
+            if (selectResult !== "success") {
+              console.log(`- select: ${selectResult || "missing"}`);
+              process.exit(0);
+            }
+            if (process.env.SHOULD_RUN === "false") {
+              process.exit(0);
+            }
+            const required = JSON.parse(process.env.REQUIRED_JOBS_JSON || "[]");
+            const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
+            const failures = [];
+            for (const jobId of required) {
+              const res = needs[jobId]?.result || "missing";
+              if (res !== "success") {
+                failures.push(`- ${jobId}: ${res}`);
+              }
+            }
+            if (failures.length > 0) {
+              console.log(failures.join("\n"));
+            }
+          ')"
+
+          if [ -z "$failed_summary" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] && [ "$SHOULD_RUN" = "true" ]; then
+              open_issues="$(gh issue list --repo "$GH_REPO" --state open --label ci-breakpoint-failure --limit 20 --json number --jq '.[].number')"
+              for num in $open_issues; do
+                gh issue close "$num" --repo "$GH_REPO" \
+                  --comment "Platform breakpoint on \`main\` is green again: ${RUN_URL} (\`${HEAD_SHA:0:10}\`)."
+              done
+            fi
+            echo "Platform breakpoint passed."
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            last_green="$(gh api "repos/${GH_REPO}/actions/workflows/platform-breakpoint.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')"
+            if [ -n "$last_green" ]; then
+              commit_range="${last_green:0:10}..${HEAD_SHA:0:10} (${GITHUB_SERVER_URL}/${GH_REPO}/compare/${last_green}...${HEAD_SHA})"
+            else
+              commit_range="${HEAD_SHA:0:10} (no prior green breakpoint found)"
+            fi
+            body="$(printf '%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n' \
+              "The scheduled 2-hourly platform breakpoint on \`main\` failed. This blocks the next EVB Viewer Next Nightly cut." \
+              "- **Run:** ${RUN_URL}" \
+              "- **Commit range since last green breakpoint:** ${commit_range}" \
+              "### Failing jobs" \
+              "${failed_summary}" \
+              "Inspect the failing job(s) and widen platform-sensitive inputs in \`scripts/ci/lanes.ts\` if a neutral per-push commit broke macOS or Windows.")"
+            gh label create ci-breakpoint-failure --repo "$GH_REPO" --color B60205 --description "Scheduled platform breakpoint failure on main" 2>/dev/null || true
+            existing="$(gh issue list --repo "$GH_REPO" --state open --label ci-breakpoint-failure --limit 1 --json number --jq '.[0].number // ""')"
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$GH_REPO" --body "$body"
+            else
+              gh issue create --repo "$GH_REPO" --title "Platform breakpoint failed on main (${HEAD_SHA:0:10})" --label ci-breakpoint-failure --body "$body"
+            fi
+          fi
+
+          echo "Platform breakpoint failed:"
+          printf '%s\n' "$failed_summary"
+          exit 1
