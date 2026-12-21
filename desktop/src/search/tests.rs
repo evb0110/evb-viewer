@@ -62,10 +62,10 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
     };
     // Leaving the first pane cancels even a running index build. The other
     // pane can warm it from scratch and both reuse that one completed index.
-    search.warm();
+    search.send(None);
     wait_for("building");
     search.cancel();
-    other.warm();
+    other.send(None);
     wait_for("built");
     let send = |generation, text: &str| {
         search.query(Request {

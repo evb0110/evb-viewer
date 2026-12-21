@@ -226,10 +226,6 @@ impl Search {
         )
     }
 
-    pub fn warm(&self) {
-        self.send(None);
-    }
-
     pub fn query(&self, request: Request) {
         self.send(Some(request));
     }
