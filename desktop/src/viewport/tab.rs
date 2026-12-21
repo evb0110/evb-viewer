@@ -9,7 +9,8 @@
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
     field::{self, Field},
-    layout::Anchor,
+    layout::{Anchor, ViewMode},
+    ledger::Tier,
     pilot_edit::NoteDraft,
     shell::{commands::Action, settings::Settings, theme::Theme},
     workspace::{
@@ -46,13 +47,85 @@ pub struct TabSeed {
     pub note: Option<NoteDraft>,
 }
 
-/// Where a view is in its document, and what it carries when it moves.
+pub use crate::shell::settings::TabMemoryPolicy;
+
+/// Lifecycle temperature of a tab under W22 (`resolveTabLifecycleStates.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabTemperature {
+    /// Active in a visible pane.
+    Hot,
+    /// Background tab kept open (within warm budget or eviction-protected).
+    Warm,
+    /// Background tab whose engine session and tiles are released; resumable at page & zoom.
+    Cold,
+}
+
+/// Number of unprotected background tabs kept warm per host tier and policy
+/// (mirrors Stable's `workspaceMemoryBudget.ts` + `resolveTabLifecycleStates.ts`).
+pub fn target_warm_viewers(tier: Tier, policy: TabMemoryPolicy) -> usize {
+    match policy {
+        TabMemoryPolicy::Aggressive => 0,
+        TabMemoryPolicy::Conservative => match tier {
+            Tier::Constrained => 0,
+            Tier::Small => 1,
+            Tier::Medium => 2,
+            Tier::Large => 5,
+        },
+    }
+}
+
+/// Inputs for one tab to `resolve_tab_lifecycle`.
+#[derive(Clone, Debug)]
+pub struct TabLifecycleInput<'a> {
+    pub id: &'a str,
+    pub visible: bool,
+    pub has_document: bool,
+    pub protected: bool,
+}
+
+/// Resolves each tab's temperature (`Hot`, `Warm`, or `Cold`) from pane
+/// visibility, recent activation order, protection flags, host tier, and policy.
+pub fn resolve_tab_lifecycle(
+    tabs: &[TabLifecycleInput<'_>],
+    activation_order: &[String],
+    tier: Tier,
+    policy: TabMemoryPolicy,
+) -> Vec<(String, TabTemperature)> {
+    let warm_cap = target_warm_viewers(tier, policy);
+    let mut warm_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for id in activation_order {
+        if warm_ids.len() >= warm_cap {
+            break;
+        }
+        if tabs
+            .iter()
+            .any(|tab| tab.id == id && !tab.visible && tab.has_document)
+        {
+            warm_ids.insert(id.as_str());
+        }
+    }
+    tabs.iter()
+        .map(|tab| {
+            let temperature = if tab.visible {
+                TabTemperature::Hot
+            } else if tab.protected || warm_ids.contains(tab.id) {
+                TabTemperature::Warm
+            } else {
+                TabTemperature::Cold
+            };
+            (tab.id.to_owned(), temperature)
+        })
+        .collect()
+}
+
+/// Where a view is in its document, and what it carries when it moves or goes cold.
 #[derive(Clone)]
 pub struct ViewState {
     page: usize,
     zoom: Zoom,
     rotation: u16,
     continuous: bool,
+    view_mode: ViewMode,
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel)>,
@@ -78,6 +151,14 @@ fn zoom_of(mode: Option<&str>, value: Option<f64>) -> Option<Zoom> {
     }
 }
 
+fn view_mode_of(mode: Option<&str>) -> ViewMode {
+    match mode {
+        Some("facing") => ViewMode::Facing,
+        Some("facing-first-single") | Some("facingFirstSingle") => ViewMode::FacingFirstSingle,
+        _ => ViewMode::Single,
+    }
+}
+
 impl ViewState {
     pub fn from_checkpoint(tab: &TabState) -> Self {
         Self {
@@ -88,6 +169,7 @@ impl ViewState {
                 .filter(|r| r % 90 == 0 && *r < 360)
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
+            view_mode: ViewMode::Single,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -101,6 +183,7 @@ impl ViewState {
             zoom: zoom_of(Some(&view.zoom_mode), Some(view.zoom)).unwrap_or(Zoom::FitWidth),
             rotation: view.view_rotation % 360,
             continuous: view.continuous_scroll,
+            view_mode: view_mode_of(Some(&view.view_mode)),
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
@@ -187,6 +270,16 @@ impl Sidebar {
     }
 }
 
+/// State retained for a background tab released under the W22 tab memory policy.
+struct ColdTab {
+    path: PathBuf,
+    view: ViewState,
+    selection: super::pages::Selection,
+    title: String,
+    is_djvu: bool,
+    zoom_scale: f64,
+}
+
 #[derive(Default)]
 pub(super) struct Tab {
     pub id: String,
@@ -196,6 +289,8 @@ pub(super) struct Tab {
     _observe: Option<Subscription>,
     generation: u64,
     reopening: bool,
+    /// Present when this tab's engine session and tiles were released to save memory (W22).
+    cold: Option<ColdTab>,
     pub history: History,
     pending_view: Option<ViewState>,
     pending_note: Option<NoteDraft>,
@@ -301,7 +396,100 @@ impl Viewer {
     }
 
     pub(super) fn retained_output(&self) -> bool {
-        self.document.is_none() && self.shared().is_some()
+        self.document.is_none() && self.tab.cold.is_none() && self.shared().is_some()
+    }
+
+    /// Whether this tab is currently released under the W22 tab memory policy.
+    #[cfg(test)]
+    pub fn is_cold(&self) -> bool {
+        self.tab.cold.is_some()
+    }
+
+    /// Whether this tab holds a live document or a cold resumable document (W22).
+    pub fn has_document_or_cold(&self) -> bool {
+        self.document.is_some() || self.tab.cold.is_some()
+    }
+
+    /// Whether this tab must stay warm and cannot be released to cold (W22).
+    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || matches!(self.status, Status::Opening)
+            || self.tab.reopening
+            || self.exporting()
+            || self.scan_open()
+            || !self.accepts_input()
+            || self.shared().is_some_and(|shared| {
+                let doc = shared.read(cx);
+                doc.saving
+                    || doc.paging
+                    || doc.correcting
+                    || doc.ocr.active()
+                    || doc.scan.detecting.is_some()
+                    || doc.scan.run.is_some()
+            })
+            || crate::assistant::runtime::working(&self.tab.id, self, cx)
+    }
+
+    /// Releases this inactive tab's engine session and tile cache under W22,
+    /// keeping its exact reading state (`page`, `zoom`, `anchor`, `rotation`,
+    /// `continuous`, `view_mode`, history, sidebar, selection) to resume when
+    /// shown again. Returns `true` if released.
+    pub fn release_cold(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
+            return false;
+        }
+        let mut view = self.capture_view(true);
+        if let Some(geometry) = &self.geometry {
+            let centre = geometry.anchor_from_scroll(self.scroll, (0.5, 0.5));
+            view.anchor = Some(Anchor {
+                page: if self.continuous {
+                    centre.page
+                } else {
+                    self.page
+                },
+                ..centre
+            });
+        }
+        let path = self.shared().map_or_else(
+            || self.document.as_ref().expect("checked").grant.path.clone(),
+            |shared| shared.read(cx).view_path(),
+        );
+        let is_djvu = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
+        let zoom_scale = self.scale(self.viewport);
+        let title = self.title(cx);
+        let selection = std::mem::take(&mut self.rail.selection);
+        self.remember(cx);
+        self.tab.cold = Some(ColdTab {
+            path,
+            view,
+            selection,
+            title,
+            is_djvu,
+            zoom_scale,
+        });
+        let page = self.page;
+        self.close_session_cold(cx);
+        self.record(json!({"event": "tab-released-cold", "page": page, "zoom": zoom_scale}));
+        true
+    }
+
+    /// Reopens a cold tab at its saved page, zoom, and anchor when activated (W22).
+    pub fn resume_if_cold(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(cold) = self.tab.cold.take() else {
+            return false;
+        };
+        let page = cold.view.page;
+        let zoom = cold.zoom_scale;
+        self.tab.history = cold.view.history.clone();
+        self.tab.pending_view = Some(cold.view);
+        self.rail.selection = cold.selection;
+        self.ledger.set_hidden(false);
+        self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
+        self.start_open(cold.path, cx);
+        true
     }
 
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
@@ -350,10 +538,11 @@ impl Viewer {
                 .text("toolbar.settings")
                 .to_owned();
         }
-        match (self.shared(), &self.document) {
-            (Some(shared), _) => shared.read(cx).name(),
-            (None, Some(document)) => document.name.clone(),
-            (None, None) => self
+        match (self.shared(), &self.document, &self.tab.cold) {
+            (Some(shared), _, _) => shared.read(cx).name(),
+            (None, Some(document), _) => document.name.clone(),
+            (None, None, Some(cold)) => cold.title.clone(),
+            (None, None, None) => self
                 .tab
                 .restoring
                 .as_ref()
@@ -404,6 +593,7 @@ impl Viewer {
             zoom: self.zoom,
             rotation: self.rotation,
             continuous: self.continuous,
+            view_mode: self.view_mode,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             history: if history {
                 self.tab.history.clone()
@@ -432,10 +622,21 @@ impl Viewer {
         if self.document.is_some() && shared.is_none() {
             return None;
         }
+        let (path, view) = if self.document.is_some() {
+            (None, Some(self.capture_view(true)))
+        } else if let Some(cold) = &self.tab.cold {
+            (
+                shared.is_none().then(|| cold.path.clone()),
+                Some(cold.view.clone()),
+            )
+        } else {
+            (None, None)
+        };
         Some(TabSeed {
             tab_id: Some(self.tab.id.clone()),
+            path,
             shared,
-            view: self.document.as_ref().map(|_| self.capture_view(true)),
+            view,
             note: self.editor.note_draft(cx),
             ..TabSeed::default()
         })
@@ -454,6 +655,28 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let Some(document) = &self.document else {
+            if let Some(cold) = &self.tab.cold {
+                let shared = self.shared().map(|shared| shared.read(cx));
+                let source = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
+                return TabState {
+                    tab_id: tab.to_owned(),
+                    pane_id: Some(pane.to_owned()),
+                    file_name: Some(self.title(cx)),
+                    source_ref: Some(source.to_string_lossy().into_owned()),
+                    requires_save_as_on_first_save: shared
+                        .filter(|s| s.requires_save_as)
+                        .map(|_| true),
+                    is_djvu: cold.is_djvu,
+                    current_page: Some(cold.view.page as u64),
+                    zoom: Some(cold.zoom_scale),
+                    zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
+                    continuous_scroll: Some(cold.view.continuous),
+                    view_rotation: Some(cold.view.rotation),
+                    anchor: cold.view.anchor,
+                    surface_mode: cold.view.scan.then(|| "scan-cleanup".to_owned()),
+                    ..TabState::default()
+                };
+            }
             return TabState {
                 tab_id: tab.to_owned(),
                 pane_id: Some(pane.to_owned()),
@@ -545,6 +768,7 @@ impl Viewer {
             self.zoom = view.zoom;
             self.rotation = view.rotation;
             self.continuous = view.continuous;
+            self.view_mode = view.view_mode;
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
@@ -614,7 +838,22 @@ impl Viewer {
         if generation != self.tab.generation && !self.tab.reopening {
             // M18: the pages may have moved since the bytes this view read.
             let moved = shared.read(cx).moves_since(self.tab.generation);
-            if self.retained_output() {
+            if let Some(cold) = &mut self.tab.cold {
+                // Keep a cold background tab asleep: update its target path,
+                // generation, selection, and view so it resumes cleanly when activated.
+                self.tab.generation = generation;
+                cold.path = path;
+                match &moved {
+                    Ok(Some(map)) => {
+                        Self::follow(&mut cold.view, map);
+                        cold.selection.follow(map);
+                    }
+                    Ok(None) => {}
+                    Err(document::Forgotten) => {
+                        cold.selection = Default::default();
+                    }
+                }
+            } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.start_open(path, cx);
             } else {
@@ -690,10 +929,41 @@ impl Viewer {
                             viewer.editor.feedback_key("errors.pageOps.changed");
                         }
                     }
-                    viewer.close_session(cx);
+                    // V-R07 / ED-14 / D33: carry painted tiles across reopen only when
+                    // page identity is proven (`Ok(Some(map))` via `PageMap::map` or `Ok(None)`).
+                    let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
+                    if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut()) {
+                        match &moved {
+                            Ok(map) => {
+                                let new_pages = doc.pages.len();
+                                let draining = doc.tiles.adopt_stand_ins(
+                                    old_tiles,
+                                    doc.id,
+                                    map.as_ref(),
+                                    new_pages,
+                                    &mut viewer.ledger,
+                                );
+                                if draining.draining() > 0 {
+                                    viewer.closing.push(draining);
+                                }
+                                if doc.tiles.len() > 0 {
+                                    // Stand-ins cover the viewport immediately: skip the
+                                    // initial "Opening document..." overlay.
+                                    viewer.status = Status::Open;
+                                }
+                            }
+                            Err(document::Forgotten) => {
+                                // Identity unproven beyond the 32 kept move maps: adopt nothing.
+                                old_tiles.close(&mut viewer.ledger);
+                                if old_tiles.draining() > 0 {
+                                    viewer.closing.push(old_tiles);
+                                }
+                            }
+                        }
+                    }
                     viewer.rail.selection = selection;
                     viewer.tab.generation = generation;
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
@@ -723,6 +993,7 @@ impl Viewer {
 
     /// The tab closes for good: the view lets its document go, remembering where the reader left it.
     pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.tab.cold = None;
         self.remember(cx);
         self.close(cx);
     }
@@ -730,6 +1001,7 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.tab.cold = None;
         self.remember(cx);
         let discard = self.unsaved(cx);
         if self.editor.composing() {
@@ -1151,6 +1423,8 @@ pub(super) mod tests {
             session: client,
             text: Layer::default(),
             tiles: Tiles::default(),
+            rotated_stand_ins: std::collections::HashMap::new(),
+            dropped_stand_ins: Vec::new(),
             source: Source::Pdf(json!({"intent": "display"})),
             appearance: 0,
             edits,
@@ -1684,6 +1958,8 @@ pub(super) mod tests {
                     session: client,
                     text: Layer::default(),
                     tiles: Tiles::default(),
+                    rotated_stand_ins: std::collections::HashMap::new(),
+                    dropped_stand_ins: Vec::new(),
                     source: Source::Pdf(json!({"intent": "display"})),
                     appearance: 0,
                     edits: None,
@@ -2187,5 +2463,188 @@ pub(super) mod tests {
         let notice = cx.update(|_, cx| b.read(cx).editor.notice_json());
         assert_eq!(notice, json!({"key": "errors.pageOps.changed"}));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tab_lifecycle_respects_policy_tier_protection_and_activation_order() {
+        let tabs = vec![
+            TabLifecycleInput {
+                id: "t1",
+                visible: true,
+                has_document: true,
+                protected: false,
+            },
+            TabLifecycleInput {
+                id: "t2",
+                visible: false,
+                has_document: true,
+                protected: false,
+            },
+            TabLifecycleInput {
+                id: "t3",
+                visible: false,
+                has_document: true,
+                protected: false,
+            },
+            TabLifecycleInput {
+                id: "t4",
+                visible: false,
+                has_document: true,
+                protected: true,
+            },
+        ];
+        let order = vec![
+            "t1".to_owned(),
+            "t3".to_owned(),
+            "t2".to_owned(),
+            "t4".to_owned(),
+        ];
+
+        // Small tier + Conservative keeps 1 recent background tab (t3) + protected t4; t2 goes Cold.
+        let small =
+            resolve_tab_lifecycle(&tabs, &order, Tier::Small, TabMemoryPolicy::Conservative);
+        assert_eq!(
+            small,
+            vec![
+                ("t1".into(), TabTemperature::Hot),
+                ("t2".into(), TabTemperature::Cold),
+                ("t3".into(), TabTemperature::Warm),
+                ("t4".into(), TabTemperature::Warm),
+            ]
+        );
+
+        // Aggressive evicts every unprotected background tab immediately; protected t4 stays Warm.
+        let aggressive =
+            resolve_tab_lifecycle(&tabs, &order, Tier::Large, TabMemoryPolicy::Aggressive);
+        assert_eq!(
+            aggressive,
+            vec![
+                ("t1".into(), TabTemperature::Hot),
+                ("t2".into(), TabTemperature::Cold),
+                ("t3".into(), TabTemperature::Cold),
+                ("t4".into(), TabTemperature::Warm),
+            ]
+        );
+
+        // Constrained (<=2 GiB) keeps 0 warm tabs even under Conservative.
+        let constrained = resolve_tab_lifecycle(
+            &tabs,
+            &order,
+            Tier::Constrained,
+            TabMemoryPolicy::Conservative,
+        );
+        assert_eq!(
+            constrained,
+            vec![
+                ("t1".into(), TabTemperature::Hot),
+                ("t2".into(), TabTemperature::Cold),
+                ("t3".into(), TabTemperature::Cold),
+                ("t4".into(), TabTemperature::Warm),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn cold_tab_releases_session_and_resumes_at_page_and_zoom(cx: &mut gpui::TestAppContext) {
+        let dir = crate::store::testing::scratch("cold-tab");
+        let file = dir.join("cold-resume.pdf");
+        fs::write(&file, b"%PDF-1.4\n%%EOF\n").unwrap();
+
+        let options = test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 760.0),
+                cx,
+            );
+        });
+
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let pages = vec![
+            PageBox {
+                view_box: [0.0, 0.0, 600.0, 800.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            5
+        ];
+        // Hold `_keep` alive so the inert reader stays registered while the tab is cold.
+        let _keep = readers.inert_pdf_pages(file.clone(), pages);
+        let opened = Opened::open(file.clone(), None, readers.clone(), None).unwrap();
+
+        let (viewer, cx) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options,
+                TabSeed {
+                    tab_id: Some("cold-1".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Navigate to page 4, zoom 1.75x, rotate 90°, facing mode, then release cold
+        // and immediately resume (simulating background release + re-activation).
+        let resumed_page_and_zoom = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.viewport = (1000.0, 760.0);
+                v.jump(4);
+                v.zoom = Zoom::Manual(1.75);
+                v.rotation = 90;
+                v.view_mode = ViewMode::Facing;
+                assert!(v.release_cold(cx));
+                assert!(v.is_cold());
+                assert!(v.document.is_none());
+                assert_eq!(v.title(cx), "cold-resume.pdf");
+                let cp = v.checkpoint_tab("cold-1", "pane-1", cx);
+                assert_eq!(cp.current_page, Some(4));
+                assert_eq!(cp.zoom, Some(1.75));
+                assert_eq!(cp.view_rotation, Some(90));
+                assert!(v.resume_if_cold(cx));
+                assert!(!v.is_cold());
+                true
+            })
+        });
+        assert!(resumed_page_and_zoom);
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            viewer.read_with(cx, |v, _| {
+                assert!(v.document.is_some());
+                assert_eq!(v.page, 4);
+                assert_eq!(v.zoom, Zoom::Manual(1.75));
+                assert_eq!(v.rotation, 90);
+                assert_eq!(v.view_mode, ViewMode::Facing);
+            });
+        });
+
+        // Verify that rendering a cold tab also auto-resumes it at its saved state.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(v.release_cold(cx));
+                assert!(v.is_cold());
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            viewer.read_with(cx, |v, _| {
+                assert!(!v.is_cold());
+                assert!(v.document.is_some());
+                assert_eq!(v.page, 4);
+                assert_eq!(v.zoom, Zoom::Manual(1.75));
+                assert_eq!(v.rotation, 90);
+                assert_eq!(v.view_mode, ViewMode::Facing);
+            });
+        });
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

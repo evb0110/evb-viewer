@@ -125,6 +125,32 @@ pub fn leading_edge_grid(
     tiles
 }
 
+/// Maps `rect` from an old `(old_w, old_h)` page raster into the coordinate
+/// space of a page rotated by `delta_degrees` clockwise (0, 90, 180 or 270),
+/// returning `(transformed_rect, rotated_raster_size)` (V-R08).
+pub fn rotate_rect(
+    rect: [u32; 4],
+    raster: (u32, u32),
+    delta_degrees: u16,
+) -> ([u32; 4], (u32, u32)) {
+    let [x, y, rw, rh] = rect;
+    let (w, h) = raster;
+    match delta_degrees % 360 {
+        90 => ([h.saturating_sub(y.saturating_add(rh)), x, rh, rw], (h, w)),
+        180 => (
+            [
+                w.saturating_sub(x.saturating_add(rw)),
+                h.saturating_sub(y.saturating_add(rh)),
+                rw,
+                rh,
+            ],
+            (w, h),
+        ),
+        270 => ([y, w.saturating_sub(x.saturating_add(rw)), rh, rw], (h, w)),
+        _ => (rect, (w, h)),
+    }
+}
+
 #[derive(Debug)]
 enum State<I> {
     /// Charged, request not sent yet.
@@ -147,6 +173,8 @@ struct Entry<I> {
     wanted: bool,
     /// Requested ahead of need (read-ahead): never painted, never waited for.
     ahead: bool,
+    /// Sidebar thumbnail tile: never chosen as a viewport stand-in (D31 / R09).
+    thumbnail: bool,
     /// Last frame that painted it, for retained eviction order.
     painted: u64,
 }
@@ -228,7 +256,22 @@ impl<I> Tiles<I> {
     /// and requested after the wanted ones only while the ledger still has
     /// room for one more view on top (section 5.5: the visible path is
     /// reserved before prefetch, and speculation never sheds).
+    #[cfg(test)]
     pub fn plan_ahead(&mut self, wanted: Vec<TileKey>, ahead: Vec<TileKey>, ledger: &mut Ledger) {
+        self.plan_with_rail(wanted, Vec::new(), ahead, ledger);
+    }
+
+    /// Plans viewport visible tiles (`wanted`, always admitted via V-R06),
+    /// thumbnail rail tiles (`rail`, provisional and excluded from viewport
+    /// stand-ins), and speculative read-ahead (`ahead`, provisional and
+    /// bounded by combined CPU+GPU headroom).
+    pub fn plan_with_rail(
+        &mut self,
+        wanted: Vec<TileKey>,
+        rail: Vec<TileKey>,
+        ahead: Vec<TileKey>,
+        ledger: &mut Ledger,
+    ) {
         for entry in self.entries.values_mut() {
             entry.wanted = false;
             entry.ahead = false;
@@ -239,10 +282,18 @@ impl<I> Tiles<I> {
                 entry.ahead = true;
             }
         }
+        for key in &rail {
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.wanted = true;
+                entry.ahead = false;
+                entry.thumbnail = true;
+            }
+        }
         for key in &wanted {
             if let Some(entry) = self.entries.get_mut(key) {
                 entry.wanted = true;
                 entry.ahead = false;
+                entry.thumbnail = false;
             }
         }
         // Painted tiles only read ahead again are old views, evicted first.
@@ -276,22 +327,52 @@ impl<I> Tiles<I> {
                 }
             }
         }
-        let new: Vec<&TileKey> = wanted
+        // V-R06: shed off-screen non-stand-in retained tiles first, then ALWAYS
+        // admit every visible viewport tile (never refuse a visible tile on 4K
+        // full-screen windows or split panes).
+        let new_visible: Vec<&TileKey> = wanted
             .iter()
             .filter(|key| !self.entries.contains_key(*key))
             .collect();
-        let mut shed = false;
-        for (index, key) in new.iter().enumerate() {
+        let needed_visible_combined: u64 = new_visible
+            .iter()
+            .map(|key| key.bytes().saturating_mul(2))
+            .sum();
+        if needed_visible_combined > 0
+            && ledger.used().saturating_add(needed_visible_combined) > ledger.share()
+        {
+            self.shed(needed_visible_combined, &wanted, true, ledger);
+        }
+        for key in new_visible {
+            let lease = ledger.reserve_required(key.bytes());
+            self.entries.insert(
+                key.clone(),
+                Entry {
+                    state: State::Reserved,
+                    lease,
+                    wanted: true,
+                    ahead: false,
+                    thumbnail: false,
+                    painted: 0,
+                },
+            );
+        }
+        // Demand-first rail thumbnails: provisional admission after visible tiles.
+        let new_rail: Vec<&TileKey> = rail
+            .iter()
+            .filter(|key| !self.entries.contains_key(*key))
+            .collect();
+        let mut shed_rail = false;
+        for (index, key) in new_rail.iter().enumerate() {
             let lease = match ledger.reserve(key.bytes()) {
                 Some(lease) => lease,
-                None if !shed => {
-                    shed = true;
-                    self.shed(
-                        new[index..].iter().map(|key| key.bytes()).sum(),
-                        &wanted,
-                        false,
-                        ledger,
-                    );
+                None if !shed_rail => {
+                    shed_rail = true;
+                    let needed: u64 = new_rail[index..]
+                        .iter()
+                        .map(|key| key.bytes().saturating_mul(2))
+                        .sum();
+                    self.shed(needed, &wanted, true, ledger);
                     match ledger.reserve(key.bytes()) {
                         Some(lease) => lease,
                         None => {
@@ -312,22 +393,37 @@ impl<I> Tiles<I> {
                     lease,
                     wanted: true,
                     ahead: false,
+                    thumbnail: true,
                     painted: 0,
                 },
             );
         }
-        self.plan = wanted;
+        let mut plan = wanted;
+        plan.extend(rail);
+        self.plan = plan;
         // Old tiles stay only inside the reserve: keep room for one more view
-        // of this size, so the next navigation reserves at once, without
-        // evicting active stand-ins needed for the current incomplete plan.
-        let headroom: u64 = self.plan.iter().map(TileKey::bytes).sum();
-        let active_plan = self.plan.clone();
-        self.shed(headroom, &active_plan, true, ledger);
-        let ahead_cap = if ledger.share() <= 64 << 20 {
-            headroom.max(16 << 20)
-        } else {
-            u64::MAX
-        };
+        // of this size (combined CPU + GPU), and cap retained off-screen bytes
+        // so large-RAM pools do not bloat idle RSS on ordinary documents, while
+        // protecting active stand-ins needed for the current incomplete plan.
+        let headroom_cpu: u64 = self.plan.iter().map(TileKey::bytes).sum();
+        let headroom_combined = headroom_cpu.saturating_mul(2);
+        let retained_target = ledger
+            .share()
+            .min(headroom_combined.saturating_mul(4).max(64 << 20));
+        let viewport_plan: Vec<TileKey> = self
+            .plan
+            .iter()
+            .filter(|key| self.entries.get(*key).is_some_and(|e| !e.thumbnail))
+            .cloned()
+            .collect();
+        self.shed_to_target(
+            headroom_combined,
+            retained_target,
+            &viewport_plan,
+            true,
+            ledger,
+        );
+        let ahead_cap_cpu = headroom_cpu.clamp(16 << 20, 48 << 20);
         let mut ahead_bytes: u64 = self
             .entries
             .iter()
@@ -336,8 +432,12 @@ impl<I> Tiles<I> {
             .sum();
         for key in &ahead {
             if self.entries.contains_key(key)
-                || ahead_bytes + key.bytes() > ahead_cap
-                || ledger.cpu() + headroom + key.bytes() > ledger.share()
+                || ahead_bytes.saturating_add(key.bytes()) > ahead_cap_cpu
+                || ledger
+                    .used()
+                    .saturating_add(headroom_combined)
+                    .saturating_add(key.bytes().saturating_mul(2))
+                    > ledger.share()
             {
                 continue;
             }
@@ -352,6 +452,7 @@ impl<I> Tiles<I> {
                     lease,
                     wanted: true,
                     ahead: true,
+                    thumbnail: false,
                     painted: 0,
                 },
             );
@@ -360,12 +461,8 @@ impl<I> Tiles<I> {
     }
 
     /// Evicts retained tiles, off-screen and least recently painted first,
-    /// until the bytes they give back cover the `needed` bytes the ledger
-    /// lacks. Unpainted tiles (for example read-ahead tiles never sent to the
-    /// renderer) release their leases immediately; painted images wait for a
-    /// frame without them. When `protect_stand_ins` is set (speculative
-    /// headroom), active stand-ins for `target_plan` are kept so zoom and
-    /// scale transitions do not flash blank.
+    /// until the combined CPU + GPU bytes they give back cover the `needed`
+    /// bytes past `ledger.share()`.
     fn shed(
         &mut self,
         needed: u64,
@@ -373,31 +470,54 @@ impl<I> Tiles<I> {
         protect_stand_ins: bool,
         ledger: &mut Ledger,
     ) {
-        let shortfall = (ledger.cpu() + needed).saturating_sub(ledger.share());
+        self.shed_to_target(
+            needed,
+            ledger.share(),
+            target_plan,
+            protect_stand_ins,
+            ledger,
+        );
+    }
+
+    /// Evicts retained tiles until `ledger.used() + needed <= target_bytes`
+    /// (counting both CPU and GPU bytes; V-R06). Unpainted tiles release their
+    /// leases immediately; painted images wait for a frame without them. When
+    /// `protect_stand_ins` is set, active stand-ins for `target_plan` are kept
+    /// so zoom, rotation, edit, save and page-op transitions do not flash blank.
+    fn shed_to_target(
+        &mut self,
+        needed: u64,
+        target_bytes: u64,
+        target_plan: &[TileKey],
+        protect_stand_ins: bool,
+        ledger: &mut Ledger,
+    ) {
+        let shortfall = ledger
+            .used()
+            .saturating_add(needed)
+            .saturating_sub(target_bytes);
         if shortfall == 0 {
             return;
         }
         let mut coming = self
             .draining
             .iter()
-            .map(|(_, lease, _)| lease.cpu())
+            .map(|(_, lease, _)| lease.cpu().saturating_add(lease.gpu()))
             .sum::<u64>();
-        let is_stand_in = |key: &TileKey| {
-            target_plan.iter().any(|wanted| {
-                key.document == wanted.document
-                    && key.revision == wanted.revision
-                    && key.appearance == wanted.appearance
-                    && key.page == wanted.page
-                    && key.rotation == wanted.rotation
-                    && key.scale != wanted.scale
-            })
+        let is_stand_in = |key: &TileKey, entry: &Entry<I>| {
+            !entry.thumbnail
+                && target_plan.iter().any(|wanted| {
+                    key.document == wanted.document
+                        && key.page == wanted.page
+                        && !key.same_raster(wanted)
+                })
         };
         let mut retained: Vec<(bool, u64, TileKey)> = self
             .entries
             .iter()
             .filter(|(_, entry)| matches!(entry.state, State::Retained(_)))
             .filter_map(|(key, entry)| {
-                let stand_in = is_stand_in(key);
+                let stand_in = is_stand_in(key, entry);
                 if protect_stand_ins && stand_in {
                     return None;
                 }
@@ -409,7 +529,10 @@ impl<I> Tiles<I> {
             if coming >= shortfall {
                 break;
             }
-            coming += key.bytes();
+            let release_bytes = self.entries.get(&key).map_or(key.bytes(), |entry| {
+                entry.lease.cpu().saturating_add(entry.lease.gpu())
+            });
+            coming += release_bytes;
             let _ = self.retire(&key, ledger);
             self.counts.evicted += 1;
         }
@@ -569,28 +692,156 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// Painted tiles of the raster of `page` at other scales (retained or
-    /// still visible during zoom grace before the next plan runs), to paint
-    /// under the wanted tiles until they arrive.
+    /// Painted tiles of the same `(document, page)` from a prior scale,
+    /// rotation, appearance, or adopted revision (V-R07, V-R08, ED-14, D33).
+    /// Returns only the single best prior raster group so multiple generations
+    /// never stack on top of each other. Excludes sidebar thumbnails (D31/R09).
     pub fn stand_ins<'a>(
         &'a self,
         page: &'a TileKey,
     ) -> impl Iterator<Item = (&'a TileKey, &'a I)> {
-        self.entries
-            .iter()
-            .filter_map(move |(key, entry)| match &entry.state {
-                State::Retained(image) | State::Visible(image)
-                    if key.document == page.document
-                        && key.revision == page.revision
-                        && key.appearance == page.appearance
-                        && key.page == page.page
-                        && key.rotation == page.rotation
-                        && key.scale != page.scale =>
-                {
-                    Some((key, image))
+        type Group<'a> = (&'a str, u64, u16, u64, (u32, u32));
+        type Rank = (u64, bool, bool, bool, u64);
+        let mut best_group: Option<(Group<'a>, Rank)> = None;
+        for (key, entry) in &self.entries {
+            if entry.thumbnail
+                || !matches!(entry.state, State::Retained(_) | State::Visible(_))
+                || key.document != page.document
+                || key.page != page.page
+                || key.same_raster(page)
+            {
+                continue;
+            }
+            let group: Group<'a> = (
+                key.revision.as_ref(),
+                key.appearance,
+                key.rotation,
+                key.scale,
+                key.raster,
+            );
+            let area = u64::from(key.raster.0).saturating_mul(u64::from(key.raster.1));
+            let rank = (
+                entry.painted,
+                key.revision == page.revision,
+                key.rotation == page.rotation,
+                key.appearance == page.appearance,
+                area,
+            );
+            if best_group
+                .as_ref()
+                .is_none_or(|(_, best_rank)| rank > *best_rank)
+            {
+                best_group = Some((group, rank));
+            }
+        }
+        let chosen = best_group.map(|(group, _)| group);
+        let mut tiles = Vec::new();
+        if let Some((rev, app, rot, scale, raster)) = chosen {
+            for (key, entry) in &self.entries {
+                if entry.thumbnail {
+                    continue;
                 }
-                _ => None,
-            })
+                if let State::Retained(image) | State::Visible(image) = &entry.state
+                    && key.document == page.document
+                    && key.page == page.page
+                    && key.revision.as_ref() == rev
+                    && key.appearance == app
+                    && key.rotation == rot
+                    && key.scale == scale
+                    && key.raster == raster
+                {
+                    tiles.push((key, image));
+                }
+            }
+        }
+        tiles.into_iter()
+    }
+
+    /// Adopts painted viewport tiles from a closed/reopened `previous` cache
+    /// into this new document cache as `Retained` stand-ins (V-R07, ED-14, D33).
+    ///
+    /// D33 identity rule: when `moved` is `Some(map)`, a page's tiles are
+    /// carried ONLY when `PageMap::map` proves page identity (`Some(new_idx)`).
+    /// Deleted pages (where `map` returns `None`, even though `locate` would
+    /// return a neighbor) and newly inserted pages get no stand-in.
+    ///
+    /// Unadopted painted tiles stay in the returned `previous` cache's draining
+    /// queue so the caller can drop their GPU images safely after the next frame.
+    pub fn adopt_stand_ins(
+        &mut self,
+        mut previous: Self,
+        new_document: u64,
+        moved: Option<&crate::history::pages::PageMap>,
+        new_page_count: usize,
+        ledger: &mut Ledger,
+    ) -> Self {
+        previous.lost_in_flight(ledger);
+        self.frame = self.frame.max(previous.frame).max(1);
+        let keys: Vec<TileKey> = previous.entries.keys().cloned().collect();
+        for key in keys {
+            let can_adopt = previous.entries.get(&key).is_some_and(|entry| {
+                !entry.thumbnail
+                    && matches!(
+                        entry.state,
+                        State::Visible(_) | State::Retained(_) | State::UploadPending(_)
+                    )
+            });
+            let mapped_page = if !can_adopt || key.page == 0 {
+                None
+            } else if let Some(map) = moved {
+                map.map(key.page - 1)
+                    .map(|idx| idx + 1)
+                    .filter(|&p| (p as usize) <= new_page_count)
+            } else if (key.page as usize) <= new_page_count {
+                Some(key.page)
+            } else {
+                None
+            };
+            let Some(new_page) = mapped_page else {
+                let _ = previous.retire(&key, ledger);
+                continue;
+            };
+            let Some(entry) = previous.entries.remove(&key) else {
+                continue;
+            };
+            let image = match entry.state {
+                State::Visible(image) | State::Retained(image) | State::UploadPending(image) => {
+                    image
+                }
+                _ => {
+                    ledger.release(entry.lease);
+                    continue;
+                }
+            };
+            let mut adopted_key = key;
+            adopted_key.document = new_document;
+            adopted_key.page = new_page;
+            if let Some(replaced) = self.entries.insert(
+                adopted_key,
+                Entry {
+                    state: State::Retained(image),
+                    lease: entry.lease,
+                    wanted: false,
+                    ahead: false,
+                    thumbnail: false,
+                    painted: entry.painted,
+                },
+            ) {
+                match replaced.state {
+                    State::UploadPending(img) | State::Visible(img) | State::Retained(img)
+                        if replaced.lease.gpu() > 0 =>
+                    {
+                        previous
+                            .draining
+                            .push((Some(img), replaced.lease, previous.frame));
+                    }
+                    _ => ledger.release(replaced.lease),
+                }
+            }
+        }
+        previous.plan.clear();
+        previous.ahead.clear();
+        previous
     }
 
     /// Records that `key` was painted in the current frame. The first paint
@@ -631,25 +882,42 @@ impl<I> Tiles<I> {
         dropped
     }
 
-    /// Retires retained tiles whose `(scale, rotation, appearance)` no longer
-    /// matches any tile in the active plan or read-ahead once the view is at
-    /// rest. Stand-ins stay alive while any decode is pending, and same-scale
+    /// Retires retained stand-in tiles once the view is at rest: any retained
+    /// tile from an older revision or scale, plus any retained tile on a page
+    /// whose active raster has a different rotation or appearance. Stand-ins
+    /// stay alive while any decode is pending, and same-revision/same-scale
     /// retained tiles for adjacent pages remain cached for scrolling.
     pub fn retire_other_scales(&mut self, ledger: &mut Ledger) -> usize {
         if self.plan.is_empty() || !self.at_rest() {
+            return 0;
+        }
+        let active_viewport: Vec<&TileKey> = self
+            .plan
+            .iter()
+            .chain(&self.ahead)
+            .filter(|active| self.entries.get(*active).is_some_and(|e| !e.thumbnail))
+            .collect();
+        if active_viewport.is_empty() {
             return 0;
         }
         let stale: Vec<TileKey> = self
             .entries
             .iter()
             .filter(|(key, entry)| {
-                !entry.wanted
-                    && matches!(entry.state, State::Retained(_))
-                    && !self.plan.iter().chain(&self.ahead).any(|active| {
-                        key.scale == active.scale
-                            && key.rotation == active.rotation
-                            && key.appearance == active.appearance
-                    })
+                if entry.wanted || entry.thumbnail || !matches!(entry.state, State::Retained(_)) {
+                    return false;
+                }
+                let active_matches_page = active_viewport
+                    .iter()
+                    .any(|active| active.page == key.page && !active.same_raster(key));
+                if active_matches_page {
+                    return true;
+                }
+                !active_viewport.iter().any(|active| {
+                    key.revision == active.revision
+                        && key.scale == active.scale
+                        && key.rotation == active.rotation
+                })
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -915,31 +1183,44 @@ mod tests {
         assert!(ledger.is_empty());
     }
 
+    /// V-R06: off-screen retained tiles are shed first when the combined CPU+GPU
+    /// budget is tight, and visible tiles are ALWAYS admitted over share (never
+    /// refused on 4K full-screen windows or split panes), while speculative
+    /// read-ahead remains bounded by share.
     #[test]
-    fn a_full_ledger_sheds_retained_tiles_before_refusing_visible_ones() {
+    fn visible_tiles_shed_offscreen_and_are_always_admitted_over_share() {
         let mut ledger = Ledger::new(Policy {
             cpu_bytes: 3 << 20,
             gpu_bytes: 3 << 20,
             in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
+            read_ahead: true,
+            read_ahead_pages: 1,
         });
+        // Combined share = 6 MiB. Page 1 holds 3 painted tiles (3 MiB CPU + 3 MiB GPU = 6 MiB).
         let mut tiles = Tiles::<u32>::default();
         tiles.plan(
             (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect(),
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 1);
-        let at_2: Vec<TileKey> = (0..4).map(|x| key(1, 1, 2.0, x * 512)).collect();
-        tiles.plan(at_2.clone(), &mut ledger);
-        // The painted tiles go back only after a frame without them.
-        assert_eq!((tiles.counts.evicted, tiles.missing()), (3, 4));
-        assert!(!tiles.at_rest(), "a refused tile is not at rest");
+        assert_eq!(ledger.used(), 6 << 20);
+
+        // Navigate to Page 2 with 4 visible tiles (4 MiB CPU, 8 MiB combined > 6 MiB share)
+        // plus 1 speculative read-ahead tile on Page 3.
+        let page2: Vec<TileKey> = (0..4).map(|x| key(1, 2, 2.0, x * 512)).collect();
+        let page3_ahead = vec![key(1, 3, 2.0, 0)];
+        tiles.plan_ahead(page2.clone(), page3_ahead, &mut ledger);
+        // Page 1's 3 off-screen retained tiles are shed first, every visible tile
+        // on Page 2 is admitted (0 missing, 0 refused), and speculative Page 3 is skipped.
+        assert_eq!(tiles.counts.evicted, 3);
+        assert_eq!(tiles.missing(), 0);
+        assert_eq!(tiles.counts.refused, 0);
+        assert_eq!(tiles.len(), 4);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
-        tiles.plan(at_2, &mut ledger);
-        assert_eq!((tiles.counts.evicted, tiles.missing()), (3, 1));
-        assert_eq!(ledger.cpu(), 3 << 20);
+        settle(&mut tiles, &mut ledger, 2);
+        assert!(tiles.at_rest());
+        assert_eq!((ledger.cpu(), ledger.gpu()), (4 << 20, 4 << 20));
     }
 
     /// Section 3.6 row 1: open A, request tile 3, close A, open B at the
@@ -1392,5 +1673,279 @@ mod tests {
             panic!("active 1.0x stand-ins must survive zoom shed");
         };
         assert_eq!(stand_ins.len(), 2);
+    }
+
+    /// B2 / ED-14: an annotation edit changes `appearance` on one page. The old
+    /// appearance stands in until the new raster is complete (no blank refill),
+    /// then retires at rest without discarding an adjacent unedited page's cache.
+    #[test]
+    fn annotation_edit_keeps_prior_appearance_stand_in_until_complete() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let page1_v1 = vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)];
+        let page2_v1 = vec![key(1, 2, 1.0, 0)];
+        tiles.plan([page1_v1.clone(), page2_v1.clone()].concat(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+
+        // Annotation edit changes appearance on page 1 only.
+        let page1_v2: Vec<TileKey> = page1_v1
+            .iter()
+            .map(|k| TileKey {
+                appearance: 42,
+                ..k.clone()
+            })
+            .collect();
+        let probe = TileKey {
+            rect: [0, 0, 0, 0],
+            ..page1_v2[0].clone()
+        };
+        tiles.plan(page1_v2.clone(), &mut ledger);
+        let PageReveal::StandIns(stand_ins) = tiles.reveal_page(&probe, &page1_v2) else {
+            panic!("prior appearance must stand in immediately after edit");
+        };
+        assert_eq!(stand_ins.len(), 2);
+        assert!(stand_ins.iter().all(|(k, _)| k.appearance == 0));
+
+        // Partial decode of v2 keeps v1 stand-ins (D33 complete reveal).
+        let first = tiles.next_request(2, &ledger).unwrap();
+        tiles.delivered(2, true, &mut ledger);
+        tiles.uploaded(&first, 10);
+        let PageReveal::StandIns(still_v1) = tiles.reveal_page(&probe, &page1_v2) else {
+            panic!("partial new appearance must not reveal early");
+        };
+        assert_eq!(still_v1.len(), 2);
+
+        // Settle v2 -> complete reveal, then retire old appearance on page 1 while keeping page 2.
+        settle(&mut tiles, &mut ledger, 2);
+        assert!(matches!(
+            tiles.reveal_page(&probe, &page1_v2),
+            PageReveal::Complete(_)
+        ));
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 2);
+        assert!(
+            tiles.image(&page2_v1[0]).is_some(),
+            "adjacent page cache stays warm"
+        );
+    }
+
+    /// B2 / V-R08: view rotation keeps rotated stand-ins until the newly
+    /// rotated raster is complete, and `rotate_rect` maps coordinates for
+    /// 0°/90°/180°/270° clockwise turns.
+    #[test]
+    fn rotation_keeps_rotated_stand_ins_and_maps_tile_rects() {
+        assert_eq!(
+            rotate_rect([0, 0, 50, 40], (100, 200), 90),
+            ([160, 0, 40, 50], (200, 100))
+        );
+        assert_eq!(
+            rotate_rect([0, 0, 50, 40], (100, 200), 180),
+            ([50, 160, 50, 40], (100, 200))
+        );
+        assert_eq!(
+            rotate_rect([0, 0, 50, 40], (100, 200), 270),
+            ([0, 50, 40, 50], (200, 100))
+        );
+
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let at_0 = vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)];
+        tiles.plan(at_0.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+
+        let at_90: Vec<TileKey> = at_0
+            .iter()
+            .map(|k| TileKey {
+                rotation: 90,
+                raster: (2048, 1536),
+                ..k.clone()
+            })
+            .collect();
+        let probe_90 = TileKey {
+            rect: [0, 0, 0, 0],
+            ..at_90[0].clone()
+        };
+        tiles.plan(at_90.clone(), &mut ledger);
+        let PageReveal::StandIns(stand_ins) = tiles.reveal_page(&probe_90, &at_90) else {
+            panic!("0° tiles must stand in during 90° rotation");
+        };
+        assert_eq!(stand_ins.len(), 2);
+        assert!(stand_ins.iter().all(|(k, _)| k.rotation == 0));
+
+        settle(&mut tiles, &mut ledger, 2);
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 2);
+    }
+
+    /// B2 / V-R07 + D33: adopting tiles across reopen carries ONLY pages whose
+    /// identity is proven by `PageMap::map`. Deleted pages (where `locate` would
+    /// fall back to a neighbor) and inserted pages get NO stand-in, and rail
+    /// thumbnails never stand in for viewport pages.
+    #[test]
+    fn adopt_stand_ins_follows_page_map_identity_and_excludes_deleted_inserted_and_thumbnails() {
+        use crate::history::pages::PageMap;
+        let mut ledger = ledger();
+        let mut old = Tiles::<u32>::default();
+        // Pages 1, 2, 3 painted in viewport; page 1 also has a sidebar thumbnail.
+        let p1 = key(1, 1, 1.0, 0);
+        let p2 = key(1, 2, 1.0, 0);
+        let p3 = key(1, 3, 1.0, 0);
+        let thumb1 = TileKey {
+            scale: 0.2_f64.to_bits(),
+            raster: (180, 240),
+            rect: [0, 0, 180, 240],
+            ..p1.clone()
+        };
+        old.plan_with_rail(
+            vec![p1.clone(), p2.clone(), p3.clone()],
+            vec![thumb1.clone()],
+            Vec::new(),
+            &mut ledger,
+        );
+        settle(&mut old, &mut ledger, 1);
+
+        // Delete page 2 (zero-based index 1): old page 1 -> new page 1, old page 3 -> new page 2.
+        let deleted = PageMap::delete(3, &[1]).unwrap();
+        let mut after_delete = Tiles::<u32>::default();
+        let mut draining = after_delete.adopt_stand_ins(old, 2, Some(&deleted), 2, &mut ledger);
+        // Old page 2 + thumb1 were retired into draining (2 painted tiles).
+        assert_eq!(draining.draining(), 2);
+        draining.frame_painted(&mut ledger);
+        draining.frame_painted(&mut ledger);
+        assert_eq!(draining.draining(), 0);
+
+        let new_p1 = TileKey {
+            document: 2,
+            revision: "r2".into(),
+            ..p1.clone()
+        };
+        let new_p2 = TileKey {
+            document: 2,
+            revision: "r2".into(),
+            page: 2,
+            ..p1.clone()
+        };
+        // New page 1 has old page 1's stand-in (not the thumbnail); new page 2 has old page 3's.
+        let s1: Vec<_> = after_delete.stand_ins(&new_p1).collect();
+        assert_eq!(s1.len(), 1);
+        assert_eq!(s1[0].0.scale, 1.0_f64.to_bits());
+        let s2: Vec<_> = after_delete.stand_ins(&new_p2).collect();
+        assert_eq!(s2.len(), 1);
+        assert_eq!(s2[0].0.page, 2);
+
+        // Insert a new page after page 1 (zero-based after=1): new page 2 is Inserted -> NO stand-in!
+        let inserted = PageMap::insert(2, 1, 1).unwrap();
+        let mut after_insert = Tiles::<u32>::default();
+        let _ = after_insert.adopt_stand_ins(after_delete, 3, Some(&inserted), 3, &mut ledger);
+        let probe_inserted = TileKey {
+            document: 3,
+            revision: "r3".into(),
+            page: 2,
+            ..p1.clone()
+        };
+        let probe_shifted = TileKey {
+            document: 3,
+            revision: "r3".into(),
+            page: 3,
+            ..p1.clone()
+        };
+        assert_eq!(
+            after_insert.stand_ins(&probe_inserted).count(),
+            0,
+            "inserted page must get no stand-in"
+        );
+        assert_eq!(
+            after_insert.stand_ins(&probe_shifted).count(),
+            1,
+            "shifted page 3 keeps its proven stand-in"
+        );
+
+        // Closing returns the ledger to zero (zero lease leaks across adoptions).
+        after_insert.close(&mut ledger);
+        after_insert.frame_painted(&mut ledger);
+        after_insert.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+
+        // Decoded UploadPending read-ahead tiles also survive adoption when proven by PageMap::map.
+        let mut with_ahead = Tiles::<u32>::default();
+        let ahead_p3 = key(10, 3, 1.0, 0);
+        with_ahead.plan_with_rail(
+            vec![key(10, 1, 1.0, 0)],
+            Vec::new(),
+            vec![ahead_p3.clone()],
+            &mut ledger,
+        );
+        // Deliver both visible page 1 and ahead page 3 without painting ahead page 3.
+        let mut generation = 100;
+        while let Some(request_key) = with_ahead.next_request(generation, &ledger) {
+            assert!(matches!(
+                with_ahead.delivered(generation, true, &mut ledger),
+                Delivery::Ready(_)
+            ));
+            with_ahead.uploaded(&request_key, 99);
+            generation += 1;
+        }
+        let del_p1 = PageMap::delete(3, &[0]).unwrap();
+        let mut adopted = Tiles::<u32>::default();
+        let mut drain = adopted.adopt_stand_ins(with_ahead, 11, Some(&del_p1), 2, &mut ledger);
+        drain.frame_painted(&mut ledger);
+        drain.frame_painted(&mut ledger);
+        let probe_new_p2 = TileKey {
+            document: 11,
+            revision: "r2".into(),
+            page: 2,
+            ..ahead_p3
+        };
+        assert_eq!(
+            adopted.stand_ins(&probe_new_p2).count(),
+            1,
+            "decoded UploadPending read-ahead tile on page 3 remaps to new page 2"
+        );
+        adopted.close(&mut ledger);
+        adopted.frame_painted(&mut ledger);
+        adopted.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    /// Regression: sidebar thumbnails in `plan` must not cause `retire_other_scales`
+    /// to evict off-screen same-scale viewport tiles for pages whose thumbnails are visible.
+    #[test]
+    fn retire_other_scales_ignores_sidebar_thumbnails_for_offscreen_viewport_pages() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let vp_p1 = key(1, 1, 1.0, 0);
+        let vp_p3 = key(1, 3, 1.0, 0);
+        let thumb_p3 = TileKey {
+            scale: 0.25_f64.to_bits(),
+            raster: (180, 240),
+            rect: [0, 0, 180, 240],
+            ..vp_p3.clone()
+        };
+        // Paint viewport page 3 along with its sidebar thumbnail.
+        tiles.plan_with_rail(
+            vec![vp_p3.clone()],
+            vec![thumb_p3.clone()],
+            Vec::new(),
+            &mut ledger,
+        );
+        settle(&mut tiles, &mut ledger, 1);
+
+        // Navigate to page 1 while page 3's sidebar thumbnail stays visible.
+        tiles.plan_with_rail(
+            vec![vp_p1.clone()],
+            vec![thumb_p3.clone()],
+            Vec::new(),
+            &mut ledger,
+        );
+        settle(&mut tiles, &mut ledger, 2);
+
+        // At rest: page 3's same-scale off-screen viewport tile must NOT be evicted by its thumbnail.
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 0);
+        assert!(
+            tiles.image(&vp_p3).is_some(),
+            "off-screen viewport page 3 must remain cached when its sidebar thumbnail is visible"
+        );
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
     }
 }

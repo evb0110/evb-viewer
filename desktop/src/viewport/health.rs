@@ -248,6 +248,8 @@ impl Viewer {
             return;
         }
         let before = self.ledger.cpu();
+        document.rotated_stand_ins.clear();
+        document.dropped_stand_ins.clear();
         let images = document.tiles.release_hidden(&mut self.ledger);
         // Off screen, the view takes no share until it renders again.
         self.ledger.set_hidden(true);
