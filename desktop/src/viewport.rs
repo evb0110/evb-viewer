@@ -3352,6 +3352,7 @@ impl Render for Viewer {
             )
             .children(text_status)
             .children(opening)
+            .children(self.scrollbar_page_bubble(theme, cx))
             .when(
                 reading && self.focus.is_focused(window) && window.last_input_was_keyboard(),
                 |view| {
