@@ -79,70 +79,20 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-/// Breaks `unix_secs` into local `(year, month, day, hour, minute)` using the
-/// OS timezone database so non-UTC offsets, midnight rollovers and DST match
-/// Stable's `whiteboardBaseName(new Date())`.
+/// Breaks `unix_secs` into local `(year, month, day, hour, minute)` via the
+/// shared `local_time` helper (`jiff`) so non-UTC offsets, midnight rollovers,
+/// and DST match Stable's `whiteboardBaseName(new Date())`.
 fn local_calendar_parts(unix_secs: i64) -> Option<(i64, u32, u32, u32, u32)> {
-    #[cfg(unix)]
-    {
-        let t = libc::time_t::try_from(unix_secs).ok()?;
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
-        if ptr.is_null() {
-            return None;
-        }
-        Some((
-            i64::from(tm.tm_year) + 1900,
-            u32::try_from(tm.tm_mon + 1).ok()?,
-            u32::try_from(tm.tm_mday).ok()?,
-            u32::try_from(tm.tm_hour).ok()?,
-            u32::try_from(tm.tm_min).ok()?,
-        ))
-    }
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct Ctm {
-            tm_sec: i32,
-            tm_min: i32,
-            tm_hour: i32,
-            tm_mday: i32,
-            tm_mon: i32,
-            tm_year: i32,
-            tm_wday: i32,
-            tm_yday: i32,
-            tm_isdst: i32,
-        }
-        unsafe extern "C" {
-            fn _localtime64_s(tm: *mut Ctm, timer: *const i64) -> i32;
-        }
-        let mut tm = Ctm {
-            tm_sec: 0,
-            tm_min: 0,
-            tm_hour: 0,
-            tm_mday: 0,
-            tm_mon: 0,
-            tm_year: 0,
-            tm_wday: 0,
-            tm_yday: 0,
-            tm_isdst: 0,
-        };
-        if unsafe { _localtime64_s(&mut tm, &unix_secs) } != 0 {
-            return None;
-        }
-        Some((
-            i64::from(tm.tm_year) + 1900,
-            u32::try_from(tm.tm_mon + 1).ok()?,
-            u32::try_from(tm.tm_mday).ok()?,
-            u32::try_from(tm.tm_hour).ok()?,
-            u32::try_from(tm.tm_min).ok()?,
-        ))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = unix_secs;
-        None
-    }
+    let dt = unix_secs
+        .checked_mul(1_000)
+        .and_then(crate::local_time::local_datetime)?;
+    Some((
+        i64::from(dt.year()),
+        u32::try_from(dt.month()).ok()?,
+        u32::try_from(dt.day()).ok()?,
+        u32::try_from(dt.hour()).ok()?,
+        u32::try_from(dt.minute()).ok()?,
+    ))
 }
 
 /// Formats `"Whiteboard YYYY-MM-DD HH.MM"` in local time from epoch seconds
