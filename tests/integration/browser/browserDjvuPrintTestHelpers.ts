@@ -10,11 +10,11 @@ import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 const run = promisify(execFile);
 const sourceDpi = 300;
 export const printPages = [
-    { width: 3_000, height: 4_000, rgb: [218, 35, 40], points: [720, 960] },
+    { width: 2_200, height: 2_800, rgb: [218, 35, 40], points: [528, 672] },
     { width: 400, height: 400, rgb: [230, 185, 20], points: [96, 96] },
-    { width: 4_000, height: 3_000, rgb: [32, 205, 51], points: [960, 720] },
+    { width: 2_800, height: 2_200, rgb: [32, 205, 51], points: [672, 528] },
     { width: 400, height: 400, rgb: [225, 35, 177], points: [96, 96] },
-    { width: 3_200, height: 4_000, rgb: [36, 56, 219], points: [768, 960] },
+    { width: 2_400, height: 2_800, rgb: [36, 56, 219], points: [576, 672] },
 ] as const;
 
 export async function createLargePrintDjvu(dir: string) {
@@ -27,17 +27,26 @@ export async function createLargePrintDjvu(dir: string) {
             header.copy(ppm);
             let random = index + 1;
             let offset = header.length;
-            // Seeded texture provides real encoded PDF image data. The center swatch
-            // identifies the page independently of the texture and both PDF renderers.
+            const swatchLeft = Math.floor((width * 3) / 8);
+            const swatchRight = Math.ceil((width * 5) / 8);
+            const swatchTop = Math.floor((height * 3) / 8);
+            const swatchBottom = Math.ceil((height * 5) / 8);
+            const r = rgb[0];
+            const g = rgb[1];
+            const b = rgb[2];
+            // Seeded texture provides real encoded PDF image data (>16 MiB OPFS
+            // threshold for pages 1,3,5). The center swatch identifies the page
+            // independently of the texture and both PDF renderers.
             for (let y = 0; y < height; y += 1) {
+                const inSwatchRow = y > swatchTop && y < swatchBottom;
                 for (let x = 0; x < width; x += 1) {
                     random ^= random << 13;
                     random ^= random >>> 17;
                     random ^= random << 5;
-                    if (Math.abs(x - width / 2) < width / 8 && Math.abs(y - height / 2) < height / 8) {
-                        ppm[offset++] = rgb[0];
-                        ppm[offset++] = rgb[1];
-                        ppm[offset++] = rgb[2];
+                    if (inSwatchRow && x > swatchLeft && x < swatchRight) {
+                        ppm[offset++] = r;
+                        ppm[offset++] = g;
+                        ppm[offset++] = b;
                     } else {
                         const gray = random & 255;
                         ppm[offset++] = gray;

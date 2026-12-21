@@ -1,5 +1,5 @@
 import { writeDesktopEngineHoldHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -240,7 +240,7 @@ async function annotationPointerTarget(
 
 const NOTE_TEXT_ENTRY_TIMEOUT_MS = 20_000;
 const COMMAND_MODIFIER = process.platform === 'darwin' ? 'Meta' : 'Control';
-const STAMP_PAGE_NUMBER = 31;
+const STAMP_PAGE_NUMBER = 12;
 const ACTIVE_IMAGE_PLACEMENT_SELECTOR = '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-image-placement';
 const CANONICAL_STAMP_SELECTOR = `.editor-pane.is-active .page_container[data-page="${STAMP_PAGE_NUMBER}"] .pdf-annotation-editor-stamp`;
 const PLACED_IMAGE_JPEG = Buffer.from(
@@ -1226,9 +1226,28 @@ async function assertImportedAnnotationOutput(
 }
 
 describe('Electron E2E - Annotation Lifecycle', () => {
+    const holdRoot = realpathSync(mkdtempSync(join(tmpdir(), 'evb-annotation-lifecycle-hold-')));
+    const holdArmedPath = join(holdRoot, 'armed');
+    const holdHeldPath = join(holdRoot, 'held');
+    const holdReleasedPath = join(holdRoot, 'released');
+    // Installed once on the suite session; when `holdArmedPath` is absent the
+    // hook forwards all engine traffic untouched, eliminating 10 cold Electron
+    // restarts across the readback-hold tests.
+    const holdHookEnv = writeDesktopEngineHoldHook(join(holdRoot, 'native-readback.cjs'), {
+        armedPath: holdArmedPath,
+        heldPath: holdHeldPath,
+        releasedPath: holdReleasedPath,
+        operations: ['parseAnnotationsToSink'],
+        consumeArmed: true,
+        onlyOnSuccess: true,
+    });
     const sessionFixture = createElectronE2ESessionFixture({
         restartBeforeEach: true,
         sessionName: () => `e2e-annotation-lifecycle-${Date.now()}`,
+        extraEnv: holdHookEnv,
+    });
+    afterAll(() => {
+        rmSync(holdRoot, { recursive: true, force: true });
     });
 
     // 'reorder' adds pages two and three, the third with a second note, and leaves both notes without /NM,
@@ -1273,23 +1292,15 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             writeFileSync(fixture, await document.save({ useObjectStreams: false }));
         }
         const originalBytes = readFileSync(fixture);
-        const armed = join(scratch, 'armed');
-        const held = join(scratch, 'held');
-        const released = join(scratch, 'released');
-        // Hold the successful reply from one real annotation parse.
-        const extraEnv = writeDesktopEngineHoldHook(join(scratch, 'native-readback.cjs'), {
-            armedPath: armed,
-            heldPath: held,
-            releasedPath: released,
-            operations: ['parseAnnotationsToSink'],
-            consumeArmed: true,
-            onlyOnSuccess: true,
-        });
-        const { page } = await sessionFixture.restart({ hard: true, extraEnv });
-        const release = () => writeFileSync(released, 'release real annotation readback');
-        onTestFinished(async () => {
+        rmSync(holdArmedPath, { force: true });
+        rmSync(holdHeldPath, { force: true });
+        rmSync(holdReleasedPath, { force: true });
+        const { page } = sessionFixture.getSession();
+        const release = () => writeFileSync(holdReleasedPath, 'release real annotation readback');
+        onTestFinished(() => {
+            rmSync(holdArmedPath, { force: true });
             release();
-            await sessionFixture.restart({ hard: true, extraEnv: {} });
+            rmSync(holdHeldPath, { force: true });
         });
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
@@ -1310,14 +1321,18 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             release,
             square,
             async rotateAndHoldReadback() {
-                writeFileSync(armed, 'hold next real annotation readback');
+                rmSync(holdHeldPath, { force: true });
+                rmSync(holdReleasedPath, { force: true });
+                writeFileSync(holdArmedPath, 'hold next real annotation readback');
                 await rotateImportedAnnotationPage(page, rotatedPage);
-                await expect.poll(() => existsSync(held), { timeout: 20_000 }).toBe(true);
+                await expect.poll(() => existsSync(holdHeldPath), { timeout: 20_000 }).toBe(true);
             },
             async reorderAndHoldReadback() {
-                writeFileSync(armed, 'hold next real annotation readback');
+                rmSync(holdHeldPath, { force: true });
+                rmSync(holdReleasedPath, { force: true });
+                writeFileSync(holdArmedPath, 'hold next real annotation readback');
                 await movePagesTwoAndThreeFirst(page);
-                await expect.poll(() => existsSync(held), { timeout: 20_000 }).toBe(true);
+                await expect.poll(() => existsSync(holdHeldPath), { timeout: 20_000 }).toBe(true);
             },
             async waitForRotatedAnnotations() {
                 if (rotatedPage === 2) {
@@ -1389,7 +1404,8 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             .poll(() => readLatestRecoveryPayloads().some((payload) => JSON.stringify(payload).includes(marker)), { timeout: 20_000 })
             .toBe(true);
         expect(readFileSync(view.fixture)).toEqual(view.originalBytes);
-        const { page } = await sessionFixture.restart({ hard: true, clean: false, extraEnv: {} });
+        rmSync(holdArmedPath, { force: true });
+        const { page } = await sessionFixture.restart({ hard: true, clean: false, extraEnv: holdHookEnv });
         view.release();
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
@@ -1667,7 +1683,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
                 }
                 await page.mouse.move(start.x, start.y);
                 await page.mouse.down();
-                await page.mouse.move(end.x, end.y, { steps: 20 });
+                await page.mouse.move(end.x, end.y, { steps: 6 });
                 await page.mouse.up();
             }
             await page.waitForSelector('.editor-pane.is-active .tool-button[data-tool="select"].is-active');
@@ -1731,7 +1747,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
                 });
                 await page.mouse.move(resize.x, resize.y);
                 await page.mouse.down();
-                await page.mouse.move(resize.x + 24, resize.y + 18, { steps: 10 });
+                await page.mouse.move(resize.x + 24, resize.y + 18, { steps: 4 });
                 await page.mouse.up();
                 await expect.poll(async () => (await readPaintedAnnotation(page))?.width).toBeGreaterThan(beforeResize!.width);
             }
@@ -2103,8 +2119,6 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             `annotation-lifecycle-${Date.now()}-stamp-round-trip.pdf`,
             STAMP_PAGE_NUMBER,
         );
-        const reopenPath = fixturePath.replace(/\.pdf$/u, '-reopen.pdf');
-        onTestFinished(() => rmSync(reopenPath, { force: true }));
 
         await openPdfInApp(page, fixturePath);
         await waitForPdfLoaded(page);
@@ -2231,16 +2245,13 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             const saveEvent = await saveViaVisibleToolbar(page, 30_000);
             expect(realpathSync(String(saveEvent.detail.path))).toBe(realpathSync(fixturePath));
 
-            copyFileSync(fixturePath, reopenPath);
+            const reopenPath = preserveFixtureAcrossRestart(fixturePath);
             await uninstallManagedJpegClipboard(page);
             if (clipboardLeaseId) {
                 await releaseManagedImageHandle(page, clipboardLeaseId);
                 clipboardLeaseId = null;
             }
-            const restarted = await sessionFixture.restart({
-                clean: false,
-                hard: true,
-            });
+            const restarted = await sessionFixture.resetForE2E();
             page = restarted.page;
             await openPdfInApp(page, reopenPath);
             await waitForPdfLoaded(page);
@@ -2590,7 +2601,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         ).toEqual(['First note draft', 'Second note after undo']);
         expect(records.filter((record) => record.subtype === '/FreeText')).toHaveLength(0);
         const reopenPath = preserveFixtureAcrossRestart(fixturePath);
-        const restarted = await sessionFixture.restart({ hard: true });
+        const restarted = await sessionFixture.resetForE2E();
         await openPdfInApp(restarted.page, reopenPath);
         await waitForPdfLoaded(restarted.page);
         await openAnnotationsTab(restarted.page);
@@ -2636,7 +2647,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         await waitForPdfAnnotationSubtypeCount(fixturePath, 'Highlight', 1);
         await waitForActiveTabDirtyState(page, false);
         const reopenPath = preserveFixtureAcrossRestart(fixturePath);
-        const restarted = await sessionFixture.restart({ hard: true });
+        const restarted = await sessionFixture.resetForE2E();
         await openPdfInApp(restarted.page, reopenPath);
         await waitForPdfLoaded(restarted.page);
         await openAnnotationsTab(restarted.page);
@@ -2658,7 +2669,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         await createTextMarkupWithPointer(page);
         await saveViaVisibleToolbar(page, 30_000);
         const reopenPath = preserveFixtureAcrossRestart(fixturePath);
-        const restarted = await sessionFixture.restart({ hard: true });
+        const restarted = await sessionFixture.resetForE2E();
         const reopenedPage = restarted.page;
         await openPdfInApp(reopenedPage, reopenPath);
         await waitForPdfLoaded(reopenedPage);

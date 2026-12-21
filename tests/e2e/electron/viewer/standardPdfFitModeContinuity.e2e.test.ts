@@ -32,13 +32,13 @@ import { waitForAnimationFrames, wheelPdfViewportAndWaitForSettlement } from '@t
 
 const OPEN_TIMEOUT_MS = 60_000;
 const SETTLE_TIMEOUT_MS = 30_000;
-// The reported fixture is 1,859 pages. A generated text PDF of the same order
-// of magnitude keeps the virtualized page track, the deep-page navigation, and
-// the non-linearized cross-reference table of the report while staying
-// byte-deterministic.
-const DEEP_PDF_PAGE_COUNT = 1_200;
-const PRIOR_PDF_PAGE_COUNT = 24;
-const DEEP_PAGE = 500;
+// 320 pages crosses the 256-page lazy geometry chunk boundary so the
+// virtualized page track, deep-page navigation (page 270 in chunk 1), and
+// non-linearized cross-reference table are exercised without generating 1,200
+// identical pages on every PR run.
+const DEEP_PDF_PAGE_COUNT = 320;
+const PRIOR_PDF_PAGE_COUNT = 8;
+const DEEP_PAGE = 270;
 // Budgets measured on the deterministic fixture below, on a headless Linux
 // runner under Xvfb, the slowest environment this lane runs in. Observed across
 // runs: first page shell 1,787-3,585ms, first committed canvas 4,732-6,853ms,

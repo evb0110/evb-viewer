@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import { decodeWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
+    createFixturePath,
     createLargeScannedFixturePdf,
     createMultiPageTextFixturePdf,
     readPdfPageSnapshots,
-    copyProjectFixture,
 } from '@tests/e2e/electron/helpers/fixtures';
 import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
@@ -40,14 +42,45 @@ async function openCleanup(session: ReturnType<typeof sessionFixture.getSession>
     });
 }
 
+async function createLightweightOnePageScanPdf(filename: string) {
+    const width = 420;
+    const height = 560;
+    const data = new Uint8Array(width * height * 3);
+    const paperRow = new Uint8Array(width * 3);
+    const inkRow = new Uint8Array(width * 3);
+    const markerRow = new Uint8Array(width * 3);
+    for (let x = 0; x < width; x += 1) {
+        const shade = 232 + Math.floor((14 * x) / width);
+        const ink = x > 48 && x < 372 && x % 19 < 12;
+        const marker = x > 60 && x < 160;
+        for (let channel = 0; channel < 3; channel += 1) {
+            paperRow[x * 3 + channel] = shade;
+            inkRow[x * 3 + channel] = ink ? 28 : shade;
+            markerRow[x * 3 + channel] = marker ? (channel === 0 ? 185 : 45) : shade;
+        }
+    }
+    for (let y = 0; y < height; y += 1) {
+        const isInk = y > 96 && y < 470 && y % 26 < 6;
+        const isMarker = y > 36 && y < 68;
+        data.set(isInk ? inkRow : isMarker ? markerRow : paperRow, y * width * 3);
+    }
+    const pdf = await PDFDocument.create();
+    pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
+    pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
+    const image = await pdf.embedPng(encodePng({ width, height, data, channels: 3, depth: 8 }));
+    pdf.addPage([210, 280]).drawImage(image, { x: 0, y: 0, width: 210, height: 280 });
+    const filePath = createFixturePath(filename);
+    writeFileSync(filePath, await pdf.save());
+    return filePath;
+}
+
 describe('scan cleanup required page ops', () => {
     it.each(['Black and white', 'Grayscale', 'Color'])(
         'completes a %s run with preserve quality and match size unchecked',
         async (mode) => {
             const session = sessionFixture.getSession();
             await session.command('windowResize', [1280, 900]);
-            const fixturePath = copyProjectFixture(
-                'scans/reckendorf-1895-scan-1-page.pdf',
+            const fixturePath = await createLightweightOnePageScanPdf(
                 `scan-cleanup-page-ops-${mode.toLowerCase().replaceAll(' ', '-')}.pdf`,
             );
             // The managed working copy is always document.pdf; the output must keep

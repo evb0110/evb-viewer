@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { delay } from 'es-toolkit/promise';
 import { activateMenuItemAsUser, clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { copyFileSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import {
     createFixturePath,
     createMultiPageTextFixturePdf,
@@ -137,13 +137,15 @@ function describeRecentOpenDomState(state: IRecentOpenDomState) {
     return JSON.stringify(state);
 }
 
+const READING_VIEW_PAGE_COUNT = 16;
+
 // The place a reader sees: the toolbar's page and zoom, and that page's own
 // text drawn in the viewport.
 async function expectReadingPlace(session: IElectronE2ESession, pageNumber: number, zoomLabel: string) {
     await waitForToolbarCurrentPage(session.page, pageNumber);
     await waitForFunctionInPage(
         session.page,
-        (expected: { pageNumber: number; zoomLabel: string }) => {
+        (expected: { pageCount: number; pageNumber: number; zoomLabel: string }) => {
             const viewport = document
                 .querySelector<HTMLElement>('.editor-pane.is-active [data-document-viewer-chassis-viewport]')
                 ?.getBoundingClientRect();
@@ -157,12 +159,15 @@ async function expectReadingPlace(session: IElectronE2ESession, pageNumber: numb
                 rect &&
                 rect.bottom > viewport.top &&
                 rect.top < viewport.bottom &&
-                container?.querySelector('.text-layer')?.textContent?.includes(`E2E Multi Page Fixture ${expected.pageNumber}/40`) &&
+                container
+                    ?.querySelector('.text-layer')
+                    ?.textContent?.includes(`E2E Multi Page Fixture ${expected.pageNumber}/${expected.pageCount}`) &&
                 zoom === expected.zoomLabel,
             );
         },
         { timeout: RECENT_OPEN_TIMEOUT_MS },
         {
+            pageCount: READING_VIEW_PAGE_COUNT,
             pageNumber,
             zoomLabel,
         },
@@ -469,7 +474,7 @@ describe('Electron E2E - Recent Files', () => {
     });
 
     it('reopens a closed PDF at defaults unless remembering is enabled, and keeps an open checkpoint', async () => {
-        const fixturePath = await createMultiPageTextFixturePdf(`recent-reading-view-${Date.now()}.pdf`, 40);
+        const fixturePath = await createMultiPageTextFixturePdf(`recent-reading-view-${Date.now()}.pdf`, READING_VIEW_PAGE_COUNT);
         // Open File answers with the fixture, as the native dialog would.
         const extraEnv = { EVB_E2E_OPEN_DIALOG_PATH: fixturePath };
         let session = await sessionFixture.restart({
@@ -481,7 +486,7 @@ describe('Electron E2E - Recent Files', () => {
         await openPdfInApp(session.page, fixturePath);
         await waitForPdfLoaded(session.page);
         const defaultZoomLabel = await readZoomLabel(session);
-        await goToPageViaToolbar(session.page, 27);
+        await goToPageViaToolbar(session.page, 11);
         await zoomInTwiceAsReader(session, defaultZoomLabel);
         await clickAsUser(session.page, '.editor-pane.is-active .tab.is-active .tab-close');
         await waitForRecentFileRow(session, fixturePath);
@@ -490,26 +495,26 @@ describe('Electron E2E - Recent Files', () => {
         await expectReadingPlace(session, 1, defaultZoomLabel);
 
         // Open documents belong to the checkpoint even with ordinary reopen restoration off.
-        await goToPageViaToolbar(session.page, 27);
+        await goToPageViaToolbar(session.page, 11);
         const checkpointZoom = await zoomInTwiceAsReader(session, defaultZoomLabel);
-        await waitForOpenCheckpoint(session, fixturePath, 27, checkpointZoom);
+        await waitForOpenCheckpoint(session, fixturePath, 11, checkpointZoom);
         session = await sessionFixture.restart({
             clean: false,
             hard: true,
             extraEnv,
         });
         await waitForPdfLoaded(session.page);
-        await expectReadingPlace(session, 27, checkpointZoom);
+        await expectReadingPlace(session, 11, checkpointZoom);
 
         await setRememberPlaceAsUser(session, true);
-        await goToPageViaToolbar(session.page, 27);
+        await goToPageViaToolbar(session.page, 11);
         await openDocumentSidebarTab(session.page, 'Pages');
         await clickAsUser(session.page, '#editor-global-toolbar-host .zoom-controls-display');
         await clickAsUser(session.page, '.zoom-chip-custom-input', { count: 3 });
         await session.page.keyboard.type('140');
         await session.page.keyboard.press('Enter');
         const readingZoomLabel = '140%';
-        await expectReadingPlace(session, 27, readingZoomLabel);
+        await expectReadingPlace(session, 11, readingZoomLabel);
         await waitForViewerInteractive(session.page);
         await waitForViewportQuiet(session.page);
         const viewport = await session.page.$eval('.editor-pane.is-active [data-document-viewer-chassis-viewport]', (element) =>
@@ -539,7 +544,7 @@ describe('Electron E2E - Recent Files', () => {
                 };
             });
         const beforeClose = await readPoint();
-        expect(beforeClose.page).toBe(27);
+        expect(beforeClose.page).toBe(11);
         expect(beforeClose.painted).toBe(true);
 
         await clickAsUser(session.page, '.editor-pane.is-active .tab.is-active .tab-close');
@@ -547,12 +552,12 @@ describe('Electron E2E - Recent Files', () => {
         await recordDrawnPages(session);
         await clickAsUser(session.page, '.editor-pane.is-active .start-open-panel .open-panel-cta');
         await waitForPdfLoaded(session.page);
-        await expectReadingPlace(session, 27, readingZoomLabel);
-        await expectFirstDrawnPageNear(session, 27);
+        await expectReadingPlace(session, 11, readingZoomLabel);
+        await expectFirstDrawnPageNear(session, 11);
         await waitForViewerInteractive(session.page);
         await waitForViewportQuiet(session.page);
         const afterReopen = await readPoint();
-        expect(afterReopen.page).toBe(27);
+        expect(afterReopen.page).toBe(11);
         expect(afterReopen.painted).toBe(true);
         expect(
             Math.abs(afterReopen.x - beforeClose.x) * afterReopen.width,
@@ -569,17 +574,17 @@ describe('Electron E2E - Recent Files', () => {
             }),
         ).toBeLessThanOrEqual(1);
 
-        await waitForOpenCheckpoint(session, fixturePath, 27, readingZoomLabel);
+        await waitForOpenCheckpoint(session, fixturePath, 11, readingZoomLabel);
         session = await sessionFixture.restart({
             clean: false,
             hard: true,
             extraEnv,
         });
         await waitForPdfLoaded(session.page);
-        await expectReadingPlace(session, 27, readingZoomLabel);
+        await expectReadingPlace(session, 11, readingZoomLabel);
 
         // Quitting remembers the place the reader moved to since the reopen.
-        await goToPageViaToolbar(session.page, 31);
+        await goToPageViaToolbar(session.page, 13);
         await quitAsUser(session);
         session = await sessionFixture.restart({
             clean: false,
@@ -590,8 +595,8 @@ describe('Electron E2E - Recent Files', () => {
         await recordDrawnPages(session);
         await clickRecentFile(session, fixturePath);
         await waitForRecentPdfOpen(session, fixturePath);
-        await expectReadingPlace(session, 31, readingZoomLabel);
-        await expectFirstDrawnPageNear(session, 31);
+        await expectReadingPlace(session, 13, readingZoomLabel);
+        await expectFirstDrawnPageNear(session, 13);
 
         // Clear History forgets the place with the file: the next open starts at the defaults.
         await clickAsUser(session.page, '.editor-pane.is-active .tab.is-active .tab-close');
@@ -689,7 +694,9 @@ describe('Electron E2E - Recent Files', () => {
     });
 });
 
-const djvuFixture = resolveDjvuFixturePath();
+const djvuFixture = resolveDjvuFixturePath({
+    corpusFixturePath: resolve(process.cwd(), 'tests', 'fixtures', 'djvu', 'sources', 'browser-tiff-5-pages.djvu'),
+});
 const runDjvuRecentOrSkip = selectFixtureDescribe(describe, djvuFixture);
 
 runDjvuRecentOrSkip('Electron E2E - Recent DjVu Files', () => {

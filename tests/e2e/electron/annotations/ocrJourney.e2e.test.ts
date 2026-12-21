@@ -174,21 +174,21 @@ async function createScannedPagesFixturePdf(filename: string, pageCount: number)
     doc.setCreationDate(new Date('2020-01-01T00:00:00Z'));
     doc.setModificationDate(new Date('2020-01-01T00:00:00Z'));
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-        const canvas = createCanvas(1224, 1584);
+        const canvas = createCanvas(900, 620);
         const context = canvas.getContext('2d');
         context.fillStyle = '#ffffff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.fillStyle = '#111111';
-        context.font = '40px EvbOcrJourneySans';
-        for (let line = 0; line < 24; line += 1) {
-            context.fillText(`${SCANNED_TEXT} page ${pageNumber} line ${line + 1}`, 90, 140 + line * 56);
+        context.font = '36px EvbOcrJourneySans';
+        for (let line = 0; line < 8; line += 1) {
+            context.fillText(`${SCANNED_TEXT} page ${pageNumber} line ${line + 1}`, 60, 100 + line * 62);
         }
         const image = await doc.embedPng(canvas.toBuffer('image/png'));
-        doc.addPage([612, 792]).drawImage(image, {
+        doc.addPage([450, 310]).drawImage(image, {
             x: 0,
             y: 0,
-            width: 612,
-            height: 792,
+            width: 450,
+            height: 310,
         });
     }
     const filePath = createFixturePath(filename);
@@ -206,18 +206,18 @@ async function createScannedPagesFixturePdf(filename: string, pageCount: number)
 async function createExistingTextVisibilityFixturePdf(filename: string) {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
-    const canvas = createCanvas(1224, 1584);
+    const canvas = createCanvas(760, 260);
     const context = canvas.getContext('2d');
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.fillStyle = '#111111';
-    context.font = '64px EvbOcrJourneySans';
-    context.fillText('Quiet meadow anchor', 120, 800);
+    context.font = '56px EvbOcrJourneySans';
+    context.fillText('Quiet meadow anchor', 60, 155);
     const scan = await doc.embedPng(canvas.toBuffer('image/png'));
     const pageContents = [
         'q BT /F1 9 Tf 3 Tr 72 720 Td (stale hidden note) Tj ET Q\nBT /F1 36 Tf 72 400 Td (Harbor lantern signal) Tj ET',
         '% BT 3 Tr (fake hidden words) Tj ET\nBT /F1 36 Tf 72 400 Td (Copper weather beacon) Tj ET',
-        'q 612 0 0 792 0 0 cm /Im0 Do Q\nBT /F1 32 Tf 3 Tr 60 392 Td (Qu1et rneadow anc) Tj ET',
+        'q 612 0 0 210 0 290 cm /Im0 Do Q\nBT /F1 32 Tf 3 Tr 60 392 Td (Qu1et rneadow anc) Tj ET',
     ];
     for (const content of pageContents) {
         const page = doc.addPage([612, 792]);
@@ -234,7 +234,7 @@ async function createExistingTextVisibilityFixturePdf(filename: string) {
 async function createBlankScanUnderHiddenTextFixturePdf(filename: string) {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
-    const canvas = createCanvas(1224, 1584);
+    const canvas = createCanvas(400, 500);
     const context = canvas.getContext('2d');
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -434,7 +434,7 @@ describe('Electron E2E - OCR journey', () => {
         let session = sessionFixture.getSession();
         const evidence = join(process.cwd(), '.devkit', session.name, 'ocr-note-recovery');
         await mkdir(evidence, { recursive: true });
-        const sourcePath = await createScannedPagesFixturePdf('ocr-note-recovery.pdf', 6);
+        const sourcePath = await createScannedPagesFixturePdf('ocr-note-recovery.pdf', 4);
         const originalBytes = await readFile(sourcePath);
         await copyFile(sourcePath, join(evidence, 'input.pdf'));
         await openPdfInApp(session.page, sourcePath, 90_000);
@@ -456,7 +456,7 @@ describe('Electron E2E - OCR journey', () => {
 
         async function startAllPagesOcr(page: Page) {
             await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
-            await expectAllPagesSelected(page, 6);
+            await expectAllPagesSelected(page, 4);
             await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
         }
 
@@ -532,7 +532,7 @@ describe('Electron E2E - OCR journey', () => {
         await writeFile(join(evidence, 'saved-annotations.json'), JSON.stringify(records, null, 2));
         expect(records).toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
         const pages = await extractPdfDocumentText(sourcePath);
-        expect(pages).toHaveLength(6);
+        expect(pages).toHaveLength(4);
         for (const page of pages) {
             expect(page.text.toLocaleLowerCase()).toContain(SEARCHED_WORD);
         }
@@ -694,7 +694,7 @@ describe('Electron E2E - OCR journey', () => {
     it('review-b6zk preserves a label accepted during background OCR', async () => {
         const session = await sessionFixture.resetForE2E();
         const { page } = session;
-        const sourcePath = await createScannedPagesFixturePdf('ocr-live-metadata.pdf', 1);
+        const sourcePath = await createScannedTextFixturePdf('ocr-live-metadata.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1200, 700]);
@@ -916,8 +916,7 @@ describe('Electron E2E - OCR journey', () => {
     it('leaves no OCR dialog over New Tab when the final document closes during OCR', async () => {
         const session = await sessionFixture.resetForE2E();
         const { page } = session;
-        const sourcePath = createFixturePath('ocr-close-final-tab-scan.pdf');
-        await copyFile(join(process.cwd(), 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf'), sourcePath);
+        const sourcePath = await createScannedPagesFixturePdf('ocr-close-final-tab-scan.pdf', 4);
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
