@@ -1445,6 +1445,7 @@ export default {
         minimizeWindow: 'Riduci a icona',
         maximizeWindow: 'Ingrandisci',
         restoreWindow: 'Ripristina',
+        bringAllToFront: 'Porta tutto in primo piano',
         insertImageFromFile: 'Inserisci immagine da file...',
         pasteImageFromClipboard: 'Incolla immagine dagli appunti',
         undo: 'Annulla',

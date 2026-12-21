@@ -1455,6 +1455,7 @@ export default {
         minimizeWindow: 'Minimieren',
         maximizeWindow: 'Maximieren',
         restoreWindow: 'Wiederherstellen',
+        bringAllToFront: 'Alle nach vorne bringen',
         insertImageFromFile: 'Bild aus Datei einfügen...',
         pasteImageFromClipboard: 'Bild aus Zwischenablage einfügen',
         undo: 'Rückgängig',
