@@ -2610,9 +2610,12 @@ impl WorkspaceWindow {
                     .min_h_0()
                     .child(self.node_element(second, window, cx));
                 let drag = id.clone();
+                let key_split = id.clone();
+                let current_ratio = *ratio;
                 let divider = div()
                     .id(gpui::SharedString::from(format!("divider-{id}")))
                     .role(Role::Splitter)
+                    .keyboard_control(theme)
                     .aria_label(
                         cx.global::<Settings>()
                             .active
@@ -2622,6 +2625,7 @@ impl WorkspaceWindow {
                     )
                     .flex_none()
                     .bg(theme.border)
+                    .hover(move |s| s.bg(theme.primary.opacity(0.6)))
                     .when(horizontal, |d| d.w(px(4.)).h_full().cursor_col_resize())
                     .when(!horizontal, |d| d.h(px(4.)).w_full().cursor_row_resize())
                     .on_mouse_down(
@@ -2631,7 +2635,29 @@ impl WorkspaceWindow {
                             workspace.dragging = Some(drag.clone());
                             cx.notify();
                         }),
-                    );
+                    )
+                    .on_key_down(cx.listener(
+                        move |workspace, event: &gpui::KeyDownEvent, _, cx| {
+                            let step = if event.keystroke.modifiers.shift {
+                                0.1
+                            } else {
+                                0.05
+                            };
+                            let next = match (horizontal, event.keystroke.key.as_str()) {
+                                (true, "left") | (false, "up") => Some(current_ratio - step),
+                                (true, "right") | (false, "down") => Some(current_ratio + step),
+                                (_, "home") => Some(0.2),
+                                (_, "end") => Some(0.8),
+                                _ => None,
+                            };
+                            if let Some(next_ratio) = next {
+                                workspace.model.layout.set_ratio(&key_split, next_ratio);
+                                workspace.schedule_checkpoint(cx);
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        },
+                    ));
                 div()
                     .relative()
                     .flex()

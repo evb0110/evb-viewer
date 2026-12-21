@@ -72,6 +72,8 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:pen-nib" => include_bytes!("../../assets/phosphor/pen-nib.svg"),
         "ph:dots-three" => include_bytes!("../../assets/phosphor/dots-three.svg"),
         "ph:corners-in" => include_bytes!("../../assets/phosphor/corners-in.svg"),
+        "ph:hash" => include_bytes!("../../assets/phosphor/hash.svg"),
+        "ph:caret-up" => include_bytes!("../../assets/phosphor/caret-up.svg"),
         _ => return None,
     })
 }

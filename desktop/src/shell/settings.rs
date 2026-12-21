@@ -438,6 +438,23 @@ impl AnnotationStyles {
     }
 }
 
+/// Stable's sidebar width bounds (`SIDEBAR.MIN_WIDTH`, `MAX_WIDTH`, `DEFAULT_WIDTH`, W34).
+pub const SIDEBAR_WIDTH_MIN: f64 = 220.0;
+pub const SIDEBAR_WIDTH_MAX: f64 = 520.0;
+pub const SIDEBAR_WIDTH_DEFAULT: f64 = 272.0;
+
+/// Assistant panel width bounds (`24 rem` default = 384 px, W34).
+pub const ASSISTANT_WIDTH_MIN: f64 = 240.0;
+pub const ASSISTANT_WIDTH_MAX: f64 = 560.0;
+pub const ASSISTANT_WIDTH_DEFAULT: f64 = 384.0;
+
+pub fn clamp_panel_width(value: Option<f64>, min: f64, max: f64, default: f64) -> f64 {
+    match value {
+        Some(v) if v.is_finite() && v > 0.0 => v.round().clamp(min, max),
+        _ => default,
+    }
+}
+
 #[derive(Clone)]
 #[allow(
     dead_code,
@@ -478,6 +495,10 @@ pub struct Preferences {
     pub pen_tablet_mode: bool,
     /// `penPressure`: `"off"` | `"normal"` | `"strong"` (A7 storage).
     pub pen_pressure: PenPressure,
+    /// `sidebarWidth`: persisted sidebar width in logical pixels (220..=520, default 272, W34).
+    pub sidebar_width: f64,
+    /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
+    pub assistant_width: f64,
     scale: usize,
 }
 
@@ -563,6 +584,18 @@ impl Preferences {
                 .as_str()
                 .and_then(PenPressure::from_json_str)
                 .unwrap_or_default(),
+            sidebar_width: clamp_panel_width(
+                data["sidebarWidth"].as_f64(),
+                SIDEBAR_WIDTH_MIN,
+                SIDEBAR_WIDTH_MAX,
+                SIDEBAR_WIDTH_DEFAULT,
+            ),
+            assistant_width: clamp_panel_width(
+                data["assistantWidth"].as_f64(),
+                ASSISTANT_WIDTH_MIN,
+                ASSISTANT_WIDTH_MAX,
+                ASSISTANT_WIDTH_DEFAULT,
+            ),
             scale: SCALES
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
@@ -692,6 +725,8 @@ pub enum PreferenceEdit {
     SuppressUnencryptedSaveNotice(bool),
     PenTabletMode(bool),
     PenPressure(PenPressure),
+    SidebarWidth(f64),
+    AssistantWidth(f64),
 }
 
 impl UpdateEdit {
@@ -1060,6 +1095,26 @@ impl Settings {
             PreferenceEdit::PenPressure(pressure) => {
                 store.active.pen_pressure = pressure;
                 store.data["penPressure"] = pressure.as_str().into();
+            }
+            PreferenceEdit::SidebarWidth(width) => {
+                let clamped = clamp_panel_width(
+                    Some(width),
+                    SIDEBAR_WIDTH_MIN,
+                    SIDEBAR_WIDTH_MAX,
+                    SIDEBAR_WIDTH_DEFAULT,
+                );
+                store.active.sidebar_width = clamped;
+                store.data["sidebarWidth"] = clamped.into();
+            }
+            PreferenceEdit::AssistantWidth(width) => {
+                let clamped = clamp_panel_width(
+                    Some(width),
+                    ASSISTANT_WIDTH_MIN,
+                    ASSISTANT_WIDTH_MAX,
+                    ASSISTANT_WIDTH_DEFAULT,
+                );
+                store.active.assistant_width = clamped;
+                store.data["assistantWidth"] = clamped.into();
             }
         }
         store.pending = true;
@@ -1551,5 +1606,42 @@ mod tests {
         assert_eq!(on_disk["inkThickness"], 24.0);
         assert_eq!(on_disk["textSize"], 8.0);
         assert_eq!(on_disk["shapeStrokeWidth"], 10.0);
+    }
+
+    #[gpui::test]
+    fn panel_widths_clamp_at_load_and_round_trip(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // Bad/non-positive/non-numeric stored values fall back to defaults.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"sidebarWidth": "bad", "assistantWidth": -50}"#,
+        )
+        .unwrap();
+        let initial = Settings::load(Some(dir.path()));
+        assert_eq!(initial.active.sidebar_width, SIDEBAR_WIDTH_DEFAULT);
+        assert_eq!(initial.active.assistant_width, ASSISTANT_WIDTH_DEFAULT);
+
+        cx.update(|cx| {
+            cx.set_global(initial);
+            Settings::set_preference(PreferenceEdit::SidebarWidth(340.4), cx);
+            Settings::set_preference(PreferenceEdit::AssistantWidth(999.0), cx);
+        });
+        cx.run_until_parked();
+
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(reloaded.active.sidebar_width, 340.0);
+        assert_eq!(reloaded.active.assistant_width, ASSISTANT_WIDTH_MAX);
+        assert_eq!(reloaded.data["sidebarWidth"], 340.0);
+        assert_eq!(reloaded.data["assistantWidth"], ASSISTANT_WIDTH_MAX);
+
+        // Out-of-bounds positive values clamp on load.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"sidebarWidth": 100, "assistantWidth": 200}"#,
+        )
+        .unwrap();
+        let clamped = Settings::load(Some(dir.path()));
+        assert_eq!(clamped.active.sidebar_width, SIDEBAR_WIDTH_MIN);
+        assert_eq!(clamped.active.assistant_width, ASSISTANT_WIDTH_MIN);
     }
 }
