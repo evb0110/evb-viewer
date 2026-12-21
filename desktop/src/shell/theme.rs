@@ -52,6 +52,8 @@ pub struct Theme {
     pub strong: Hsla,
     /// `--app-text-muted`.
     pub muted: Hsla,
+    /// `--app-text-dimmed`: inactive tabs and their controls.
+    pub dimmed: Hsla,
     /// `--app-border`.
     pub border: Hsla,
     /// `--app-border-accented`: text field outlines.
@@ -62,6 +64,14 @@ pub struct Theme {
     pub selected: Hsla,
     /// `--app-chrome-hover`: a hovered control.
     pub hover: Hsla,
+    /// `--app-chrome-subtle-hover`: a hovered control on the tab strip.
+    pub subtle_hover: Hsla,
+    /// `--app-tab-hover-bg`: a hovered tab that is not shown.
+    pub tab_hover: Hsla,
+    /// The shown tab of a pane that is not in front (`split-inactive`).
+    pub tab_quiet: Hsla,
+    /// `--app-tab-divider`: the rule between two tabs that are not shown.
+    pub tab_divider: Hsla,
     /// `--app-accent-soft-bg`.
     pub accent_soft: Hsla,
     /// `--app-tabbar-bg`.
@@ -79,6 +89,18 @@ pub struct Theme {
     pub success: Hsla,
 }
 
+/// `color-mix(in srgb, a, b t)`: Stable mixes these tab colours in OKLab; at
+/// these near-neutral tokens the two agree within a unit per channel.
+fn mix(a: u32, b: u32, t: f32) -> Hsla {
+    let channel = |value: u32, shift: u32| ((value >> shift) & 0xff) as f32;
+    let blend = |shift| channel(a, shift) * (1. - t) + channel(b, shift) * t;
+    let value = ((blend(24).round() as u32) << 24)
+        | ((blend(16).round() as u32) << 16)
+        | ((blend(8).round() as u32) << 8)
+        | 0xff;
+    rgba(value).into()
+}
+
 impl Theme {
     pub fn new(dark: bool) -> Self {
         let tokens = if dark { tokens::DARK } else { tokens::LIGHT };
@@ -92,11 +114,20 @@ impl Theme {
             text: color(tokens.text),
             strong: color(tokens.text_highlighted),
             muted: color(tokens.text_muted),
+            dimmed: color(tokens.text_dimmed),
             border: color(tokens.border),
             strong_border: color(tokens.border_accented),
             primary: color(tokens.primary),
             selected: color(tokens.toolbar_control_active_bg),
             hover: color(tokens.chrome_hover),
+            subtle_hover: color(tokens.chrome_subtle_hover),
+            tab_hover: if dark {
+                mix(tokens.tabbar_bg, tokens.text, 0.07)
+            } else {
+                mix(tokens.tabbar_bg, tokens.bg, 0.45)
+            },
+            tab_quiet: mix(tokens.tabbar_bg, tokens.toolbar_bg, 0.55),
+            tab_divider: color(tokens.border).opacity(0.55),
             accent_soft: color(tokens.accent_soft_bg),
             tab_bar: color(tokens.tabbar_bg),
             scrim: color(tokens.modal_scrim),

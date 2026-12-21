@@ -1,6 +1,7 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+pub mod chrome;
 pub mod tokens;
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
