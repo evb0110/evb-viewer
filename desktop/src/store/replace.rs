@@ -581,11 +581,10 @@ fn journaled_replace(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn refused_chmod_does_not_fail_keep_destination_mode() {
         use std::os::unix::fs::PermissionsExt;
