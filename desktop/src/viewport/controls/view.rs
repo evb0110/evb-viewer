@@ -15,15 +15,19 @@ use gpui::{
 };
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-    let (message, error, percent) = update::notice(cx)?;
-    let row = match percent {
-        Some(value) => status::progress(id, message.clone(), Some((value.into(), 100.))),
-        None => status::outcome(id, message.clone(), error),
+    let status = update::panel_status(cx)?;
+    let row = match status.percent {
+        Some(value) => status::progress(id, status.text.clone(), Some((value.into(), 100.))),
+        None => status::outcome(id, status.text.clone(), status.error),
     };
     Some(
-        row.text_color(if error { theme.warning } else { theme.text })
-            .whitespace_normal()
-            .child(message),
+        row.text_color(if status.error {
+            theme.warning
+        } else {
+            theme.text
+        })
+        .whitespace_normal()
+        .child(status.text),
     )
 }
 
@@ -1428,47 +1432,109 @@ impl Viewer {
         )
     }
 
-    pub(crate) fn update_toast(
-        active_viewer: Option<gpui::Entity<Viewer>>,
-        cx: &App,
-    ) -> Option<ToastItem> {
-        let (message, error, percent) = update::notice(cx)?;
-        let tone = if error {
-            ToastTone::Error
-        } else {
-            ToastTone::Info
-        };
-        let lifetime = if percent.is_some() {
-            ToastLifetime::Persistent
-        } else if error {
-            ToastLifetime::Failure
-        } else {
-            ToastLifetime::Default
-        };
-        let mut item = ToastItem::new("app-update", tone, message.clone()).lifetime(lifetime);
-        if error {
-            item = item.details(message.clone()).copy_text(message);
+    pub(crate) fn update_toast(dialog_open: bool, cx: &App) -> Option<ToastItem> {
+        // Never sit an update toast above the Updates modal.
+        if dialog_open {
+            return None;
         }
-        if update::supported(cx)
-            && let Some(viewer) = active_viewer
-        {
-            let weak = viewer.downgrade();
-            item = item.action(
+        let toast = update::toast(cx)?;
+        let seq = toast.seq;
+        let id = format!("app-update-{seq}");
+        let strings = &cx.global::<Settings>().active.strings;
+        let mut item = match toast.kind {
+            update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
+                id,
+                ToastTone::Info,
+                strings.text("updates.availableTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.offerDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Persistent)
+            .action(
                 ToastAction::new(
-                    "show-updates",
-                    text(cx, "settings.updates"),
-                    move |window, cx| {
-                        let _ = weak.update(cx, |viewer, cx| {
-                            if viewer.controls.dialog.is_none() {
-                                viewer.show_panel(Panel::Updates, window, cx);
-                            }
-                        });
-                    },
+                    "download-update",
+                    strings.text("updates.downloadAction").to_owned(),
+                    |_, cx| update::perform(update::Command::Download, cx),
                 )
                 .primary(),
-            );
-        }
-        item = item.on_dismiss(|_, cx| update::dismiss(cx));
+            ),
+            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
+                id,
+                ToastTone::Info,
+                strings.text("updates.readyTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.readyDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Default)
+            .action(
+                ToastAction::new(
+                    "install-update",
+                    strings.text("updates.installAction").to_owned(),
+                    |_, cx| update::perform(update::Command::Install, cx),
+                )
+                .primary(),
+            ),
+            update::UpdateToastKind::UpToDate { version } => ToastItem::new(
+                id,
+                ToastTone::Success,
+                strings.text("updates.upToDateTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.upToDateDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::Applied { version } => ToastItem::new(
+                id,
+                ToastTone::Success,
+                strings
+                    .text("updates.appliedTitle")
+                    .replace("{version}", &version),
+            )
+            .description(strings.text("updates.appliedDescription").to_owned())
+            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+                id,
+                ToastTone::Warning,
+                strings.text("updates.restartHeldTitle").to_owned(),
+            )
+            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .lifetime(ToastLifetime::Persistent),
+            update::UpdateToastKind::Error {
+                key,
+                version,
+                retry_download,
+            } => {
+                let description = update::format_error_text(key, version.as_deref(), strings);
+                let mut err = ToastItem::new(
+                    id,
+                    ToastTone::Error,
+                    strings.text("updates.errorTitle").to_owned(),
+                )
+                .description(description.clone())
+                .details(description.clone())
+                .copy_text(description)
+                .lifetime(ToastLifetime::Failure);
+                if retry_download {
+                    err = err.action(ToastAction::new(
+                        "retry-update-download",
+                        strings.text("common.retry").to_owned(),
+                        |_, cx| update::perform(update::Command::Download, cx),
+                    ));
+                }
+                err
+            }
+        };
+        item = item
+            .on_dismiss(move |_, cx| update::dismiss_toast(seq, cx))
+            .on_expire(move |cx| update::expire_toast(seq, cx));
         Some(item)
     }
 
@@ -2383,5 +2449,202 @@ mod tests {
             }
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn update_toasts_match_stable_actions_tones_and_never_overlap_modal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{
+            Command as UpdateCommand, Origin as UpdateOrigin, StateSummary, UpdateToastKind,
+            test_support,
+        };
+
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            // 1. UpToDate: Success tone, Default lifetime, ZERO actions (never "show-updates").
+            test_support::emit_toast(
+                UpdateToastKind::UpToDate {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                },
+                cx,
+            );
+            let up_to_date = Viewer::update_toast(false, cx).expect("up-to-date toast");
+            assert_eq!(up_to_date.tone, ToastTone::Success);
+            assert_eq!(up_to_date.lifetime, ToastLifetime::Default);
+            assert!(
+                up_to_date.actions.is_empty(),
+                "up-to-date toast must carry no action buttons"
+            );
+            assert!(
+                Viewer::update_toast(true, cx).is_none(),
+                "toast must never sit above an open Updates modal"
+            );
+
+            // 2. OfferAvailable: Persistent Info toast with primary Download action only.
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let offer = Viewer::update_toast(false, cx).expect("offer toast");
+            assert_eq!(offer.tone, ToastTone::Info);
+            assert_eq!(offer.lifetime, ToastLifetime::Persistent);
+            assert_eq!(offer.actions.len(), 1);
+            assert_eq!(offer.actions[0].id.as_ref(), "download-update");
+            assert!(offer.actions[0].primary);
+            assert!(Viewer::update_toast(true, cx).is_none());
+
+            // Opening Panel::Updates retires the offer toast so closing it does not revive it.
+            assert!(viewer.open_updates_dialog(window, cx));
+            assert!(viewer.updates_dialog_open());
+            assert_eq!(update::toast(cx), None);
+            viewer.close_updates_dialog(window, cx);
+            assert!(!viewer.updates_dialog_open());
+            assert!(Viewer::update_toast(false, cx).is_none());
+
+            // Clicking Download action triggers Command::Download.
+            test_support::emit_toast(
+                UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let offer = Viewer::update_toast(false, cx).expect("offer toast");
+            (offer.actions[0].on_click)(window, cx);
+            assert_eq!(test_support::performed(cx), vec![UpdateCommand::Download]);
+
+            // 3. ReadyToInstall: Info toast with primary Install action only.
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::ReadyToInstall {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let ready = Viewer::update_toast(false, cx).expect("ready toast");
+            assert_eq!(ready.tone, ToastTone::Info);
+            assert_eq!(ready.lifetime, ToastLifetime::Default);
+            assert_eq!(ready.actions.len(), 1);
+            assert_eq!(ready.actions[0].id.as_ref(), "install-update");
+            assert!(ready.actions[0].primary);
+            (ready.actions[0].on_click)(window, cx);
+            assert_eq!(
+                test_support::performed(cx),
+                vec![UpdateCommand::Download, UpdateCommand::Install]
+            );
+
+            // 4. Applied: Success toast, ZERO actions.
+            test_support::emit_toast(
+                UpdateToastKind::Applied {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                },
+                cx,
+            );
+            let applied = Viewer::update_toast(false, cx).expect("applied toast");
+            assert_eq!(applied.tone, ToastTone::Success);
+            assert!(applied.actions.is_empty());
+
+            // 5. RestartHeld: Persistent Warning toast, ZERO actions; dismiss cancels hold.
+            test_support::set_state(
+                StateSummary::Held {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::RestartHeld {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let held_toast = Viewer::update_toast(false, cx).expect("held toast");
+            assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
+            assert!(held_toast.actions.is_empty());
+            (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);
+            assert!(!update::held(cx));
+            assert_eq!(
+                test_support::summary(cx),
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                }
+            );
+
+            // 6. Errors: Failure lifetime, details + copy, Retry ONLY when retry_download is true.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    retry_download: false,
+                },
+                cx,
+            );
+            let check_err = Viewer::update_toast(false, cx).expect("check error toast");
+            assert_eq!(check_err.tone, ToastTone::Error);
+            assert_eq!(check_err.lifetime, ToastLifetime::Failure);
+            assert!(check_err.details.is_some());
+            assert!(check_err.copy_text.is_some());
+            assert!(check_err.actions.is_empty());
+
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::simulate_event(
+                evb_desktop::updates::Event::Refused(evb_updater::Refusal::Unavailable(
+                    "drop".into(),
+                )),
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                UpdateOrigin::Manual,
+                true,
+                false,
+                false,
+                cx,
+            );
+            let dl_err = Viewer::update_toast(false, cx).expect("download error toast");
+            assert_eq!(dl_err.tone, ToastTone::Error);
+            assert_eq!(dl_err.actions.len(), 1);
+            assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
+            assert!(!dl_err.actions[0].primary);
+
+            // 7. Settings Updates section renders cleanly across states with inline controls.
+            viewer.open_settings_page(window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(StateSummary::Checking, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 55,
+                },
+                cx,
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+        });
     }
 }

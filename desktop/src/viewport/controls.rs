@@ -151,7 +151,6 @@ struct Dialog {
     deferred: Option<bool>,
 }
 
-#[derive(Default)]
 pub(super) struct Controls {
     dialog: Option<Dialog>,
     /// The view's one anchored menu: the application, tab and page menus (C3).
@@ -171,9 +170,27 @@ pub(super) struct Controls {
     combine_page: Option<combine::CombinePage>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
+    /// Persistent focus handle for the status-bar update control so keyboard
+    /// focus is preserved across idle/checking/available/ready swaps.
+    update_status_focus: FocusHandle,
 }
 
 impl Controls {
+    pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
+        Self {
+            dialog: None,
+            menu: None,
+            menu_stale: false,
+            app_menu_at: None,
+            picker: false,
+            error: None,
+            closing: None,
+            settings_page: None,
+            combine_page: None,
+            recent_search: None,
+            update_status_focus: cx.focus_handle(),
+        }
+    }
     /// A file picker of this view is open (M18's insert and extract pickers).
     pub(super) fn set_picker(&mut self, open: bool) {
         self.picker = open;
@@ -723,6 +740,9 @@ impl Viewer {
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog takes over from an open menu.
         self.close_menu(window, cx);
+        if matches!(panel, Panel::Updates) {
+            update::clear_offer_toast(cx);
+        }
         // Replacing a dialog (for example, Recents with Clear Recent) must
         // return to the original control, not the newly retired dialog.
         let previous = self
@@ -748,6 +768,35 @@ impl Viewer {
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    pub(crate) fn updates_dialog_open(&self) -> bool {
+        self.controls
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::Updates))
+    }
+
+    pub(crate) fn open_updates_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.updates_dialog_open() {
+            update::clear_offer_toast(cx);
+            return true;
+        }
+        if self.controls.dialog.is_some() {
+            return false;
+        }
+        self.show_panel(Panel::Updates, window, cx);
+        true
+    }
+
+    pub(crate) fn close_updates_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.updates_dialog_open() {
+            self.dismiss(window, cx);
+        }
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
