@@ -222,7 +222,10 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
             closed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.clone(), vec![page]);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
         edits.import(vec![], &revision).unwrap();
