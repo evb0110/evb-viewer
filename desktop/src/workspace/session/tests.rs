@@ -1,37 +1,41 @@
 use super::*;
+use crate::{field, shell::settings::Settings};
+use gpui::AppContext;
+
+fn test_session(cx: &mut App) -> Options {
+    cx.set_global(Settings::load(None));
+    crate::application::install_test_workspace(cx);
+    crate::assistant::runtime::install_with(None, true, vec![], cx);
+    let options = Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    install(
+        None,
+        None,
+        Recent::load(None, false).unwrap(),
+        options.clone(),
+        (900., 672.),
+        cx,
+    );
+    options
+}
 
 /// Hold the destination's durable write open. During that interval the two
 /// windows refer to one tab, so neither may dispatch edits to its own view.
 #[gpui::test]
 fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui::TestAppContext) {
-    use crate::{field, shell::settings::Settings};
-    use gpui::AppContext;
-
     let root = crate::store::testing::scratch("moving-tab");
     let (sender, writes) = mpsc::channel();
     cx.update(|cx| {
-        cx.set_global(Settings::load(None));
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            None,
-            None,
-            Recent::load(None, false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
+        let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
@@ -110,5 +114,72 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         cx.simulate_keystrokes(owner.into(), "y");
         assert_eq!(editor(owner, cx), (true, format!("{draft}y")));
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The combined output reached the store, but the reader could not acquire its first grant.
+#[gpui::test]
+fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("combine-access");
+    let output = root.join("engine.pdf");
+    let held = root.join("held.pdf");
+    std::fs::write(&output, b"%PDF-1.4\n").unwrap();
+    let working = cx.update(|cx| {
+        let options = test_session(cx);
+        let name = root.join("Combined.pdf");
+        let edits =
+            PilotEdit::generated_in(&Store::open(&root).unwrap(), name.clone(), &output).unwrap();
+        let shared = document::recovered(name, edits, Default::default(), cx);
+        let working = shared.read(cx).view_path();
+        std::fs::rename(&working, &held).unwrap();
+        let seed = Seed::of(crate::viewport::TabSeed {
+            shared: Some(shared),
+            ..Default::default()
+        });
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+        working
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let tab = handle
+        .update(cx, |w, _, cx| {
+            let (active, tabs) = w.agent_tabs();
+            let viewer = tabs
+                .into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap()
+                .3;
+            let tab = viewer.read(cx);
+            assert!(tab.settled() && !tab.opened_ok());
+            assert_eq!(tab.title(cx), "Combined.pdf");
+            assert!(tab.unsaved(cx) && !tab.vacant());
+            viewer.clone()
+        })
+        .unwrap();
+
+    let save_as = if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    };
+    cx.simulate_keystrokes(handle.into(), save_as);
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+
+    // Dismiss and choose Save in the regular close prompt. Cancelling the
+    // picker keeps the same tab until the reader explicitly discards it.
+    cx.simulate_keystrokes(handle.into(), "escape down enter");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| tab.read(cx).unsaved(cx)));
+    std::fs::rename(&held, &working).unwrap();
+    cx.simulate_keystrokes(handle.into(), "escape up enter");
+    assert_eq!(
+        handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
+        1
+    );
+    assert!(!working.exists());
     std::fs::remove_dir_all(root).unwrap();
 }

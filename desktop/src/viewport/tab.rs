@@ -237,17 +237,18 @@ impl Viewer {
             viewer.tab.history = view.history.clone();
         }
         if let Some(path) = &path {
+            let source = shared
+                .as_ref()
+                .map_or_else(|| path.clone(), |s| s.read(cx).destination());
             viewer.tab.restoring = Some(TabState {
-                source_ref: Some(
-                    shared
-                        .as_ref()
-                        .map_or_else(|| path.clone(), |s| s.read(cx).destination())
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
-                file_name: path
+                source_ref: Some(source.to_string_lossy().into_owned()),
+                file_name: source
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned()),
+                requires_save_as_on_first_save: shared
+                    .as_ref()
+                    .filter(|s| s.read(cx).requires_save_as)
+                    .map(|_| true),
                 current_page: view.as_ref().map(|v| v.page as u64),
                 zoom: view.as_ref().map(|v| match v.zoom {
                     Zoom::Manual(z) => z,
@@ -270,7 +271,17 @@ impl Viewer {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
         } else if let Some(path) = path {
-            viewer.open(path, cx);
+            // A newly generated PDF already has a complete working revision. Its first
+            // view owns that output even if the reader cannot open it. Restored and
+            // transferred views carry a pending view and join only after a successful read.
+            if viewer.tab.pending_view.is_none()
+                && let Some(shared) = viewer.owner().cloned()
+                && shared.read(cx).requires_save_as
+                && shared.read(cx).dirty()
+            {
+                viewer.bind_owner(shared, cx);
+            }
+            viewer.start_open(path, cx);
         } else {
             viewer.tab.settled = true;
         }
@@ -285,6 +296,10 @@ impl Viewer {
 
     pub fn shared(&self) -> Option<&Entity<SharedDocument>> {
         self.tab.shared.as_ref().filter(|_| self.tab.attached)
+    }
+
+    pub(super) fn retained_output(&self) -> bool {
+        self.document.is_none() && self.shared().is_some()
     }
 
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
@@ -456,13 +471,21 @@ impl Viewer {
         }
     }
 
+    fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
+        shared.update(cx, |shared, _| shared.attach());
+        self.tab.generation = shared.read(cx).generation;
+        self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        self.tab.shared = Some(shared);
+        self.tab.attached = true;
+    }
+
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
     /// restored session or a moved tab), else the recent position, else the defaults.
     pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
         let Some(document) = &self.document else {
             return;
         };
-        if !self.tab.attached {
+        if !self.tab.attached || !self.tab.opened_ok {
             let grant = document.grant.clone();
             let from_disk = std::mem::take(&mut self.tab.from_disk);
             let shared = self
@@ -480,17 +503,15 @@ impl Viewer {
                 });
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
-                shared.attach();
                 shared.import(cx);
             });
-            self.tab.generation = shared.read(cx).generation;
-            self.tab._observe =
-                Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
-            self.tab.shared = Some(shared);
-            self.tab.attached = true;
+            let explicit = !self.tab.attached && self.tab.pending_view.is_none();
+            if !self.tab.attached {
+                self.bind_owner(shared, cx);
+            }
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
-            if self.tab.pending_view.is_none() {
+            if explicit {
                 if let Some(view) = session::reading_view(&grant.path, cx)
                     && view.page_count == self.pages().len()
                     && (1..=view.page_count).contains(&view.current_page)
@@ -543,9 +564,9 @@ impl Viewer {
         }
         self.tab.restoring = None;
         self.tab.reopening = false;
+        self.tab.opened_ok = true;
         if !self.tab.settled {
             self.tab.settled = true;
-            self.tab.opened_ok = true;
             cx.emit(TabEvent::Ready { ok: true });
         }
     }
@@ -584,7 +605,11 @@ impl Viewer {
             // M18: the pages may have moved since the bytes this view read.
             let moved = shared.read(cx).moves_since(self.tab.generation);
             self.tab.generation = generation;
-            self.reopen(path, moved, cx);
+            if self.retained_output() {
+                self.start_open(path, cx);
+            } else {
+                self.reopen(path, moved, cx);
+            }
         }
         self.scan_take_output(cx);
         cx.notify();
