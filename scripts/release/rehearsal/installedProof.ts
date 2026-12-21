@@ -39,7 +39,7 @@ export async function opened(reader: TInstalledReader, version: string, source?:
     await waitUntil(
         'installed reader window for ' + version,
         async () => {
-            const pid = await reader.keys();
+            const pid = await reader.readyPid();
             if (!pid || pid === previousPid) {
                 return false;
             }

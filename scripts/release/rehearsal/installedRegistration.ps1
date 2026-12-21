@@ -1,4 +1,4 @@
-param([string]$Executable, [string]$Version)
+param([string]$Executable, [string]$Version, [string]$Uninstaller)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:EVB_RELEASE_DESKTOP -ne 'rehearsal' -or $env:EVB_RELEASE_DRY_RUN -ne 'true') {
@@ -13,7 +13,6 @@ $install = "HKCU:\Software\$id"
 $remove = "$uninstallRoot\$id"
 $combine = 'HKCU:\Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf'
 $root = Split-Path -Parent $Executable
-$uninstaller = Join-Path $root 'Uninstall EVB Viewer Next.exe'
 
 # Clean hosted account. No Electron registration before, during or after Next.
 foreach ($path in @("HKCU:\Software\$legacy", "$uninstallRoot\$legacy", $combine)) {
@@ -31,7 +30,7 @@ foreach ($ext in 'pdf','djvu','djv','jp2') {
 }
 
 if ($Version -eq 'absent') {
-    foreach ($path in @($install, $remove, $Executable, $uninstaller)) {
+    foreach ($path in @($install, $remove, $Executable, $Uninstaller)) {
         if (Test-Path -LiteralPath $path) { throw "Unexpected installation at $path" }
     }
     exit 0
@@ -40,8 +39,8 @@ if ($Version -eq 'absent') {
 $info = Get-Item -LiteralPath $remove
 if ((Get-Item -LiteralPath $install).GetValue('InstallLocation') -ne $root -or
     $info.GetValue('DisplayVersion') -ne $Version -or
-    $info.GetValue('UninstallString') -ne ('"' + $uninstaller + '" /currentuser') -or
-    $info.GetValue('QuietUninstallString') -ne ('"' + $uninstaller + '" /currentuser /S') -or
-    !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+    $info.GetValue('UninstallString') -ne ('"' + $Uninstaller + '" /currentuser') -or
+    $info.GetValue('QuietUninstallString') -ne ('"' + $Uninstaller + '" /currentuser /S') -or
+    !(Test-Path -LiteralPath $Uninstaller -PathType Leaf)) {
     throw 'Incorrect per-user install directory, version or uninstall registration'
 }
