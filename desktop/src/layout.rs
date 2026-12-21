@@ -11,12 +11,16 @@
 //! scroll segments are not ported: scroll offsets are `f64` here, so the
 //! viewport origin of a very long document stays exact without them (W1).
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// The frame around and between pages, in layout units at scale 1.
 pub const GUTTER: f64 = 20.0;
 pub const ZOOM_MIN: f64 = 0.1;
 pub const ZOOM_MAX: f64 = 10.0;
 const ZOOM_STEP: f64 = 0.25;
+/// Maximum width-equalization scale factor (`PAGE_WIDTH_EQUALIZATION_MAX_FACTOR` in Stable).
+pub const EQUALIZE_MAX_FACTOR: f64 = 8.0;
+pub const EQUALIZE_MIN_FACTOR: f64 = 1.0 / EQUALIZE_MAX_FACTOR;
 
 /// `Math.min(Math.max(value, low), high)`: unlike `f64::clamp` it never
 /// panics when `low > high`, and then yields `high`, as the TypeScript does.
@@ -158,6 +162,7 @@ pub fn step_zoom(scale: f64, direction: i8) -> f64 {
 /// continuous scroll the widest page fits, so no page overflows.
 /// Facing rows fit their two pages and the gutter between them
 /// (`resolvePdfFitWidthDimensions`).
+#[cfg(test)]
 pub fn fit_width_scale(
     widths: &[f64],
     page: usize,
@@ -219,6 +224,343 @@ pub fn fit_height_scale(height: f64, raw_height: f64) -> f64 {
         clamp_fit_scale(available / height)
     } else {
         1.0
+    }
+}
+
+/// Lower median of positive finite page widths, matching Stable's
+/// `resolveEqualizationReferenceWidth` (`normalizePageMetrics.ts`, L06).
+pub fn equalization_reference_width(widths: &[f64]) -> f64 {
+    let mut positive: Vec<f64> = widths
+        .iter()
+        .copied()
+        .filter(|width| width.is_finite() && *width > 0.0)
+        .collect();
+    if positive.is_empty() {
+        return 0.0;
+    }
+    positive.sort_by(f64::total_cmp);
+    positive[(positive.len() - 1) / 2]
+}
+
+/// Per-page scale factor for width equalization (`equalizePageMetricToReferenceWidth`, L06).
+pub fn equalization_scale(width: f64, reference_width: f64) -> f64 {
+    if !reference_width.is_finite() || reference_width <= 0.0 || !width.is_finite() || width <= 0.0
+    {
+        return 1.0;
+    }
+    clamp(
+        reference_width / width,
+        EQUALIZE_MIN_FACTOR,
+        EQUALIZE_MAX_FACTOR,
+    )
+}
+
+/// Returns equalized `(width, height)` page dimensions and per-page scale factors
+/// using the lower median of known positive widths, clamped to `[1/8, 8]` (L06).
+pub fn equalize_page_sizes(pages: &[(f64, f64)]) -> (Vec<(f64, f64)>, Vec<f64>) {
+    let widths: Vec<f64> = pages.iter().map(|page| page.0).collect();
+    let reference = equalization_reference_width(&widths);
+    let mut sizes = Vec::with_capacity(pages.len());
+    let mut scales = Vec::with_capacity(pages.len());
+    for &(width, height) in pages {
+        let factor = equalization_scale(width, reference);
+        sizes.push((width * factor, height * factor));
+        scales.push(factor);
+    }
+    (sizes, scales)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MetricsKey {
+    document_id: u64,
+    pages_generation: u64,
+    rotation: u16,
+    equalize_widths: bool,
+    view_mode: ViewMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GeometryKey {
+    metrics: MetricsKey,
+    continuous: bool,
+    row_start: usize,
+    scale_bits: u64,
+    viewport_w_bits: u64,
+    viewport_h_bits: u64,
+    scale_factor_bits: u32,
+    nav_top_inset_bits: u64,
+}
+
+/// Constant-time (O(1) on cache hit) layout and fit-scale cache for large documents
+/// (V-R12, L06). Precomputes turned/equalized page metrics and per-shape widest row
+/// widths once per `(document, pages_generation, rotation, equalize_widths, view_mode)`,
+/// and reuses `Arc<Geometry>` across scroll, rest, and tile-arrival frames.
+#[derive(Default)]
+pub struct LayoutCache {
+    metrics_key: Option<MetricsKey>,
+    sizes: Vec<(f64, f64)>,
+    page_scales: Vec<f64>,
+    /// Widest base row width for each column count `(columns, widest_width)` in first-seen order.
+    fit_width_shapes: Vec<(usize, f64)>,
+    geometry_key: Option<GeometryKey>,
+    geometry: Option<Arc<Geometry>>,
+}
+
+impl LayoutCache {
+    pub fn clear(&mut self) {
+        self.metrics_key = None;
+        self.sizes.clear();
+        self.page_scales.clear();
+        self.fit_width_shapes.clear();
+        self.geometry_key = None;
+        self.geometry = None;
+    }
+
+    fn ensure_metrics(
+        &mut self,
+        document_id: u64,
+        pages_generation: u64,
+        pages: &[PageBox],
+        rotation: u16,
+        equalize_widths: bool,
+        view_mode: ViewMode,
+    ) -> MetricsKey {
+        let key = MetricsKey {
+            document_id,
+            pages_generation,
+            rotation,
+            equalize_widths,
+            view_mode,
+        };
+        if self.metrics_key == Some(key) && self.sizes.len() == pages.len() {
+            return key;
+        }
+        let raw: Vec<(f64, f64)> = pages
+            .iter()
+            .map(|page| page.turned_size(rotation))
+            .collect();
+        let (sizes, page_scales) = if equalize_widths {
+            equalize_page_sizes(&raw)
+        } else {
+            let ones = vec![1.0; raw.len()];
+            (raw, ones)
+        };
+        let total = sizes.len();
+        let mut shapes: Vec<(usize, f64)> = Vec::new();
+        for (start, end) in view_mode.rows(total) {
+            let columns = end - start + 1;
+            let width: f64 = (start..=end)
+                .map(|p| sizes[p - 1].0)
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .sum();
+            if width <= 0.0 {
+                continue;
+            }
+            match shapes.iter_mut().find(|(shape, _)| *shape == columns) {
+                Some((_, widest)) => *widest = widest.max(width),
+                None => shapes.push((columns, width)),
+            }
+        }
+        self.sizes = sizes;
+        self.page_scales = page_scales;
+        self.fit_width_shapes = shapes;
+        self.metrics_key = Some(key);
+        self.geometry_key = None;
+        self.geometry = None;
+        key
+    }
+
+    /// Ensures cached page metrics and per-page equalization scale factors are
+    /// up to date for the current document state.
+    pub fn prepare_metrics(
+        &mut self,
+        document_id: u64,
+        pages_generation: u64,
+        pages: &[PageBox],
+        rotation: u16,
+        equalize_widths: bool,
+        view_mode: ViewMode,
+    ) {
+        self.ensure_metrics(
+            document_id,
+            pages_generation,
+            pages,
+            rotation,
+            equalize_widths,
+            view_mode,
+        );
+    }
+
+    /// Per-page equalization scale factor for one-based `page` (`1.0` when equalization is off).
+    pub fn page_scale(&self, page: usize) -> f64 {
+        page.checked_sub(1)
+            .and_then(|index| self.page_scales.get(index).copied())
+            .unwrap_or(1.0)
+    }
+
+    /// O(1) continuous or paged fit-width scale using the cached page metrics and shape maxima.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_width_scale(
+        &mut self,
+        document_id: u64,
+        pages_generation: u64,
+        pages: &[PageBox],
+        rotation: u16,
+        equalize_widths: bool,
+        page: usize,
+        raw_width: f64,
+        continuous: bool,
+        view_mode: ViewMode,
+    ) -> f64 {
+        self.ensure_metrics(
+            document_id,
+            pages_generation,
+            pages,
+            rotation,
+            equalize_widths,
+            view_mode,
+        );
+        let total = self.sizes.len();
+        let row_width = |(start, end): (usize, usize)| -> f64 {
+            (start..=end)
+                .map(|p| self.sizes.get(p - 1).map_or(0.0, |s| s.0))
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .sum()
+        };
+        let available_for = |columns: usize| raw_width - GUTTER * (columns as f64 + 1.0);
+        let current = if total == 0 {
+            (1, 1)
+        } else {
+            view_mode.row_bounds(page, total)
+        };
+        let mut available = available_for(current.1 - current.0 + 1);
+        let mut base = if total == 0 { 0.0 } else { row_width(current) };
+        if continuous {
+            for &(columns, width) in &self.fit_width_shapes {
+                let candidate = available_for(columns);
+                if candidate <= 0.0 {
+                    continue;
+                }
+                if available <= 0.0 || candidate / width < available / base {
+                    available = candidate;
+                    base = width;
+                }
+            }
+        }
+        if base > 0.0 && available > 0.0 {
+            clamp_fit_scale(available / base)
+        } else {
+            1.0
+        }
+    }
+
+    /// O(1) fit-height scale for the row containing `page` using the cached page metrics.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_height_scale(
+        &mut self,
+        document_id: u64,
+        pages_generation: u64,
+        pages: &[PageBox],
+        rotation: u16,
+        equalize_widths: bool,
+        page: usize,
+        raw_height: f64,
+        view_mode: ViewMode,
+    ) -> f64 {
+        self.ensure_metrics(
+            document_id,
+            pages_generation,
+            pages,
+            rotation,
+            equalize_widths,
+            view_mode,
+        );
+        let total = self.sizes.len();
+        let (first, last) = view_mode.row_bounds(page, total);
+        let height = self
+            .sizes
+            .get(first.max(1) - 1..last.min(total))
+            .unwrap_or_default()
+            .iter()
+            .map(|size| size.1)
+            .fold(0.0, f64::max);
+        fit_height_scale(height, raw_height)
+    }
+
+    /// Returns a cached `Arc<Geometry>` when the layout inputs are unchanged (O(1) at rest
+    /// and during scroll), rebuilding only on zoom, viewport, rotation, mode, or page changes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn geometry(
+        &mut self,
+        document_id: u64,
+        pages_generation: u64,
+        pages: &[PageBox],
+        rotation: u16,
+        equalize_widths: bool,
+        view_mode: ViewMode,
+        continuous: bool,
+        page: usize,
+        scale: f64,
+        viewport: (f64, f64),
+        scale_factor: f32,
+        navigation_top_inset: f64,
+    ) -> Arc<Geometry> {
+        let metrics = self.ensure_metrics(
+            document_id,
+            pages_generation,
+            pages,
+            rotation,
+            equalize_widths,
+            view_mode,
+        );
+        let (first, last) = view_mode.row_bounds(page, self.sizes.len());
+        let row_start = if continuous { 0 } else { first };
+        let key = GeometryKey {
+            metrics,
+            continuous,
+            row_start,
+            scale_bits: scale.to_bits(),
+            viewport_w_bits: viewport.0.to_bits(),
+            viewport_h_bits: viewport.1.to_bits(),
+            scale_factor_bits: scale_factor.to_bits(),
+            nav_top_inset_bits: navigation_top_inset.to_bits(),
+        };
+        if self.geometry_key == Some(key)
+            && let Some(cached) = &self.geometry
+        {
+            return Arc::clone(cached);
+        }
+        let (shown, effective_mode) = if continuous {
+            (self.sizes.clone(), view_mode)
+        } else {
+            let row = self
+                .sizes
+                .get(first.max(1) - 1..last.min(self.sizes.len()))
+                .unwrap_or_default()
+                .to_vec();
+            let mode = if row.len() > 1 {
+                ViewMode::Facing
+            } else {
+                ViewMode::Single
+            };
+            (row, mode)
+        };
+        let built = Arc::new(Geometry::layout(&LayoutInput {
+            pages: shown,
+            scale,
+            gap: GUTTER,
+            scale_row_gap: continuous,
+            padding: GUTTER,
+            round_step: Some(1.0 / f64::from(scale_factor)),
+            viewport_width: viewport.0,
+            viewport_height: viewport.1,
+            padding_inline: GUTTER,
+            navigation_top_inset,
+            view_mode: effective_mode,
+        }));
+        self.geometry_key = Some(key);
+        self.geometry = Some(Arc::clone(&built));
+        built
     }
 }
 
@@ -1413,5 +1755,125 @@ mod tests {
                 &what,
             );
         }
+    }
+
+    #[test]
+    fn equalize_page_sizes_uses_lower_median_and_clamps_to_one_eighth_through_eight() {
+        // Mixed-size fixture: 2 standard US Letter pages (612x792), 1 narrow slip (306x792),
+        // 1 oversized scan (6120x7920 = 10x), and 1 tiny label (50x50 = 12.24x smaller).
+        // Sorted widths: [50, 306, 612, 612, 6120] -> lower median index (5-1)/2 = 2 -> 612.
+        let pages = [
+            (612.0, 792.0),
+            (306.0, 792.0),
+            (612.0, 792.0),
+            (6120.0, 7920.0),
+            (50.0, 50.0),
+        ];
+        let (sizes, scales) = equalize_page_sizes(&pages);
+        close(scales[0], 1.0, "standard page keeps 1.0");
+        close(scales[1], 2.0, "half-width page scales 2x to match median");
+        close(scales[2], 1.0, "second standard page keeps 1.0");
+        close(
+            scales[3],
+            EQUALIZE_MIN_FACTOR,
+            "10x oversized scan clamps at 1/8",
+        );
+        close(scales[4], EQUALIZE_MAX_FACTOR, "tiny page clamps at 8x");
+
+        close(sizes[0].0, 612.0, "p1 width");
+        close(sizes[1].0, 612.0, "p2 equalized width");
+        close(sizes[1].1, 1584.0, "p2 preserves aspect ratio");
+        close(sizes[3].0, 765.0, "p4 clamped 6120 * 1/8");
+        close(sizes[4].0, 400.0, "p5 clamped 50 * 8");
+
+        // Even count picks lower median (index (4-1)/2 = 1), matching normalizePageMetrics.ts.
+        close(
+            equalization_reference_width(&[400.0, 600.0, 1200.0, 2400.0]),
+            600.0,
+            "even count lower median",
+        );
+    }
+
+    #[test]
+    fn layout_cache_reuses_21601_page_geometry_and_matches_uncached_fit_width() {
+        let mut pages = Vec::with_capacity(21_601);
+        for index in 0..21_601 {
+            let width = if index % 1000 == 0 { 842.0 } else { 612.0 };
+            pages.push(PageBox {
+                view_box: [0.0, 0.0, width, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            });
+        }
+        let mut cache = LayoutCache::default();
+        let cached_fw =
+            cache.fit_width_scale(1, 1, &pages, 0, false, 1, 1000.0, true, ViewMode::Single);
+        let raw_widths: Vec<f64> = pages.iter().map(|p| p.turned_size(0).0).collect();
+        let uncached_fw = fit_width_scale(&raw_widths, 1, 1000.0, true, ViewMode::Single);
+        close(cached_fw, uncached_fw, "cached fit-width matches uncached");
+
+        let g1 = cache.geometry(
+            1,
+            1,
+            &pages,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            1,
+            cached_fw,
+            (1000.0, 800.0),
+            2.0,
+            0.0,
+        );
+        let g2 = cache.geometry(
+            1,
+            1,
+            &pages,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            500,
+            cached_fw,
+            (1000.0, 800.0),
+            2.0,
+            0.0,
+        );
+        assert!(
+            Arc::ptr_eq(&g1, &g2),
+            "continuous scroll across pages must reuse the cached Arc<Geometry> in O(1)"
+        );
+
+        // Enabling equalize_widths invalidates the cache and scales the 842 pt pages down to 612 pt.
+        let eq_fw = cache.fit_width_scale(1, 1, &pages, 0, true, 1, 1000.0, true, ViewMode::Single);
+        let g3 = cache.geometry(
+            1,
+            1,
+            &pages,
+            0,
+            true,
+            ViewMode::Single,
+            true,
+            1,
+            eq_fw,
+            (1000.0, 800.0),
+            2.0,
+            0.0,
+        );
+        assert!(
+            !Arc::ptr_eq(&g1, &g3),
+            "equalize_widths toggle invalidates cache"
+        );
+        close(
+            cache.page_scale(1),
+            612.0 / 842.0,
+            "page 1 (842 pt) equalizes down to median 612 pt",
+        );
+        close(cache.page_scale(2), 1.0, "median page keeps 1.0 scale");
+        assert!(
+            eq_fw > cached_fw,
+            "equalizing wider outlier pages increases continuous fit-width scale"
+        );
     }
 }

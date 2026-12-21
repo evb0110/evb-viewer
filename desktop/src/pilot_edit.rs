@@ -40,6 +40,9 @@ pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
 pub mod optimize;
+pub use kinds::{
+    AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_SCAN_PAGES,
+};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
@@ -432,8 +435,23 @@ impl PilotEdit {
     }
 
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
+    #[allow(dead_code)]
     pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
         kinds::read(path)
+    }
+
+    /// Reads annotations on a background worker with ED-36 page and record bounds so large
+    /// documents finish promptly and report incomplete inventory when capped.
+    pub fn read_annotations_bounded(
+        path: &Path,
+        total_pages: usize,
+    ) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
+        kinds::read_bounded(
+            path,
+            total_pages,
+            MAX_ANNOTATION_SCAN_PAGES,
+            MAX_ANNOTATION_RECORDS,
+        )
     }
 
     /// Whether the bytes' annotations have been read into the history, so editing can start.

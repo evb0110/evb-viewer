@@ -44,8 +44,8 @@ use crate::{
     engine::{self, Error, Reply},
     field,
     layout::{
-        self, Anchor, Geometry, LayoutInput, PageBox, Scroll, fit_height_scale, fit_width_scale,
-        page_transform, pixel_grid, read_edge_hold, step_zoom,
+        self, Anchor, Geometry, PageBox, Scroll, page_transform, pixel_grid, read_edge_hold,
+        step_zoom,
     },
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
@@ -161,6 +161,9 @@ struct Document {
     search: Option<(crate::search::Search, Task<()>)>,
     revision: Arc<str>,
     pages: Vec<PageBox>,
+    /// Bumped whenever `pages` changes in-place (for example when streamed exact
+    /// page sizes replace provisional page-1 sizes under V-R11).
+    pages_generation: u64,
     session: reader::Client,
     text: Layer,
     tiles: Tiles<Arc<RenderImage>>,
@@ -173,6 +176,8 @@ struct Document {
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
+    /// Background exact page-size resolution for large PDFs (V-R11).
+    _sizes_task: Option<Task<()>>,
     /// Printed labels from the reader's catalog (A15).
     labels: PageLabels,
 }
@@ -245,6 +250,108 @@ impl Source {
     }
 }
 
+/// Documents with more than this many pages open with page 1's dimensions as
+/// provisional sizes so first paint does not wait for a full page-tree scan (V-R11).
+const STREAM_PAGE_SIZES_THRESHOLD: usize = 64;
+
+enum PdfProbe {
+    Small,
+    Large { count: usize, first_page: PageBox },
+}
+
+fn page_box_from_viewer_page(page: &Value) -> Option<PageBox> {
+    let view = page["view"].as_array()?;
+    if view.len() != 4 {
+        return None;
+    }
+    let view_box = [
+        view[0].as_f64()?,
+        view[1].as_f64()?,
+        view[2].as_f64()?,
+        view[3].as_f64()?,
+    ];
+    if !view_box.iter().all(|v| v.is_finite())
+        || view_box[2] <= view_box[0]
+        || view_box[3] <= view_box[1]
+    {
+        return None;
+    }
+    let user_unit = page["userUnit"]
+        .as_f64()
+        .filter(|u| u.is_finite() && *u > 0.0)
+        .unwrap_or(1.0);
+    let rotation = layout::quarter(page["rotation"].as_i64().unwrap_or(0));
+    Some(PageBox {
+        view_box,
+        rotation,
+        user_unit,
+    })
+}
+
+fn wait_viewer_data(session: &mut Session, generation: u64, timeout: Duration) -> Option<Value> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        match session.next(left)? {
+            Ok(Reply::Opened | Reply::Released) => continue,
+            Ok(Reply::Data {
+                generation: reply_gen,
+                data: Some(data),
+                ..
+            }) if reply_gen == generation => return Some(data),
+            _ => return None,
+        }
+    }
+}
+
+/// Probes page count (and page 1 geometry for large PDFs) sparsely over the
+/// already-started view session so large PDFs paint page 1 without waiting for
+/// `readPageSizes` or `readCatalog` (V-R11). Returns `None` on zero-page,
+/// encrypted, or damaged PDFs so `engine::read_page_sizes` preserves exact
+/// error classification (including W05 `no-pages` and `encrypted`).
+fn probe_pdf_opening(session: &mut Session) -> Option<PdfProbe> {
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+    if !matches!(session.next(PROBE_TIMEOUT)?, Ok(Reply::Opened)) {
+        return None;
+    }
+    session
+        .read_viewer_data(1, json!({"kind": "document"}))
+        .ok()?;
+    let doc = wait_viewer_data(session, 1, PROBE_TIMEOUT)?;
+    let count = usize::try_from(doc["pageCount"].as_u64()?).ok()?;
+    if count == 0 {
+        return None;
+    }
+    if count <= STREAM_PAGE_SIZES_THRESHOLD {
+        session.set_generation_floor(0);
+        return Some(PdfProbe::Small);
+    }
+    session
+        .read_viewer_data(2, json!({"kind": "page", "pageNumber": 1}))
+        .ok()?;
+    let page = wait_viewer_data(session, 2, PROBE_TIMEOUT)?;
+    let first_page = page_box_from_viewer_page(&page)?;
+    session.set_generation_floor(0);
+    Some(PdfProbe::Large { count, first_page })
+}
+
+fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
+    sizes
+        .pages
+        .iter()
+        .map(|page| PageBox {
+            view_box: [
+                page.x_points,
+                page.y_points,
+                page.x_points + page.width_points,
+                page.y_points + page.height_points,
+            ],
+            rotation: layout::quarter(page.rotation),
+            user_unit: page.user_unit,
+        })
+        .collect()
+}
+
 pub struct Opened {
     grant: Grant,
     path: PathBuf,
@@ -282,7 +389,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, sizes_pending, read_catalog, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -295,32 +402,42 @@ impl Opened {
                     })
                     .collect::<Result<_, Error>>()?;
                 view.outline = Arc::new(opened.outline);
-                (Some(view), pages, opened.session)
+                (Some(view), pages, false, false, opened.session)
             } else {
-                let sizes = engine::read_page_sizes(&path)?;
-                let pages = sizes
-                    .pages
-                    .iter()
-                    .map(|page| PageBox {
-                        view_box: [
-                            page.x_points,
-                            page.y_points,
-                            page.x_points + page.width_points,
-                            page.y_points + page.height_points,
-                        ],
-                        rotation: layout::quarter(page.rotation),
-                        user_unit: page.user_unit,
-                    })
-                    .collect();
-                let session = Session::open(path.clone(), revision.clone())?;
-                (None, pages, session)
+                let mut session = Session::open(path.clone(), revision.clone())?;
+                match probe_pdf_opening(&mut session) {
+                    Some(PdfProbe::Large { count, first_page }) => {
+                        (None, vec![first_page; count], true, false, session)
+                    }
+                    Some(PdfProbe::Small) => {
+                        let sizes = engine::read_page_sizes(&path)?;
+                        let pages = page_boxes_from_sizes(&sizes);
+                        (None, pages, false, true, session)
+                    }
+                    None => {
+                        drop(session);
+                        let sizes = engine::read_page_sizes(&path)?;
+                        let pages = page_boxes_from_sizes(&sizes);
+                        let session = Session::open(path.clone(), revision.clone())?;
+                        (None, pages, false, true, session)
+                    }
+                }
             };
             grant.recheck()?;
-            readers.register(grant.clone(), revision.clone(), pages, djvu, session, lease)?
+            readers.register(
+                grant.clone(),
+                revision.clone(),
+                pages,
+                sizes_pending,
+                read_catalog,
+                djvu,
+                session,
+                lease,
+            )?
         };
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
-        let pages = reader.pages.clone();
+        let pages = reader.pages();
         Ok(Self {
             grant,
             path,
@@ -416,6 +533,7 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
     scroll: Scroll,
@@ -425,8 +543,15 @@ pub struct Viewer {
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
     page: usize,
+    /// Cached per-document metrics and `Arc<Geometry>` (V-R12, L06).
+    layout_cache: std::cell::RefCell<layout::LayoutCache>,
     /// The geometry of the last frame, the source of every anchor.
-    geometry: Option<Geometry>,
+    geometry: Option<Arc<Geometry>>,
+    /// Elapsed milliseconds of the most recent `prepare()` pass (V-R12 telemetry).
+    last_prepare_ms: f64,
+    /// Committed reading anchor preserved across a resize burst so intermediate
+    /// clamps near the end of a document do not drift the reading point (L03).
+    resize_anchor: Option<(usize, Anchor, Option<layout::EdgeHold>)>,
     viewport: (f64, f64),
     scale_factor: f32,
     /// Window origin of the page area, logical.
@@ -502,13 +627,17 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
             scroll_dir: (0, 1),
             page: 1,
+            layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
             geometry: None,
+            last_prepare_ms: 0.0,
+            resize_anchor: None,
             viewport: (0.0, 0.0),
             scale_factor: window.scale_factor(),
             origin: (0.0, TOOLBAR),
@@ -569,6 +698,14 @@ impl Viewer {
         })
         .detach();
         viewer.watch_visibility_probe(cx);
+        cx.observe_global::<Settings>(|viewer, cx| {
+            let equalize = cx.global::<Settings>().active.equalize_page_widths;
+            if equalize != viewer.equalize_widths {
+                viewer.set_equalize_widths(equalize);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.refresh_windows();
         viewer.defaults(cx);
         viewer.record(
@@ -742,6 +879,76 @@ impl Viewer {
             json!({"event": "opened", "document": id, "name": name, "pages": pages.len(),
             "pid": session.process_id(), "edits": self.options.edits.is_some()}),
         );
+        let page_count = pages.len();
+        let sizes_pending = reader.sizes_pending();
+        let sizes_task = if sizes_pending {
+            self.record(json!({
+                "event": "page-sizes-started",
+                "document": id,
+                "pages": page_count,
+                "provisional": true,
+            }));
+            let sizes_path = path.clone();
+            let shared_reader = reader.clone();
+            let job = cx.background_executor().spawn(async move {
+                let sizes = engine::read_page_sizes(&sizes_path);
+                let catalog = engine::read_pdf_catalog(&sizes_path).ok();
+                (sizes, catalog)
+            });
+            Some(cx.spawn(async move |this, cx| {
+                let (sizes, catalog) = job.await;
+                let _ = this.update(cx, |viewer, cx| {
+                    let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                        return;
+                    };
+                    match sizes {
+                        Ok(exact_sizes) => {
+                            let exact = page_boxes_from_sizes(&exact_sizes);
+                            if exact.len() == doc.pages.len() {
+                                shared_reader.set_exact_pages(exact.clone());
+                                if let Some(catalog) = catalog
+                                    && doc
+                                        .edits
+                                        .as_ref()
+                                        .and_then(|edits| edits.metadata().labels.as_ref())
+                                        .is_none()
+                                {
+                                    doc.labels = catalog.page_labels(exact.len());
+                                }
+                                let changed = doc.pages != exact;
+                                let count = exact.len();
+                                if changed {
+                                    let centre = viewer.centre();
+                                    viewer.relayout_around(centre, |viewer| {
+                                        if let Some(doc) = viewer.document.as_mut() {
+                                            doc.pages = exact;
+                                            doc.pages_generation =
+                                                doc.pages_generation.wrapping_add(1);
+                                        }
+                                    });
+                                    cx.notify();
+                                }
+                                viewer.record(json!({
+                                    "event": "page-sizes-complete",
+                                    "document": id,
+                                    "pages": count,
+                                    "changed": changed,
+                                }));
+                            }
+                        }
+                        Err(error) => {
+                            viewer.record(json!({
+                                "event": "page-sizes-failed",
+                                "document": id,
+                                "error": error.to_string(),
+                            }));
+                        }
+                    }
+                });
+            }))
+        } else {
+            None
+        };
         let search_path = path.clone();
         let edits = (matches!(source, Source::Pdf(_))
             && self.options.edits.is_none()
@@ -762,6 +969,7 @@ impl Viewer {
             search: None,
             revision: revision.into(),
             pages,
+            pages_generation: 0,
             session,
             tiles: Tiles::default(),
             rotated_stand_ins: std::collections::HashMap::new(),
@@ -772,10 +980,11 @@ impl Viewer {
             edits,
             changed_pages: Default::default(),
             _pump: pump,
+            _sizes_task: sizes_task,
             labels: reader
                 .catalog
                 .as_ref()
-                .map(|catalog| catalog.page_labels(reader.pages.len()))
+                .map(|catalog| catalog.page_labels(reader.page_count()))
                 .unwrap_or_default(),
         });
         let present = self
@@ -789,9 +998,11 @@ impl Viewer {
         self.page = reader
             .catalog
             .as_ref()
-            .and_then(|catalog| catalog.opening_page(reader.pages.len()))
+            .and_then(|catalog| catalog.opening_page(reader.page_count()))
             .unwrap_or(1);
+        self.layout_cache.borrow_mut().clear();
         self.geometry = None;
+        self.resize_anchor = None;
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
@@ -1077,7 +1288,9 @@ impl Viewer {
         self.closing.push(tiles);
         self.record(json!({"event": "closed", "document": id, "name": name}));
         self.status = Status::Empty;
+        self.layout_cache.borrow_mut().clear();
         self.geometry = None;
+        self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
         self.rail.clear();
@@ -1105,7 +1318,9 @@ impl Viewer {
         self.retired_stand_ins.append(&mut dropped_stand_ins);
         self.record(json!({"event": "closed", "document": id, "name": name, "reopen": true}));
         self.status = Status::Empty;
+        self.layout_cache.borrow_mut().clear();
         self.geometry = None;
+        self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
         self.rail.clear();
@@ -1128,7 +1343,9 @@ impl Viewer {
         self.ledger.set_hidden(true);
         crate::tiles::trim_allocator();
         self.status = Status::Empty;
+        self.layout_cache.borrow_mut().clear();
         self.geometry = None;
+        self.resize_anchor = None;
         self.planned.clear();
         self.ahead.clear();
         self.rail.clear();
@@ -1143,34 +1360,39 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
-    /// The scale a layout of the given viewport uses now.
+    fn layout_identity(&self) -> (u64, u64) {
+        self.document
+            .as_ref()
+            .map_or((0, 0), |doc| (doc.id, doc.pages_generation))
+    }
+
+    /// The scale a layout of the given viewport uses now (O(1) cached, V-R12 / L06).
     fn scale(&self, viewport: (f64, f64)) -> f64 {
         let pages = self.pages();
+        let (doc_id, pages_gen) = self.layout_identity();
         match self.zoom {
             Zoom::Manual(scale) => scale,
-            Zoom::FitWidth => {
-                let widths: Vec<f64> = pages
-                    .iter()
-                    .map(|page| page.turned_size(self.rotation).0)
-                    .collect();
-                fit_width_scale(
-                    &widths,
-                    self.page,
-                    viewport.0,
-                    self.continuous,
-                    self.view_mode,
-                )
-            }
-            Zoom::FitHeight => {
-                let (first, last) = self.row();
-                let height = pages
-                    .get(first.max(1) - 1..last.min(pages.len()))
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|page| page.turned_size(self.rotation).1)
-                    .fold(0.0, f64::max);
-                fit_height_scale(height, viewport.1)
-            }
+            Zoom::FitWidth => self.layout_cache.borrow_mut().fit_width_scale(
+                doc_id,
+                pages_gen,
+                pages,
+                self.rotation,
+                self.equalize_widths,
+                self.page,
+                viewport.0,
+                self.continuous,
+                self.view_mode,
+            ),
+            Zoom::FitHeight => self.layout_cache.borrow_mut().fit_height_scale(
+                doc_id,
+                pages_gen,
+                pages,
+                self.rotation,
+                self.equalize_widths,
+                self.page,
+                viewport.1,
+                self.view_mode,
+            ),
         }
     }
 
@@ -1181,39 +1403,37 @@ impl Viewer {
 
     /// The layout of the current state: every page in continuous mode, the
     /// current row alone (one page, or a facing pair) in paged mode.
-    fn layout(&self, viewport: (f64, f64), scale_factor: f32) -> Geometry {
+    /// Reuses a cached `Arc<Geometry>` whenever inputs are unchanged (V-R12).
+    fn layout(&self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let pages = self.pages();
-        let turned = |page: &PageBox| page.turned_size(self.rotation);
-        let (first, last) = self.row();
-        let (shown, view_mode): (Vec<(f64, f64)>, _) = if self.continuous {
-            (pages.iter().map(turned).collect(), self.view_mode)
+        let (doc_id, pages_gen) = self.layout_identity();
+        let scale = self.scale(viewport);
+        self.layout_cache.borrow_mut().geometry(
+            doc_id,
+            pages_gen,
+            pages,
+            self.rotation,
+            self.equalize_widths,
+            self.view_mode,
+            self.continuous,
+            self.page,
+            scale,
+            viewport,
+            scale_factor,
+            0.0,
+        )
+    }
+
+    fn set_equalize_widths(&mut self, equalize: bool) {
+        if equalize == self.equalize_widths {
+            return;
+        }
+        if self.geometry.is_some() {
+            let centre = self.centre();
+            self.relayout_around(centre, |viewer| viewer.equalize_widths = equalize);
         } else {
-            let row: Vec<(f64, f64)> = pages
-                .get(first.max(1) - 1..last.min(pages.len()))
-                .unwrap_or_default()
-                .iter()
-                .map(turned)
-                .collect();
-            let mode = if row.len() > 1 {
-                layout::ViewMode::Facing
-            } else {
-                layout::ViewMode::Single
-            };
-            (row, mode)
-        };
-        Geometry::layout(&LayoutInput {
-            pages: shown,
-            scale: self.scale(viewport),
-            gap: layout::GUTTER,
-            scale_row_gap: self.continuous,
-            padding: layout::GUTTER,
-            round_step: Some(1.0 / f64::from(scale_factor)),
-            viewport_width: viewport.0,
-            viewport_height: viewport.1,
-            padding_inline: layout::GUTTER,
-            navigation_top_inset: 0.0,
-            view_mode,
-        })
+            self.equalize_widths = equalize;
+        }
     }
 
     /// The page number of a geometry's page index.
@@ -1281,6 +1501,7 @@ impl Viewer {
             }
         };
         self.geometry = Some(geometry);
+        self.resize_anchor = None;
         self.rested = false;
     }
 
@@ -1311,6 +1532,7 @@ impl Viewer {
         self.scroll =
             geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
         self.geometry = Some(geometry);
+        self.resize_anchor = None;
         self.rested = false;
     }
 
@@ -1340,6 +1562,7 @@ impl Viewer {
         let geometry = self.layout(self.viewport, self.scale_factor);
         self.scroll = geometry.scroll_for_anchor(&anchor, None);
         self.geometry = Some(geometry);
+        self.resize_anchor = None;
         self.rested = false;
     }
 
@@ -1425,6 +1648,7 @@ impl Viewer {
             None,
         );
         self.geometry = Some(geometry);
+        self.resize_anchor = None;
         self.rested = false;
         true
     }
@@ -1439,6 +1663,9 @@ impl Viewer {
         let Some(geometry) = &self.geometry else {
             return;
         };
+        if dx != 0.0 || dy != 0.0 {
+            self.resize_anchor = None;
+        }
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         if !self.continuous {
             let (first, last) = self.row();
@@ -1706,6 +1933,7 @@ impl Viewer {
         read_notes: bool,
         cx: &mut Context<Self>,
     ) -> Frame {
+        let prepare_started = Instant::now();
         let viewport = (
             f64::from(f32::from(bounds.size.width)),
             f64::from(f32::from(bounds.size.height)),
@@ -1729,16 +1957,74 @@ impl Viewer {
                 self.scroll = geometry.scroll_for_anchor(&anchor, None);
                 self.geometry = Some(geometry);
             }
-        } else if viewport != self.viewport || scale_factor != self.scale_factor {
-            let centre = self.centre();
-            self.relayout_around(centre, |viewer| {
-                viewer.viewport = viewport;
-                viewer.scale_factor = scale_factor;
-            });
-            if self.zoom == Zoom::FitHeight {
-                // A07: the current row stays wholly framed as the chrome
-                // above or below the pages changes height.
-                self.position_page(self.page);
+        } else {
+            // Any scroll or navigation since the last frame commits a new
+            // reading point and ends any in-progress resize burst (L03).
+            if (self.scroll.left - self.last_scroll.left).abs() > 0.5
+                || (self.scroll.top - self.last_scroll.top).abs() > 0.5
+            {
+                self.resize_anchor = None;
+            }
+            if viewport != self.viewport || scale_factor != self.scale_factor {
+                // Capture the committed reading anchor once at the start of the
+                // resize burst so intermediate clamps near the end of a document
+                // do not drift the reading point when the window shrinks back (L03).
+                if self.resize_anchor.is_none()
+                    && let Some(before) = &self.geometry
+                {
+                    let focus = self.centre();
+                    let anchor = before.anchor_from_scroll(
+                        self.scroll,
+                        (
+                            focus.0 / before.viewport_width.max(1.0),
+                            focus.1 / before.viewport_height.max(1.0),
+                        ),
+                    );
+                    let hold = before
+                        .page_rects
+                        .get(anchor.page.saturating_sub(1))
+                        .and_then(|rect| {
+                            read_edge_hold(
+                                rect.top - self.scroll.top,
+                                rect.height,
+                                before.viewport_height,
+                                before.inset_top,
+                            )
+                        });
+                    let page = anchor
+                        .page
+                        .checked_sub(1)
+                        .map(|index| self.page_of(index))
+                        .unwrap_or(self.page);
+                    self.resize_anchor = Some((page, anchor, hold));
+                }
+                self.viewport = viewport;
+                self.scale_factor = scale_factor;
+                let geometry = self.layout(viewport, scale_factor);
+                self.scroll = match self.resize_anchor {
+                    Some((page, anchor, hold))
+                        if self.continuous || (self.row().0..=self.row().1).contains(&page) =>
+                    {
+                        geometry.scroll_for_anchor(
+                            &Anchor {
+                                page: self.geometry_page(page),
+                                ..anchor
+                            },
+                            hold,
+                        )
+                    }
+                    _ => geometry.scroll_for_anchor(
+                        &Anchor::page_start(self.geometry_page(self.page)),
+                        None,
+                    ),
+                };
+                self.geometry = Some(geometry);
+                self.rested = false;
+                if self.zoom == Zoom::FitHeight {
+                    // A07: the current row stays wholly framed as the chrome
+                    // above or below the pages changes height.
+                    self.position_page(self.page);
+                }
             }
         }
         let geometry = self.layout(viewport, scale_factor);
@@ -1822,7 +2108,9 @@ impl Viewer {
             self.plan(&placed, viewport, scale_factor);
             self.send_requests(cx);
         }
-        self.frame(&placed, bounds, scale_factor)
+        let frame = self.frame(&placed, bounds, scale_factor);
+        self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+        frame
     }
 
     /// The pages that meet the viewport, in device pixels.
@@ -1838,6 +2126,17 @@ impl Viewer {
         let Some((first, last)) = visibility.range else {
             return Vec::new();
         };
+        let (doc_id, pages_gen) = self.layout_identity();
+        let base_scale = self.scale(self.viewport);
+        self.layout_cache.borrow_mut().prepare_metrics(
+            doc_id,
+            pages_gen,
+            pages,
+            self.rotation,
+            self.equalize_widths,
+            self.view_mode,
+        );
+        let cache = self.layout_cache.borrow();
         let mut placed = Vec::new();
         for (index, rect) in geometry
             .page_rects
@@ -1858,10 +2157,11 @@ impl Viewer {
                     ((rect.top - scroll.top) * sf).round() as i64,
                 ),
                 raster: (grid.pixel_width, grid.pixel_height),
-                scale: self.scale(self.viewport) * sf,
+                scale: base_scale * cache.page_scale(page) * sf,
                 rotation: (page_box.rotation + self.rotation) % 360,
             });
         }
+        drop(cache);
         // The most visible page first: it gets its tiles first.
         if let Some(most) = visibility.most_visible {
             let most = self.page_of(most - 1);
@@ -2052,7 +2352,8 @@ impl Viewer {
             placed.iter().map(|p| p.page).min(),
             placed.iter().map(|p| p.page).max(),
         ) {
-            let scale = self.scale(self.viewport) * sf;
+            let base_scale = self.scale(self.viewport) * sf;
+            let cache = self.layout_cache.borrow();
             let targets: Vec<usize> = if dir_y < 0 {
                 (first.saturating_sub(budget_pages).max(1)..first)
                     .rev()
@@ -2072,7 +2373,7 @@ impl Viewer {
                     page,
                     origin: (origin_x, 0),
                     raster: (grid.pixel_width, grid.pixel_height),
-                    scale,
+                    scale: base_scale * cache.page_scale(page),
                     rotation: (page_box.rotation + self.rotation) % 360,
                 };
                 let visible = [
@@ -2472,7 +2773,9 @@ impl Viewer {
             "rotation": self.rotation,
             "continuous": self.continuous,
             "viewMode": format!("{:?}", self.view_mode),
+            "equalizeWidths": self.equalize_widths,
             "hand": self.hand,
+            "annotationInventory": self.shared().and_then(|shared| shared.read(cx).inventory().map(|inv| inv.to_json())),
             "label": document.labels.label(self.page),
             "thumbnails": self.rail.logged(),
             "rail": self.rail.logged_bounds(),
@@ -2502,6 +2805,7 @@ impl Viewer {
                 })
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
+            "prepareMs": (self.last_prepare_ms * 1000.0).round() / 1000.0,
             "notice": self.editor.notice_json(),
             // M18: the page list's selection and the open dialog.
             "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
@@ -3127,5 +3431,125 @@ mod tests {
         assert_eq!((r270.size(0).width.0, r270.size(0).height.0), (3, 2));
         let b270 = r270.as_bytes(0).unwrap();
         assert_eq!(&b270[3 * 4..4 * 4], &[10, 20, 30, 255]);
+    }
+
+    /// L03: growing a viewport near the end of a document clamps scroll, and
+    /// shrinking back within the same resize burst must return to the committed
+    /// reading point rather than keeping the intermediate clamp.
+    #[gpui::test]
+    fn resize_burst_near_document_end_returns_to_committed_reading_point(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 10];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+
+            let initial_bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
+            viewer.prepare(initial_bounds, 1.0, false, cx);
+            viewer.jump(9);
+            viewer.scroll_by(0.0, 250.0);
+            viewer.prepare(initial_bounds, 1.0, false, cx);
+            let committed_scroll = viewer.scroll;
+
+            // Grow the viewport so scroll.top is clamped at the document end.
+            let tall_bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(1500.)));
+            viewer.prepare(tall_bounds, 1.0, false, cx);
+            assert!(
+                viewer.scroll.top < committed_scroll.top - 50.0,
+                "tall viewport should clamp scroll.top near the end (was {}, now {})",
+                committed_scroll.top,
+                viewer.scroll.top
+            );
+
+            // Shrink back within the same burst: committed reading point must return.
+            viewer.prepare(initial_bounds, 1.0, false, cx);
+            assert!(
+                (viewer.scroll.top - committed_scroll.top).abs() < 1.0,
+                "expected return to committed scroll {}, got {}",
+                committed_scroll.top,
+                viewer.scroll.top
+            );
+
+            // A subsequent user scroll commits a new reading point.
+            viewer.scroll_by(0.0, -400.0);
+            viewer.prepare(initial_bounds, 1.0, false, cx);
+            let moved_scroll = viewer.scroll;
+            assert!(viewer.resize_anchor.is_none());
+            viewer.prepare(tall_bounds, 1.0, false, cx);
+            viewer.prepare(initial_bounds, 1.0, false, cx);
+            assert!(
+                (viewer.scroll.top - moved_scroll.top).abs() < 1.0,
+                "expected new committed scroll {}, got {}",
+                moved_scroll.top,
+                viewer.scroll.top
+            );
+        });
+    }
+
+    /// L06 + W25: `defaultViewMode` and `equalizePageWidths` load from Settings,
+    /// equalize mixed page widths around the lower median, and update live.
+    #[gpui::test]
+    fn default_view_mode_and_equalize_widths_load_from_settings_and_scale_mixed_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::settings::{PreferenceEdit, ViewMode as PrefViewMode};
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            Settings::set_preference(
+                PreferenceEdit::DefaultViewMode(PrefViewMode::FacingFirstSingle),
+                cx,
+            );
+            Settings::set_preference(PreferenceEdit::EqualizePageWidths(true), cx);
+            viewer.defaults(cx);
+            assert_eq!(viewer.view_mode, layout::ViewMode::FacingFirstSingle);
+            assert!(viewer.equalize_widths);
+
+            let narrow = PageBox {
+                view_box: [0.0, 0.0, 600.0, 800.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let wide = PageBox {
+                view_box: [0.0, 0.0, 1200.0, 1600.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![narrow, wide, narrow];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(1.0);
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(2000.)));
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geometry = viewer.geometry.clone().unwrap();
+            let placed = viewer.place_at(&geometry, viewer.scroll, 1.0);
+            let p1 = placed.iter().find(|p| p.page == 1).unwrap();
+            let p2 = placed.iter().find(|p| p.page == 2).unwrap();
+            assert_eq!(p1.raster.0, 600);
+            assert_eq!(
+                p2.raster.0, 600,
+                "wide page should equalize to median width 600"
+            );
+            assert!((p2.scale - 0.5).abs() < 1e-6);
+
+            // Disabling equalization live restores natural 1200 px width.
+            viewer.set_equalize_widths(false);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geometry = viewer.geometry.clone().unwrap();
+            let placed = viewer.place_at(&geometry, viewer.scroll, 1.0);
+            let p2_raw = placed.iter().find(|p| p.page == 2).unwrap();
+            assert_eq!(p2_raw.raster.0, 1200);
+            assert!((p2_raw.scale - 1.0).abs() < 1e-6);
+        });
     }
 }
