@@ -496,10 +496,15 @@ impl WorkspaceWindow {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
                 .unwrap_or(true)
         });
-        let activation = cx.observe_window_activation(window, |_, window, cx| {
+        let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
                 session::set_front(window.window_handle(), cx);
-                shell::menus(cx);
+                // Refresh the snapshot and defer menu rebuilding until this
+                // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
+                // synchronously here fails `front_handle.read(cx)` with a
+                // re-entrant borrow and falls back to the no-document menu set.
+                workspace.sync_menus(window, cx);
+                cx.defer(shell::menus);
             }
         });
         let restored = !model.tabs().is_empty();
@@ -611,6 +616,7 @@ impl WorkspaceWindow {
         }
         workspace.focus_active(window, cx);
         session::set_front(window.window_handle(), cx);
+        workspace.sync_menus(window, cx);
         if let Some(ready) = workspace.ready.take() {
             let _ = ready.send(());
         }
@@ -636,11 +642,18 @@ impl WorkspaceWindow {
                 workspace.on_tab_event(&id, event, window, cx)
             }
         });
-        let changes = cx.observe(&viewer, {
+        let changes = cx.observe_in(&viewer, window, {
             let id = id.clone();
-            move |workspace, _, cx| {
+            move |workspace, _, window, cx| {
                 workspace.check_kept_notice(&id, cx);
                 workspace.sync_toasts(cx);
+                if workspace
+                    .model
+                    .active_tab()
+                    .is_some_and(|active| *active == id)
+                {
+                    workspace.sync_menus(window, cx);
+                }
                 workspace.schedule_checkpoint(cx);
             }
         });
@@ -652,6 +665,7 @@ impl WorkspaceWindow {
         }
         self.record_activation(&id);
         self.sync_context(cx);
+        self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         id
@@ -764,6 +778,7 @@ impl WorkspaceWindow {
         self.record_activation(tab);
         self.focus_active(window, cx);
         self.sync_context(cx);
+        self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
@@ -1085,7 +1100,10 @@ impl WorkspaceWindow {
         };
         if self.menu_snapshot != next {
             self.menu_snapshot = next;
-            if window.is_window_active() {
+            let is_front = window.is_window_active()
+                || session::front(cx)
+                    .is_some_and(|front| front.window_id() == window.window_handle().window_id());
+            if is_front {
                 cx.defer(shell::menus);
             }
         }
@@ -1424,6 +1442,7 @@ impl WorkspaceWindow {
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
             self.focus_active(window, cx);
+            self.sync_menus(window, cx);
             return;
         }
         let seed = Seed::of(TabSeed {
@@ -1462,6 +1481,7 @@ impl WorkspaceWindow {
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
             self.focus_active(window, cx);
+            self.sync_menus(window, cx);
             return;
         }
         let mut seed = Seed::opened(Ok(opened));
@@ -1521,6 +1541,9 @@ impl WorkspaceWindow {
                     self.write_checkpoint_now(cx);
                 }
                 self.arrived(tab, ok, window, cx);
+                if self.model.active_tab().is_some_and(|active| active == tab) {
+                    self.sync_menus(window, cx);
+                }
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
@@ -2100,6 +2123,7 @@ impl WorkspaceWindow {
         }
         self.focus_active(window, cx);
         self.sync_context(cx);
+        self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         cx.notify();

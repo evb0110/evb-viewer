@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 
 private struct Titles: Decodable {
   let code, language, languageName, file, view, window, recent, close, settings: String
-  let edit, selectAll, pages, numberPages, applicationMenu: String
+  let edit, selectAll, pages, annotate, scanAndOcr, numberPages, applicationMenu: String
 }
 
 // A language or history change replaces the entire menu bar, including its
@@ -47,6 +47,10 @@ private struct MenuBar {
       && item(titles.selectAll, under: edit) != nil
       && item(titles.settings) != nil && item(titles.close, under: file) != nil
       && recent(titles, entry) != nil
+  }
+
+  func hasDocumentMenus(_ titles: Titles) -> Bool {
+    menu(titles.pages) != nil && menu(titles.annotate) != nil && menu(titles.scanAndOcr) != nil
   }
 }
 
@@ -169,9 +173,15 @@ extension Viewer {
     try require(opened.item["name"] as? String == name, "initial document")
     try await event("rest", after: opened.end)
     try prepareInput(app)
-    _ = try await ready("active reader with recent file") {
-      attribute(self.app, "AXFrontmost") as? Bool == true
-        && MenuBar(self.app)?.matches(first, entry) == true ? true : nil
+    // Right after opening a PDF (with zero toolbar clicks or other interaction),
+    // the live macOS menu bar must already expose Pages, Annotate, and Scan & OCR.
+    _ = try await ready("active reader with document menus and recent file") {
+      guard attribute(self.app, "AXFrontmost") as? Bool == true,
+        let bar = MenuBar(self.app),
+        bar.matches(first, entry),
+        bar.hasDocumentMenus(first)
+      else { return nil as Bool? }
+      return true
     }
     try await pressMenu(first.settings) { $0.item(first.settings) }
     for (index, labels) in (titles + [first]).enumerated() {
@@ -199,6 +209,9 @@ extension Viewer {
       reopened.item["name"] as? String == name && reopened.item["pages"] as? Int == 2,
       "reopened wrong document")
     try await event("rest", after: reopened.end)
+    _ = try await ready("reopened PDF document menus") {
+      MenuBar(self.app)?.hasDocumentMenus(first) == true ? true : nil
+    }
     _ = try await capture("menu-reopened")
     try await checkPrefix(first)
     print("PASS AppKit Settings, \(titles.count) languages, Close Tab and Open Recent")
