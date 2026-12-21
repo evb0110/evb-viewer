@@ -72,7 +72,7 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 
-fn entity(kind: Kind, page_index: u32, fields: Value) -> Entity {
+fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
     let Value::Object(mut fields) = fields else {
         unreachable!("fields are an object")
     };
@@ -89,7 +89,7 @@ fn entity(kind: Kind, page_index: u32, fields: Value) -> Entity {
         revision: 0,
         persisted_revision: -1,
         deleted: false,
-        author: None,
+        author,
         materialized: false,
         fields,
     }
@@ -173,6 +173,8 @@ pub struct PilotEdit {
     moved: Option<(u64, Arc<crate::history::pages::PageMap>)>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
+    /// Author name stamped on newly created annotations (`authorName`, W25).
+    author: Option<String>,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -246,6 +248,7 @@ impl NoteDraft {
             base: Arc::new(entity(
                 Kind::TextBox,
                 page_index,
+                None,
                 json!({
                     "text": "", "rect": geometry::Rect::from_pdf(page, rect)?,
                     "fontSize": font_size, "color": "#111827", "rotation": 0,
@@ -259,6 +262,12 @@ impl NoteDraft {
     /// The label's text in `color`.
     pub fn colored(mut self, color: &str) -> Self {
         Arc::make_mut(&mut self.base).fields["color"] = json!(color);
+        self
+    }
+
+    /// Sets the author name on a new note or text-box draft (W25).
+    pub fn authored(mut self, author: Option<String>) -> Self {
+        Arc::make_mut(&mut self.base).author = author;
         self
     }
 
@@ -279,6 +288,7 @@ impl NoteDraft {
             base: Arc::new(entity(
                 Kind::Note,
                 page_index,
+                None,
                 json!({
                     "contents": "", "position": geometry::Rect::from_pdf(page, rect)?,
                     "color": color, "open": false,
@@ -394,7 +404,13 @@ impl PilotEdit {
             paging: false,
             moved: None,
             untitled: Arc::from("Untitled Bookmark"),
+            author: None,
         }
+    }
+
+    /// Sets the author name stamped on annotations created through this snapshot (W25).
+    pub fn set_author(&mut self, author: Option<String>) {
+        self.author = author;
     }
 
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
@@ -679,7 +695,7 @@ impl PilotEdit {
         if !fields.is_object() {
             return Err(Error::new("history", "Annotation fields must be an object"));
         }
-        let entity = entity(kind, page_index, fields);
+        let entity = entity(kind, page_index, self.author.clone(), fields);
         let id = entity.identity.id.clone();
         self.push(entity)?;
         Ok(id)
@@ -947,7 +963,8 @@ impl PilotEdit {
         font_size: f64,
         draft: &str,
     ) -> Result<Vec<u8>, Error> {
-        let mut proposal = NoteDraft::new(page_index, page, rect, font_size)?;
+        let mut proposal =
+            NoteDraft::new(page_index, page, rect, font_size)?.authored(self.author.clone());
         proposal.text = draft.into();
         let note = Self::prepare_note(proposal, page)?;
         let bytes = note.bytes.clone();

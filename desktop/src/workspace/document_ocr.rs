@@ -22,7 +22,7 @@ impl SharedDocument {
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
-        if self.saving || self.paging {
+        if self.saving || self.paging || self.correcting {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
@@ -219,5 +219,51 @@ impl SharedDocument {
         self.ocr.stopping = false;
         self.ocr.generation += 1;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::recent::Recent;
+    use gpui::AppContext;
+
+    #[gpui::test]
+    fn start_ocr_is_blocked_while_text_review_apply_writes(cx: &mut gpui::TestAppContext) {
+        let pdf = std::path::PathBuf::from("/tmp/ocr-correcting.pdf");
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| SharedDocument::new(pdf, "rev".into(), None, cx))
+        });
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.correcting = true;
+                assert_eq!(
+                    doc.start_ocr(Pages::All { count: 1 }, cx),
+                    Err("errors.ocr.disabled"),
+                    "OCR must not start while a text-review Apply is writing (PR-P06)"
+                );
+            });
+        });
     }
 }

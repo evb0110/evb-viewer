@@ -423,9 +423,11 @@ impl Viewer {
             _ => "Highlight",
         };
         let (color, opacity) = self.tool_style(action);
+        let author = Settings::author_name(cx);
         let Some((doc, mut edits)) = self.edit_snapshot() else {
             return;
         };
+        edits.set_author(author);
         let selection = doc.text.selected();
         let result = match selection.as_slice() {
             [(number, selected)] => edits
@@ -569,6 +571,7 @@ impl Viewer {
         let Some((_, mut edits)) = self.edit_snapshot() else {
             return true;
         };
+        edits.set_author(Settings::author_name(cx));
         let (color, _) = self.tool_style(Action::Draw);
         let width = self.setting(Setting::InkThickness);
         let opacity = self.setting(Setting::InkOpacity);
@@ -601,6 +604,7 @@ impl Viewer {
             _ => return false,
         };
         let text_size = self.setting(Setting::TextSize);
+        let author = Settings::author_name(cx);
         let Some(doc) = &mut self.document else {
             return false;
         };
@@ -617,9 +621,14 @@ impl Viewer {
                 self.editor
                     .color
                     .unwrap_or(style(Action::Reader(Command::QuickNote)).0),
+            )
+            .map(|note| note.authored(author)),
+            _ => NoteDraft::new(number as u32 - 1, page, note_rect(page, point), text_size).map(
+                |note| {
+                    note.colored(self.editor.color.unwrap_or(style(Action::TextBox).0))
+                        .authored(author)
+                },
             ),
-            _ => NoteDraft::new(number as u32 - 1, page, note_rect(page, point), text_size)
-                .map(|note| note.colored(self.editor.color.unwrap_or(style(Action::TextBox).0))),
         };
         let note = match placed {
             Ok(note) => note,

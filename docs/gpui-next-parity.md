@@ -216,17 +216,17 @@ Under D38, Track D (Gemini Neon) runs the C0 queue, C7, C8 and C9 below. The orc
 | **Hotfix 1: wrong pages.** Selection follows page identity through drag, linked-view changes and undo/redo. Context menu targets are captured at open and invalidated when pages change. Commands are refused or remapped while a view shows an older revision. Crop, Print and Export dialogs carry their originating revision and remap or refuse on Apply. A remap older than the 32 kept move maps is refused, not folded from a partial chain. A failed reopen leaves the view's generation unchanged, so its stale pages cannot pass the check | SB-T1, SB-T2, SB-T3 | In flight |
 | **Hotfix 2: quit.** Quit initiated by the OS keeps work: macOS `applicationShouldTerminate`, Windows end-session, Linux SIGTERM and SIGHUP. Pending checkpoint and crash draft are flushed through one shutdown owner | W42, ED-26 | In flight |
 | **Hotfix 3: ink and notes.** Ink is split at the page edge instead of pinned to it or bridged across scroll gaps. Escape keeps a note's typed text | ED-01, ED-11 | In flight |
-| Scan-cleanup preferences: merge edits made while loading; flush the debounced write on close; retry a failed write. A read error other than a missing file is not treated as an empty file (`scan/preferences.rs:180-185`), so the next write cannot drop other books' choices | PR-S03 | Queue |
-| Recent files: a read error other than a missing file does not start an empty list that the next open then saves over the history (`workspace/recent.rs:131-135`) | W09, W10 | Queue |
-| Optimize: re-check the source revision after the destination chooser closes (`viewport/controls/optimize.rs:759`) | PR-X07 | Queue |
-| New annotations carry the author name (OS user by default; D29 still holds) | W25 (author part) | Queue |
-| Kept-file notices after interrupted or conflicted saves | ED-24 | Queue |
-| Settings quarantine: set a corrupt or newer file aside, start writable, tell the user | W24 | Queue |
-| Cleanup completion reports lost accessibility tags | PR-S15 | Queue |
-| A refused chmod no longer fails Save | ED-22 | Queue |
-| Unreadable recovery data and a failed session claim are reported | W08 | Queue |
-| Settings edits made during the final flush are drained | W26 | Queue |
-| OCR start is blocked while a text-review Apply writes | PR-P06 | Queue |
+| Scan-cleanup preferences: merge edits made while loading; flush the debounced write on close; retry a failed write. A read error other than a missing file is not treated as an empty file (`scan/preferences.rs:180-185`), so the next write cannot drop other books' choices | PR-S03 | Landed (#2663) |
+| Recent files: a read error other than a missing file does not start an empty list that the next open then saves over the history (`workspace/recent.rs:131-135`) | W09, W10 | Landed (#2663) |
+| Optimize: re-check the source revision after the destination chooser closes (`viewport/controls/optimize.rs:759`) | PR-X07 | Landed (#2667) |
+| New annotations carry the author name (OS user by default; D29 still holds) | W25 (author part) | Landed (#2667) |
+| Kept-file notices after interrupted or conflicted saves | ED-24 | Landed (#2666) |
+| Settings quarantine: set a corrupt or newer file aside, start writable, tell the user | W24 | Landed (#2663) |
+| Cleanup completion reports lost accessibility tags | PR-S15 | Landed (#2667) |
+| A refused chmod no longer fails Save | ED-22 | Landed (#2666) |
+| Unreadable recovery data and a failed session claim are reported | W08 | Landed (#2666) |
+| Settings edits made during the final flush are drained | W26 | Landed (#2663) |
+| OCR start is blocked while a text-review Apply writes | PR-P06 | Landed (#2667) |
 
 Done when every item has landed with a test that failed before the fix. The author name is read back from a saved file. The four notices (ED-24, W24, W08, PR-S15) are checked in one BGK session.
 
@@ -445,6 +445,7 @@ Newest last.
 - 2026-12-21 · Second review · Fifteen reviews triaged (section 7). Retention and failed-reopen cases sent to hotfix 1. Estimate 123 worker-days.
 - 2026-12-21 · Simplified and split into three tracks · Tracks A (Astra), B (Neon) and C (orchestrator) with one owner per mechanism (D35, D36). Rolling Nightlies replace the two releases (D37). Estimate 103 worker-days, about 18 working days.
 - 2026-12-21 · A1 · #2660, #2672 · Navigation stops wheel momentum as soon as the page field opens, a flick turns one fitted page and fresh input cancels a pending search reveal. Nine Stable traces, real XI2 on BGK and injected AppKit phases on hosted macOS.
+- 2026-12-21 · C0 safety queue · #2663, #2666, #2667 · All 11 queue rows landed with failing-before tests, W25 `/T` author read back via `qpdf --json` across all 8 saved annotation objects, and all four notices (ED-24, W24, W08, PR-S15) verified in one visible-window BGK session.
 - 2026-12-21 · C1 · #2662 (`18360aafcf`) tokens generated from `main.css` with a drift test, and the theme defects; #2670 (`c3612da9cd`) `gpui-component` 1.1.0 behind `ui/`, every workspace window in `Root`, window-wide library keys dropped, library theme and locale from Next's; #2674 (`1baf752f2c`) EVB Noto Sans as five static faces with notice receipts; #2676 sidebar icon asset source and the themed scrim in C's dialogs. BGK real input: light and dark with Stable's tokens and white paper, two windows, a committed tab move and merge, a cancelled quit. CI release builds (LTO off) grew 3.5–5.5 MB with the library and 2.8 MB with the font.
 - 2026-12-21 · C1 out of scope · The fixed scrim stays in `viewport/controls/{output,ocr}.rs` (B) and `crop.rs` (A); each is a one-line `.bg(theme.scrim)`.
 - 2026-12-21 · C1 out of scope · `theme.warning` now holds `--app-error` for its A, B and D readers, and their hovers still use `theme.selected`; once they move to `theme.error` and `theme.hover`, `warning` goes.
