@@ -275,7 +275,12 @@ impl OutputDialog {
         self.scope == Row::Range && !self.range_is_empty(cx) && self.pages(cx).is_none()
     }
 
-    fn print_options(options: Print, window: &Window, cx: &Context<Viewer>) -> gpui::Div {
+    fn print_options(
+        options: Print,
+        active_row: Option<Row>,
+        window: &Window,
+        cx: &Context<Viewer>,
+    ) -> gpui::Div {
         let active = &cx.global::<Settings>().active;
         let s = &active.strings;
         let theme = Theme::new(active.dark);
@@ -312,12 +317,16 @@ impl OutputDialog {
         .enumerate()
         {
             let entity = cx.entity();
-            layouts = layouts.child(ui::ChoiceRow::new(
-                ("print-layout-option", index),
-                s.text(layout_key(mode)).to_owned(),
-                options.layout == mode,
-                move |_, cx| entity.update(cx, |viewer, cx| viewer.set_print_layout(mode, cx)),
-            ));
+            let selected = options.layout == mode;
+            layouts = layouts.child(
+                ui::ChoiceRow::new(
+                    ("print-layout-option", index),
+                    s.text(layout_key(mode)).to_owned(),
+                    selected,
+                    move |_, cx| entity.update(cx, |viewer, cx| viewer.set_print_layout(mode, cx)),
+                )
+                .keyboard_focus(selected && active_row == Some(Row::Layout)),
+            );
         }
         let mut orientations = list();
         for (index, orientation) in [
@@ -329,16 +338,20 @@ impl OutputDialog {
         .enumerate()
         {
             let entity = cx.entity();
-            orientations = orientations.child(ui::ChoiceRow::new(
-                ("print-orientation-option", index),
-                s.text(orientation_key(orientation)).to_owned(),
-                options.orientation == orientation,
-                move |_, cx| {
-                    entity.update(cx, |viewer, cx| {
-                        viewer.set_print_orientation(orientation, cx)
-                    })
-                },
-            ));
+            let selected = options.orientation == orientation;
+            orientations = orientations.child(
+                ui::ChoiceRow::new(
+                    ("print-orientation-option", index),
+                    s.text(orientation_key(orientation)).to_owned(),
+                    selected,
+                    move |_, cx| {
+                        entity.update(cx, |viewer, cx| {
+                            viewer.set_print_orientation(orientation, cx)
+                        })
+                    },
+                )
+                .keyboard_focus(selected && active_row == Some(Row::Orientation)),
+            );
         }
         // PdfPrintDialog gives the longer layout names two tracks at 40rem and up.
         div()
@@ -838,7 +851,12 @@ impl Viewer {
                         .child(scope)
                         .child(range),
                 )
-                .child(OutputDialog::print_options(options, window, cx))
+                .child(OutputDialog::print_options(
+                    options,
+                    cursor.and_then(|index| rows.get(index).copied()),
+                    window,
+                    cx,
+                ))
                 .child(
                     div()
                         .id(id)
@@ -1376,6 +1394,26 @@ mod tests {
         });
         cx.run_until_parked();
         cx.read(|cx| check(cx, Row::Range));
+
+        // Tab follows the dialog cursor without changing either selected option.
+        for id in ["print-layout-option-1", "print-orientation-option-2"] {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            let active = cx.debug_bounds(id).unwrap();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == active.scale(scale)
+                            && quad.border_widths
+                                == gpui::Edges::all(gpui::ScaledPixels(2. * scale))
+                    }),
+                    "missing keyboard outline on {id}"
+                );
+            });
+            cx.read(|cx| check(cx, Row::Range));
+        }
 
         cx.simulate_resize(size(px(480.), px(800.)));
         cx.run_until_parked();
