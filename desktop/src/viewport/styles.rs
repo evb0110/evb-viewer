@@ -27,6 +27,9 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+mod entry;
+pub(super) use entry::StyleEntry;
+
 /// The property a tool's control writes in the shared settings. Selected objects use history instead.
 type Setting = fn(&mut AnnotationStyles, f64);
 
@@ -85,6 +88,13 @@ const SHAPE_WIDTH: Stepper = Stepper {
     ..INK_WIDTH
 };
 
+/// The width field on a selection accepts the full range for both figures and ink.
+const SELECTED_WIDTH: Stepper = Stepper {
+    min: 0.5,
+    max: 24.,
+    ..SHAPE_WIDTH
+};
+
 /// `ANNOTATION_PROPERTY_RANGES.textSize`.
 const TEXT_SIZE: Stepper = Stepper {
     field: "fontSize",
@@ -130,9 +140,30 @@ enum Target {
 /// The controls in view: steppers with their current values and, for a figure with an inside, its fill.
 struct Controls {
     target: Target,
-    steppers: Vec<(Stepper, f64, Option<Setting>)>,
-    fill: Option<Option<String>>,
+    steppers: Vec<(Stepper, Current<f64>, Option<Setting>)>,
+    fill: Option<Current<Option<String>>>,
     turn: Option<Turn>,
+}
+
+/// A mixed property has no shared display value. Its last selected value remains
+/// the starting point for the existing increase/decrease actions.
+#[derive(Clone, Copy)]
+struct Current<T> {
+    value: T,
+    mixed: bool,
+}
+
+impl<T: PartialEq> Current<T> {
+    fn new(value: T) -> Self {
+        Self {
+            value,
+            mixed: false,
+        }
+    }
+
+    fn include(&mut self, other: &T) {
+        self.mixed |= self.value != *other;
+    }
 }
 
 struct Turn {
@@ -176,8 +207,8 @@ impl Viewer {
                     Some(Some(turn))
                 })
                 .flatten();
-            let mut steppers: Vec<(Stepper, f64, Option<Setting>)> = Vec::new();
-            let mut fill = None;
+            let mut steppers: Vec<(Stepper, Current<f64>, Option<Setting>)> = Vec::new();
+            let mut fill: Option<Current<Option<String>>> = None;
             for entity in self
                 .editor
                 .selected
@@ -189,38 +220,36 @@ impl Viewer {
                     continue;
                 }
                 let mut add = |control: Stepper, fallback: f64| {
-                    if !steppers
-                        .iter()
-                        .any(|(step, _, _)| step.field == control.field)
+                    let value = entity
+                        .fields
+                        .get(control.field)
+                        .and_then(Value::as_f64)
+                        .unwrap_or(fallback);
+                    if let Some((_, current, _)) = steppers
+                        .iter_mut()
+                        .find(|(step, _, _)| step.field == control.field)
                     {
-                        let value = entity
-                            .fields
-                            .get(control.field)
-                            .and_then(Value::as_f64)
-                            .unwrap_or(fallback);
-                        steppers.push((control, value, None));
+                        current.include(&value);
+                    } else {
+                        steppers.push((control, Current::new(value), None));
                     }
                 };
                 match entity.kind {
                     Kind::Shape => {
                         let tool = entity.fields.get("tool").and_then(Value::as_str);
-                        add(
-                            if tool == Some("draw") {
-                                INK_WIDTH
-                            } else {
-                                SHAPE_WIDTH
-                            },
-                            1.,
-                        );
+                        add(SELECTED_WIDTH, 1.);
                         add(OPACITY, 1.);
-                        if fill.is_none() && matches!(tool, Some("rectangle" | "circle")) {
-                            fill = Some(
-                                entity
-                                    .fields
-                                    .get("fill")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
-                            );
+                        if matches!(tool, Some("rectangle" | "circle")) {
+                            let color = entity
+                                .fields
+                                .get("fill")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            if let Some(current) = &mut fill {
+                                current.include(&color);
+                            } else {
+                                fill = Some(Current::new(color));
+                            }
                         }
                     }
                     Kind::TextMarkup => add(OPACITY, 1.),
@@ -236,7 +265,7 @@ impl Viewer {
             });
         }
         let styles = &cx.global::<Settings>().active.annotation_styles;
-        let with = |stepper, value, set: Setting| (stepper, value, Some(set));
+        let with = |stepper, value, set: Setting| (stepper, Current::new(value), Some(set));
         let (steppers, fill) = match self.editor.tool? {
             Tool::Draw => (
                 vec![
@@ -255,7 +284,7 @@ impl Viewer {
                     }),
                 ],
                 matches!(figure, Figure::Rectangle | Figure::Circle)
-                    .then(|| styles.shape_fill_color.clone()),
+                    .then(|| Current::new(styles.shape_fill_color.clone())),
             ),
             Tool::Text => (
                 vec![with(TEXT_SIZE, styles.text_size, |s, v| s.text_size = v)],
@@ -329,8 +358,9 @@ impl Viewer {
         else {
             return;
         };
-        let next =
-            ((value + sign * stepper.step).clamp(stepper.min, stepper.max) * 100.).round() / 100.;
+        let next = ((value.value + sign * stepper.step).clamp(stepper.min, stepper.max) * 100.)
+            .round()
+            / 100.;
         match (controls.target, setting) {
             (Target::Selected, _) => self.restyle(stepper.field, json!(next), cx),
             (Target::Tool, Some(setting)) => self.set_tool_value(stepper.field, setting, next, cx),
@@ -468,9 +498,12 @@ impl Viewer {
         if self.editor.image.is_none() && (!self.editor.tools_shown() || self.editor.blocked()) {
             return None;
         }
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        if let Some(entry) = &self.editor.style_entry {
+            return Some(Self::style_frame(theme, vec![entry.render(theme, cx)]));
+        }
         let controls = self.style_controls(cx)?;
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let labels = active.strings.clone();
         // Wrap between properties first, keeping each label beside its controls.
         let entity = cx.entity();
@@ -562,13 +595,16 @@ impl Viewer {
                 )
                 .into_any_element()
         };
-        for &(stepper, value, setting) in &controls.steppers {
+        for &(stepper, current, setting) in &controls.steppers {
+            let value = current.value;
             let slider = setting.map(|set| self.tool_slider(stepper, value, set, window, cx));
             let value = slider.as_ref().map_or(value, |slider| {
                 let v = f64::from(slider.read(cx).value(cx));
                 if stepper.percent { v / 100. } else { v }
             });
-            let shown = if stepper.percent {
+            let shown = if current.mixed {
+                labels.text("annotations.mixedValues").to_owned()
+            } else if stepper.percent {
                 format!("{}%", (value * 100.).round())
             } else if value.fract() == 0. {
                 format!("{value:.0}")
@@ -587,6 +623,7 @@ impl Viewer {
                     .into_any_element(),
                 step(stepper.less, "−", cx),
             ];
+            let value_element = div().min_w(px(36.)).flex().justify_center().child(shown);
             if let Some(slider) = slider {
                 ids.push(if stepper.percent {
                     "style-opacity-slider"
@@ -600,17 +637,32 @@ impl Viewer {
                         .child(ui::slider(&slider, name, cx))
                         .into_any_element(),
                 );
+                ids.push("");
+                children.push(value_element.into_any_element());
+            } else {
+                let id = if stepper.percent {
+                    "style-opacity-input"
+                } else {
+                    "style-width-input"
+                };
+                ids.push(id);
+                children.push(
+                    value_element
+                        .id(stepper.field)
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(name)
+                        .cursor_text()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.edit_style_number(stepper, current, window, cx)
+                        }))
+                        .into_any_element(),
+                );
             }
-            ids.extend(["", stepper.more.0]);
-            children.push(
-                div()
-                    .id(stepper.field)
-                    .min_w(px(36.))
-                    .flex()
-                    .justify_center()
-                    .child(shown)
-                    .into_any_element(),
-            );
+            ids.push(stepper.more.0);
             children.push(step(stepper.more, "+", cx));
             groups.push(group(ids, children));
         }
@@ -676,7 +728,8 @@ impl Viewer {
                     .child(labels.text("annotations.fillColor").to_owned())
                     .into_any_element(),
             );
-            let none = current.is_none();
+            let none = !current.mixed && current.value.is_none();
+            let selected = current.value.as_deref().filter(|_| !current.mixed);
             children.push(
                 div()
                     .id("style-fill-none")
@@ -700,7 +753,7 @@ impl Viewer {
                     .into_any_element(),
             );
             for (color, id) in SWATCHES.into_iter().zip(FILL_IDS) {
-                let picked = current.as_deref() == Some(color);
+                let picked = selected == Some(color);
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
                 ids.push(id);
                 children.push(
@@ -726,39 +779,43 @@ impl Viewer {
                         .into_any_element(),
                 );
             }
+            ids.push("style-fill-custom");
+            children.push(Self::custom_swatch(true, selected, theme, cx));
             groups.push(group(ids, children));
         }
-        Some(
-            div()
-                .absolute()
-                .bottom_2()
-                .left_0()
-                .right_0()
-                .px_2()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("style-strip")
-                        .flex()
-                        .max_w_full()
-                        .min_w_0()
-                        .flex_wrap()
-                        .justify_center()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.overlay)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_sm()
-                        .occlude()
-                        .children(groups),
-                )
-                .into_any_element(),
-        )
+        Some(Self::style_frame(theme, groups))
+    }
+
+    fn style_frame(theme: Theme, groups: Vec<gpui::Div>) -> AnyElement {
+        div()
+            .absolute()
+            .bottom_2()
+            .left_0()
+            .right_0()
+            .px_2()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("style-strip")
+                    .flex()
+                    .max_w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.overlay)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .occlude()
+                    .children(groups),
+            )
+            .into_any_element()
     }
 }
 

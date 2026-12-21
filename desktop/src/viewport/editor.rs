@@ -18,8 +18,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
-    Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent,
+    Pixels, Point, Role, SharedString, Window, div, prelude::*, px,
 };
 use label::Label;
 use serde_json::json;
@@ -156,6 +156,7 @@ pub(super) const SWATCHES: [&str; 9] = [
 pub(super) struct Editor {
     tools: bool,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
+    pub(super) style_entry: Option<super::styles::StyleEntry>,
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,
@@ -1262,12 +1263,20 @@ impl Viewer {
         ];
         // Move the colours together when a split leaves too little room on the first line.
         let current = self.current_color(cx);
+        let viewer = cx.entity();
         let palette = div()
             .flex()
             .flex_wrap()
             .max_w_full()
             .items_center()
             .gap_2()
+            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                if let Some(&custom) = bounds.last() {
+                    viewer.update(cx, |v, _| {
+                        v.style_buttons.push(("style-color-custom", custom));
+                    });
+                }
+            })
             .children(SWATCHES.into_iter().map(|color| {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
                 let picked = current == Some(color);
@@ -1290,7 +1299,8 @@ impl Viewer {
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                         viewer.pick_color(color, cx)
                     }))
-            }));
+            }))
+            .child(Self::custom_swatch(false, current, theme, cx));
         // The diagnostic log names each edit control with its bounds, as the toolbar's.
         let ids: Vec<&'static str> = std::iter::once("return-reader")
             .chain(tools.iter().map(|action| action.descriptor().0))

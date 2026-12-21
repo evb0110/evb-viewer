@@ -505,6 +505,78 @@ fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn custom_paint_keeps_valid_tool_colours_and_cancels_invalid_edits(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("shape-colours", cx);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.arm(Tool::Shape(Figure::Rectangle), cx)));
+    cx.run_until_parked();
+    for (id, input) in [
+        ("style-color-custom", "#09A570"),
+        ("style-fill-custom", "#e4C790"),
+    ] {
+        style_button(&view, cx, id);
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    style_button(&view, cx, "style-fill-custom");
+    cx.simulate_input("#12");
+    cx.simulate_keystrokes("enter escape");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let styles = &cx.global::<Settings>().active.annotation_styles;
+        assert_eq!(styles.shape_color.as_deref(), Some("#09a570"));
+        assert_eq!(styles.shape_fill_color.as_deref(), Some("#e4c790"));
+        assert_eq!(
+            view.read(cx).editor.tool,
+            Some(Tool::Shape(Figure::Rectangle))
+        );
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn changing_an_existing_fill_and_numeric_style_does_not_change_tool_defaults(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("selected-colours", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.editor.show();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let p = saved_square(&view, cx);
+    cx.simulate_click(p, Modifiers::none());
+    cx.run_until_parked();
+    for (id, input) in [
+        ("style-fill-custom", "#a1b2C3"),
+        ("style-opacity-input", "37"),
+    ] {
+        style_button(&view, cx, id);
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        assert_eq!(edits.get(ID).unwrap().fields["opacity"], 0.37);
+        assert!(edits.undo());
+        assert_eq!(edits.get(ID).unwrap().fields["fill"], "#a1b2c3");
+        assert_eq!(edits.get(ID).unwrap().fields["opacity"], 1);
+        assert!(edits.undo() && !edits.dirty());
+        assert_eq!(
+            cx.global::<Settings>().active.annotation_styles,
+            Default::default()
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn the_draw_slider_previews_until_release_and_keeps_one_percent_steps(
     cx: &mut gpui::TestAppContext,
 ) {
