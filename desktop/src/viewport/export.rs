@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
-    /// The outcome line and whether it warns.
-    outcome: Option<(String, bool)>,
+    /// The outcome line, whether it warns, and whether it offers DjVu Retry.
+    outcome: Option<(String, bool, bool)>,
     /// Output file to reveal in the file manager after a completed export (W44).
     reveal: Option<PathBuf>,
     _task: Option<Task<()>>,
@@ -81,9 +81,15 @@ impl Viewer {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
     }
 
-    /// Asks where, then writes the DOCX of the document as the views show it.
-    pub(super) fn export_docx(&mut self, cx: &mut Context<Self>) {
-        if self.exporting() {
+    /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
+    /// chosen on the bytes of `generation` (§7 DOCX page scope).
+    pub(super) fn export_docx_pages(
+        &mut self,
+        pages: Vec<u32>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.exporting() || !self.targets_current(generation, cx) {
             return;
         }
         let Some(source) = self.text_source(cx) else {
@@ -102,7 +108,7 @@ impl Viewer {
             .iter()
             .any(|code| registry::language(code).is_some_and(|l| l.rtl));
         let owner = source.owner;
-        let pages = source.total;
+        let selected_count = pages.len() as u32;
         let directory = source
             .destination
             .parent()
@@ -119,6 +125,7 @@ impl Viewer {
         self.export.outcome = None;
         let request = Request {
             source,
+            pages: Some(pages),
             reviewed,
             fallback_rtl,
         };
@@ -139,9 +146,10 @@ impl Viewer {
                         return None;
                     }
                 };
-                viewer.export.running = Some((Running::Docx(stop.clone()), 0, pages));
+                viewer.export.running = Some((Running::Docx(stop.clone()), 0, selected_count));
                 viewer.export.reveal = None;
-                viewer.record(serde_json::json!({"event": "docx-started", "pages": pages}));
+                viewer
+                    .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
                 Some((path, cx.global::<Settings>().active.strings.clone()))
             }) else {
                 return;
@@ -180,6 +188,7 @@ impl Viewer {
                                 )
                             ),
                             false,
+                            false,
                         )),
                     ),
                     Ok(Outcome::Saved { unavailable }) => {
@@ -202,12 +211,13 @@ impl Viewer {
                                     )
                                 ),
                                 true,
+                                false,
                             )),
                         )
                     }
                     Ok(Outcome::NoText) => (
                         "no-text",
-                        Some((strings.text("errors.ocr.noText").to_owned(), true)),
+                        Some((strings.text("errors.ocr.noText").to_owned(), true, false)),
                     ),
                     Ok(Outcome::Cancelled) => (
                         "cancelled",
@@ -218,9 +228,10 @@ impl Viewer {
                                 strings.text("annotations.replyStatus.cancelled")
                             ),
                             false,
+                            false,
                         )),
                     ),
-                    Err(message) => ("failed", Some((message, true))),
+                    Err(message) => ("failed", Some((message, true, false))),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
                 viewer.export.reveal =
@@ -251,7 +262,8 @@ impl Viewer {
         let theme = Theme::new(settings.active.dark);
         let strings = &settings.active.strings;
         let running = self.exporting();
-        let (message, warn) = if let Some((active, done, total)) = &self.export.running {
+        let (message, warn, retry_djvu) = if let Some((active, done, total)) = &self.export.running
+        {
             let label = strings.text(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
@@ -269,12 +281,14 @@ impl Viewer {
             (
                 status::progress("docx-status", line.clone(), amount).child(line),
                 false,
+                false,
             )
         } else {
-            let (line, warn) = self.export.outcome.as_ref()?;
+            let (line, warn, retry_djvu) = self.export.outcome.as_ref()?;
             (
                 status::outcome("docx-status", line.clone(), *warn).child(line.clone()),
                 *warn,
+                *retry_djvu,
             )
         };
         let action = if running {
@@ -291,6 +305,7 @@ impl Viewer {
         .to_owned();
         let reveal_path = (!running).then(|| self.export.reveal.clone()).flatten();
         let reveal_label = strings.text("status.showInFolder").to_owned();
+        let retry_label = strings.text("common.retry").to_owned();
         Some(
             div()
                 .flex()
@@ -303,6 +318,29 @@ impl Viewer {
                 .text_sm()
                 .text_color(if warn { theme.warning } else { theme.muted })
                 .child(message.flex_1().min_w_0().whitespace_normal())
+                .when(!running && retry_djvu, |line| {
+                    line.child(
+                        div()
+                            .id("djvu-retry-convert")
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .aria_label(SharedString::from(retry_label.clone()))
+                            .cursor_pointer()
+                            .text_color(theme.primary)
+                            .child(retry_label)
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.export.outcome = None;
+                                viewer.open_output(
+                                    crate::shell::commands::Action::ConvertDjvu,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                })
                 .when_some(reveal_path, |line, path| {
                     line.child(
                         div()
@@ -363,13 +401,94 @@ impl Viewer {
         )
     }
 
+    /// View-only banner shown above DjVu documents with a direct Convert to PDF action (B5).
+    pub(super) fn djvu_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_djvu = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
+        if !is_djvu || self.converting() {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let hint = active.strings.text("djvu.bannerHint").to_owned();
+        let action_label = active.strings.text("djvu.convertToPdf").to_owned();
+        let entity = cx.entity();
+        Some(
+            div()
+                .id("djvu-banner")
+                .role(Role::Status)
+                .aria_label(SharedString::from(hint.clone()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py_1()
+                .bg(theme.overlay)
+                .border_b_1()
+                .border_color(theme.border)
+                .text_size(px(13. * scale))
+                .text_color(theme.text)
+                .child(div().flex_1().min_w_0().whitespace_normal().child(hint))
+                .child(
+                    div()
+                        .flex_none()
+                        .on_children_prepainted(move |bounds, _, cx| {
+                            if let Some(btn_bounds) = bounds.first().copied() {
+                                entity.update(cx, |viewer, _| {
+                                    viewer
+                                        .sidebar_bounds
+                                        .insert("djvu-banner-convert", btn_bounds);
+                                });
+                            }
+                        })
+                        .child(
+                            div()
+                                .id("djvu-banner-convert")
+                                .role(Role::Button)
+                                .keyboard_control(theme)
+                                .flex_none()
+                                .rounded_md()
+                                .px_2p5()
+                                .py_1()
+                                .bg(theme.primary)
+                                .text_color(theme.chrome)
+                                .cursor_pointer()
+                                .aria_label(SharedString::from(action_label.clone()))
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    viewer.open_output(
+                                        crate::shell::commands::Action::ConvertDjvu,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(action_label),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn conversion_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let scale = active.scale();
         let title = active.strings.text("djvu.overlayConverting").to_owned();
         let cancel = active.strings.text("common.cancel").to_owned();
         let (_, done, total) = self.export.running.as_ref().unwrap();
         let label = format!("{title} · {done}/{total}");
+        let fill = if *total > 0 {
+            ((*done as f32) / ((*total).max(1) as f32)).clamp(0.0, 1.0)
+        } else {
+            0.15
+        };
         div()
             .id("conversion-progress")
             .role(Role::Dialog)
@@ -391,9 +510,24 @@ impl Viewer {
                     .flex_col()
                     .gap_3()
                     .p_4()
+                    .w(px(360. * scale))
                     .max_w_full()
-                    .text_size(px(14. * active.scale()))
+                    .text_size(px(14. * scale))
                     .child(label)
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6. * scale))
+                            .rounded_full()
+                            .bg(theme.border)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(fill))
+                                    .rounded_full()
+                                    .bg(theme.primary),
+                            ),
+                    )
                     .child(
                         div()
                             .id("cancel-conversion")
@@ -590,9 +724,13 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("djvu.sourceTextOmitted"));
                         }
-                        ("saved", Some((summary, omitted)), first)
+                        ("saved", Some((summary, omitted, false)), first)
                     }
-                    output::Outcome::Warning(message) => ("failed", Some((message, true)), None),
+                    output::Outcome::Warning(message) => (
+                        "failed",
+                        Some((message, true, format == output::Format::Pdf)),
+                        None,
+                    ),
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
                 viewer.export.outcome = notice;
@@ -632,8 +770,8 @@ impl Viewer {
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let cancel = stop.clone();
             let work = cx.background_executor().spawn(async move {
-                let prepared = print.prepare(&source, pages, &cancel, &mut |done,total| {
-                    let _ = tx.unbounded_send((done,total));
+                let prepared = print.prepare(&source, pages, &cancel, &mut |done, total| {
+                    let _ = tx.unbounded_send((done, total));
                 })?;
                 crate::print::queues().map(|queues| (prepared, queues))
             });
@@ -641,16 +779,29 @@ impl Viewer {
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
-                if stop.stopped() || !viewer.accepts_input()
+                if stop.stopped()
+                    || !viewer.accepts_input()
                     || !viewer.focus.contains_focused(window, cx)
-                    || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                    || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
+                {
                     viewer.print_cancelled(cx);
                     return;
                 }
                 match result {
                     Ok((prepared, queues)) => {
-                        viewer.record(serde_json::json!({"event":"print-prepared","sheets":prepared.sheets,"omitted":prepared.omitted,"queues":queues.len()}));
-                        if prepared.omitted > 0 || !queues.is_empty() {
+                        let warning_pages: Vec<u32> =
+                            prepared.warnings.iter().map(|w| w.page).collect();
+                        viewer.record(serde_json::json!({
+                            "event": "print-prepared",
+                            "sheets": prepared.sheets,
+                            "omitted": prepared.omitted,
+                            "warnings": warning_pages,
+                            "queues": queues.len()
+                        }));
+                        if prepared.omitted > 0
+                            || !prepared.warnings.is_empty()
+                            || !queues.is_empty()
+                        {
                             viewer.confirm_print(prepared, queues, window, cx);
                         } else {
                             viewer.deliver_print(prepared, None, window, cx);
@@ -686,7 +837,7 @@ impl Viewer {
                         let unconfirmed = report["confirmed"] == false;
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
-                        viewer.export.outcome = Some((cx.global::<Settings>().active.strings.text(key).to_owned(), unconfirmed));
+                        viewer.export.outcome = Some((cx.global::<Settings>().active.strings.text(key).to_owned(), unconfirmed, false));
                         cx.notify();
                     }
                     Err(error) if error.code == "cancelled" => viewer.print_cancelled(cx),
@@ -706,6 +857,7 @@ impl Viewer {
                 .text("print.cancelled")
                 .to_owned(),
             false,
+            false,
         ));
         cx.notify();
     }
@@ -722,7 +874,7 @@ impl Viewer {
                 .text("print.failedWithReason")
                 .replace("{reason}", &error.message),
         };
-        self.export.outcome = Some((message, true));
+        self.export.outcome = Some((message, true, false));
         cx.notify();
     }
 }

@@ -506,6 +506,7 @@ fn docx_request(input: &Path) -> crate::output::docx::Request {
             owner: 5,
             store: Store::open(&root.join("docx-store")).unwrap(),
         },
+        pages: None,
         reviewed: Default::default(),
         fallback_rtl: false,
     }

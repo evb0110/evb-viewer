@@ -128,13 +128,10 @@ impl MenuBarSlot {
 }
 
 /// Builds the Windows/Linux in-window menu bar for the drawn title row.
-/// Returns `None` until Track E wires the C4 menu bar here, and always `None`
-/// on macOS (which uses the system menu bar).
-pub fn menu_bar_slot(_theme: Theme, _window: &mut Window, _cx: &mut App) -> Option<MenuBarSlot> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
-    None
+/// Returns `None` on macOS (which uses the system menu bar) and when the
+/// system title bar is chosen.
+pub fn menu_bar_slot(theme: Theme, window: &mut Window, cx: &mut App) -> Option<MenuBarSlot> {
+    super::menu_bar::slot(theme, window, cx)
 }
 
 /// The caption buttons a drawn Windows or Linux row shows.

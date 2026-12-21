@@ -372,8 +372,169 @@ pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
         .then(|| json!({"pageIndex": page.number - 1, "words": changes}))
 }
 
+fn align_paragraphs_sequentially<'a>(
+    tokens: &[(&str, usize, usize)],
+    paragraphs: &'a [Paragraph],
+) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
+    let mut cursor = 0;
+    let mut spans = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        let ws = words(&paragraph.source);
+        if cursor + ws.len() > tokens.len()
+            || ws
+                .iter()
+                .enumerate()
+                .any(|(i, w)| tokens[cursor + i].0 != *w)
+        {
+            return None;
+        }
+        spans.push((paragraph, cursor, cursor + ws.len()));
+        cursor += ws.len();
+    }
+    (cursor == tokens.len()).then_some(spans)
+}
+
+/// Fallback when sequential alignment fails (e.g. a layout omitted a header or footer):
+/// match each edited paragraph uniquely in `tokens` without overlaps (`alignEditedParagraphs`).
+fn align_edited_paragraphs<'a>(
+    tokens: &[(&str, usize, usize)],
+    paragraphs: &'a [Paragraph],
+) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
+    let mut aligned = Vec::new();
+    let mut claimed: Vec<(usize, usize)> = Vec::new();
+    for paragraph in paragraphs.iter().filter(|p| p.source != p.text) {
+        let ws = words(&paragraph.source);
+        if ws.is_empty() || ws.len() > tokens.len() {
+            return None;
+        }
+        let mut found = None;
+        for start in 0..=(tokens.len() - ws.len()) {
+            if ws
+                .iter()
+                .enumerate()
+                .all(|(i, w)| tokens[start + i].0 == *w)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(start);
+            }
+        }
+        let start = found?;
+        let end = start + ws.len();
+        if claimed.iter().any(|&(from, to)| start < to && end > from) {
+            return None;
+        }
+        claimed.push((start, end));
+        aligned.push((paragraph, start, end));
+    }
+    Some(aligned)
+}
+
+/// Formats one edited paragraph span against the page's original tokens and separators,
+/// keeping untouched words' original line breaks (`formatEditedSpan`).
+fn format_edited_span(
+    page_text: &str,
+    span_tokens: &[(&str, usize, usize)],
+    paragraph: &Paragraph,
+) -> String {
+    if span_tokens.is_empty() {
+        return paragraph.text.clone();
+    }
+    let span_start = span_tokens[0].1;
+    let span_end = span_tokens[span_tokens.len() - 1].2;
+    let before = words(&paragraph.source);
+    let after = words(&paragraph.text);
+    if after.is_empty() {
+        return String::new();
+    }
+    if before.len() == after.len() && shape(&paragraph.source) == shape(&paragraph.text) {
+        let mut out = String::new();
+        let mut cursor = span_start;
+        for (i, token) in span_tokens.iter().enumerate() {
+            out.push_str(&page_text[cursor..token.1]);
+            out.push_str(after[i]);
+            cursor = token.2;
+        }
+        out.push_str(&page_text[cursor..span_end]);
+        return out;
+    }
+    // Preserve whitespace-only edits, explicit newlines, or custom spacing directly.
+    let same_words =
+        before.len() == after.len() && before.iter().zip(&after).all(|(lhs, rhs)| lhs == rhs);
+    if same_words || paragraph.text.contains(['\r', '\n']) || paragraph.text != after.join(" ") {
+        return paragraph.text.clone();
+    }
+    let min_len = before.len().min(after.len());
+    let mut prefix_len = 0;
+    while prefix_len < min_len && before[prefix_len] == after[prefix_len] {
+        prefix_len += 1;
+    }
+    let mut suffix_len = 0;
+    while suffix_len < min_len - prefix_len
+        && before[before.len() - 1 - suffix_len] == after[after.len() - 1 - suffix_len]
+    {
+        suffix_len += 1;
+    }
+    let middle = &after[prefix_len..(after.len() - suffix_len)];
+    let prefix_text = if prefix_len > 0 {
+        &page_text[span_start..span_tokens[prefix_len - 1].2]
+    } else {
+        ""
+    };
+    let suffix_start_idx = before.len() - suffix_len;
+    let suffix_text = if suffix_len > 0 {
+        &page_text[span_tokens[suffix_start_idx].1..span_end]
+    } else {
+        ""
+    };
+    if middle.is_empty() {
+        if prefix_text.is_empty() {
+            return suffix_text.to_owned();
+        }
+        if suffix_text.is_empty() {
+            return prefix_text.to_owned();
+        }
+        let removed_slice =
+            &page_text[span_tokens[prefix_len - 1].2..span_tokens[suffix_start_idx].1];
+        let sep = if removed_slice.contains('\n') {
+            "\n"
+        } else {
+            " "
+        };
+        return format!("{prefix_text}{sep}{suffix_text}");
+    }
+    let middle_text = middle.join(" ");
+    if !prefix_text.is_empty() && !suffix_text.is_empty() && prefix_len == suffix_start_idx {
+        let original_gap =
+            &page_text[span_tokens[prefix_len - 1].2..span_tokens[suffix_start_idx].1];
+        return format!("{prefix_text} {middle_text}{original_gap}{suffix_text}");
+    }
+    let mut out = String::new();
+    if !prefix_text.is_empty() {
+        let gap_after_prefix = if prefix_len < span_tokens.len() {
+            &page_text[span_tokens[prefix_len - 1].2..span_tokens[prefix_len].1]
+        } else {
+            " "
+        };
+        out.push_str(prefix_text);
+        out.push_str(gap_after_prefix);
+    }
+    out.push_str(&middle_text);
+    if !suffix_text.is_empty() {
+        let gap_before_suffix = if suffix_start_idx > 0 {
+            &page_text[span_tokens[suffix_start_idx - 1].2..span_tokens[suffix_start_idx].1]
+        } else {
+            " "
+        };
+        out.push_str(gap_before_suffix);
+        out.push_str(suffix_text);
+    }
+    out
+}
+
 /// The reviewed page, as copied with line breaks (`reviewLines`): the page text with each edited
-/// paragraph's words put in place, or the paragraphs when they no longer line up with the page.
+/// paragraph's words put in place, keeping untouched lines and original separators.
 pub fn lines(page: &Page, paragraphs: &[Paragraph]) -> String {
     if paragraphs.iter().all(|p| p.source == p.text) {
         return page.text.clone();
@@ -394,57 +555,41 @@ pub fn lines(page: &Page, paragraphs: &[Paragraph]) -> String {
     if let Some(s) = start {
         tokens.push((&page.text[s..], s, page.text.len()));
     }
-    let mut cursor = 0;
-    let mut spans = Vec::new();
-    for paragraph in paragraphs {
-        let ws = words(&paragraph.source);
-        if cursor + ws.len() > tokens.len()
-            || ws
-                .iter()
-                .enumerate()
-                .any(|(i, w)| tokens[cursor + i].0 != *w)
-        {
-            return paragraphs
-                .iter()
-                .map(|p| p.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-        }
-        spans.push((paragraph, cursor, cursor + ws.len()));
-        cursor += ws.len();
-    }
-    if cursor != tokens.len() {
+    let Some(aligned) = align_paragraphs_sequentially(&tokens, paragraphs)
+        .or_else(|| align_edited_paragraphs(&tokens, paragraphs))
+    else {
         return paragraphs
             .iter()
             .map(|p| p.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
+    };
+    let mut edits: Vec<_> = aligned
+        .into_iter()
+        .filter(|(p, from, to)| p.source != p.text && to > from)
+        .collect();
+    if edits.is_empty() {
+        return page.text.clone();
     }
+    edits.sort_by_key(|&(_, from, _)| from);
     let mut out = String::new();
     let mut at = 0;
-    for (paragraph, from, to) in spans {
-        if paragraph.source == paragraph.text || to <= from {
-            continue;
-        }
+    for (paragraph, from, to) in edits {
         let (span_start, span_end) = (tokens[from].1, tokens[to - 1].2);
-        out.push_str(&page.text[at..span_start]);
-        let before = words(&paragraph.source);
-        let after = words(&paragraph.text);
-        if before.len() == after.len() && shape(&paragraph.source) == shape(&paragraph.text) {
-            // Word for word: keep the page's own line breaks between the words.
-            let mut inner = span_start;
-            for (i, token) in tokens[from..to].iter().enumerate() {
-                out.push_str(&page.text[inner..token.1]);
-                out.push_str(after[i]);
-                inner = token.2;
-            }
-        } else {
-            out.push_str(&paragraph.text);
-        }
+        out.push_str(page_text_slice(&page.text, at, span_start));
+        out.push_str(&format_edited_span(
+            &page.text,
+            &tokens[from..to],
+            paragraph,
+        ));
         at = span_end;
     }
     out.push_str(&page.text[at..]);
     out
+}
+
+fn page_text_slice(text: &str, from: usize, to: usize) -> &str {
+    text.get(from..to).unwrap_or("")
 }
 
 /// `reviewedPage`: the page as the draft has it, for DOCX. Each paragraph that still stands where
@@ -732,5 +877,44 @@ Per"
             ["first para\nline two", " second"]
         );
         assert_eq!(regions.len(), 1);
+    }
+
+    #[test]
+    fn copy_lines_preserves_untouched_line_breaks_on_insert_delete_and_partial_layout() {
+        // Word insertion inside a multiline paragraph preserves line breaks around untouched words.
+        let text = "Alpha beta\ngamma delta\n\nSecond line\nstays intact";
+        let reviewed = page(
+            text,
+            Some(one_column(&[
+                "Alpha beta gamma delta",
+                "Second line stays intact",
+            ])),
+        );
+        let mut draft = Draft::new(&reviewed);
+        draft.edit(0, "Alpha beta EXTRA gamma delta".into(), Choice::Auto);
+        assert_eq!(
+            lines(&reviewed, &draft.paragraphs),
+            "Alpha beta EXTRA\ngamma delta\n\nSecond line\nstays intact"
+        );
+
+        // Word deletion preserves newline separator when the deleted span crossed a newline.
+        draft.edit(0, "Alpha delta".into(), Choice::Auto);
+        assert_eq!(
+            lines(&reviewed, &draft.paragraphs),
+            "Alpha\ndelta\n\nSecond line\nstays intact"
+        );
+
+        // Partial layout (header omitted from layout) still aligns uniquely matched edited paragraph
+        // and preserves the untouched header and footer separators.
+        let page_with_header = page(
+            "HEADER 42\n\nFirst body\nline two\n\nFOOTER",
+            Some(one_column(&["First body line two"])),
+        );
+        let mut partial = Draft::new(&page_with_header);
+        partial.edit(0, "First corrected body line two".into(), Choice::Auto);
+        assert_eq!(
+            lines(&page_with_header, &partial.paragraphs),
+            "HEADER 42\n\nFirst corrected body\nline two\n\nFOOTER"
+        );
     }
 }

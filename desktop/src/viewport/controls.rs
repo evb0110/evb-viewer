@@ -338,6 +338,7 @@ impl Viewer {
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
+            equalize_widths: self.equalize_widths,
             view_mode: self.view_mode,
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
@@ -964,6 +965,15 @@ impl Viewer {
             ViewModeFacingFirstSingle => {
                 self.set_view_mode(crate::layout::ViewMode::FacingFirstSingle)
             }
+            EqualizePageWidths => {
+                let next = !self.equalize_widths;
+                self.set_equalize_widths(next);
+                crate::shell::settings::Settings::set_preference(
+                    crate::shell::settings::PreferenceEdit::EqualizePageWidths(next),
+                    cx,
+                );
+                cx.notify();
+            }
             PenTabletMode => {
                 let next = !cx
                     .global::<crate::shell::settings::Settings>()
@@ -1080,7 +1090,7 @@ impl Viewer {
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
-            Reader(ExportDocx) => self.export_docx(cx),
+            Reader(ExportDocx) => self.open_output(action, window, cx),
             Reader(CaptureRegion) => self.arm_capture(window, cx),
             Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
                 self.open_output(action, window, cx)

@@ -224,6 +224,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("menu.fitHeight"), commands::FitHeight)
             .checked(focus.fit_height)
             .disabled(!enabled(Action::Reader(Command::FitHeight))),
+        MenuItem::action(
+            label("zoom.equalizePageWidths"),
+            commands::EqualizePageWidths,
+        )
+        .checked(focus.equalize_widths)
+        .disabled(!enabled(Action::EqualizePageWidths)),
     ];
     if open {
         view_items.extend([

@@ -45,6 +45,8 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 gpui-component = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 log = "0.4"
+regex = "1"
+regex-syntax = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 # Exact fractional mtimeMs equality is part of the reading-position witness.
 serde_json = { version = "1.0", features = ["float_roundtrip"] }

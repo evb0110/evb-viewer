@@ -521,10 +521,17 @@ impl SharedDocument {
                 "OCR is applying its result. Save again in a moment.",
             )));
         }
-        let ticket = self
-            .edits
-            .as_mut()?
-            .begin_save(save_as, revision, pages, repair);
+        let optimize_lossless = save_as.is_some()
+            && cx
+                .try_global::<crate::shell::settings::Settings>()
+                .is_some_and(|settings| settings.active.optimize_pdf_on_save_as);
+        let ticket = self.edits.as_mut()?.begin_save_with_options(
+            save_as,
+            revision,
+            pages,
+            repair,
+            optimize_lossless,
+        );
         self.saving = ticket.is_ok();
         if self.saving {
             self.save_failed = false;

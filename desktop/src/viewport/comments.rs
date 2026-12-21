@@ -220,9 +220,16 @@ pub(crate) fn format_timestamp_ms(ms: i64) -> String {
 }
 
 fn created_timestamp_ms(entity: &Entity) -> Option<i64> {
-    ["createdAt", "creationDate", "created", "date"]
-        .into_iter()
-        .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
+    [
+        "createdAt",
+        "creationDate",
+        "created",
+        "date",
+        "modifiedAt",
+        "M",
+    ]
+    .into_iter()
+    .find_map(|key| entity.fields.get(key).and_then(parse_timestamp_ms))
 }
 
 fn display_timestamp_ms(entity: &Entity) -> Option<i64> {
@@ -1218,9 +1225,19 @@ mod tests {
             &entity("p1-undated", 0, Kind::Note, json!({"contents": "none"})),
             4,
         );
+        let p1_m_only = row(
+            &entity(
+                "p1-m-only",
+                0,
+                Kind::Note,
+                json!({"contents": "pdf-m", "M": "D:20260101120000Z"}),
+            ),
+            5,
+        );
         let mut rows = [
             p2_early,
             p1_late,
+            p1_m_only,
             p1_early_second,
             p1_early_first,
             p1_undated,
@@ -1233,10 +1250,11 @@ mod tests {
                 "p1-undated",
                 "p1-early-1",
                 "p1-early-2",
+                "p1-m-only",
                 "p1-late",
                 "p2-early"
             ],
-            "orders by page, then creation time (undated = 0 as Stable), then source order"
+            "orders by page, then creation time (falling back to M when CreationDate is absent, undated = 0), then source order"
         );
     }
 

@@ -216,6 +216,8 @@ pub struct SaveTicket {
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
+    /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
+    optimize_lossless: bool,
 }
 
 /// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
@@ -1330,12 +1332,25 @@ impl PilotEdit {
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose
     /// pages are `pages`; or of Repair PDF and Save (`repair`), which runs with no pending edit too.
+    #[cfg(test)]
     pub fn begin_save(
         &mut self,
         save_as: Option<&Path>,
         revision: &str,
         pages: Arc<[PageBox]>,
         repair: bool,
+    ) -> Result<SaveTicket, Error> {
+        self.begin_save_with_options(save_as, revision, pages, repair, false)
+    }
+
+    /// As `begin_save`, carrying the W25 `optimizePdfOnSaveAs` preference for Save As.
+    pub fn begin_save_with_options(
+        &mut self,
+        save_as: Option<&Path>,
+        revision: &str,
+        pages: Arc<[PageBox]>,
+        repair: bool,
+        optimize_lossless: bool,
     ) -> Result<SaveTicket, Error> {
         if !repair && save_as.is_none() && !self.dirty() {
             return Err(Error::new(
@@ -1387,6 +1402,7 @@ impl PilotEdit {
             metadata,
             pages,
             repair,
+            optimize_lossless,
         })
     }
 
@@ -1507,6 +1523,7 @@ impl SaveTicket {
             metadata,
             pages,
             repair,
+            optimize_lossless,
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
@@ -1520,6 +1537,7 @@ impl SaveTicket {
                     &metadata,
                     &pages,
                     repair,
+                    optimize_lossless,
                 ),
                 Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
             };
@@ -1545,6 +1563,101 @@ impl SaveTicket {
     }
 }
 
+/// Default minimum PDF byte size for automatic Save As lossless optimization
+/// when `optimizePdfOnSaveAs` is off (64 MiB, matching Stable `PDF_LOSSLESS_OPTIMIZE_MIN_BYTES`).
+const LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES: u64 = 64 * 1024 * 1024;
+
+fn large_pdf_save_optimize_min_bytes() -> u64 {
+    std::env::var("EVB_LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&bytes| bytes >= 1)
+        .unwrap_or(LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES)
+}
+
+/// Decides whether Save As runs the lossless-rewrite policy (W25, §7, matching
+/// Stable `optimizePdfForSaveAs`):
+/// - When `optimize_lossless` is `true`, always run (`force: true`).
+/// - When `optimize_lossless` is `false`, still run on non-Low hosts when the
+///   candidate is at least `min_bytes` (64 MiB by default).
+pub(crate) fn should_optimize_save_as(
+    optimize_lossless: bool,
+    tier: crate::jobs::HostTier,
+    source_bytes: u64,
+    min_bytes: u64,
+) -> bool {
+    if optimize_lossless {
+        return true;
+    }
+    tier != crate::jobs::HostTier::Low && source_bytes >= min_bytes
+}
+
+/// Whether conformance facts allow lossless Save As optimization
+/// (matching Stable `getPdfLosslessOptimizationSkipReason`).
+pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
+    facts["isSigned"] != true
+        && facts["isEncrypted"] != true
+        && facts["hasXfa"] != true
+        && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
+}
+
+/// Best-effort lossless rewrite for Save As (W25): skips signed, encrypted, XFA,
+/// and PDF/A files, keeps the candidate only if strictly smaller and valid, and
+/// never fails Save As if optimization cannot shrink or validate the file.
+fn try_optimize_save_as(
+    input: &Path,
+    expected_pages: usize,
+    optimize_lossless: bool,
+) -> Option<(Scratch, PathBuf)> {
+    let original_bytes = std::fs::metadata(input).ok()?.len();
+    if !should_optimize_save_as(
+        optimize_lossless,
+        crate::jobs::host_tier(),
+        original_bytes,
+        large_pdf_save_optimize_min_bytes(),
+    ) {
+        return None;
+    }
+    let preflight_scratch = Scratch::create().ok()?;
+    let facts = engine::run(
+        &[input],
+        &preflight_scratch,
+        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}}),
+    )
+    .ok()?
+    .report["data"]
+        .clone();
+    if !conformance_allows_lossless_save_as(&facts) {
+        return None;
+    }
+    let scratch = Scratch::create().ok()?;
+    let candidate = engine::run(
+        &[input],
+        &scratch,
+        json!({"kind": "pdf-structure", "options": {"kind": "lossless-rewrite"}}),
+    )
+    .ok()?
+    .output?;
+    let candidate_bytes = std::fs::metadata(&candidate).ok()?.len();
+    if candidate_bytes == 0 || candidate_bytes >= original_bytes {
+        return None;
+    }
+    let check_scratch = Scratch::create().ok()?;
+    engine::run(
+        &[&candidate],
+        &check_scratch,
+        json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
+    )
+    .ok()?;
+    let sizes = engine::read_page_sizes(&candidate).ok()?;
+    if sizes.page_count == 0 || (expected_pages > 0 && sizes.page_count as usize != expected_pages)
+    {
+        return None;
+    }
+    Some((scratch, candidate))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
     save_as: Option<&Path>,
@@ -1553,6 +1666,7 @@ fn publish(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     repair: bool,
+    optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
@@ -1622,6 +1736,17 @@ fn publish(
     } else {
         (None, output)
     };
+    // W25 / §7: Save As runs the lossless-rewrite policy (forced when
+    // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
+    let (optimized, output) = if save_as.is_some() && !repair {
+        let candidate_source = output.as_deref().unwrap_or(&input);
+        match try_optimize_save_as(candidate_source, pages.len(), optimize_lossless) {
+            Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
+            None => (None, output),
+        }
+    } else {
+        (None, output)
+    };
     drop(lease);
     let target_destination = save_as
         .map(Path::to_path_buf)
@@ -1639,7 +1764,7 @@ fn publish(
         }),
         save_as,
     });
-    drop((scratch, repaired, rebuilt));
+    drop((scratch, repaired, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;
@@ -2011,4 +2136,51 @@ fn note_rect(entity: &Entity, pages: &[PageBox]) -> Option<[f64; 4]> {
 fn unique_name() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!("evb-{:016x}", RandomState::new().hash_one(()))
+}
+
+#[cfg(test)]
+mod save_as_optimize_tests {
+    use super::*;
+    use crate::jobs::HostTier;
+
+    #[test]
+    fn save_as_optimization_policy_matches_stable_on_and_off() {
+        let min = LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES;
+        // Setting ON forces lossless optimization regardless of size or host tier.
+        assert!(should_optimize_save_as(true, HostTier::Low, 1024, min));
+        assert!(should_optimize_save_as(true, HostTier::High, 1024, min));
+
+        // Setting OFF still runs for large PDFs on non-Low hosts, and skips on Low or small files.
+        assert!(!should_optimize_save_as(false, HostTier::Low, min * 2, min));
+        assert!(!should_optimize_save_as(
+            false,
+            HostTier::Medium,
+            min - 1,
+            min
+        ));
+        assert!(should_optimize_save_as(false, HostTier::Medium, min, min));
+        assert!(should_optimize_save_as(false, HostTier::High, min * 2, min));
+    }
+
+    #[test]
+    fn save_as_conformance_preflight_skips_signed_encrypted_xfa_and_pdfa() {
+        assert!(conformance_allows_lossless_save_as(&json!({
+            "isSigned": false,
+            "isEncrypted": false,
+            "hasXfa": false,
+            "pdfaLevel": null
+        })));
+        assert!(!conformance_allows_lossless_save_as(
+            &json!({"isSigned": true})
+        ));
+        assert!(!conformance_allows_lossless_save_as(
+            &json!({"isEncrypted": true})
+        ));
+        assert!(!conformance_allows_lossless_save_as(
+            &json!({"hasXfa": true})
+        ));
+        assert!(!conformance_allows_lossless_save_as(
+            &json!({"pdfaLevel": "PDF/A-2b"})
+        ));
+    }
 }

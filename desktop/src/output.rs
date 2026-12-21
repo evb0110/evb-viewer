@@ -116,22 +116,70 @@ use serde_json::{Value, json};
 pub use snapshot::Source;
 use std::{fs, path::PathBuf};
 
+/// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):
+/// - Compact presets use `compact-djvu-aware` at subsample 4 (small), 2 (balanced/default), 1 (archival).
+/// - Advanced direct raster presets use `direct` at subsample 1 (original), 2 (half), 4 (quarter).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Conversion {
+    CompactSmall,
     #[default]
-    Compact,
+    CompactBalanced,
+    CompactArchival,
     Original,
     Half,
     Quarter,
 }
 
 impl Conversion {
+    pub const COMPACT_ALL: [Self; 3] = [
+        Self::CompactSmall,
+        Self::CompactBalanced,
+        Self::CompactArchival,
+    ];
+    pub const DIRECT_ALL: [Self; 3] = [Self::Original, Self::Half, Self::Quarter];
+
+    pub fn is_compact(self) -> bool {
+        matches!(
+            self,
+            Self::CompactSmall | Self::CompactBalanced | Self::CompactArchival
+        )
+    }
+
+    pub fn pdf_strategy(self) -> &'static str {
+        if self.is_compact() {
+            "compact-djvu-aware"
+        } else {
+            "direct"
+        }
+    }
+
+    pub fn subsample(self) -> u32 {
+        match self {
+            Self::CompactSmall | Self::Quarter => 4,
+            Self::CompactBalanced | Self::Half => 2,
+            Self::CompactArchival | Self::Original => 1,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::Compact => "djvu.convertDialog.sourceDetailCompact",
+            Self::CompactSmall => "djvu.convertDialog.compact",
+            Self::CompactBalanced => "djvu.convertDialog.sourceDetailCompact",
+            Self::CompactArchival => "djvu.convertDialog.fullQuality",
             Self::Original => "djvu.convertDialog.fullQuality",
             Self::Half => "djvu.convertDialog.goodQuality",
             Self::Quarter => "djvu.convertDialog.compact",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::CompactSmall => "djvu.convertDialog.quarterResolution",
+            Self::CompactBalanced => "djvu.convertDialog.sourceDetailCompactDescription",
+            Self::CompactArchival => "djvu.convertDialog.original",
+            Self::Original => "djvu.convertDialog.original",
+            Self::Half => "djvu.convertDialog.halfResolution",
+            Self::Quarter => "djvu.convertDialog.quarterResolution",
         }
     }
 }
@@ -211,11 +259,11 @@ fn valid_pages(pages: &[u32], total: u32) -> bool {
 }
 
 impl Export {
-    fn job(&self, format: Format, djvu: bool, components: &[String]) -> Value {
+    pub(crate) fn job(&self, format: Format, djvu: bool, components: &[String]) -> Value {
         let mut job = match format {
             Format::Pdf => json!({"kind":"djvu-to-pdf","options":{
-                "pdfStrategy": if self.conversion == Conversion::Compact {"compact-djvu-aware"} else {"direct"},
-                "subsample": match self.conversion {Conversion::Half=>2, Conversion::Quarter=>4, _=>1},
+                "pdfStrategy": self.conversion.pdf_strategy(),
+                "subsample": self.conversion.subsample(),
                 "reportSourceText":true, "preserveBookmarks":self.bookmarks,
                 "maxOutputBytes":i32::MAX, "pageNumbers":self.pages
             }}),

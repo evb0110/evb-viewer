@@ -368,7 +368,11 @@ impl Viewer {
                 self.review.message = Some(("errors.runtime.copied", false));
             }
             Tool::Apply => self.review_apply(page, cx),
-            Tool::ExportDocx => self.export_docx(cx),
+            Tool::ExportDocx => self.open_output(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::ExportDocx),
+                window,
+                cx,
+            ),
             Tool::Close => self.toggle_review(window, cx),
             _ => {}
         }

@@ -1662,7 +1662,7 @@ impl Viewer {
         } else {
             logical_width * scale
         };
-        let compact_tabs = effective_width < 380.0;
+        let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let query = sidebar
             .query

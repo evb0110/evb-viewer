@@ -176,6 +176,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     let path = check.source.with_extension("DOCX");
     let request = Request {
         source,
+        pages: None,
         reviewed: Default::default(),
         fallback_rtl: false,
     };
