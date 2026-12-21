@@ -34,6 +34,7 @@ const STOCK_FIXTURE = join(CORPUS_DIRECTORY, 'stock-pdfjs-save-of-synthetic.pdf'
 const ACCEPTANCE_TIMEOUT_MS = 180_000;
 const SAVE_TIMEOUT_MS = 60_000;
 const EXPECTED_IMPORTED_KINDS = ['note', 'placed-image', 'shape', 'text-box', 'text-markup'];
+const ACTIVE_WORKSPACE_SELECTOR = '.editor-pane.is-active .workspace-host[data-workspace-active="true"]';
 const INTEROP_E2E_SCRATCH_ROOT = resolve(process.cwd(), '.devkit', 'artifacts');
 const interopE2eFixtureDirectories: string[] = [];
 
@@ -78,17 +79,19 @@ afterAll(async () => {
 
 async function expectImportedCanonicalKinds(page: Page) {
     await page.waitForFunction(
-        (expectedKinds: string[]) => {
+        (expectedKinds: string[], activeWorkspaceSelector: string) => {
+            // Scope to the active tab's workspace host so reopen steps do not
+            // match an earlier inactive tab whose static annotation layer is
+            // already mounted in the DOM.
             const editorLayer = document.querySelector<HTMLElement>(
-                '.editor-pane.is-active .page_container[data-page="1"] .pdf-annotation-editor-layer',
+                `${activeWorkspaceSelector} .page_container[data-page="1"] .pdf-annotation-editor-layer`,
             );
             const kinds = Array.from(editorLayer?.querySelectorAll<HTMLElement>('[data-annotation-id][data-annotation-kind]') ?? [])
                 .map((entity) => entity.dataset.annotationKind ?? '')
                 .filter((kind, index, values) => values.indexOf(kind) === index)
                 .sort();
             const staticLayer = document.querySelector<HTMLElement>(
-                '.editor-pane.is-active .page_container[data-page="1"] .annotation-layer, ' +
-                    '.editor-pane.is-active .page_container[data-page="1"] .annotation-layer',
+                `${activeWorkspaceSelector} .page_container[data-page="1"] .annotation-layer`,
             );
             const staticNonLinkAnnotationCount = Array.from(
                 staticLayer?.querySelectorAll<HTMLElement>('[data-annotation-id]') ?? [],
@@ -104,6 +107,7 @@ async function expectImportedCanonicalKinds(page: Page) {
         },
         { timeout: SAVE_TIMEOUT_MS },
         EXPECTED_IMPORTED_KINDS,
+        ACTIVE_WORKSPACE_SELECTOR,
     );
     const debug = await collectAnnotationOwnershipDebugState(page);
     expect([...new Set(debug.canonicalEntities.map((entity) => entity.kind))].sort()).toEqual(EXPECTED_IMPORTED_KINDS);
@@ -127,9 +131,9 @@ async function expectImportedCanonicalKinds(page: Page) {
 }
 
 async function editImportedTextBox(page: Page) {
-    const point = await page.evaluate(() => {
+    const point = await page.evaluate((activeWorkspaceSelector: string) => {
         const entity = document.querySelector<HTMLElement>(
-            '.editor-pane.is-active .page_container[data-page="1"] ' + '[data-annotation-kind="text-box"]',
+            `${activeWorkspaceSelector} .page_container[data-page="1"] [data-annotation-kind="text-box"]`,
         );
         if (!entity) {
             return null;
@@ -139,19 +143,20 @@ async function editImportedTextBox(page: Page) {
             x: rect.left + rect.width / 2,
             y: rect.top + rect.height / 2,
         };
-    });
+    }, ACTIVE_WORKSPACE_SELECTOR);
     if (!point) {
         throw new Error('The committed corpus did not expose an imported text box');
     }
     await page.mouse.click(point.x, point.y);
     await page.waitForFunction(
-        () =>
+        (activeWorkspaceSelector: string) =>
             document.querySelector(
-                '.editor-pane.is-active .page_container[data-page="1"] ' + '[data-annotation-kind="text-box"].is-selected',
+                `${activeWorkspaceSelector} .page_container[data-page="1"] [data-annotation-kind="text-box"].is-selected`,
             ) !== null,
         { timeout: SAVE_TIMEOUT_MS },
+        ACTIVE_WORKSPACE_SELECTOR,
     );
-    await page.$eval('.editor-pane.is-active .page_container[data-page="1"] [data-pdf-annotation-editor-surface]', (element) =>
+    await page.$eval(`${ACTIVE_WORKSPACE_SELECTOR} .page_container[data-page="1"] [data-pdf-annotation-editor-surface]`, (element) =>
         (element as HTMLElement).focus({ preventScroll: true }),
     );
     await page.keyboard.press('ArrowRight');
@@ -268,11 +273,11 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
                 { allowClearPointSearch: true },
             );
             const placementHandle = await session.page.waitForFunction(
-                (previousIds: string[]) => {
+                (previousIds: string[], activeWorkspaceSelector: string) => {
                     const previous = new Set(previousIds);
                     const created = Array.from(
                         document.querySelectorAll<HTMLElement>(
-                            '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind="note"]',
+                            `${activeWorkspaceSelector} .pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind="note"]`,
                         ),
                     ).find((entity) => !previous.has(entity.dataset.annotationId ?? ''));
                     const pageContainer = created?.closest<HTMLElement>('.page_container');
@@ -294,6 +299,7 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
                 },
                 { timeout: SAVE_TIMEOUT_MS },
                 [...beforeEncryptedNotes],
+                ACTIVE_WORKSPACE_SELECTOR,
             );
             const placement = (await placementHandle.jsonValue()) as {
                 height: number;
@@ -342,7 +348,7 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
             const originalBytes = readFileSync(fixture);
             const workingBytes = await readDocumentBytes(page);
             await clickAnnotationTool(page, 'Select');
-            const selector = '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="shape"]';
+            const selector = `${ACTIVE_WORKSPACE_SELECTOR} .pdf-annotation-editor-layer [data-annotation-kind="shape"]`;
             const target = await page.waitForSelector(selector, { visible: true });
             await clickAsUser(page, target!);
             await page.waitForFunction((query: string) => document.querySelector(query)?.classList.contains('is-selected'), {}, selector);
