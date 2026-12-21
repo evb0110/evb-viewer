@@ -3703,8 +3703,10 @@ impl Render for Viewer {
             self.area_armed
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
-        let toolbar = self.header(window, cx);
-        let status_bar = self.status_bar(window, cx);
+        // Fullscreen is Stable's Zen mode: no toolbar and no status bar.
+        let zen = crate::shell::fullscreen(window);
+        let toolbar = (!zen).then(|| self.header(window, cx));
+        let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
@@ -4003,7 +4005,7 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .child(toolbar)
+            .children(toolbar)
             .children(djvu_banner)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
@@ -4049,7 +4051,7 @@ impl Render for Viewer {
                         .children(sidebar_overlay)
                 }
             })
-            .child(status_bar)
+            .children(status_bar)
             .children(hint)
             .children(modal)
             .children(self.controls.menu_layer(cx))

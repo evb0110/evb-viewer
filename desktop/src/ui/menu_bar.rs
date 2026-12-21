@@ -7,10 +7,11 @@
 //! `gpui_component::menu::PopupMenu`, and supports mouse, hover-switch, `F10`,
 //! bare `Alt` tap, arrow navigation, and `Escape` focus restoration.
 //!
-//! At normal window widths (`>= 960 px`) all top-level menus sit inline in the
-//! title row; below `960 px` (narrow windows or split panes) the bar collapses
-//! into a single compact menu button (`34 px`) whose dropdown holds every
-//! top-level menu as a submenu so tabs and the title-row drag area stay clear.
+//! All top-level menus sit inline in the title row when the window is at least
+//! `960 px` wide and the caller has room for them there. Otherwise (narrow
+//! windows or split panes) the bar collapses into a single compact menu button
+//! (`34 px`) whose dropdown holds every top-level menu as a submenu so tabs and
+//! the title-row drag area stay clear.
 use super::chrome;
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -121,23 +122,34 @@ pub fn sync(cx: &mut App) {
 
 /// Returns the Windows/Linux in-window menu bar slot for `chrome::menu_bar_slot`.
 /// Always `None` on macOS (native menu bar) and when `Frame::System` is chosen.
-pub fn slot(theme: Theme, window: &mut Window, cx: &mut App) -> Option<chrome::MenuBarSlot> {
+pub fn slot(
+    theme: Theme,
+    room: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<chrome::MenuBarSlot> {
     if cfg!(target_os = "macos") || chrome::Frame::chosen(cx) == chrome::Frame::System {
         return None;
     }
-    slot_for_window(theme, window, cx)
+    slot_for_window(theme, room, window, cx)
 }
 
 fn is_compact(viewport_width: Pixels) -> bool {
     f32::from(viewport_width) < COMPACT_THRESHOLD
 }
 
-fn slot_for_window(theme: Theme, window: &mut Window, cx: &mut App) -> Option<chrome::MenuBarSlot> {
+fn slot_for_window(
+    theme: Theme,
+    room: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<chrome::MenuBarSlot> {
     let menus = cx.get_menus().unwrap_or_default();
     if menus.is_empty() {
         return None;
     }
-    let compact = is_compact(window.viewport_size().width);
+    let full = measure_bar_width(&menus, theme, window);
+    let compact = is_compact(window.viewport_size().width) || full > room;
     let bar = window.use_keyed_state("in-window-menu-bar", cx, |_, cx| {
         InWindowMenuBar::new(theme, compact, cx)
     });
@@ -154,11 +166,7 @@ fn slot_for_window(theme: Theme, window: &mut Window, cx: &mut App) -> Option<ch
     }
     let window_id = window.window_handle().window_id();
     cx.global_mut::<MenuBarRegistry>().register(window_id, &bar);
-    let width = if compact {
-        px(COMPACT_WIDTH)
-    } else {
-        measure_bar_width(&menus, theme, window)
-    };
+    let width = if compact { px(COMPACT_WIDTH) } else { full };
     Some(chrome::MenuBarSlot::new(width, bar))
 }
 
@@ -577,12 +585,13 @@ mod tests {
         focus: FocusHandle,
         pings: usize,
         last_width: Pixels,
+        room: Pixels,
     }
 
     impl Render for Harness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = Theme::new(false);
-            let slot = slot_for_window(theme, window, cx);
+            let slot = slot_for_window(theme, self.room, window, cx);
             self.last_width = slot.as_ref().map_or(px(0.), |s| s.width);
             div()
                 .id("harness")
@@ -612,6 +621,7 @@ mod tests {
                 focus,
                 pings: 0,
                 last_width: px(0.),
+                room: px(10_000.),
             }
         });
         let view = handle.entity(cx).unwrap();
@@ -619,6 +629,25 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (view, cx)
+    }
+
+    /// A wide window whose title row has no room for every menu (a split pane).
+    #[gpui::test]
+    fn the_bar_is_compact_when_it_does_not_fit(cx: &mut TestAppContext) {
+        let (harness, mut cx) = setup(cx, 1400.);
+        let width = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.read(|cx| harness.read(cx).last_width)
+        };
+        let full = width(&mut cx);
+        assert!(full > px(COMPACT_WIDTH));
+        for (room, shown) in [(full - px(1.), px(COMPACT_WIDTH)), (full, full)] {
+            harness.update(&mut cx, |harness, cx| {
+                harness.room = room;
+                cx.notify();
+            });
+            assert_eq!(width(&mut cx), shown);
+        }
     }
 
     #[gpui::test]
@@ -743,7 +772,8 @@ mod tests {
             cx.set_menus(vec![Menu::new("File").items([])]);
         });
         let (_, cx) = cx.add_window_view(|_, _| Empty);
-        let has_slot = cx.update(|window, cx| slot(Theme::new(false), window, cx).is_some());
+        let has_slot =
+            cx.update(|window, cx| slot(Theme::new(false), px(10_000.), window, cx).is_some());
         assert!(!has_slot, "system title bar must never mount in-window bar");
     }
 
@@ -757,6 +787,7 @@ mod tests {
     struct FramedHarness {
         focus: FocusHandle,
         inset: Pixels,
+        room: Pixels,
     }
 
     impl Render for FramedHarness {
@@ -765,7 +796,7 @@ mod tests {
                 window.set_client_inset(self.inset);
             }
             let theme = Theme::new(false);
-            let slot = slot_for_window(theme, window, cx);
+            let slot = slot_for_window(theme, self.room, window, cx);
             div()
                 .id("framed-harness")
                 .track_focus(&self.focus)
@@ -787,7 +818,11 @@ mod tests {
             |window, cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                FramedHarness { focus, inset }
+                FramedHarness {
+                    focus,
+                    inset,
+                    room: px(10_000.),
+                }
             },
         );
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

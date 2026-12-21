@@ -744,6 +744,7 @@ impl Viewer {
 
         let bar = div()
             .id("reader-toolbar")
+            .debug_selector(|| "reader-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(text(cx, "toolbar.readerToolbar"))
             .flex()

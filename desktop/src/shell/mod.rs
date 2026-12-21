@@ -54,6 +54,10 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Preferences, cx| {
         session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx)
     });
+    // Fullscreen hides the controls that may hold focus; the menu must still leave it.
+    cx.on_action(|_: &commands::Fullscreen, cx| {
+        session::run_in_window(commands::Action::Reader(catalog::Command::Fullscreen), cx)
+    });
     cx.on_action(|_: &commands::CombineFiles, cx| {
         session::run_in_window(commands::Action::CombineFiles, cx)
     });

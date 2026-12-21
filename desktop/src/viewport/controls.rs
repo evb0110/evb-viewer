@@ -1185,7 +1185,11 @@ impl Viewer {
                     cx.emit(super::TabEvent::Workspace(Action::Reader(Settings)));
                 }
             }
-            Reader(Fullscreen) => shell::toggle_fullscreen(window),
+            Reader(Fullscreen) => {
+                // The pressed button is about to leave the screen with the toolbar.
+                window.focus(&self.focus, cx);
+                shell::toggle_fullscreen(window);
+            }
             PreviousPage | NextPage => self.turn(action == NextPage),
             Reader(PageNavigation) => {
                 self.wheel.fence();

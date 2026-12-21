@@ -130,8 +130,13 @@ impl MenuBarSlot {
 /// Builds the Windows/Linux in-window menu bar for the drawn title row.
 /// Returns `None` on macOS (which uses the system menu bar) and when the
 /// system title bar is chosen.
-pub fn menu_bar_slot(theme: Theme, window: &mut Window, cx: &mut App) -> Option<MenuBarSlot> {
-    super::menu_bar::slot(theme, window, cx)
+pub fn menu_bar_slot(
+    theme: Theme,
+    room: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<MenuBarSlot> {
+    super::menu_bar::slot(theme, room, window, cx)
 }
 
 /// The caption buttons a drawn Windows or Linux row shows.

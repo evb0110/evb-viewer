@@ -1580,79 +1580,129 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// C2 follow-up: the end-of-title-row sidebar toggle reuses Track E's
-/// `toggle-sidebar` command and reflects open/closed state.
+/// A maximized lower pane takes the title row's edges, and fullscreen shows the
+/// page alone until Escape or the menu command leaves it.
 #[gpui::test]
-fn c2_title_row_sidebar_toggle_reuses_command_and_shows_state(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("c2-sidebar-toggle");
-    let pdf = root.join("book.pdf");
-    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    cx.update(|cx| {
-        let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
-        window::open(
-            options,
-            vec![Seed::blank(), Seed::opened(Ok(opened))],
-            None,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
+fn shown_panes_own_the_title_row_and_fullscreen_hides_the_chrome(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    let root = crate::store::testing::scratch("window-chrome");
+    let (handle, tabs) = three_tabs(&root, cx);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.run_until_parked();
-
-    let click_sidebar = |view: &mut gpui::VisualTestContext| {
+    let bounds = |view: &mut gpui::VisualTestContext, selector: String| {
         view.update(|window, cx| window.draw(cx).clear(cx));
-        let bounds = view
-            .debug_bounds("title-row-sidebar-toggle")
-            .expect("title-row sidebar toggle drawn");
-        assert_eq!(
-            bounds.size.width, bounds.size.height,
-            "title-row sidebar toggle must be a square icon button like Stable's PaneSplitMenu trigger"
-        );
-        let first_pane = handle
-            .update(view, |w, _, _| w.agent_tabs().1[0].1.clone())
-            .unwrap();
-        let split_selector: &'static str =
-            Box::leak(format!("pane-split-{first_pane}").into_boxed_str());
-        let split_bounds = view
-            .debug_bounds(split_selector)
-            .expect("pane split trigger drawn");
-        assert_eq!(
-            split_bounds.size.width, split_bounds.size.height,
-            "title-row split trigger must be a square icon button matching Stable's size=sm trigger"
-        );
-        view.simulate_click(bounds.center(), gpui::Modifiers::default());
+        view.debug_bounds(Box::leak(selector.into_boxed_str()))
+    };
+    let act = |view: &mut gpui::VisualTestContext, action: Box<dyn gpui::Action>| {
+        view.update(|window, cx| window.dispatch_action(action, cx));
         view.run_until_parked();
     };
-    let sidebar_open = |view: &mut gpui::VisualTestContext| {
-        handle
-            .update(view, |w, window, cx| {
-                let (_, tabs) = w.agent_tabs();
-                let active = w.agent_tabs().0.unwrap().clone();
-                let viewer = tabs.into_iter().find(|(id, ..)| **id == active).unwrap().3;
-                viewer.read(cx).menu_focus(window, cx).0.sidebar
-            })
-            .unwrap()
-    };
+    let shown_tab = shown(handle, &mut view).0.unwrap();
+    let tab = format!("tab-{shown_tab}");
 
-    assert!(!sidebar_open(&mut view), "sidebar starts closed");
-    click_sidebar(&mut view);
-    assert!(
-        sidebar_open(&mut view),
-        "clicking title-row toggle opens sidebar via toggle-sidebar"
+    act(&mut view, Box::new(crate::shell::commands::SplitDown));
+    let lower = shown(handle, &mut view).0.unwrap();
+    let lower = format!("tab-{lower}");
+    let before = bounds(&mut view, lower.clone()).unwrap();
+    act(&mut view, Box::new(crate::shell::commands::MaximizePane));
+    let maximized = bounds(&mut view, lower.clone()).unwrap();
+    assert!(maximized.origin.y < before.origin.y);
+    if cfg!(target_os = "macos") {
+        assert!(
+            maximized.origin.x >= px(80.),
+            "{maximized:?} is under the window buttons"
+        );
+    }
+    act(&mut view, Box::new(crate::shell::commands::MaximizePane));
+    assert_eq!(bounds(&mut view, lower.clone()), Some(before));
+
+    assert!(tabs.contains(&shown_tab));
+    // Escape belongs to the window in front.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    for leave_by_escape in [true, false] {
+        assert!(bounds(&mut view, "reader-toolbar".into()).is_some());
+        // As the system's own control enters it.
+        view.update(|window, _| window.toggle_fullscreen());
+        view.run_until_parked();
+        for gone in ["reader-toolbar", "document-status", &tab, &lower] {
+            assert!(bounds(&mut view, gone.into()).is_none(), "{gone} is shown");
+        }
+        if leave_by_escape {
+            view.simulate_keystrokes("escape");
+        } else {
+            act(&mut view, Box::new(crate::shell::commands::Fullscreen));
+        }
+        view.run_until_parked();
+        assert!(
+            !view.update(|window, _| window.is_fullscreen()),
+            "still fullscreen, escape: {leave_by_escape}"
+        );
+        assert!(bounds(&mut view, lower.clone()).is_some());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Split panes share the title row with the in-window menu, which Linux and
+/// Windows draw: no pane control may lie under it, in the longest labels too.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_in_window_menu_leaves_split_panes_their_controls(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    let root = crate::store::testing::scratch("menu-room");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_window_decorations_change(
+        handle.window(),
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
     );
-    click_sidebar(&mut view);
-    assert!(
-        !sidebar_open(&mut view),
-        "clicking title-row toggle again closes sidebar"
-    );
+    view.update(|window, cx| {
+        cx.global_mut::<Settings>().active.strings =
+            crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+        crate::shell::menus(cx);
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    view.run_until_parked();
+    let pane = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs().1.last().unwrap().1.clone()
+        })
+        .unwrap();
+    let tab = shown(handle, &mut view).0.unwrap();
+    for width in [960., 1100., 1440.] {
+        view.simulate_resize(gpui::size(px(width), px(720.)));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let mut bounds = |selector: String| {
+            view.debug_bounds(Box::leak(selector.into_boxed_str()))
+                .expect("drawn")
+        };
+        let menu = bounds("window-menu-bar-slot".into());
+        let split = bounds(format!("pane-split-{pane}"));
+        for control in [
+            bounds(format!("tab-{tab}")),
+            bounds(format!("new-tab-{pane}")),
+            split,
+        ] {
+            assert!(
+                control.right() <= menu.left(),
+                "{control:?} under the menu {menu:?} at {width}"
+            );
+        }
+        // The control gets its own click.
+        view.simulate_click(split.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert!(
+            handle
+                .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+                .unwrap(),
+            "at {width}"
+        );
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 
