@@ -37,7 +37,23 @@ pub(super) struct Reader {
     pid: Arc<AtomicU32>,
 }
 
+#[cfg(test)]
+pub(super) const INERT_PID: u32 = u32::MAX;
+
 impl Readers {
+    /// A revision the source and destination windows can join without starting the engine.
+    #[cfg(test)]
+    pub(crate) fn inert_pdf(&self, path: std::path::PathBuf, page: PageBox) -> super::Opened {
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut reader = Reader::inert(grant, vec![page]);
+        Arc::get_mut(&mut reader).unwrap().revision = revision;
+        // The registry skips retired readers (pid zero).
+        reader.pid.store(INERT_PID, Ordering::Release);
+        self.0.lock().unwrap().push(Arc::downgrade(&reader));
+        super::Opened::open(path, None, self.clone(), None).unwrap()
+    }
+
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
         let mut readers = self.0.lock().unwrap();
         readers.retain(|reader| reader.strong_count() != 0);

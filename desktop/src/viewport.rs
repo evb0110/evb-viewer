@@ -663,7 +663,16 @@ impl Viewer {
             }
         };
         let (session, replies) = reader.subscribe();
+        #[cfg(not(test))]
         let pump = self.pump(id, replies, cx);
+        // An inert test reader has no engine thread. Keep its subscription on
+        // the deterministic GPUI test scheduler as well.
+        #[cfg(test)]
+        let pump = if session.process_id() == reader::INERT_PID {
+            Task::ready(())
+        } else {
+            self.pump(id, replies, cx)
+        };
         if crate::workspace::session::logging(cx) {
             crate::workspace::session::log(
                 json!({"event":"reader-attached", "tab":self.tab.id, "pid":session.process_id()}),

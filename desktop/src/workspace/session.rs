@@ -6,6 +6,8 @@
 //! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
 //! and the last window's close quits the application, which runs GPUI's `on_app_quit` handlers.
 mod history;
+#[cfg(test)]
+mod tests;
 pub use history::{
     clear_recent, open_recent, opened_file, reading_view, recent_entries, recent_files,
     remember_view,

@@ -391,12 +391,18 @@ impl WorkspaceWindow {
         id
     }
 
-    fn viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
-        self.tabs.get(tab)
+    fn moving(&self, tab: &str) -> bool {
+        self.outgoing.contains_key(tab) || self.incoming.contains_key(tab)
+    }
+
+    // The snapshot already carries the draft. Neither temporary copy can take
+    // input until the destination's checkpoint decides which one survives.
+    fn interactive_viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab).filter(|_| !self.moving(tab))
     }
 
     fn active_viewer(&self) -> Option<&Entity<Viewer>> {
-        self.viewer(self.model.active_tab()?)
+        self.interactive_viewer(self.model.active_tab()?)
     }
 
     /// M23, read-only: the active tab, then each tab in pane order with its
@@ -429,6 +435,8 @@ impl WorkspaceWindow {
         if let Some(viewer) = self.active_viewer() {
             let focus = viewer.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
+        } else {
+            window.blur(cx);
         }
     }
 
@@ -493,7 +501,12 @@ impl WorkspaceWindow {
     }
 
     pub fn dirty_split(&self, grant: &crate::application::grant::Grant, cx: &App) -> bool {
-        let Some(owner) = self.active_viewer().and_then(|v| v.read(cx).shared()) else {
+        let Some(owner) = self
+            .model
+            .active_tab()
+            .and_then(|id| self.tabs.get(id))
+            .and_then(|viewer| viewer.read(cx).shared())
+        else {
             return false;
         };
         let document = owner.read(cx);
@@ -504,7 +517,7 @@ impl WorkspaceWindow {
                     && pane
                         .active
                         .as_ref()
-                        .and_then(|id| self.viewer(id))
+                        .and_then(|id| self.tabs.get(id))
                         .is_some_and(|v| v.read(cx).shared() == Some(owner))
             })
     }
@@ -763,12 +776,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(viewer) = self.viewer(tab).cloned() else {
+        let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
-        if self.outgoing.contains_key(tab) || self.incoming.contains_key(tab) {
-            return;
-        }
         // The only tab, empty: Close closes the window, as before tabs.
         if self.tabs.len() == 1 && viewer.read(cx).vacant() {
             if self.try_close(window, cx) {
@@ -899,12 +909,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(viewer) = self.viewer(tab).cloned() else {
+        let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
-        if self.outgoing.contains_key(tab) || self.incoming.contains_key(tab) {
-            return;
-        }
         let Some(snapshot) = viewer.read(cx).snapshot(cx) else {
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return;
@@ -919,6 +926,10 @@ impl WorkspaceWindow {
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);
         self.sync_context(cx);
+        if self.model.active_tab().is_some_and(|id| id == tab) {
+            window.blur(cx);
+        }
+        cx.notify();
         session::log(
             json!({"event": "transfer-requested", "tab": tab, "from": self.id}),
             cx,
@@ -1002,10 +1013,6 @@ impl WorkspaceWindow {
             .filter(|tab| self.tabs[tab].read(cx).vacant())
             .collect();
         let id = self.add(seed, false, window, cx);
-        for tab in blank {
-            self.remove_tab(&tab, window, cx);
-        }
-        self.activate(&id, window, cx);
         let (written, receipt) = oneshot::channel();
         self.incoming.insert(
             id.clone(),
@@ -1015,7 +1022,10 @@ impl WorkspaceWindow {
                 from: from.clone(),
             },
         );
-        self.sync_context(cx);
+        for tab in blank {
+            self.remove_tab(&tab, window, cx);
+        }
+        self.activate(&id, window, cx);
         session::log(
             json!({"event": "transfer-received", "tab": id, "window": self.id, "from": from}),
             cx,
@@ -1066,6 +1076,10 @@ impl WorkspaceWindow {
                     if committed {
                         workspace.incoming.remove(&tab);
                         workspace.sync_context(cx);
+                        if workspace.model.active_tab() == Some(&tab) {
+                            workspace.focus_active(window, cx);
+                        }
+                        cx.notify();
                         workspace.checkpoint_due = true;
                         workspace.write_tagged(Some("transfer-committed"), cx);
                         session::log(json!({"event": "transfer-committed", "tab": tab}), cx);
@@ -1086,6 +1100,9 @@ impl WorkspaceWindow {
         if !ok {
             self.merge = None;
             self.sync_context(cx);
+            if self.model.active_tab().is_some_and(|id| id == tab) {
+                self.focus_active(window, cx);
+            }
             session::log(json!({"event": "transfer-rolled-back", "tab": tab}), cx);
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return false;
@@ -1114,6 +1131,7 @@ impl WorkspaceWindow {
     }
 
     fn abandon_incoming(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.model.active_tab().is_some_and(|id| id == tab);
         self.incoming.remove(tab);
         if let Some(viewer) = self.tabs.remove(tab) {
             self.subscriptions.remove(tab);
@@ -1126,6 +1144,9 @@ impl WorkspaceWindow {
             return;
         }
         self.sync_context(cx);
+        if active {
+            self.focus_active(window, cx);
+        }
         self.schedule_checkpoint(cx);
         cx.notify();
     }
@@ -1337,7 +1358,7 @@ impl WorkspaceWindow {
             if title.is_empty() {
                 title = strings.text("tabs.newTab").to_owned();
             }
-            let moving = self.outgoing.contains_key(tab);
+            let moving = self.moving(tab);
             let unsaved = reader.unsaved(cx);
             let working = crate::assistant::runtime::working(tab, reader, cx);
             let mut label = if moving {
@@ -1463,11 +1484,28 @@ impl WorkspaceWindow {
                 })),
         );
         let pane_id = pane.id.clone();
-        let content = pane
-            .active
-            .as_ref()
-            .and_then(|tab| self.tabs.get(tab))
-            .map(|viewer| viewer.clone().into_any_element());
+        let content = pane.active.as_ref().and_then(|tab| {
+            if !self.moving(tab) {
+                return self
+                    .tabs
+                    .get(tab)
+                    .map(|viewer| viewer.clone().into_any_element());
+            }
+            let message = strings.text("tabs.moving").to_owned();
+            Some(
+                div()
+                    .id("moving-tab")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.muted)
+                    .child(message)
+                    .into_any_element(),
+            )
+        });
         div()
             .id(gpui::SharedString::from(format!("pane-{}", pane.id)))
             .role(Role::Group)
