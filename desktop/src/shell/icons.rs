@@ -98,6 +98,9 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:corners-in" => include_bytes!("../../assets/phosphor/corners-in.svg"),
         "ph:hash" => include_bytes!("../../assets/phosphor/hash.svg"),
         "ph:caret-up" => include_bytes!("../../assets/phosphor/caret-up.svg"),
+        "ph:info" => include_bytes!("../../assets/phosphor/info.svg"),
+        "ph:warning" => include_bytes!("../../assets/phosphor/warning.svg"),
+        "ph:check-circle" => include_bytes!("../../assets/phosphor/check-circle.svg"),
         _ => return None,
     })
 }

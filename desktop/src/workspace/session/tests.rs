@@ -528,6 +528,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     };
     cx.update(|cx| {
         cx.set_global(Settings::load(Some(&root)));
+        crate::ui::install(cx);
         crate::application::install_test_workspace(cx);
         crate::assistant::runtime::install_with(None, true, vec![], cx);
         let options = Options {
@@ -1548,5 +1549,86 @@ fn c2_title_row_sidebar_toggle_reuses_command_and_shows_state(cx: &mut gpui::Tes
         !sidebar_open(&mut view),
         "clicking title-row toggle again closes sidebar"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// W15 + ED-24: dismissing all toasts through the window's toast host forgets
+/// persisted kept-original notices and clears viewer error notices.
+#[gpui::test]
+fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("toast-dismiss-all-ed24");
+    let pdf = root.join("sample.pdf");
+    let kept = root.join("sample (original).pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&kept, b"%PDF-1.4\n").unwrap();
+    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            None,
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        handle
+            .update(cx, |workspace, _, cx| {
+                workspace.open_error("assistant.copyFailed", None, cx);
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert!(
+            host.dismissible_count() >= 2,
+            "expected both kept-original and copy-failed toasts: {:?}",
+            host.ids()
+        );
+    });
+
+    cx.update(|cx| {
+        handle
+            .window()
+            .update(cx, |_, window, cx| {
+                toasts.update(cx, |host, cx| host.dismiss_all(window, cx));
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert!(cx.read(|cx| handle.read(cx).unwrap().notice_texts().is_empty()));
+    assert!(cx.read(|cx| toasts.read(cx).is_empty()));
     std::fs::remove_dir_all(root).unwrap();
 }

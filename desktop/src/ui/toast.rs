@@ -1,0 +1,1315 @@
+//! Window toast stack (W15): Stable's `AppToaster`, `AppToastDismissAll` and
+//! `useFailureToast` on the component layer.
+//!
+//! Each workspace window owns one `Entity<ToastHost>`, renders it with
+//! [`toast_layer`] from its root, and routes notices, failures and progress
+//! indicators into it. Lifetimes follow Stable: 5 s by default, 10 s for
+//! failures, and persistent until dismissed for recovery failures (W08),
+//! scan-cleanup source loss (PR-S15), kept-original notices (ED-24) and live
+//! progress indicators.
+
+use crate::shell::{
+    settings::Settings,
+    theme::{KeyboardControl, Theme},
+};
+use crate::ui::tokens;
+use gpui::{
+    Anchor, AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context,
+    Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
+    point, prelude::FluentBuilder as _, px, rgba,
+};
+use gpui_component::{Icon, Sizable as _, Size};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// Paint order of the toast layer (`--app-z-toast`, priority 100).
+const TOAST_PRIORITY: usize = tokens::Z_TOAST as usize;
+/// Stable default toast lifetime (`useToast`).
+pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(5);
+/// Stable failure toast lifetime (`FAILURE_TOAST_DURATION_MS`).
+pub const FAILURE_LIFETIME: Duration = Duration::from_secs(10);
+/// Tick granularity for countdown timers (paused while hovered or expanded).
+const CLOCK_TICK: Duration = Duration::from_millis(100);
+/// Maximum non-persistent cards shown at once (persistent cards are never hidden).
+const MAX_TRANSIENT_CARDS: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl ToastTone {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Info => "ph:info",
+            Self::Success => "ph:check-circle",
+            Self::Warning => "ph:warning",
+            Self::Error => "ph:warning-circle",
+        }
+    }
+
+    fn is_alert(self) -> bool {
+        matches!(self, Self::Warning | Self::Error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToastLifetime {
+    /// 5 s default.
+    Default,
+    /// 10 s for failures.
+    Failure,
+    /// Stays until explicitly dismissed or removed.
+    Persistent,
+}
+
+impl ToastLifetime {
+    pub fn duration(self) -> Option<Duration> {
+        match self {
+            Self::Default => Some(DEFAULT_LIFETIME),
+            Self::Failure => Some(FAILURE_LIFETIME),
+            Self::Persistent => None,
+        }
+    }
+}
+
+/// Caller-supplied localized chrome strings (never library rust-i18n text).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastLabels {
+    pub dismiss: SharedString,
+    pub dismiss_all: SharedString,
+    pub details: SharedString,
+    pub copy: SharedString,
+    pub copied: SharedString,
+}
+
+/// Window-scoped callback invoked by toast actions or explicit dismissal.
+type WindowCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+/// App-scoped callback invoked when a timed toast expires.
+type AppCallback = Rc<dyn Fn(&mut App)>;
+
+/// An actionable button inside a toast (e.g. Retry, Save As, Show in Folder).
+pub struct ToastAction {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub primary: bool,
+    pub on_click: WindowCallback,
+}
+
+impl ToastAction {
+    pub fn new(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            primary: false,
+            on_click: Rc::new(on_click),
+        }
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+}
+
+/// A toast card shown in [`ToastHost`].
+pub struct ToastItem {
+    pub id: SharedString,
+    pub tone: ToastTone,
+    pub title: SharedString,
+    pub description: Option<SharedString>,
+    /// Technical details revealed by the collapsible Details toggle.
+    pub details: Option<SharedString>,
+    /// Text copied to the clipboard by the toast's Copy button.
+    pub copy_text: Option<SharedString>,
+    pub lifetime: ToastLifetime,
+    pub dismissible: bool,
+    pub actions: Vec<ToastAction>,
+    /// Called once when explicitly dismissed (individually or via Dismiss all).
+    pub on_dismiss: Option<WindowCallback>,
+    /// Called once when an auto-expiring toast times out.
+    pub on_expire: Option<AppCallback>,
+}
+
+impl ToastItem {
+    pub fn new(
+        id: impl Into<SharedString>,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            tone,
+            title: title.into(),
+            description: None,
+            details: None,
+            copy_text: None,
+            lifetime: match tone {
+                ToastTone::Error => ToastLifetime::Failure,
+                ToastTone::Info | ToastTone::Success | ToastTone::Warning => ToastLifetime::Default,
+            },
+            dismissible: true,
+            actions: Vec::new(),
+            on_dismiss: None,
+            on_expire: None,
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        let description = description.into();
+        if !description.is_empty() {
+            self.description = Some(description);
+        }
+        self
+    }
+
+    pub fn details(mut self, details: impl Into<SharedString>) -> Self {
+        let details = details.into();
+        if !details.is_empty() {
+            self.details = Some(details);
+        }
+        self
+    }
+
+    pub fn copy_text(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        if !text.is_empty() {
+            self.copy_text = Some(text);
+        }
+        self
+    }
+
+    pub fn lifetime(mut self, lifetime: ToastLifetime) -> Self {
+        self.lifetime = lifetime;
+        self
+    }
+
+    pub fn dismissible(mut self, dismissible: bool) -> Self {
+        self.dismissible = dismissible;
+        self
+    }
+
+    pub fn action(mut self, action: ToastAction) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    pub fn on_dismiss(mut self, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(on_dismiss));
+        self
+    }
+
+    pub fn on_expire(mut self, on_expire: impl Fn(&mut App) + 'static) -> Self {
+        self.on_expire = Some(Rc::new(on_expire));
+        self
+    }
+
+    fn signature(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.id.hash(&mut hasher);
+        self.tone.hash(&mut hasher);
+        self.title.hash(&mut hasher);
+        self.description.hash(&mut hasher);
+        self.details.hash(&mut hasher);
+        self.copy_text.hash(&mut hasher);
+        self.lifetime.hash(&mut hasher);
+        self.dismissible.hash(&mut hasher);
+        for action in &self.actions {
+            action.id.hash(&mut hasher);
+            action.label.hash(&mut hasher);
+            action.primary.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+struct Entry {
+    group: Option<&'static str>,
+    item: ToastItem,
+    signature: u64,
+    remaining: Option<Duration>,
+    expanded: bool,
+    copied: bool,
+}
+
+/// Per-window toast stack host.
+pub struct ToastHost {
+    labels: ToastLabels,
+    entries: Vec<Entry>,
+    /// Declarative `(group, id) -> signature` entries already dismissed or
+    /// expired so steady-state renders do not immediately reopen them.
+    retired: HashMap<(&'static str, SharedString), u64>,
+    hovered: bool,
+    last_tick: Option<Instant>,
+    clock_running: bool,
+}
+
+impl ToastHost {
+    pub fn new(labels: ToastLabels, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self {
+            labels,
+            entries: Vec::new(),
+            retired: HashMap::new(),
+            hovered: false,
+            last_tick: None,
+            clock_running: false,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn dismissible_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.item.dismissible)
+            .count()
+    }
+
+    /// Update localized chrome labels; no-op when unchanged.
+    pub fn set_labels(&mut self, labels: ToastLabels, cx: &mut Context<Self>) {
+        if self.labels != labels {
+            self.labels = labels;
+            cx.notify();
+        }
+    }
+
+    /// Push or update an imperative toast by its `id`. Repeat pushes with the
+    /// same `id` update the card in place and refresh its lifetime rather than
+    /// stacking duplicates.
+    pub fn push(&mut self, item: ToastItem, cx: &mut Context<Self>) {
+        let signature = item.signature();
+        let remaining = item.lifetime.duration();
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.group.is_none() && entry.item.id == item.id)
+        {
+            let content_changed = existing.signature != signature;
+            existing.item = item;
+            existing.signature = signature;
+            existing.remaining = remaining;
+            if content_changed {
+                existing.copied = false;
+            }
+        } else {
+            self.entries.push(Entry {
+                group: None,
+                item,
+                signature,
+                remaining,
+                expanded: false,
+                copied: false,
+            });
+            self.trim_transient();
+        }
+        self.ensure_clock(cx);
+        cx.notify();
+    }
+
+    /// Reconcile a declarative notice group (such as the active viewer's
+    /// notices). Identical `(id, signature)` items only refresh their closures
+    /// with no timer reset and no `cx.notify()`, preventing render loops.
+    pub fn sync_group(
+        &mut self,
+        group: &'static str,
+        items: Vec<ToastItem>,
+        cx: &mut Context<Self>,
+    ) {
+        let desired_ids: HashSet<SharedString> = items.iter().map(|item| item.id.clone()).collect();
+        let mut changed = false;
+
+        // Clear retired keys whose underlying condition disappeared.
+        self.retired
+            .retain(|(g, id), _| *g != group || desired_ids.contains(id));
+
+        // Remove active group entries whose condition disappeared.
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| entry.group != Some(group) || desired_ids.contains(&entry.item.id));
+        if self.entries.len() != before {
+            changed = true;
+        }
+
+        for item in items {
+            let signature = item.signature();
+            let key = (group, item.id.clone());
+            if self.retired.get(&key) == Some(&signature) {
+                continue;
+            }
+            self.retired.remove(&key);
+            if let Some(existing) = self
+                .entries
+                .iter_mut()
+                .find(|entry| entry.group == Some(group) && entry.item.id == item.id)
+            {
+                if existing.signature == signature {
+                    // Refresh closures only; keep timer, expanded and copied state untouched.
+                    existing.item.actions = item.actions;
+                    existing.item.on_dismiss = item.on_dismiss;
+                    existing.item.on_expire = item.on_expire;
+                } else {
+                    existing.remaining = item.lifetime.duration();
+                    existing.signature = signature;
+                    existing.item = item;
+                    existing.copied = false;
+                    changed = true;
+                }
+            } else {
+                let remaining = item.lifetime.duration();
+                self.entries.push(Entry {
+                    group: Some(group),
+                    item,
+                    signature,
+                    remaining,
+                    expanded: false,
+                    copied: false,
+                });
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.trim_transient();
+            self.ensure_clock(cx);
+            cx.notify();
+        }
+    }
+
+    /// Programmatically remove a toast by `id` without invoking `on_dismiss`.
+    #[cfg(test)]
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.item.id.as_ref() != id);
+        if self.entries.len() != before {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Explicitly dismiss one toast by `id`, invoking its `on_dismiss` once.
+    pub fn dismiss(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.item.id.as_ref() == id)
+        else {
+            return false;
+        };
+        let entry = self.entries.remove(index);
+        if let Some(group) = entry.group {
+            self.retired
+                .insert((group, entry.item.id.clone()), entry.signature);
+        }
+        if let Some(on_dismiss) = entry.item.on_dismiss {
+            on_dismiss(window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Dismiss every dismissible toast, invoking `on_dismiss` once on each.
+    pub fn dismiss_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let mut callbacks = Vec::new();
+        let mut dismissed = 0usize;
+        let mut kept = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if entry.item.dismissible {
+                dismissed += 1;
+                if let Some(group) = entry.group {
+                    self.retired
+                        .insert((group, entry.item.id.clone()), entry.signature);
+                }
+                if let Some(on_dismiss) = entry.item.on_dismiss {
+                    callbacks.push(on_dismiss);
+                }
+            } else {
+                kept.push(entry);
+            }
+        }
+        self.entries = kept;
+        for on_dismiss in callbacks {
+            on_dismiss(window, cx);
+        }
+        if dismissed > 0 {
+            cx.notify();
+        }
+        dismissed
+    }
+
+    fn toggle_details(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.item.id.as_ref() == id)
+        {
+            entry.expanded = !entry.expanded;
+            self.last_tick = Some(cx.background_executor().now());
+            cx.notify();
+        }
+    }
+
+    fn copy_toast(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.item.id.as_ref() == id)
+        else {
+            return;
+        };
+        let Some(text) = entry.item.copy_text.clone() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        // W15: copied details keep the toast's remaining duration intact.
+        entry.copied = true;
+        cx.notify();
+    }
+
+    fn trim_transient(&mut self) {
+        let transient_count = self
+            .entries
+            .iter()
+            .filter(|entry| entry.item.lifetime != ToastLifetime::Persistent)
+            .count();
+        if transient_count <= MAX_TRANSIENT_CARDS {
+            return;
+        }
+        let mut excess = transient_count - MAX_TRANSIENT_CARDS;
+        self.entries.retain(|entry| {
+            if excess > 0 && entry.item.lifetime != ToastLifetime::Persistent {
+                excess -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn needs_clock(&self) -> bool {
+        self.entries.iter().any(|entry| entry.remaining.is_some())
+    }
+
+    fn paused(&self) -> bool {
+        self.hovered || self.entries.iter().any(|entry| entry.expanded)
+    }
+
+    fn ensure_clock(&mut self, cx: &mut Context<Self>) {
+        if self.clock_running || !self.needs_clock() {
+            return;
+        }
+        self.clock_running = true;
+        self.last_tick = Some(cx.background_executor().now());
+        cx.spawn(async move |host, cx| {
+            loop {
+                cx.background_executor().timer(CLOCK_TICK).await;
+                let keep_running = host.update(cx, |host, cx| {
+                    host.advance(cx);
+                    host.clock_running = host.needs_clock();
+                    if !host.clock_running {
+                        host.last_tick = None;
+                    }
+                    host.clock_running
+                });
+                if !matches!(keep_running, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let elapsed = self
+            .last_tick
+            .map(|prev| now.saturating_duration_since(prev))
+            .unwrap_or_default();
+        self.last_tick = Some(now);
+        if self.paused() || elapsed.is_zero() {
+            return;
+        }
+        let mut expired_callbacks = Vec::new();
+        let mut changed = false;
+        let mut kept = Vec::with_capacity(self.entries.len());
+        for mut entry in self.entries.drain(..) {
+            if let Some(remaining) = entry.remaining {
+                if remaining <= elapsed {
+                    changed = true;
+                    if let Some(group) = entry.group {
+                        self.retired
+                            .insert((group, entry.item.id.clone()), entry.signature);
+                    }
+                    if let Some(on_expire) = entry.item.on_expire {
+                        expired_callbacks.push(on_expire);
+                    }
+                    continue;
+                }
+                entry.remaining = Some(remaining - elapsed);
+            }
+            kept.push(entry);
+        }
+        self.entries = kept;
+        for on_expire in expired_callbacks {
+            on_expire(cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.item.id.as_ref() == id)
+    }
+
+    #[cfg(test)]
+    pub fn ids(&self) -> Vec<SharedString> {
+        self.entries
+            .iter()
+            .map(|entry| entry.item.id.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn remaining(&self, id: &str) -> Option<Duration> {
+        self.entries
+            .iter()
+            .find(|entry| entry.item.id.as_ref() == id)
+            .and_then(|entry| entry.remaining)
+    }
+
+    #[cfg(test)]
+    pub fn is_expanded(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .find(|entry| entry.item.id.as_ref() == id)
+            .is_some_and(|entry| entry.expanded)
+    }
+
+    #[cfg(test)]
+    pub fn is_copied(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .find(|entry| entry.item.id.as_ref() == id)
+            .is_some_and(|entry| entry.copied)
+    }
+
+    #[cfg(test)]
+    pub fn set_hovered_for_test(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.hovered = hovered;
+        self.last_tick = Some(cx.background_executor().now());
+        cx.notify();
+    }
+}
+
+fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    palette
+        .shadow_popup
+        .iter()
+        .map(|s| BoxShadow {
+            color: rgba(s.color).into(),
+            offset: point(px(s.x), px(s.y)),
+            blur_radius: px(s.blur),
+            spread_radius: px(s.spread),
+            inset: false,
+        })
+        .collect()
+}
+
+impl Render for ToastHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.entries.is_empty() {
+            return div().size_0().into_any_element();
+        }
+        let dark = cx
+            .try_global::<Settings>()
+            .is_some_and(|settings| settings.active.dark);
+        let theme = Theme::new(dark);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let (
+            popover_bg,
+            popover_fg,
+            muted_bg,
+            muted_fg,
+            border_default,
+            primary_bg,
+            primary_fg,
+            tone_colors,
+        ) = match cx.try_global::<gpui_component::theme::Theme>() {
+            Some(ui_theme) => (
+                ui_theme.popover,
+                ui_theme.popover_foreground,
+                ui_theme.muted,
+                ui_theme.muted_foreground,
+                ui_theme.border,
+                ui_theme.primary,
+                ui_theme.primary_foreground,
+                (
+                    ui_theme.info,
+                    ui_theme.success,
+                    ui_theme.warning,
+                    ui_theme.danger,
+                ),
+            ),
+            None => (
+                theme.overlay,
+                theme.text,
+                rgba(palette.bg_muted).into(),
+                theme.muted,
+                theme.border,
+                theme.primary,
+                rgba(palette.primary_fg).into(),
+                (
+                    theme.info,
+                    theme.success,
+                    rgba(palette.warning).into(),
+                    theme.error,
+                ),
+            ),
+        };
+        let shadows = popup_shadows(dark);
+        let labels = self.labels.clone();
+        let show_dismiss_all = self.dismissible_count() >= 2;
+
+        let cards: Vec<AnyElement> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let item = &entry.item;
+                let id = item.id.clone();
+                let tone_color = match item.tone {
+                    ToastTone::Info => tone_colors.0,
+                    ToastTone::Success => tone_colors.1,
+                    ToastTone::Warning => tone_colors.2,
+                    ToastTone::Error => tone_colors.3,
+                };
+                let card_border = match item.tone {
+                    ToastTone::Error => tone_colors.3.opacity(0.45),
+                    ToastTone::Warning => tone_colors.2.opacity(0.5),
+                    ToastTone::Info | ToastTone::Success => border_default,
+                };
+                let aria_text = match &item.description {
+                    Some(desc) => SharedString::from(format!("{}. {}", item.title, desc)),
+                    None => item.title.clone(),
+                };
+                let expanded = entry.expanded;
+                let copied = entry.copied;
+                let details_text = item.details.clone();
+                let has_copy = item.copy_text.is_some();
+
+                let mut action_buttons: Vec<AnyElement> = item
+                    .actions
+                    .iter()
+                    .map(|action| {
+                        let on_click = action.on_click.clone();
+                        let action_label = action.label.clone();
+                        let primary = action.primary;
+                        div()
+                            .id(SharedString::from(format!(
+                                "toast-action-{}-{}",
+                                id, action.id
+                            )))
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(action_label.clone())
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_SM))
+                            .px(px(tokens::SPACE_3XL))
+                            .py(px(tokens::SPACE_XS))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .text_xs()
+                            .when(primary, |btn| {
+                                btn.bg(primary_bg)
+                                    .text_color(primary_fg)
+                                    .hover(move |s| s.opacity(0.9))
+                            })
+                            .when(!primary, |btn| {
+                                btn.border_1()
+                                    .border_color(border_default)
+                                    .bg(popover_bg)
+                                    .text_color(popover_fg)
+                                    .hover(move |s| s.bg(theme.hover))
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                on_click(window, cx);
+                            })
+                            .child(action_label)
+                            .into_any_element()
+                    })
+                    .collect();
+
+                if has_copy {
+                    let copy_id = id.clone();
+                    let copy_label = if copied {
+                        labels.copied.clone()
+                    } else {
+                        labels.copy.clone()
+                    };
+                    let copy_icon = if copied { "ph:check" } else { "ph:copy" };
+                    action_buttons.push(
+                        div()
+                            .id(SharedString::from(format!("toast-copy-{id}")))
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(copy_label.clone())
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_SM))
+                            .px(px(tokens::SPACE_3XL))
+                            .py(px(tokens::SPACE_XS))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .border_1()
+                            .border_color(border_default)
+                            .bg(popover_bg)
+                            .text_xs()
+                            .text_color(popover_fg)
+                            .hover(move |s| s.bg(theme.hover))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(move |host, _: &ClickEvent, _, cx| {
+                                host.copy_toast(&copy_id, cx);
+                            }))
+                            .child(
+                                Icon::empty()
+                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
+                                    .path(copy_icon),
+                            )
+                            .child(copy_label)
+                            .into_any_element(),
+                    );
+                }
+
+                let details_toggle = details_text.as_ref().map(|_| {
+                    let toggle_id = id.clone();
+                    let toggle_label = labels.details.clone();
+                    let chevron = if expanded {
+                        "ph:caret-up"
+                    } else {
+                        "ph:caret-down"
+                    };
+                    div()
+                        .id(SharedString::from(format!("toast-details-toggle-{id}")))
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(toggle_label.clone())
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_SM))
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .hover(move |s| s.text_color(popover_fg))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
+                        .on_click(cx.listener(move |host, _: &ClickEvent, _, cx| {
+                            host.toggle_details(&toggle_id, cx);
+                        }))
+                        .child(
+                            Icon::empty()
+                                .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
+                                .path(chevron),
+                        )
+                        .child(toggle_label)
+                });
+
+                let details_body = (expanded).then_some(details_text).flatten().map(|details| {
+                    div()
+                        .id(SharedString::from(format!("toast-details-body-{id}")))
+                        .w_full()
+                        .max_h(px(140.))
+                        .overflow_y_scroll()
+                        .px(px(tokens::SPACE_3XL))
+                        .py(px(tokens::SPACE_LG))
+                        .rounded(px(tokens::RADIUS_XS))
+                        .border_1()
+                        .border_color(border_default)
+                        .bg(muted_bg)
+                        .font_family(tokens::FONT_MONO[0])
+                        .text_xs()
+                        .text_color(popover_fg)
+                        .whitespace_normal()
+                        .child(details)
+                });
+
+                let dismiss_button = item.dismissible.then(|| {
+                    let dismiss_id = id.clone();
+                    let dismiss_label = labels.dismiss.clone();
+                    div()
+                        .id(SharedString::from(format!("toast-dismiss-{id}")))
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(dismiss_label)
+                        .flex_none()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(tokens::CONTROL_HEIGHT_XS))
+                        .rounded(px(tokens::RADIUS_XS))
+                        .text_color(muted_fg)
+                        .hover(move |s| s.bg(theme.hover).text_color(popover_fg))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
+                        .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
+                            host.dismiss(&dismiss_id, window, cx);
+                        }))
+                        .child(
+                            Icon::empty()
+                                .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
+                                .path("ph:x"),
+                        )
+                });
+
+                div()
+                    .id(SharedString::from(format!("toast-{id}")))
+                    .occlude()
+                    .w(px(tokens::TOASTER_WIDTH))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(tokens::SPACE_9XL))
+                    .px(px(tokens::SPACE_12XL))
+                    .py(px(tokens::SPACE_9XL))
+                    .rounded(px(tokens::RADIUS_2XL))
+                    .border_1()
+                    .border_color(card_border)
+                    .bg(popover_bg)
+                    .text_color(popover_fg)
+                    .shadow(shadows.clone())
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(px(tokens::SPACE_3XS))
+                            .text_color(tone_color)
+                            .child(
+                                Icon::empty()
+                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
+                                    .path(item.tone.icon()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("toast-body-{id}")))
+                            .role(if item.tone.is_alert() {
+                                Role::Alert
+                            } else {
+                                Role::Status
+                            })
+                            .aria_label(aria_text)
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(tokens::SPACE_SM))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(popover_fg)
+                                    .whitespace_normal()
+                                    .child(item.title.clone()),
+                            )
+                            .when_some(item.description.clone(), |body, desc| {
+                                body.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .whitespace_normal()
+                                        .child(desc),
+                                )
+                            })
+                            .children(details_toggle)
+                            .children(details_body)
+                            .when(!action_buttons.is_empty(), |body| {
+                                body.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(tokens::SPACE_LG))
+                                        .pt(px(tokens::SPACE_SM))
+                                        .children(action_buttons),
+                                )
+                            }),
+                    )
+                    .children(dismiss_button)
+                    .into_any_element()
+            })
+            .collect();
+
+        let dismiss_all = show_dismiss_all.then(|| {
+            let label = labels.dismiss_all.clone();
+            div().flex().justify_end().child(
+                div()
+                    .id("toast-dismiss-all")
+                    .occlude()
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .aria_label(label.clone())
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .h(px(tokens::TOAST_DISMISS_ALL_HEIGHT))
+                    .px(px(tokens::SPACE_9XL))
+                    .rounded(px(tokens::RADIUS_FULL))
+                    .border_1()
+                    .border_color(border_default)
+                    .bg(theme.chrome)
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(muted_fg)
+                    .shadow(shadows.clone())
+                    .hover(move |s| s.bg(theme.hover).text_color(popover_fg))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
+                    .on_click(cx.listener(|host, _: &ClickEvent, window, cx| {
+                        host.dismiss_all(window, cx);
+                    }))
+                    .child(
+                        Icon::empty()
+                            .with_size(Size::Size(px(tokens::ICON_SIZE_XS)))
+                            .path("ph:x"),
+                    )
+                    .child(label),
+            )
+        });
+
+        let viewport = window.viewport_size();
+        let position = point(
+            (viewport.width - px(tokens::TOAST_EDGE_GUTTER)).max(px(tokens::TOAST_EDGE_GUTTER)),
+            (viewport.height - px(tokens::STATUSBAR_HEIGHT + tokens::TOAST_STATUSBAR_GAP))
+                .max(px(tokens::TOAST_EDGE_GUTTER)),
+        );
+
+        let stack = div()
+            .id("toast-stack")
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(tokens::TOAST_DISMISS_ALL_GAP))
+            .on_hover(cx.listener(|host, hovered: &bool, _, cx| {
+                host.hovered = *hovered;
+                host.last_tick = Some(cx.background_executor().now());
+            }))
+            .children(cards)
+            .children(dismiss_all);
+
+        deferred(
+            anchored()
+                .position(position)
+                .anchor(Anchor::BottomRight)
+                .snap_to_window_with_margin(px(tokens::TOAST_EDGE_GUTTER))
+                .child(stack),
+        )
+        .with_priority(TOAST_PRIORITY)
+        .into_any_element()
+    }
+}
+
+/// The window's toast overlay layer. Render from the workspace root; it stays
+/// mounted so state changes inside [`ToastHost`] repaint immediately, and paints
+/// above the window's content at priority 100 (`--app-z-toast`) whenever toasts
+/// are active.
+pub fn toast_layer(host: &Entity<ToastHost>, _cx: &App) -> AnyElement {
+    host.clone().into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::settings::Settings;
+    use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+
+    fn test_labels() -> ToastLabels {
+        ToastLabels {
+            dismiss: "Dismiss".into(),
+            dismiss_all: "Dismiss all".into(),
+            details: "Technical details".into(),
+            copy: "Copy details".into(),
+            copied: "Copied".into(),
+        }
+    }
+
+    struct LayerHost {
+        toasts: Entity<ToastHost>,
+    }
+
+    impl Render for LayerHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(toast_layer(&self.toasts, cx))
+        }
+    }
+
+    fn setup(cx: &mut TestAppContext) -> (Entity<ToastHost>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let toasts = cx.update(|cx| ToastHost::new(test_labels(), cx));
+        let host = toasts.clone();
+        let (_, visual) = cx.add_window_view(move |_, _| LayerHost { toasts: host });
+        (toasts, visual)
+    }
+
+    #[gpui::test]
+    fn lifetimes_match_stable_and_hover_or_details_pause_expiry(cx: &mut TestAppContext) {
+        let (toasts, visual) = setup(cx);
+        let expired = Rc::new(Cell::new(0usize));
+        let expired_clone = expired.clone();
+
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(
+                    ToastItem::new("info", ToastTone::Info, "Saved")
+                        .lifetime(ToastLifetime::Default)
+                        .on_expire(move |_| expired_clone.set(expired_clone.get() + 1)),
+                    cx,
+                );
+                host.push(
+                    ToastItem::new("fail", ToastTone::Error, "Open failed")
+                        .details("detail line")
+                        .copy_text("Open failed\ndetail line")
+                        .lifetime(ToastLifetime::Failure),
+                    cx,
+                );
+                host.push(
+                    ToastItem::new("recovery", ToastTone::Error, "Recovery failed")
+                        .lifetime(ToastLifetime::Persistent),
+                    cx,
+                );
+            });
+        });
+
+        // Hovering pauses all countdowns.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| host.set_hovered_for_test(true, cx));
+        });
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(6));
+        visual.run_until_parked();
+        visual.read(|cx| {
+            let host = toasts.read(cx);
+            assert!(host.contains("info"));
+            assert!(host.contains("fail"));
+            assert!(host.contains("recovery"));
+        });
+
+        // Unhover: 5 s default expires after 5 s; 10 s failure and persistent stay.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| host.set_hovered_for_test(false, cx));
+        });
+        visual
+            .background_executor
+            .advance_clock(Duration::from_millis(5200));
+        visual.run_until_parked();
+        visual.read(|cx| {
+            let host = toasts.read(cx);
+            assert!(!host.contains("info"), "5 s default toast should expire");
+            assert_eq!(expired.get(), 1);
+            assert!(host.contains("fail"), "10 s failure toast should remain");
+            assert!(host.contains("recovery"), "persistent toast should remain");
+        });
+
+        // Expanding details pauses the 10 s failure countdown.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| host.toggle_details("fail", cx));
+        });
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(10));
+        visual.run_until_parked();
+        visual.read(|cx| {
+            assert!(toasts.read(cx).contains("fail"));
+            assert!(toasts.read(cx).is_expanded("fail"));
+        });
+
+        // Collapsing resumes and lets the failure toast expire, while persistent stays.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| host.toggle_details("fail", cx));
+        });
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(6));
+        visual.run_until_parked();
+        visual.read(|cx| {
+            let host = toasts.read(cx);
+            assert!(!host.contains("fail"));
+            assert!(
+                host.contains("recovery"),
+                "persistent stays until dismissed"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn copy_writes_clipboard_and_keeps_duration_while_dismiss_all_runs_callbacks(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        let dismissed = Rc::new(Cell::new(0usize));
+        let d1 = dismissed.clone();
+        let d2 = dismissed.clone();
+
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(
+                    ToastItem::new("fail", ToastTone::Error, "Render failed")
+                        .details("corrupt stream")
+                        .copy_text("Render failed\ncorrupt stream")
+                        .lifetime(ToastLifetime::Failure)
+                        .on_dismiss(move |_, _| d1.set(d1.get() + 1)),
+                    cx,
+                );
+                host.push(
+                    ToastItem::new("kept", ToastTone::Warning, "Original kept")
+                        .lifetime(ToastLifetime::Persistent)
+                        .on_dismiss(move |_, _| d2.set(d2.get() + 1)),
+                    cx,
+                );
+                host.push(
+                    ToastItem::new("progress", ToastTone::Info, "Running OCR")
+                        .lifetime(ToastLifetime::Persistent)
+                        .dismissible(false),
+                    cx,
+                );
+            });
+        });
+
+        // Copy details writes clipboard and keeps remaining duration.
+        let before = visual.read(|cx| toasts.read(cx).remaining("fail"));
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| host.copy_toast("fail", cx));
+        });
+        visual.read(|cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("Render failed\ncorrupt stream".to_owned())
+            );
+            assert!(toasts.read(cx).is_copied("fail"));
+            assert_eq!(toasts.read(cx).remaining("fail"), before);
+            assert_eq!(toasts.read(cx).dismissible_count(), 2);
+        });
+
+        // Dismiss all invokes on_dismiss on every dismissible toast and keeps non-dismissible.
+        let count =
+            visual.update(|window, cx| toasts.update(cx, |host, cx| host.dismiss_all(window, cx)));
+        assert_eq!(count, 2);
+        assert_eq!(dismissed.get(), 2);
+        visual.read(|cx| {
+            assert_eq!(toasts.read(cx).ids(), vec![SharedString::from("progress")]);
+        });
+    }
+
+    #[gpui::test]
+    fn sync_group_deduplicates_retires_dismissed_and_reopens_on_change(cx: &mut TestAppContext) {
+        let (toasts, visual) = setup(cx);
+
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![ToastItem::new("g08", ToastTone::Error, "Page 1 failed")],
+                    cx,
+                );
+            });
+        });
+        visual.read(|cx| assert_eq!(toasts.read(cx).ids(), vec![SharedString::from("g08")]));
+
+        // Dismissing retires this exact signature so a re-sync does not immediately reopen it.
+        visual.update(|window, cx| {
+            toasts.update(cx, |host, cx| host.dismiss("g08", window, cx));
+        });
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![ToastItem::new("g08", ToastTone::Error, "Page 1 failed")],
+                    cx,
+                );
+            });
+        });
+        visual.read(|cx| assert!(!toasts.read(cx).contains("g08")));
+
+        // A changed message reopens the toast.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![ToastItem::new("g08", ToastTone::Error, "Page 2 failed")],
+                    cx,
+                );
+            });
+        });
+        visual.read(|cx| assert!(toasts.read(cx).contains("g08")));
+    }
+
+    #[gpui::test]
+    fn renders_cleanly_in_light_and_dark_themes(cx: &mut TestAppContext) {
+        let (toasts, visual) = setup(cx);
+        let retried = Rc::new(Cell::new(false));
+        let r = retried.clone();
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(
+                    ToastItem::new("open", ToastTone::Error, "Could not open file")
+                        .description("Permission denied")
+                        .details("/synthetic/test.pdf\nPermission denied")
+                        .copy_text("Could not open file\n/synthetic/test.pdf\nPermission denied")
+                        .action(
+                            ToastAction::new("retry", "Retry", move |_, _| r.set(true)).primary(),
+                        ),
+                    cx,
+                );
+                host.push(
+                    ToastItem::new("kept", ToastTone::Warning, "Original file kept")
+                        .lifetime(ToastLifetime::Persistent),
+                    cx,
+                );
+            });
+        });
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.update(|_, cx| {
+            cx.update_global::<Settings, _>(|settings, _| settings.active.dark = true);
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(!retried.get());
+    }
+}

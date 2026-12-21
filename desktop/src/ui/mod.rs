@@ -8,6 +8,7 @@ pub mod markdown;
 pub mod menu;
 pub mod menu_bar;
 pub mod slider;
+pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
@@ -18,6 +19,9 @@ pub use dialog::{Dialog, DialogButton};
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
+pub use toast::{
+    ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
+};
 pub use tooltip::tooltip;
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
@@ -94,6 +98,11 @@ fn library_icon(path: &str) -> Option<&'static str> {
         "icons/chevron-right.svg" => "ph:caret-right",
         "icons/chevron-left.svg" => "ph:caret-left",
         "icons/check.svg" => "ph:check",
+        "icons/close.svg" => "ph:x",
+        "icons/info.svg" => "ph:info",
+        "icons/triangle-alert.svg" => "ph:warning",
+        "icons/circle-check.svg" => "ph:check-circle",
+        "icons/circle-x.svg" => "ph:warning-circle",
         _ => return None,
     })
 }

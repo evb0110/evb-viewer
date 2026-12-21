@@ -18,11 +18,7 @@ use crate::{
         registry,
         session::{self, Outcome, Status},
     },
-    shell::{
-        settings::Settings,
-        status,
-        theme::{KeyboardControl, Theme},
-    },
+    shell::{settings::Settings, status, theme::Theme},
     workspace::document::SharedDocument,
 };
 use gpui::{
@@ -1065,91 +1061,84 @@ impl Viewer {
     }
 
     /// The run's state while no dialog shows it: progress, or an outcome not seen yet.
-    pub(in crate::viewport) fn ocr_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::viewport) fn ocr_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &App,
+    ) -> Option<crate::ui::ToastItem> {
+        use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
         if self.ocr_dialog().is_some() {
             return None;
         }
         let document = self.shared()?.read(cx);
         let session = &document.ocr;
         let strings = &cx.global::<Settings>().active.strings;
-        let (message, warn) = match &session.status {
+        let weak = viewer.downgrade();
+        let open_viewer = weak.clone();
+        let open_action = ToastAction::new(
+            "ocr-status-open",
+            text(cx, "textReview.open"),
+            move |window, cx| {
+                let _ = open_viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+            },
+        );
+        match &session.status {
             Status::Running(_) | Status::Applying => {
-                let (line, percent) = session::progress(&session.status, strings);
-                (
-                    status::progress(
-                        "ocr-status",
-                        line.clone(),
-                        percent.map(|p| (f64::from(p), 100.)),
-                    )
-                    .child(line),
-                    false,
+                let (line, _) = session::progress(&session.status, strings);
+                Some(
+                    ToastItem::new(format!("ocr-{tab_id}"), ToastTone::Info, line)
+                        .lifetime(ToastLifetime::Persistent)
+                        .dismissible(false)
+                        .action(open_action),
                 )
             }
             Status::Finished(outcome) if session.unseen => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
-                let line = match lines.first() {
-                    Some(first) => format!("{title} · {first}"),
-                    None => title,
+                let first = lines.first().cloned();
+                let details_body = lines.join("\n");
+                let tone = if warn {
+                    ToastTone::Warning
+                } else {
+                    ToastTone::Success
                 };
-                (
-                    status::outcome("ocr-status", line.clone(), warn).child(line),
-                    warn,
-                )
+                let lifetime = if warn {
+                    ToastLifetime::Failure
+                } else {
+                    ToastLifetime::Default
+                };
+                let mut item = ToastItem::new(format!("ocr-{tab_id}"), tone, title.clone())
+                    .lifetime(lifetime)
+                    .action(open_action);
+                if let Some(first) = first {
+                    item = item.description(first);
+                }
+                if warn || lines.len() > 1 {
+                    let copy = if details_body.is_empty() {
+                        title
+                    } else {
+                        format!("{title}\n{details_body}")
+                    };
+                    if !details_body.is_empty() {
+                        item = item.details(details_body);
+                    }
+                    item = item.copy_text(copy);
+                }
+                let dismiss_viewer = weak;
+                item = item.on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        if let Some(document) = viewer.ocr_document() {
+                            document.update(cx, |document, cx| {
+                                document.ocr.unseen = false;
+                                cx.notify();
+                            });
+                        }
+                    });
+                });
+                Some(item)
             }
-            _ => return None,
-        };
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let running = session.active();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .px_3()
-                .py_1()
-                .gap_3()
-                .items_center()
-                .bg(theme.overlay)
-                .text_sm()
-                .text_color(if warn { theme.warning } else { theme.muted })
-                .child(message.flex_1().min_w_0().whitespace_normal())
-                .child(
-                    div()
-                        .id("ocr-status-open")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(text(cx, "textReview.open"))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .cursor_pointer()
-                        .text_color(theme.primary)
-                        .child(text(cx, "textReview.open"))
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.open_ocr(window, cx)
-                        })),
-                )
-                .when(!running, |s| {
-                    s.child(
-                        div()
-                            .id("ocr-status-dismiss")
-                            .role(Role::Button)
-                            .keyboard_control(theme)
-                            .aria_label(text(cx, "common.dismiss"))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .cursor_pointer()
-                            .child(text(cx, "common.dismiss"))
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                if let Some(document) = viewer.ocr_document() {
-                                    document.update(cx, |document, cx| {
-                                        document.ocr.unseen = false;
-                                        cx.notify();
-                                    });
-                                }
-                            })),
-                    )
-                })
-                .into_any_element(),
-        )
+            _ => None,
+        }
     }
 }
 
