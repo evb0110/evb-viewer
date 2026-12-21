@@ -39,9 +39,11 @@ runs:
                 (
                   cd native
                   rustup target add aarch64-linux-android x86_64-linux-android
-                  if ! command -v cargo-ndk >/dev/null 2>&1 || [ "$(cargo-ndk --version 2>/dev/null || true)" != "cargo-ndk 4.1.2" ]; then
-                    cargo install cargo-ndk --version 4.1.2 --locked
-                  fi
+                  ndk_ver="$(cargo ndk --version 2>/dev/null || cargo-ndk --version 2>/dev/null || true)"
+                  case "$ndk_ver" in
+                    *"4.1.2"*) ;;
+                    *) cargo install cargo-ndk --version 4.1.2 --locked --force ;;
+                  esac
                 )
               fi
               for attempt in 1 2 3; do
