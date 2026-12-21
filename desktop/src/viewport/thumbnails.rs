@@ -387,7 +387,7 @@ impl Viewer {
         self.rail.layout_key = Some(key);
     }
 
-    fn thumbnail_key_for(&self, index: usize, bucket_w: u32) -> Option<TileKey> {
+    pub(super) fn thumbnail_key_for(&self, index: usize, bucket_w: u32) -> Option<TileKey> {
         let page_box = self.pages().get(index)?;
         let (turned_w, turned_h) = page_box.turned_size(self.rotation);
         if turned_w <= 0.0 || turned_h <= 0.0 {

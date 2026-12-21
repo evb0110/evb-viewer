@@ -659,6 +659,9 @@ pub struct Viewer {
     ahead: Vec<TileKey>,
     /// Render-overscan rail thumbnails of the last plan (SB-T5).
     rail_overscan: Vec<TileKey>,
+    /// Low-resolution (256 px bucket) previews requested for cold multi-tile
+    /// visible pages during fast motion, scheduled ahead of full-res tiles (D44).
+    fast_motion_previews: Vec<TileKey>,
     hand: bool,
     drag: Option<Drag>,
     /// Recent scrollbar thumb / hand-pan release timestamp so a sub-vsync drag
@@ -739,6 +742,7 @@ impl Viewer {
             tab: tab::Tab::default(),
             ahead: Vec::new(),
             rail_overscan: Vec::new(),
+            fast_motion_previews: Vec::new(),
             hand: false,
             drag: None,
             thumb_drag_tail: None,
@@ -1299,6 +1303,7 @@ impl Viewer {
             return false;
         };
         self.rail.wanted().contains(key)
+            || self.fast_motion_previews.contains(key)
             || self.scan_rail_wants(key)
             || document.tiles.raster_complete(key)
     }
@@ -1378,6 +1383,7 @@ impl Viewer {
         self.planned.clear();
         self.ahead.clear();
         self.rail_overscan.clear();
+        self.fast_motion_previews.clear();
         self.rail.clear();
         self.drag = None;
         self.thumb_drag_tail = None;
@@ -1410,6 +1416,7 @@ impl Viewer {
         self.planned.clear();
         self.ahead.clear();
         self.rail_overscan.clear();
+        self.fast_motion_previews.clear();
         self.rail.clear();
         self.drag = None;
         self.thumb_drag_tail = None;
@@ -1437,6 +1444,7 @@ impl Viewer {
         self.planned.clear();
         self.ahead.clear();
         self.rail_overscan.clear();
+        self.fast_motion_previews.clear();
         self.rail.clear();
         self.drag = None;
         self.thumb_drag_tail = None;
@@ -2367,9 +2375,71 @@ impl Viewer {
             keys
         };
         let viewport_wanted = tiles_of(self, placed);
-        // Demand-first thumbnails: visible (rank 0) and render overscan (rank 1, SB-T4/T5).
-        let rail_wanted = self.rail.wanted().to_vec();
+        // D44: during fast motion, request a single 256 px preview through the
+        // thumbnail lane for cold visible multi-tile pages with no cached image
+        // yet so passing pages show content in one cheap render instead of
+        // waiting on a full multi-tile grid.
+        const FAST_MOTION_PREVIEW_WIDTH_PX: u32 = 256;
+        const FAST_MOTION_PREVIEW_MIN_RASTER_PX: u32 = 512;
+        const FAST_MOTION_PREVIEW_MIN_TILES: usize = 4;
+        let fast_motion = self.fast_motion();
+        let mut fast_motion_previews = Vec::new();
+        let mut fast_motion_keep = Vec::new();
+        if fast_motion && let Some(document) = self.document.as_ref() {
+            for page in placed {
+                if page.raster.0 <= FAST_MOTION_PREVIEW_MIN_RASTER_PX {
+                    continue;
+                }
+                let Some(probe) = self.key(page, [0, 0, 0, 0]) else {
+                    continue;
+                };
+                let visible = [
+                    -page.origin.0,
+                    -page.origin.1,
+                    device.0 - page.origin.0,
+                    device.1 - page.origin.1,
+                ];
+                let page_keys: Vec<TileKey> =
+                    tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile)
+                        .into_iter()
+                        .filter_map(|rect| self.key(page, rect))
+                        .collect();
+                if page_keys.len() < FAST_MOTION_PREVIEW_MIN_TILES {
+                    continue;
+                }
+                if document.tiles.all_ready(&page_keys)
+                    || document.tiles.stand_ins(&probe).next().is_some()
+                {
+                    continue;
+                }
+                if let Some((cached_key, _)) = document.tiles.thumbnail_image(&probe) {
+                    if !fast_motion_keep.contains(cached_key) {
+                        fast_motion_keep.push(cached_key.clone());
+                    }
+                    continue;
+                }
+                if let Some(preview_key) =
+                    self.thumbnail_key_for(page.page - 1, FAST_MOTION_PREVIEW_WIDTH_PX)
+                    && !fast_motion_previews.contains(&preview_key)
+                {
+                    fast_motion_previews.push(preview_key);
+                }
+            }
+        }
+        // Demand-first thumbnails: fast-motion previews first, then active
+        // fast-motion thumbnail stand-ins (pinned against shedding until sharp
+        // arrives), then visible rail (rank 0) and render overscan (rank 1, SB-T4/T5).
+        let mut rail_wanted = fast_motion_previews.clone();
+        for key in fast_motion_keep
+            .into_iter()
+            .chain(self.rail.wanted().iter().cloned())
+        {
+            if !rail_wanted.contains(&key) {
+                rail_wanted.push(key);
+            }
+        }
         let rail_overscan = self.rail.wanted_overscan().to_vec();
+        self.fast_motion_previews = fast_motion_previews;
         let mut wanted = viewport_wanted.clone();
         wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
@@ -2566,6 +2636,7 @@ impl Viewer {
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
         let generation = self.generation;
+        let fast_motion = self.fast_motion();
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -2638,7 +2709,36 @@ impl Viewer {
                     )
                     .map_err(|error| error.to_string())
             };
-        while document.tiles.in_flight_len() < max_in_flight {
+        let priority_previews = if fast_motion {
+            self.fast_motion_previews.as_slice()
+        } else {
+            &[]
+        };
+        // D44: during fast motion, send 256 px previews for cold multi-tile
+        // visible pages ahead of full-res tiles so `evb-engine` renders them
+        // first without queuing full-res work for passing-through pages.
+        while failed.is_none()
+            && !priority_previews.is_empty()
+            && document.tiles.rail_in_flight_len() < max_rail_in_flight
+        {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(key) =
+                document
+                    .tiles
+                    .next_priority_rail_request(next_id, priority_previews, &self.ledger)
+            else {
+                break;
+            };
+            self.tile_request_id = next_id;
+            if let Err(error) = send_tile(document, key, next_id) {
+                failed = Some(error);
+                break;
+            }
+        }
+        let defer_full_res = !priority_previews.is_empty()
+            && document.tiles.has_pending_priority_rail(priority_previews);
+        while failed.is_none() && !defer_full_res && document.tiles.in_flight_len() < max_in_flight
+        {
             let next_id = self.tile_request_id.wrapping_add(1);
             let Some(key) = document.tiles.next_request(next_id, &self.ledger) else {
                 break;
@@ -4272,6 +4372,91 @@ mod tests {
                 "loaded page 7 must not draw a shell label: {:?}",
                 sharp_frame.shell_labels
             );
+        });
+    }
+
+    #[gpui::test]
+    fn fast_motion_plans_256px_preview_for_cold_multi_tile_page_and_skips_at_rest(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 20];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer.jump(12);
+            viewer.prepare(bounds, 1.0, false, cx);
+
+            // At rest: no fast-motion preview is planned (normal reading untouched).
+            assert!(viewer.fast_motion_previews.is_empty());
+
+            // During fast motion (scrollbar drag) on cold page 12 at 240% zoom:
+            // a single 256 px preview is planned in the thumbnail lane and takes
+            // priority over full-res tiles until delivered.
+            viewer.drag = Some(Drag::Thumb(10.0));
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.fast_motion_previews.len(), 1);
+            let preview = viewer.fast_motion_previews[0].clone();
+            assert_eq!(preview.page, 12);
+            assert_eq!(preview.raster.0, 256);
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(
+                doc.tiles
+                    .has_pending_priority_rail(&viewer.fast_motion_previews)
+            );
+            assert_eq!(
+                doc.tiles.next_priority_rail_request(
+                    1,
+                    &viewer.fast_motion_previews,
+                    &viewer.ledger
+                ),
+                Some(preview.clone())
+            );
+            assert_eq!(
+                doc.tiles.delivered(1, true, &mut viewer.ledger),
+                tiles::Delivery::Ready(preview.clone())
+            );
+            let img = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::from_pixel(
+                    preview.raster.0,
+                    preview.raster.1,
+                    image::Rgba([180, 120, 180, 255]),
+                ),
+            )]));
+            doc.tiles.uploaded(&preview, img);
+            assert!(
+                !doc.tiles
+                    .has_pending_priority_rail(&viewer.fast_motion_previews)
+            );
+            // Even after full-res viewport tiles start decoding (in_flight > 0),
+            // a delivered fast-motion preview MUST trigger a repaint immediately
+            // so the user sees it before full-res completes.
+            assert!(doc.tiles.next_request(2, &viewer.ledger).is_some());
+            assert!(viewer.should_notify_after_tile(Some(&preview)));
+
+            // Frame immediately paints the 256 px preview scaled to page 12's rect.
+            let geometry = viewer.geometry.clone().expect("geometry");
+            let placed = viewer.place(&geometry, 1.0);
+            let frame = viewer.frame(&placed, bounds, 1.0);
+            assert!(
+                frame
+                    .images
+                    .iter()
+                    .any(|(_, _, k)| k.as_ref() == Some(&preview)),
+                "fast-motion preview must paint via stand-in path once delivered"
+            );
+
+            // Re-planning with the preview cached requests no duplicate preview.
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.fast_motion_previews.is_empty());
         });
     }
 }
