@@ -9,7 +9,10 @@ use crate::{
     pilot_edit::{
         AnnotationEdit, NoteDraft,
         geometry::{Rect, marker_point, pdf_point},
-        kinds,
+        kinds::{
+            self,
+            handles::{Frame, HANDLES, Handle},
+        },
     },
     selection::layer::Placement,
     shell::commands::Action,
@@ -27,11 +30,19 @@ pub(super) struct Carry {
     /// Keep the original press in window coordinates until the pointer
     /// moves six logical pixels. Scrolling the page is not a drag.
     press: Option<Point<Pixels>>,
-    /// The press took the corner handle: the gesture resizes instead of moving.
-    pub resize: bool,
+    handle: Option<Handle>,
+    lock_aspect: bool,
 }
 
 impl Carry {
+    fn resize(&self, entity: &Entity, page: PageBox) -> Option<Rect> {
+        Some(Frame::of(entity, page)?.resize(
+            self.handle?,
+            self.offset(),
+            self.lock_aspect && entity.kind == Kind::PlacedImage,
+        ))
+    }
+
     fn offset(&self) -> (f64, f64) {
         (self.last[0] - self.start[0], self.last[1] - self.start[1])
     }
@@ -93,6 +104,43 @@ impl Viewer {
             json!({"count": self.editor.selected.len()}),
         );
         cx.notify();
+        true
+    }
+
+    /// The selected frame owns its handles, including a Shift-press
+    /// to preserve image proportions instead of toggling selection.
+    pub(super) fn resize_from(&mut self, position: Point<Pixels>) -> bool {
+        if self.editor.selected.len() != 1 || self.editor.blocked() || !self.editable() {
+            return false;
+        }
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let Some(entity) = doc
+            .edits
+            .as_ref()
+            .and_then(|e| e.get(&self.editor.selected[0]))
+            .filter(|entity| kinds::resizable(entity))
+        else {
+            return false;
+        };
+        let Some(handle) = handle_at(doc, entity, position) else {
+            return false;
+        };
+        let page_index = entity.page_index;
+        let Some(pdf) = doc.text.pdf_point_on(page_index as usize + 1, position) else {
+            return false;
+        };
+        let at = marker_point(doc.pages[page_index as usize], pdf);
+        self.editor.carry = Some(Carry {
+            id: entity.identity.id.clone(),
+            page_index,
+            start: at,
+            last: at,
+            press: Some(position),
+            handle: Some(handle),
+            lock_aspect: false,
+        });
         true
     }
 
@@ -163,26 +211,8 @@ impl Viewer {
             return false;
         };
         let slop = doc.annotation_slop(page_index as usize + 1);
-        // A press on the selected annotation's corner handle resizes it.
-        if self.editor.selected.len() == 1
-            && let Some(entity) = self.editor.selected().and_then(|id| edits.get(id))
-            && entity.page_index == page_index
-            && kinds::resizable(entity)
-            && let Some(bounds) = kinds::bounds(entity)
-            && (at[0] - (bounds.left + bounds.width)).abs() <= 3. * slop
-            && (at[1] - (bounds.top + bounds.height)).abs() <= 3. * slop
-        {
-            self.editor.carry = Some(Carry {
-                id: entity.identity.id.clone(),
-                page_index,
-                start: at,
-                last: at,
-                press: Some(position),
-                resize: true,
-            });
-            return true;
-        }
-        let Some(entity) = edits.entity_at(page_index, at, slop) else {
+        let page = doc.pages[page_index as usize];
+        let Some(entity) = edits.entity_at(page_index, page, at, slop) else {
             self.editor.select(None);
             return false;
         };
@@ -209,14 +239,15 @@ impl Viewer {
                 start: at,
                 last: at,
                 press: Some(position),
-                resize: false,
+                handle: None,
+                lock_aspect: false,
             });
         }
         movable
     }
 
     /// Follows a carry with the pointer, within its page.
-    pub(super) fn carry_to(&mut self, position: Point<Pixels>) -> bool {
+    pub(super) fn carry_to(&mut self, position: Point<Pixels>, shift: bool) -> bool {
         let Some(carry) = self.editor.carry.as_mut() else {
             return false;
         };
@@ -240,14 +271,18 @@ impl Viewer {
             .pdf_point_on(carry.page_index as usize + 1, position)
         {
             carry.last = marker_point(page, pdf);
-            if !carry.resize
+            carry.lock_aspect = shift;
+            if carry.handle.is_none()
                 && let Some(edits) = &doc.edits
             {
                 let (dx, dy) = self
                     .editor
                     .selected
                     .iter()
-                    .filter_map(|id| kinds::bounds(edits.get(id)?))
+                    .filter_map(|id| {
+                        let entity = edits.get(id)?;
+                        Some(Frame::of(entity, doc.pages[entity.page_index as usize])?.visible())
+                    })
                     .fold(carry.offset(), |delta, bounds| {
                         kinds::clamp_delta(bounds, delta)
                     });
@@ -277,15 +312,15 @@ impl Viewer {
         if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
             return true;
         }
-        if carry.resize {
+        if carry.handle.is_some() {
             let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
                 return true;
             };
-            let corner = edits
+            let page = self.document.as_ref().unwrap().pages[carry.page_index as usize];
+            let rect = edits
                 .get(&carry.id)
-                .and_then(kinds::bounds)
-                .map(|b| [b.left + b.width + dx, b.top + b.height + dy]);
-            match corner.map(|corner| edits.resize(&carry.id, corner)) {
+                .and_then(|entity| carry.resize(entity, page));
+            match rect.map(|rect| edits.resize(&carry.id, rect)) {
                 Some(Ok(true)) => {
                     self.record(json!({"event":"annotation-resized"}));
                     self.commit_edits(edits, cx);
@@ -310,10 +345,12 @@ impl Viewer {
             let Some(entity) = edits.get(id) else {
                 continue;
             };
-            let Some(bounds) = kinds::bounds(entity) else {
+            let page = doc.pages[entity.page_index as usize];
+            let Some(frame) = Frame::of(entity, page) else {
                 continue;
             };
-            let (dx, dy) = delta(doc.pages[entity.page_index as usize]);
+            let bounds = frame.visible();
+            let (dx, dy) = delta(page);
             let (x, y) = kinds::clamp_delta(bounds, (dx, dy));
             if dx != 0. {
                 fraction = fraction.min(x / dx);
@@ -428,7 +465,7 @@ impl Viewer {
             if carry.is_some() && self.editor.selected.contains(&entity.identity.id) {
                 continue;
             }
-            if !paint_raster(window, doc, entity, &self.editor.rasters) {
+            if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
                 paint_entity(window, doc, entity, 1.0);
             }
         }
@@ -442,17 +479,17 @@ impl Viewer {
             };
             let (dx, dy) = carry.offset();
             let mut moved = entity.clone();
-            let patch = if carry.resize {
-                kinds::bounds(entity).and_then(|b| {
-                    kinds::resized(entity, [b.left + b.width + dx, b.top + b.height + dy])
-                })
+            let patch = if carry.handle.is_some() {
+                carry
+                    .resize(entity, doc.pages[entity.page_index as usize])
+                    .and_then(|rect| kinds::resized(entity, rect))
             } else {
                 kinds::translated(entity, dx, dy)
             };
             if let Some(patch) = patch {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(window, doc, &moved, &self.editor.rasters) {
+            if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
                 paint_entity(window, doc, &moved, 0.7);
             }
             outline(window, doc, &moved, self.editor.selected.len() == 1);
@@ -693,10 +730,10 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
         }
         Kind::TextBox | Kind::PlacedImage => {
             // A FreeText note without its preview yet, or an image the engine will draw once saved.
-            if let Some(rect) = rect_field(entity, "rect") {
+            if let Some(frame) = Frame::of(entity, placed.page) {
                 let edge =
                     color(entity.fields.get("color"), alpha).unwrap_or(hsla(0., 0., 0.3, alpha));
-                stroke_path(window, &placed.corners(rect), 1.0, true, edge);
+                stroke_path(window, &frame_corners(&placed, frame), 1.0, true, edge);
             }
         }
         Kind::Shape => {
@@ -787,18 +824,23 @@ fn paint_raster(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
+    view_rotation: u16,
     rasters: &std::cell::RefCell<super::figures::Rasters>,
 ) -> bool {
     if entity.kind != Kind::PlacedImage || entity.fields["image"]["kind"] != "raster" {
         return false;
     }
-    let (Some(placed), Some(rect)) = (Placed::of(doc, entity), rect_field(entity, "rect")) else {
+    let Some(placed) = Placed::of(doc, entity) else {
         return false;
     };
-    let Some(image) = rasters.borrow_mut().get(&entity.fields["image"]) else {
+    let Some(frame) = Frame::of(entity, placed.page) else {
         return false;
     };
-    let corners = placed.corners(rect);
+    let rotation = (view_rotation + frame.rotation as u16) % 360;
+    let Some(image) = rasters.borrow_mut().get(&entity.fields["image"], rotation) else {
+        return false;
+    };
+    let corners = frame_corners(&placed, frame);
     let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
         (a.min(f32::from(p.x)), b.max(f32::from(p.x)))
     });
@@ -813,40 +855,44 @@ fn paint_raster(
     true
 }
 
-/// The selection's frame around an annotation's bounds.
+fn frame_corners(placed: &Placed, frame: Frame) -> [Point<Pixels>; 4] {
+    [0, 2, 4, 6].map(|i| placed.window(frame.at(HANDLES[i])))
+}
+
+fn handle_at(doc: &Document, entity: &Entity, position: Point<Pixels>) -> Option<Handle> {
+    let placed = Placed::of(doc, entity)?;
+    let frame = Frame::of(entity, placed.page)?;
+    HANDLES
+        .into_iter()
+        .map(|handle| (handle, distance(position, placed.window(frame.at(handle)))))
+        .filter(|(_, d)| *d <= 9.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(handle, _)| handle)
+}
+
+/// Use the same painted handle points for hit-testing and resizing.
 fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) {
-    let (Some(placed), Some(bounds)) = (Placed::of(doc, entity), kinds::bounds(entity)) else {
+    let Some(placed) = Placed::of(doc, entity) else {
         return;
     };
-    let mut corners = placed.corners(bounds);
-    // A frame a little outside the annotation, so it never covers it.
-    let (min_x, max_x) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
-        (a.min(f32::from(p.x)), b.max(f32::from(p.x)))
-    });
-    let (min_y, max_y) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
-        (a.min(f32::from(p.y)), b.max(f32::from(p.y)))
-    });
-    corners = [
-        point(px(min_x - 3.), px(min_y - 3.)),
-        point(px(max_x + 3.), px(min_y - 3.)),
-        point(px(max_x + 3.), px(max_y + 3.)),
-        point(px(min_x - 3.), px(max_y + 3.)),
-    ];
+    let Some(frame) = Frame::of(entity, placed.page) else {
+        return;
+    };
+    let corners = frame_corners(&placed, frame);
     let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
     path.add_polygon(&corners, true);
     if let Ok(path) = path.build() {
         window.paint_path(path, SELECTION);
     }
-    // The corner handle of an annotation that resizes.
     if handles && kinds::resizable(entity) {
-        let (x, y) = (max_x + 3., max_y + 3.);
-        let handle = [
-            point(px(x - 5.), px(y - 5.)),
-            point(px(x + 5.), px(y - 5.)),
-            point(px(x + 5.), px(y + 5.)),
-            point(px(x - 5.), px(y + 5.)),
-        ];
-        fill(window, &handle, SELECTION);
+        for handle in HANDLES {
+            let center = placed.window(frame.at(handle));
+            let square = [0, 2, 4, 6].map(|i| {
+                let [x, y] = HANDLES[i];
+                center + point(px(4. * x as f32), px(4. * y as f32))
+            });
+            fill(window, &square, SELECTION);
+        }
     }
 }
 

@@ -8,6 +8,93 @@ use std::fs;
 
 const ID: &str = "evb-shape:square";
 
+#[gpui::test]
+fn shift_on_an_image_grip_resizes_in_its_turned_axes(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("stamp-grip", cx);
+    cx.update(|_,cx|view.update(cx,|viewer,cx|{
+        let stamp = serde_json::from_value(json!({"kind":"placed-image","identity":{"id":"stamp","pdfRef":"13 0 R"},"pageIndex":0,
+            "revision":1,"persistedRevision":1,"deleted":false,"rotation":90,
+            "rect":{"left":120./612.,"top":120./792.,"width":120./612.,"height":60./792.},
+            "image":{"objectNumber":22}})).unwrap();
+        let (_,mut edits)=viewer.edit_snapshot().unwrap();
+        edits.import(vec![stamp],"rev-1").unwrap();
+        viewer.commit_edits(edits,cx);
+        viewer.editor.select(Some("stamp".into()));
+        cx.notify();
+    }));
+    cx.run_until_parked();
+    // Local bottom right is the painted bottom left. Drag it off the diagonal.
+    let p = at(&view, cx, 150. / 612., 210. / 792.);
+    let q = at(&view, cx, 140. / 612., 270. / 792.);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    cx.simulate_mouse_down(p, Left, shift);
+    cx.simulate_mouse_move(q, Left, shift);
+    cx.simulate_mouse_up(q, Left, shift);
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let rect = crate::pilot_edit::kinds::bounds(edits.get("stamp").unwrap()).unwrap();
+        assert!(rect.width * 612. > 150., "grip did not resize {rect:?}");
+        assert!((rect.width * 612. - rect.height * 792. * 2.).abs() < 0.01);
+        let (cx, cy) = (
+            (rect.left + rect.width / 2.) * 612.,
+            (rect.top + rect.height / 2.) * 792.,
+        );
+        assert!((cx + rect.height * 396. - 210.).abs() < 0.01);
+        assert!((cy - rect.width * 306. - 90.).abs() < 0.01);
+        assert!(edits.undo() && !edits.dirty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn mixed_label_angles_turn_as_one_command(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("label-rotation", cx);
+    cx.update(|_,cx|view.update(cx,|viewer,cx|{
+        let rows = [("first",0,0.2),("second",90,0.6)].map(|(id,angle,x)| {
+            serde_json::from_value(json!({"kind":"text-box","identity":{"id":id},"pageIndex":0,
+                "revision":1,"persistedRevision":1,"deleted":false,"text":id,"fontSize":12,"rotation":angle,
+                "rect":{"left":x,"top":0.2,"width":0.2,"height":0.05},"color":"#111827"})).unwrap()
+        });
+        let (_,mut edits) = viewer.edit_snapshot().unwrap();
+        edits.import(rows.into(),"rev-1").unwrap();
+        viewer.commit_edits(edits,cx);
+        viewer.editor.show();
+        viewer.editor.selected=vec!["first".into(),"second".into()];
+        cx.notify();
+    }));
+    cx.run_until_parked();
+    for (name, angles) in [
+        ("style-turn-right", [90, 180]),
+        ("style-turn-left", [270, 0]),
+    ] {
+        let button = cx
+            .read(|cx| {
+                view.read(cx)
+                    .style_buttons
+                    .iter()
+                    .find(|(id, _)| *id == name)
+                    .map(|(_, rect)| rect.center())
+            })
+            .expect("both selected labels can turn");
+        cx.simulate_click(button, Modifiers::none());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                for (id, angle) in ["first", "second"].into_iter().zip(angles) {
+                    assert_eq!(edits.get(id).unwrap().fields["rotation"], angle);
+                }
+                assert!(edits.undo() && !edits.dirty());
+                viewer.commit_edits(edits, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn group(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> [Point<Pixels>; 2] {
     cx.update(|_, cx| view.update(cx, |viewer, cx| {
         let rows = [
@@ -29,6 +116,54 @@ fn group(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> [Point<Pixels>; 2
     }));
     cx.run_until_parked();
     [at(view, cx, 0.2, 0.2), at(view, cx, 0.6, 0.2)]
+}
+
+#[gpui::test]
+fn every_resize_handle_moves_its_edges_and_keeps_the_opposite_fixed(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("resize-grips", cx);
+    let p = saved_square(&view, cx);
+    cx.simulate_click(p, Modifiers::none());
+    for (x, y) in [
+        (-1., -1.),
+        (0., -1.),
+        (1., -1.),
+        (1., 0.),
+        (1., 1.),
+        (0., 1.),
+        (-1., 1.),
+        (-1., 0.),
+    ] {
+        let from = at(&view, cx, 0.2 + 0.1 * x, 0.2 + 0.1 * y);
+        let to = at(&view, cx, 0.2 + 0.15 * x, 0.2 + 0.15 * y);
+        cx.simulate_mouse_down(from, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let rect = crate::pilot_edit::kinds::bounds(edits.get(ID).unwrap()).unwrap();
+                let expected = [
+                    if x < 0. { 0.05 } else { 0.1 },
+                    if y < 0. { 0.05 } else { 0.1 },
+                    if x == 0. { 0.2 } else { 0.25 },
+                    if y == 0. { 0.2 } else { 0.25 },
+                ];
+                for (value, target) in [rect.left, rect.top, rect.width, rect.height]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    assert!(
+                        (value - target).abs() < 1e-5,
+                        "grip ({x},{y}) produced {rect:?}"
+                    );
+                }
+                assert!(edits.undo() && !edits.dirty());
+                viewer.commit_edits(edits, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[gpui::test]

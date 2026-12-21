@@ -14,6 +14,10 @@ use super::{
 };
 use crate::{
     history::annotations::Kind,
+    pilot_edit::{
+        AnnotationEdit,
+        kinds::handles::{self, Frame},
+    },
     shell::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
@@ -63,6 +67,8 @@ struct Stepper {
 
 const WIDTH_LESS: (&str, &str) = ("style-width-less", "annotations.decreaseWidth");
 const WIDTH_MORE: (&str, &str) = ("style-width-more", "annotations.increaseWidth");
+const TURN_LEFT: (&str, &str) = ("style-turn-left", "annotations.rotateCounterclockwise");
+const TURN_RIGHT: (&str, &str) = ("style-turn-right", "annotations.rotateClockwise");
 
 /// `ANNOTATION_PROPERTY_RANGES.inkThickness`.
 const INK_WIDTH: Stepper = Stepper {
@@ -115,6 +121,12 @@ struct Controls {
     target: Target,
     steppers: Vec<(Stepper, f64, Option<Setting>)>,
     fill: Option<Option<String>>,
+    turn: Option<Turn>,
+}
+
+struct Turn {
+    angle: Option<f64>,
+    fits: bool,
 }
 
 impl Viewer {
@@ -128,7 +140,24 @@ impl Viewer {
 
     fn style_controls(&self) -> Option<Controls> {
         if !self.editor.selected.is_empty() {
-            let edits = self.document.as_ref()?.edits.as_ref()?;
+            let doc = self.document.as_ref()?;
+            let edits = doc.edits.as_ref()?;
+            let turn = self
+                .editor
+                .selected
+                .iter()
+                .try_fold(None, |prior: Option<Turn>, id| {
+                    let entity = edits.get(id).filter(|e| handles::rotatable(e))?;
+                    let frame = Frame::of(entity, doc.pages[entity.page_index as usize])?;
+                    let mut turn = prior.unwrap_or(Turn {
+                        angle: Some(frame.rotation),
+                        fits: true,
+                    });
+                    turn.angle = turn.angle.filter(|angle| *angle == frame.rotation);
+                    turn.fits &= frame.turned(90.).is_some();
+                    Some(Some(turn))
+                })
+                .flatten();
             let mut steppers: Vec<(Stepper, f64, Option<Setting>)> = Vec::new();
             let mut fill = None;
             for entity in self
@@ -181,10 +210,11 @@ impl Viewer {
                     _ => {}
                 }
             }
-            return (!steppers.is_empty()).then_some(Controls {
+            return (!steppers.is_empty() || turn.is_some()).then_some(Controls {
                 target: Target::Selected,
                 steppers,
                 fill,
+                turn,
             });
         }
         let with =
@@ -212,7 +242,28 @@ impl Viewer {
             target: Target::Tool,
             steppers,
             fill,
+            turn: None,
         })
+    }
+
+    fn rotate_selection(&mut self, degrees: f64, cx: &mut Context<Self>) {
+        let Some((doc, mut edits)) = self.edit_snapshot() else {
+            return;
+        };
+        let turns = self
+            .editor
+            .selected
+            .iter()
+            .map(|id| (id.as_str(), AnnotationEdit::Turn(&doc.pages, degrees)));
+        match edits.change_selection(turns) {
+            Ok(true) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-rotated","degrees":degrees}));
+            }
+            Ok(false) => {}
+            Err(error) => self.editor.feedback(error.message),
+        }
+        cx.notify();
     }
 
     /// A stepper's press: the selected annotation's field, else the tool's default, one step on.
@@ -223,6 +274,12 @@ impl Viewer {
         let Some(controls) = self.style_controls() else {
             return;
         };
+        if control == TURN_LEFT.0 || control == TURN_RIGHT.0 {
+            if controls.turn.is_some_and(|t| t.fits) {
+                self.rotate_selection(if control == TURN_LEFT.0 { -90. } else { 90. }, cx);
+            }
+            return;
+        }
         let Some((stepper, value, setting, sign)) =
             controls
                 .steppers
@@ -318,14 +375,22 @@ impl Viewer {
         let step = |(id, label): (&'static str, &'static str),
                     glyph: &'static str,
                     cx: &mut Context<Self>| {
+            let enabled = (id != TURN_LEFT.0 && id != TURN_RIGHT.0)
+                || controls.turn.as_ref().is_some_and(|t| t.fits);
             div()
                 .id(id)
                 .role(Role::Button)
-                .keyboard_control(theme)
-                .aria_label(labels.text(label).to_owned())
+                .when(enabled, |button| {
+                    button.keyboard_control(theme).cursor_pointer()
+                })
+                .when(!enabled, |button| {
+                    button
+                        .opacity(0.45)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .aria_label(labels.text(label).replace("{degrees}", "90"))
                 .flex_none()
                 .px_1()
-                .cursor_pointer()
                 .child(glyph)
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default()
@@ -360,6 +425,29 @@ impl Viewer {
                         .child(shown)
                         .into_any_element(),
                     step(stepper.more, "+", cx),
+                ],
+            ));
+        }
+        if let Some(turn) = &controls.turn {
+            let shown = turn
+                .angle
+                .map(|n| format!("{n}°"))
+                .unwrap_or_else(|| labels.text("annotations.mixedValues").to_owned());
+            groups.push(group(
+                vec!["", TURN_LEFT.0, "", TURN_RIGHT.0],
+                vec![
+                    div()
+                        .text_color(theme.muted)
+                        .child(labels.text("annotations.rotation").to_owned())
+                        .into_any_element(),
+                    step(TURN_LEFT, "↶", cx),
+                    div()
+                        .min_w(px(28.))
+                        .flex()
+                        .justify_center()
+                        .child(shown)
+                        .into_any_element(),
+                    step(TURN_RIGHT, "↷", cx),
                 ],
             ));
         }

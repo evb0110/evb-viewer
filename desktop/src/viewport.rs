@@ -1462,7 +1462,7 @@ impl Viewer {
             }
             return;
         }
-        if self.release_annotation(event.position, window, cx) {
+        if self.release_annotation(event.position, event.modifiers.shift, window, cx) {
             cx.notify();
             return;
         }

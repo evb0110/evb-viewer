@@ -81,15 +81,18 @@ impl Sketch {
     }
 }
 
-/// Decoded images of pending placements, by digest, for the view's paint.
+/// A raster can be placed at several orientations on the same page.
+type Orientations = [Option<Arc<RenderImage>>; 4];
+
 #[derive(Default)]
-pub(super) struct Rasters(HashMap<String, Arc<RenderImage>>);
+pub(super) struct Rasters(HashMap<String, Orientations>);
 
 impl Rasters {
     /// The decoded image of a pending raster; `None` while it cannot be decoded.
-    pub(super) fn get(&mut self, image: &Value) -> Option<Arc<RenderImage>> {
+    pub(super) fn get(&mut self, image: &Value, rotation: u16) -> Option<Arc<RenderImage>> {
         let digest = image.get("sha256")?.as_str()?;
-        if let Some(found) = self.0.get(digest) {
+        let index = usize::from(rotation / 90);
+        if let Some(found) = self.0.get(digest).and_then(|images| images[index].as_ref()) {
             return Some(found.clone());
         }
         use base64::Engine as _;
@@ -101,9 +104,14 @@ impl Rasters {
         for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
-        let frame = image::Frame::new(pixels);
+        let frame = image::Frame::new(match rotation {
+            90 => image::imageops::rotate90(&pixels),
+            180 => image::imageops::rotate180(&pixels),
+            270 => image::imageops::rotate270(&pixels),
+            _ => pixels,
+        });
         let decoded = Arc::new(RenderImage::new([frame]));
-        self.0.insert(digest.to_owned(), decoded.clone());
+        self.0.entry(digest.to_owned()).or_default()[index] = Some(decoded.clone());
         Some(decoded)
     }
 }

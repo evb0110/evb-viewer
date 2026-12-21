@@ -37,13 +37,14 @@ impl Viewer {
     pub(super) fn release_annotation(
         &mut self,
         position: Point<Pixels>,
+        shift: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.finish_label(position, window, cx)
             || (self.sketch_to(position) && self.sketch_end(cx))
             || (self.stroke_to(position) && self.stroke_end(cx))
-            || (self.carry_to(position) && self.drop_carry(cx))
+            || (self.carry_to(position, shift) && self.drop_carry(cx))
     }
 
     pub(super) fn point_hit(&self, position: Point<Pixels>) -> Option<PointHit> {
@@ -53,7 +54,14 @@ impl Viewer {
         let annotation = doc
             .edits
             .as_ref()
-            .and_then(|edits| edits.entity_at(page as u32 - 1, marker, doc.annotation_slop(page)))
+            .and_then(|edits| {
+                edits.entity_at(
+                    page as u32 - 1,
+                    doc.pages[page - 1],
+                    marker,
+                    doc.annotation_slop(page),
+                )
+            })
             .map(|entity| entity.identity.id.clone());
         Some(PointHit {
             page,
@@ -138,7 +146,9 @@ impl Viewer {
                 } else {
                     event.modifiers.control
                 };
-                if !viewer.area_armed
+                if !viewer.area_armed && !viewer.hand && viewer.resize_from(event.position) {
+                    viewer.input("annotation-resize", json!({}));
+                } else if !viewer.area_armed
                     && (event.modifiers.shift || modifier)
                     && viewer.toggle_annotation(event.position, cx)
                 {
@@ -175,9 +185,9 @@ impl Viewer {
                 viewer.label_to(event.position)
                     || viewer.sketch_to(event.position)
                     || viewer.stroke_to(event.position)
-                    || viewer.carry_to(event.position)
+                    || viewer.carry_to(event.position, event.modifiers.shift)
             } else {
-                viewer.release_annotation(event.position, window, cx)
+                viewer.release_annotation(event.position, event.modifiers.shift, window, cx)
             };
             if editing {
                 cx.notify();
