@@ -1,5 +1,6 @@
 use super::*;
 use crate::selection::layer::LinkTarget;
+use evb_pointer::Source as Pointer;
 
 #[cfg(test)]
 mod gesture_tests;
@@ -114,6 +115,14 @@ impl Viewer {
         area.on_mouse_down(
             MouseButton::Left,
             cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                let source = evb_pointer::current().source;
+                if viewer.editor.pen_down() && source != viewer.editor.pointer {
+                    return;
+                }
+                if source == Pointer::Pen && viewer.editor.pointer == Pointer::Touch {
+                    viewer.cancel_annotation();
+                }
+                viewer.editor.pointer = source;
                 if let Some(doc) = &mut viewer.document
                     && doc.text.leave_link().is_some()
                 {
@@ -130,7 +139,9 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
-                if viewer.note_pointer(event.position, window, cx) {
+                let tablet = cx.global::<Settings>().active.pen_tablet_mode;
+                let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
+                if !select && viewer.note_pointer(event.position, window, cx) {
                     // The reader's focusable ancestor receives this mouse-down
                     // next. Let the newly opened field keep keyboard focus.
                     window.prevent_default();
@@ -146,7 +157,13 @@ impl Viewer {
                 } else {
                     event.modifiers.control
                 };
-                if (viewer.editor.image.is_some() || (!viewer.area_armed && !viewer.hand))
+                let draw = tablet
+                    && source == Pointer::Pen
+                    && matches!(
+                        viewer.editor.tool,
+                        Some(editor::Tool::Draw | editor::Tool::Shape(_))
+                    );
+                if (viewer.editor.image.is_some() || (!draw && !viewer.area_armed && !viewer.hand))
                     && viewer.frame_pointer(event.position)
                 {
                     viewer.input("annotation-frame", json!({}));
@@ -162,9 +179,9 @@ impl Viewer {
                     viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
                     viewer.drag = Some(Drag::Pan(event.position));
-                } else if viewer.sketch_from(event.position) {
+                } else if !select && viewer.sketch_from(event.position) {
                     viewer.input("sketch-start", json!({}));
-                } else if viewer.stroke_from(event.position) {
+                } else if !select && viewer.stroke_from(event.position) {
                     viewer.input("stroke-start", json!({}));
                 } else if viewer.annotation_pointer(event.position, event.click_count, window, cx) {
                     viewer.input("annotation-carry", json!({}));
@@ -175,6 +192,9 @@ impl Viewer {
             }),
         )
         .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
+            if viewer.editor.pen_down() && evb_pointer::current().source != viewer.editor.pointer {
+                return;
+            }
             if viewer.capture.active() {
                 if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
                     cx.notify();
