@@ -259,8 +259,11 @@ merged_tree_passed() {
                 -f per_page=100 \
                 --jq '
                     ([.jobs[] | select(.conclusion == "success") | .name] | unique) as $ok |
+                    ((($ok | index("Desktop Native (x86_64-unknown-linux-gnu)")) != null)
+                        or ((($ok | index("Desktop Native Tests (x86_64-unknown-linux-gnu)")) != null)
+                            and (($ok | index("Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)")) != null))) as $linux_ok |
                     if (($ok | index(env.EXPECTED_JOB)) != null and ($ok | index("gates_ok")) != null) then
-                        if ($ok | index("Desktop Native (x86_64-unknown-linux-gnu)")) != null then
+                        if $linux_ok then
                             if env.NEED_FULL_DESKTOP == "false" then
                                 if (($ok | index("Desktop Native Check (x86_64-pc-windows-msvc)")) != null
                                     or ($ok | index("Desktop Native (x86_64-pc-windows-msvc)")) != null)
@@ -269,6 +272,9 @@ merged_tree_passed() {
                                 and ($ok | index("Desktop Native (x86_64-pc-windows-msvc)")) != null
                                 and ($ok | index("Desktop Native Windows Exe")) != null)
                             then 2 else 1 end
+                        elif (($ok | index("Desktop Native Tests (x86_64-unknown-linux-gnu)")) != null
+                            or ($ok | index("Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)")) != null)
+                        then 1
                         else 2 end
                     else 0 end
                 ' 2>/dev/null)" || continue

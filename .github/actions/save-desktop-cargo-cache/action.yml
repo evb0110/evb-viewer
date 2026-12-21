@@ -1,0 +1,66 @@
+name: Save Desktop Cargo Cache
+description: Prunes leaf evb-desktop, registry/src, and orphan crates, enforces the per-family size cap, writes verified path-dep mtimes, and saves the desktop Cargo dependency cache on main.
+
+inputs:
+  cache-key:
+    description: Exact cache key computed by setup-desktop-cargo-cache
+    required: true
+  target:
+    description: Rust target triple (e.g. x86_64-unknown-linux-gnu)
+    required: true
+  profile:
+    description: Cargo profile directory (debug or release)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Prune leaf artifacts and verify cache cap (Unix)
+      id: prepare_unix
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/desktop-cargo-cache.mjs prepare-save \
+          --repo-root "${{ github.workspace }}" \
+          --cache-key "${{ inputs.cache-key }}" \
+          --target "${{ inputs.target }}" \
+          --profile "${{ inputs.profile }}"
+
+    - name: Save desktop Cargo cache (Unix)
+      if: ${{ runner.os != 'Windows' && steps.prepare_unix.outputs.within-cap == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          desktop/target/${{ inputs.target }}/${{ inputs.profile }}
+          desktop/target/${{ inputs.profile }}
+          desktop/target/.evb-cache-mtimes.json
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+        key: ${{ inputs.cache-key }}
+
+    - name: Prune leaf artifacts, pack Win32 tar bundle, and verify cache cap (Windows)
+      id: prepare_win
+      if: ${{ runner.os == 'Windows' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/desktop-cargo-cache.mjs prepare-save \
+          --repo-root "${{ github.workspace }}" \
+          --cache-key "${{ inputs.cache-key }}" \
+          --target "${{ inputs.target }}" \
+          --profile "${{ inputs.profile }}" \
+          --pack-tar-dir .cache/desktop-cargo-tar
+
+    - name: Save desktop Cargo tar bundle (Windows)
+      if: ${{ runner.os == 'Windows' && steps.prepare_win.outputs.within-cap == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/desktop-cargo-tar
+        key: ${{ inputs.cache-key }}
+
+    - name: Remove temporary Windows tar bundle
+      if: ${{ runner.os == 'Windows' && always() }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: rm -rf .cache/desktop-cargo-tar
