@@ -1813,3 +1813,55 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Every way of closing a finished run's dialog acknowledges it, so the next open shows the options.
+#[gpui::test]
+fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
+    use crate::ocr::session::{Outcome, Status};
+
+    let root = crate::store::testing::scratch("ocr-escape");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("scan.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    let finished = Status::Finished(Outcome::NothingToDo {
+        outline: Default::default(),
+    });
+    let running = Status::Running(crate::ocr::run::Phase::Preparing);
+    for (before, after) in [(finished, Status::Idle), (running.clone(), running)] {
+        cx.update(|cx| shared.update(cx, |doc, _| doc.ocr.status = before));
+        handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::shell::commands::Ocr), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), Some("ocr"));
+        cx.simulate_keystrokes(handle.window(), "escape");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
+        assert_eq!(cx.read(|cx| shared.read(cx).ocr.status.clone()), after);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

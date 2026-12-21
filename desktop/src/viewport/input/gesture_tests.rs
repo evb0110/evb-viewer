@@ -1137,3 +1137,39 @@ fn releasing_after_scroll_uses_the_new_page_placement(cx: &mut gpui::TestAppCont
     });
     let _ = fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn annotation_parity_whiteboard_draws_on_the_first_drag_and_keeps_tools(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::{catalog::Command, commands::Action};
+    let (dir, view, cx) = editable_tab("board-first-drag", cx);
+    let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.document.as_mut().unwrap().grant =
+                crate::application::grant::Grant::acquire(board).unwrap();
+            v.hand = true;
+            v.attach(cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let start = at(&view, cx, 0.3, 0.2);
+    let end = at(&view, cx, 0.5, 0.4);
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 1);
+            assert_eq!(v.editor.tool, Some(Tool::Draw));
+            v.platform(Action::Reader(Command::QuickNote), window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.3, 0.2), Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    cx.read(|cx| assert_eq!(view.read(cx).editor.tool, Some(Tool::Note)));
+    let _ = fs::remove_dir_all(dir);
+}

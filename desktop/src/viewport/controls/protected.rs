@@ -320,11 +320,15 @@ impl Viewer {
         let Some(dialog) = self.password_dialog() else {
             return;
         };
+        if index == CANCEL {
+            self.dismiss(window, cx);
+            cx.notify();
+            return;
+        }
         if dialog.checking {
             return;
         }
         match index {
-            CANCEL => self.dismiss(window, cx),
             FIELD | OPEN if !dialog.secret.is_empty() => {
                 dialog.checking = true;
                 dialog.incorrect = false;
@@ -375,6 +379,10 @@ impl Viewer {
             return false;
         };
         if dialog.checking {
+            if key == "escape" {
+                self.dismiss(window, cx);
+                cx.notify();
+            }
             return true;
         }
         let row = *selected;
@@ -686,5 +694,88 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
             );
         }
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-cancel", cx);
+    let path = dir.join("locked.pdf");
+
+    // 1. Pressing Escape while `checking == true` must dismiss the dialog and
+    // run `password_cancelled()` (advancing `next_document` and resetting status).
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.close(cx);
+        let gen_before = viewer.next_document;
+        viewer.status = Status::Opening;
+        viewer.show_panel(
+            Panel::Password(PasswordDialog {
+                path: path.clone(),
+                secret: Secret::default(),
+                incorrect: false,
+                checking: true,
+            }),
+            window,
+            cx,
+        );
+        let esc = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(viewer.password_key(&esc, window, cx));
+        assert!(
+            viewer.controls.dialog.is_none(),
+            "Escape while checking must dismiss the password dialog"
+        );
+        assert!(matches!(viewer.status, Status::Empty));
+        assert!(
+            viewer.next_document > gen_before,
+            "Escape while checking must invoke password_cancelled() and invalidate in-flight unlock"
+        );
+    });
+
+    // 2. Clicking Cancel (row CANCEL) while `checking == true` must also dismiss
+    // and invoke `password_cancelled()`, while typing/Open stay ignored while checking.
+    view.update_in(cx, |viewer, window, cx| {
+        let gen_before = viewer.next_document;
+        viewer.status = Status::Opening;
+        viewer.show_panel(
+            Panel::Password(PasswordDialog {
+                path: path.clone(),
+                secret: Secret::default(),
+                incorrect: false,
+                checking: true,
+            }),
+            window,
+            cx,
+        );
+        // Non-Escape keys and Open stay ignored while checking.
+        let enter = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(viewer.password_key(&enter, window, cx));
+        viewer.password_row(OPEN, window, cx);
+        assert!(viewer.controls.dialog.is_some());
+        assert_eq!(viewer.next_document, gen_before);
+
+        // Cancel dismisses immediately through `password_cancelled()`.
+        viewer.password_row(CANCEL, window, cx);
+        assert!(
+            viewer.controls.dialog.is_none(),
+            "Cancel while checking must dismiss the password dialog"
+        );
+        assert!(matches!(viewer.status, Status::Empty));
+        assert!(
+            viewer.next_document > gen_before,
+            "Cancel while checking must invoke password_cancelled() and invalidate in-flight unlock"
+        );
+    });
+
     std::fs::remove_dir_all(dir).unwrap();
 }

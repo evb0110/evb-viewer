@@ -33,6 +33,8 @@ const TOAST_PRIORITY: usize = tokens::Z_TOAST as usize;
 pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(5);
 /// Stable failure toast lifetime (`FAILURE_TOAST_DURATION_MS`).
 pub const FAILURE_LIFETIME: Duration = Duration::from_secs(10);
+/// A saved file's toast carries actions (`REVEAL_TOAST_DURATION_MS`).
+pub const SAVED_FILE_LIFETIME: Duration = Duration::from_secs(8);
 /// Tick granularity for countdown timers (paused while hovered or expanded).
 const CLOCK_TICK: Duration = Duration::from_millis(100);
 /// Maximum non-persistent cards shown at once (persistent cards are never hidden).
@@ -67,6 +69,8 @@ pub enum ToastLifetime {
     Default,
     /// 10 s for failures.
     Failure,
+    /// 8 s for a saved file.
+    SavedFile,
     /// Stays until explicitly dismissed or removed.
     Persistent,
 }
@@ -76,6 +80,7 @@ impl ToastLifetime {
         match self {
             Self::Default => Some(DEFAULT_LIFETIME),
             Self::Failure => Some(FAILURE_LIFETIME),
+            Self::SavedFile => Some(SAVED_FILE_LIFETIME),
             Self::Persistent => None,
         }
     }
