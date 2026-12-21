@@ -54,7 +54,14 @@ impl Djvu {
             .flatten()
             .next()
             .map(page_box)
-            .ok_or_else(|| Error::new("djvu", "no readable pages"))?;
+            .ok_or_else(|| {
+                let code = if document.doc_type == "indirect" {
+                    "component"
+                } else {
+                    "djvu"
+                };
+                Error::new(code, "no readable pages")
+            })?;
         let mut unavailable = BTreeSet::new();
         let pages = document
             .pages
@@ -183,6 +190,19 @@ mod tests {
         ledger::{Ledger, Policy},
         tiles::{self, Delivery, Tiles},
     };
+
+    #[test]
+    fn only_an_unreadable_indirect_index_asks_for_components() {
+        for (kind, code) in [("indirect", "component"), ("single", "djvu")] {
+            let result = Djvu::new(DjvuDocument {
+                epoch: 1,
+                page_count: 1,
+                doc_type: kind.into(),
+                pages: vec![None],
+            });
+            assert_eq!(result.err().unwrap().code, code, "{kind}");
+        }
+    }
 
     fn book() -> (Djvu, Vec<PageBox>) {
         Djvu::new(DjvuDocument {

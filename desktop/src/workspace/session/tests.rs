@@ -31,6 +31,30 @@ fn test_session(cx: &mut App) -> Options {
     options
 }
 
+#[gpui::test]
+fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_restore(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(dir.path()).unwrap());
+        open_image(dir.path().join("missing.png"), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let (id, pane, _, tab) = tabs[0];
+        let viewer = tab.read(cx);
+        assert!(viewer.settled() && !viewer.opened_ok());
+        assert!(!viewer.checkpoint_tab(id, pane, cx).has_document());
+        assert!(recent_files(cx).is_empty());
+    });
+}
+
 /// Hold the destination's durable write open. During that interval the two
 /// windows refer to one tab, so neither may dispatch edits to its own view.
 #[gpui::test]
