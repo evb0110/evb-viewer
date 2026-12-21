@@ -2268,7 +2268,16 @@ impl WorkspaceWindow {
                     .on_key_down(
                         cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
                             let key = &event.keystroke;
-                            if key.key == "f10" && key.modifiers.shift && !event.is_held {
+                            let trigger = !event.is_held
+                                && ((key.key == "f10"
+                                    && key.modifiers.shift
+                                    && !key.modifiers.control
+                                    && !key.modifiers.alt
+                                    && !key.modifiers.platform
+                                    && !key.modifiers.function)
+                                    || ((key.key == "menu" || key.key == "contextmenu")
+                                        && !key.modifiers.modified()));
+                            if trigger {
                                 cx.stop_propagation();
                                 workspace.tab_menu(&keyboard_id, None, window, cx);
                             }

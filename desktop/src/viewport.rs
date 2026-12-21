@@ -16,6 +16,7 @@ mod annotations;
 mod bookmarks;
 mod capture;
 mod comments;
+mod context_menu;
 mod controls;
 mod editor;
 mod export;
@@ -1864,6 +1865,12 @@ impl Viewer {
         if !self.focus.is_focused(window) {
             return;
         }
+        // C3: Shift+F10 or the Menu key opens the canvas context menu at focus.
+        if !self.editor.composing() && context_menu::is_context_menu_key(event) {
+            self.canvas_context_menu_from_keyboard(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
         if self.editor.composing()
@@ -3037,6 +3044,9 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.controls.take_menu_stale() {
+            self.close_menu(window, cx);
+        }
         // Only shown tabs render (`health.rs`); a view shown again takes
         // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
@@ -3127,12 +3137,7 @@ impl Render for Viewer {
                 MouseButton::Right,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
-                    let page = viewer
-                        .document
-                        .as_ref()
-                        .and_then(|doc| doc.text.pdf_point(event.position))
-                        .map(|(page, _)| page);
-                    viewer.page_menu(page, event.position, window, cx);
+                    viewer.canvas_context_menu(event.position, window, cx);
                 }),
             )
             .relative()
