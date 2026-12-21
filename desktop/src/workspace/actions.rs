@@ -80,10 +80,13 @@ pub fn items(cx: &App, label: impl Fn(&'static str) -> String) -> Items {
         .filter(|handle| Some(handle.window_id()) != front)
         .enumerate()
         .map(|(index, handle)| {
-            (
-                handle.window_id().as_u64(),
-                format!("{} {}", crate::version::product_name(), index + 1),
-            )
+            // A window is named by its title (W20); one being updated now is
+            // named by its place.
+            let name = handle.read(cx).map_or_else(
+                |_| format!("{} {}", crate::version::product_name(), index + 1),
+                |workspace| workspace.title().to_owned(),
+            );
+            (handle.window_id().as_u64(), name)
         })
         .collect();
     let targets = |merge: bool| -> Vec<MenuItem> {

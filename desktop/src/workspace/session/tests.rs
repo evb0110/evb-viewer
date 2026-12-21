@@ -464,3 +464,72 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// W20: a window is named by its active tab's document, on the platform and
+/// in the other windows' Window menu, and by the product with no document.
+#[gpui::test]
+fn windows_are_named_by_their_active_document(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("window-title");
+    let path = root.join("Synthetic title.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options.clone(), vec![Seed::opened(Ok(opened))], None, cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let title = |handle: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        gpui::VisualTestContext::from_window(handle.window(), cx).window_title()
+    };
+    assert_eq!(
+        title(handles[0], cx).as_deref(),
+        Some("Synthetic title.pdf")
+    );
+    let product = crate::version::product_name();
+    assert_eq!(title(handles[1], cx).as_deref(), Some(product));
+
+    // The blank window's Window menu names the other window by its document.
+    handles[1]
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let names = cx.update(|cx| {
+        assert_eq!(
+            cx.active_window().map(|w| w.window_id()),
+            Some(handles[1].window_id())
+        );
+        let items = crate::workspace::actions::items(cx, |key| key.to_owned());
+        items
+            .window
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                gpui::MenuItem::Submenu(menu) => Some(
+                    menu.items
+                        .iter()
+                        .filter_map(|item| match item {
+                            gpui::MenuItem::Action { name, .. } => Some(name.to_string()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names.len(), 2, "{names:?}");
+    for submenu in names {
+        assert!(
+            submenu.contains(&"Synthetic title.pdf".to_owned()),
+            "{submenu:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

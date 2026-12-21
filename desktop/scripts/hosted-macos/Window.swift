@@ -73,9 +73,10 @@ final class Viewer {
     try await ready("viewer window") {
       let content = try await SCShareableContent.excludingDesktopWindows(
         true, onScreenWindowsOnly: true)
+      // The title names the active document (W20), so the process and the
+      // normal window layer identify the viewer window.
       let owned = content.windows.filter {
         $0.owningApplication?.processID == self.pid && $0.windowLayer == 0
-          && $0.title == "EVB Viewer Next"
       }
       return owned.count == 1 ? owned[0] : nil
     }

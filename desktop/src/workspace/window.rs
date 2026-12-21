@@ -53,6 +53,8 @@ pub type AgentTabs<'a> = (
 );
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
+/// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
+const TITLE_LIMIT: usize = 60;
 const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 const TAB_STRIP: f32 = 32.0;
 
@@ -125,6 +127,30 @@ pub fn seeds(
             }
         })
         .collect()
+}
+
+/// The window's title (`resolveAppWindowTitle` for the desktop): the active
+/// tab's file name, cut at whole characters with an ellipsis, or the product
+/// name when the tab shows no document. The app switcher, taskbar and the
+/// Window menu name windows by it (W20).
+pub(super) fn window_title(file_name: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let name = file_name.trim();
+    if name.is_empty() {
+        return crate::version::product_name().to_owned();
+    }
+    let units = |text: &str| text.encode_utf16().count();
+    if units(name) <= TITLE_LIMIT {
+        return name.to_owned();
+    }
+    let mut kept = String::new();
+    for grapheme in name.graphemes(true) {
+        if units(&kept) + units(grapheme) > TITLE_LIMIT - 1 {
+            break;
+        }
+        kept.push_str(grapheme);
+    }
+    format!("{}…", kept.trim_end())
 }
 
 /// A workspace window. Its root view is the component layer's `Root`
@@ -241,6 +267,8 @@ pub struct WorkspaceWindow {
     checked_kept_notices: HashMap<String, PathBuf>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     dragging: Option<String>,
+    /// The title the platform window shows now.
+    title: String,
     ready: Option<oneshot::Sender<()>>,
     _activation: Option<Subscription>,
     _restore_focus: Subscription,
@@ -367,6 +395,8 @@ impl WorkspaceWindow {
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             dragging: None,
+            // The first frame names the window.
+            title: String::new(),
             ready,
             _activation: Some(activation),
             // A button can disappear when its action succeeds (clear history,
@@ -520,6 +550,27 @@ impl WorkspaceWindow {
             && let Some(viewer) = self.active_viewer()
         {
             viewer.update(cx, |viewer, cx| viewer.tab_menu(window, cx));
+        }
+    }
+
+    /// The name the platform and the Window menu give this window (W20).
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn sync_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .model
+            .active_tab()
+            .and_then(|tab| self.tabs.get(tab))
+            .map(|viewer| viewer.read(cx).title(cx))
+            .unwrap_or_default();
+        let title = window_title(&name);
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+            // The other windows' Window menus name this one.
+            cx.defer(shell::menus);
         }
     }
 
@@ -1773,6 +1824,7 @@ impl WorkspaceWindow {
 
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_title(window, cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let layout = self.model.layout.clone();
         let notices: Vec<AnyElement> = self
@@ -1936,5 +1988,31 @@ impl Render for WorkspaceWindow {
                         cx,
                     )),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_title;
+
+    /// `appWindowTitle.test.ts`: the file name alone, trimmed, cut at whole
+    /// characters to 60 UTF-16 units with an ellipsis; the product without one.
+    #[test]
+    fn the_title_is_the_file_name_cut_at_whole_characters() {
+        let product = crate::version::product_name();
+        assert_eq!(window_title(""), product);
+        assert_eq!(window_title("  \t"), product);
+        assert_eq!(window_title(" Book.pdf "), "Book.pdf");
+        let exact = "a".repeat(60);
+        assert_eq!(window_title(&exact), exact);
+        let long = format!("{}.pdf", "b".repeat(70));
+        assert_eq!(window_title(&long), format!("{}…", "b".repeat(59)));
+        // A family emoji is 8 UTF-16 units: it is kept whole or left out.
+        let family = "👨‍👩‍👧";
+        let name = format!("{}{family}{family}.pdf", "c".repeat(52));
+        assert_eq!(window_title(&name), format!("{}…", "c".repeat(52)));
+        // Space before the cut is not kept before the ellipsis.
+        let spaced = format!("{} {}", "d".repeat(58), "e".repeat(10));
+        assert_eq!(window_title(&spaced), format!("{}…", "d".repeat(58)));
     }
 }
