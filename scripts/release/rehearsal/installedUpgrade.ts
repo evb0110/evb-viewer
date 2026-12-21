@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { readRecentFiles, seedReturningAccount, type TAccountModels } from './installedAccount';
 import { checkLegacyProxy } from './installedMcp';
@@ -126,10 +126,16 @@ async function cancelFailedRestart(reader: TInstalledReader, file: string, expec
     return text;
 }
 
-async function document(directory: string, label: string) {
+async function document(directory: string, label: string, markPage = false) {
     const file = join(directory, 'claim #1.pdf');
     const pdf = await PDFDocument.create();
-    pdf.addPage([612, 792]).drawText(label, { x: 40, y: 730, size: 16 });
+    const page = pdf.addPage([612, 792]);
+    page.drawText(label, { x: 40, y: 730, size: 16 });
+    if (markPage) {
+        // Only the PDF we edit has this mark. installedWindow.c looks for
+        // it away from the note editor, including after interrupted recovery.
+        page.drawRectangle({ x: 420, y: 690, width: 36, height: 36, color: rgb(1, 0, 1) });
+    }
     await writeFile(file, await pdf.save(), { flag: 'wx' });
     return realpath(file);
 }
@@ -171,7 +177,7 @@ export async function exerciseInstalledUpdates(
     const earlier = join(directory, 'earlier');
     await mkdir(earlier);
     const verifyAccount = await seedReturningAccount(reader.profile, await document(earlier, 'Previous document'), models);
-    const source = await document(directory, 'Private upgrade check');
+    const source = await document(directory, 'Private upgrade check', target.platform === 'linux');
     const verifyProfiles = async (version: string) => {
         await verifyAccount();
         await verifyElectron();
@@ -236,7 +242,9 @@ export async function exerciseInstalledUpdates(
             await opened(reader, successor.version, source);
         }
         await verifyProfiles(successor.version);
-        await delay(1_000);
+        if (direct) {
+            await delay(1_000);
+        }
         await reader.keys('note', 'place', '3');
         const second = await waitForComposition(reader.profile, source, '3');
         assert.equal(second.kind, 'note');
@@ -256,7 +264,9 @@ export async function exerciseInstalledUpdates(
         reader.start();
         await opened(reader, repair.version);
         await verifyProfiles(repair.version);
-        await delay(1_000);
+        if (direct) {
+            await delay(1_000);
+        }
         assert.equal(await fingerprint(source), published);
         await continueDraft(reader, source, second.annotation, '3', '4');
         await saveAndQuit(reader, source, [saved, { annotation: second.annotation, kind: second.kind, text: '3 4' }]);

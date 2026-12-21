@@ -107,6 +107,8 @@ export async function installedReader(directory: string, { platform }: INativeTa
     assert.equal(process.env.EVB_NEXT_FAULT, undefined);
     assert.equal(process.env.EVB_APP_STATE_DIR, undefined);
     assert.equal(process.env.EVB_AUTOMATION_USER_DATA_DIR, undefined);
+    // NSIS derives PRODUCT_FILENAME from win.executableName.
+    const uninstaller = join(root, 'Uninstall ' + binary + '.exe');
     async function windowsRegistration(version: string) {
         await output('powershell.exe', [
             '-NoProfile',
@@ -117,6 +119,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
             resolve('scripts/release/rehearsal/installedRegistration.ps1'),
             executable,
             version,
+            uninstaller,
         ]);
         console.log('Verified Windows registrations', version);
     }
@@ -127,28 +130,44 @@ export async function installedReader(directory: string, { platform }: INativeTa
     if (platform === 'darwin') {
         await output('swiftc', ['scripts/release/rehearsal/installedWindow.swift', '-o', input]);
         await mkdir(dirname(root), { recursive: true });
+    } else if (platform === 'linux') {
+        await output('cc', ['scripts/release/rehearsal/installedWindow.c', '-lxcb', '-o', input]);
     }
     let linuxPid: number | undefined;
+    async function linuxWindow() {
+        const windows = await output('xdotool', ['search', '--onlyvisible', '--name', '.']).catch((error: unknown) => {
+            if (error instanceof Error && 'code' in error && error.code === 1) {
+                return '';
+            }
+            throw error;
+        });
+        if (!windows) {
+            return;
+        }
+        const ids = windows.split(/\s+/u);
+        assert.equal(ids.length, 1, 'Expected one reader window on the isolated X server');
+        return v.parse(v.pipe(v.string(), v.regex(/^\d+$/u)), ids[0]);
+    }
+
+    async function readyPid() {
+        if (platform !== 'linux') {
+            return keys();
+        }
+        // X11 maps the window and the reader records the recent path before
+        // it can accept edits. Check the actual PDF on each cold launch.
+        assert.ok(linuxPid);
+        const id = await linuxWindow();
+        return id && (await output(input, [id])) === 'painted' ? linuxPid : 0;
+    }
+
     async function keys(...names: TKey[]) {
         if (platform === 'linux') {
             assert.ok(linuxPid);
-            // The process can predate its first window by several seconds,
-            // especially on a new Vulkan pipeline or a recovery launch.
-            const windows = await output('xdotool', ['search', '--onlyvisible', '--name', '.']).catch((error: unknown) => {
-                if (!names.length && error instanceof Error && 'code' in error && error.code === 1) {
-                    return '';
-                }
-                throw error;
-            });
-            if (!names.length && !windows) {
-                return 0;
-            }
-            const ids = windows.split(/\s+/u).filter(Boolean);
-            assert.equal(ids.length, 1, 'Expected one reader window on the isolated X server');
-            const id = v.parse(v.pipe(v.string(), v.regex(/^\d+$/u)), ids[0]);
+            const id = await linuxWindow();
             if (!names.length) {
-                return linuxPid;
+                return id ? linuxPid : 0;
             }
+            assert.ok(id, 'The installed reader exited before input');
             const args = ['windowfocus', '--sync', id];
             for (const name of names) {
                 if (name === 'place') {
@@ -295,11 +314,8 @@ export async function installedReader(directory: string, { platform }: INativeTa
     async function uninstall() {
         await stopped();
         if (platform === 'win32') {
-            await output(join(root, 'Uninstall EVB Viewer Next.exe'), ['/currentuser', '/S']);
-            await waitUntil(
-                'NSIS uninstall',
-                async () => !existsSync(executable) && !existsSync(join(root, 'Uninstall EVB Viewer Next.exe')),
-            );
+            await output(uninstaller, ['/currentuser', '/S']);
+            await waitUntil('NSIS uninstall', async () => !existsSync(executable) && !existsSync(uninstaller));
             await windowsRegistration('absent');
         } else if (platform === 'linux') {
             await output('sudo', ['-n', 'dpkg', '--remove', binary]);
@@ -364,6 +380,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
         verifyNative,
         uninstall,
         disable,
+        readyPid,
         keys,
         stageIdle,
     };
