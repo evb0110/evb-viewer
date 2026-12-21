@@ -14,7 +14,6 @@ use super::{
 use crate::{
     field::Field,
     shell::{
-        icons,
         settings::{ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
@@ -24,7 +23,7 @@ use crate::{
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y,
-    ScrollHandle, SharedString, Window, actions, div, prelude::*, px, svg,
+    ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
 };
 
 actions!(
@@ -722,17 +721,6 @@ fn control(
         .into_any_element()
 }
 
-fn icon(name: &str, theme: Theme) -> AnyElement {
-    match icons::svg(name) {
-        Some(data) => svg()
-            .data(data)
-            .size(px(18.))
-            .text_color(theme.primary)
-            .into_any_element(),
-        None => div().into_any_element(),
-    }
-}
-
 /// One secret field of the selected instance. A value comes from the
 /// clipboard and goes straight to the credential service: it is never shown
 /// or placed in a text field.
@@ -1229,14 +1217,20 @@ pub fn mount(
                 .flex_col()
                 .items_center()
                 .pt_2()
-                .child(control(
-                    "assistant-open",
-                    text(cx, "assistant.open"),
-                    &strip,
-                    theme,
-                    icon("ph:chat-circle-dots", theme),
-                    move |window, cx| set_open(&owner, true, window, cx),
-                ))
+                .child(
+                    crate::ui::IconButton::new(
+                        "assistant-open",
+                        "ph:chat-circle-dots",
+                        text(cx, "assistant.open"),
+                    )
+                    .shortcut(crate::shell::commands::Action::ToggleAssistant.hint())
+                    .size(px(28.))
+                    .icon_size(px(18.))
+                    .icon_color(theme.primary)
+                    .hover_bg(theme.selected)
+                    .focus_handle(strip.clone())
+                    .on_click(move |_, window, cx| set_open(&owner, true, window, cx)),
+                )
                 .into_any_element(),
             px(36.),
         ));
@@ -1504,14 +1498,15 @@ pub fn mount(
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(heading),
         )
-        .child(control(
-            "assistant-close",
-            text(cx, "assistant.close"),
-            &buttons[3],
-            theme,
-            icon("ph:x", theme),
-            move |window, cx| set_open(&close_target, false, window, cx),
-        ));
+        .child(
+            crate::ui::IconButton::new("assistant-close", "ph:x", text(cx, "assistant.close"))
+                .size(px(28.))
+                .icon_size(px(18.))
+                .icon_color(theme.primary)
+                .hover_bg(theme.selected)
+                .focus_handle(buttons[3].clone())
+                .on_click(move |_, window, cx| set_open(&close_target, false, window, cx)),
+        );
     let provider_label = format!(
         "{}: {}",
         text(cx, "assistant.provider"),
@@ -1539,14 +1534,19 @@ pub fn mount(
                 .into_any_element(),
             move |_, cx| next_instance(&provider_owner, cx),
         ))
-        .child(control(
-            "assistant-new-chat",
-            text(cx, "assistant.newChat"),
-            &buttons[1],
-            theme,
-            icon("ph:plus", theme),
-            move |_, cx| new_chat(&new_target, cx),
-        ));
+        .child(
+            crate::ui::IconButton::new(
+                "assistant-new-chat",
+                "ph:plus",
+                text(cx, "assistant.newChat"),
+            )
+            .size(px(28.))
+            .icon_size(px(18.))
+            .icon_color(theme.primary)
+            .hover_bg(theme.selected)
+            .focus_handle(buttons[1].clone())
+            .on_click(move |_, _, cx| new_chat(&new_target, cx)),
+        );
     let act_target = target.clone();
     let draft_empty = field.read(cx).entry().is_none_or(|t| t.trim().is_empty());
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
