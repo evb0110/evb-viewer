@@ -87,6 +87,10 @@ actions!(
         NewTab,
         NextTab,
         PreviousTab,
+        CloseOtherTabs,
+        CloseTabsToRight,
+        RevealInFolder,
+        CopyPath,
         NewPaneRight,
         NewPaneDown,
         SplitRight,
@@ -197,7 +201,7 @@ pub enum Origin {
     Platform,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Focus {
     pub document: Option<u64>,
     pub pdf: bool,
@@ -257,6 +261,9 @@ pub struct Focus {
     pub here: u32,
     /// The document's page labels can be edited (M18).
     pub labels: bool,
+    /// Selected pages in the thumbnail rail and total pages (for menu capability checks).
+    pub selected_page_count: usize,
+    pub total_pages: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -577,7 +584,7 @@ impl Action {
             ),
             MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
-            MoveTabToNewWindow => (true, open && focus.tabs > 1 && !focus.moving),
+            MoveTabToNewWindow => (true, focus.tabs > 1 && !focus.moving),
             MergeWindows => (true, focus.other_windows > 0 && !focus.moving),
         };
         State {
@@ -651,6 +658,7 @@ impl Action {
             Self::Menu => Box::new(AppMenu),
             Self::ClearRecent => Box::new(ClearRecent),
             Self::Copy => Box::new(field::Copy),
+            Self::CopyPath => Box::new(CopyPath),
             Self::SelectAll => Box::new(field::SelectAll),
             Self::Find => Box::new(Find),
             Self::Edit => Box::new(ToggleAnnotations),
@@ -683,7 +691,7 @@ impl Action {
             Self::PenTabletMode => Box::new(PenTabletMode),
             Self::NewWhiteboard => Box::new(NewWhiteboard),
             Self::Quit => Box::new(Quit),
-            Self::OpenRecent | Self::CopyPath | Self::MovePagesUp | Self::MovePagesDown => {
+            Self::OpenRecent | Self::MovePagesUp | Self::MovePagesDown => {
                 return None;
             }
         };
@@ -805,6 +813,8 @@ impl Action {
             Some(Self::ClearRecent)
         } else if any.is::<field::Copy>() {
             Some(Self::Copy)
+        } else if any.is::<CopyPath>() {
+            Some(Self::CopyPath)
         } else if any.is::<field::SelectAll>() {
             Some(Self::SelectAll)
         } else if any.is::<Find>() {

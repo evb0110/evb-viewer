@@ -2,8 +2,8 @@
 //! tab it was opened on. Opening it changes nothing; the chosen command brings that tab to the
 //! front and acts on it (`handleTabContextCommand`). The list is separate from the surface that
 //! shows it, so an anchored menu can replace the command list without changing either.
-use super::window::WorkspaceHandle;
-use crate::shell::catalog::Strings;
+use super::{actions::MoveTabToWindow, window::WorkspaceHandle};
+use crate::shell::{catalog::Strings, commands};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabCommand {
@@ -17,6 +17,26 @@ pub enum TabCommand {
     CopyPath,
     MoveToNewWindow,
     MoveToWindow(WorkspaceHandle),
+}
+
+impl TabCommand {
+    /// The unified GPUI action dispatched for this tab context-menu command (C4).
+    pub fn gpui_action(self) -> Box<dyn gpui::Action> {
+        match self {
+            Self::NewTab => Box::new(commands::NewTab),
+            Self::Close => Box::new(commands::Close),
+            Self::CloseOthers => Box::new(commands::CloseOtherTabs),
+            Self::CloseToRight => Box::new(commands::CloseTabsToRight),
+            Self::SplitRight => Box::new(commands::SplitRight),
+            Self::SplitDown => Box::new(commands::SplitDown),
+            Self::RevealInFolder => Box::new(commands::RevealInFolder),
+            Self::CopyPath => Box::new(commands::CopyPath),
+            Self::MoveToNewWindow => Box::new(commands::MoveTabToNewWindow),
+            Self::MoveToWindow(handle) => Box::new(MoveTabToWindow {
+                window: handle.window_id().as_u64(),
+            }),
+        }
+    }
 }
 
 /// What the commands depend on, read when the menu opens.
@@ -156,5 +176,22 @@ mod tests {
             ..middle
         };
         assert_eq!(kinds(&moving), [NewTab, RevealInFolder, CopyPath]);
+    }
+
+    #[test]
+    fn every_tab_command_maps_to_a_unified_gpui_action() {
+        for command in [
+            NewTab,
+            Close,
+            CloseOthers,
+            CloseToRight,
+            SplitRight,
+            SplitDown,
+            RevealInFolder,
+            CopyPath,
+            MoveToNewWindow,
+        ] {
+            assert!(!command.gpui_action().name().is_empty());
+        }
     }
 }

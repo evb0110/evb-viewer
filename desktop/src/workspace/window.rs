@@ -275,6 +275,14 @@ impl Render for DraggedTab {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct MenuSnapshot {
+    pub focus: commands::Focus,
+    pub text_field_focused: bool,
+    pub scan_undo: bool,
+    pub scan_redo: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WindowNotice {
     pub text: String,
@@ -311,6 +319,8 @@ pub struct WorkspaceWindow {
     title: String,
     tab_menu: Option<OpenTabMenu>,
     maximized_pane: Option<String>,
+    menu_snapshot: MenuSnapshot,
+    frame_rendered: bool,
     ready: Option<oneshot::Sender<()>>,
     _activation: Option<Subscription>,
     _restore_focus: Subscription,
@@ -443,6 +453,8 @@ impl WorkspaceWindow {
             title: String::new(),
             tab_menu: None,
             maximized_pane: None,
+            menu_snapshot: MenuSnapshot::default(),
+            frame_rendered: false,
             ready,
             _activation: Some(activation),
             // A button can disappear when its action succeeds (clear history,
@@ -708,64 +720,112 @@ impl WorkspaceWindow {
             return;
         }
         self.activate(tab, window, cx);
-        let pane_tabs = self
-            .model
-            .pane_of(tab)
-            .map(|pane| pane.tabs.clone())
-            .unwrap_or_default();
-        let index = pane_tabs.iter().position(|t| t == tab).unwrap_or_default();
-        match command {
-            TabCommand::NewTab => self.run(Action::NewTab, window, cx),
-            TabCommand::Close => self.close_tab(tab, window, cx),
-            TabCommand::CloseOthers | TabCommand::CloseToRight => {
-                let closing = pane_tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| match command {
-                        TabCommand::CloseOthers => *i != index,
-                        _ => *i > index,
-                    })
-                    .map(|(_, t)| t.clone())
-                    .collect::<Vec<_>>();
-                // An unsaved tab asks first and comes to the front to ask.
-                for other in closing {
-                    self.close_tab(&other, window, cx);
-                }
-            }
-            TabCommand::SplitRight | TabCommand::SplitDown => {
-                let direction = if command == TabCommand::SplitRight {
-                    Direction::Right
-                } else {
-                    Direction::Down
-                };
-                // A PDF gets a second view; anything else an empty pane (`splitEditorInto`).
-                let linked = self
-                    .tabs
-                    .get(tab)
-                    .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
-                self.split(direction, linked, window, cx);
-            }
-            TabCommand::RevealInFolder => {
-                if let Some(path) = self.tabs.get(tab).and_then(|v| v.read(cx).file(cx)) {
-                    cx.reveal_path(&path);
-                }
-            }
-            TabCommand::CopyPath => {
-                if let Some(viewer) = self.tabs.get(tab).cloned() {
-                    viewer.update(cx, |viewer, cx| {
-                        viewer.menu_command(Action::CopyPath, window, cx)
-                    });
-                }
-            }
-            TabCommand::MoveToNewWindow => self.transfer(tab, Target::NewWindow, window, cx),
-            TabCommand::MoveToWindow(handle) => {
-                self.transfer(tab, Target::Window(handle), window, cx)
-            }
-        }
+        let action = command.gpui_action();
+        self.dispatch_tab_action(action.as_ref(), window, cx);
         session::log(
             json!({"event": "tab-command", "tab": tab, "command": format!("{command:?}")}),
             cx,
         );
+    }
+
+    fn split_linked_or_blank(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let linked = self
+            .active_viewer()
+            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+        let action = match (direction, linked) {
+            (Direction::Right, true) => Action::SplitRight,
+            (Direction::Right, false) => Action::NewPaneRight,
+            (Direction::Down, true) => Action::SplitDown,
+            (Direction::Down, false) => Action::NewPaneDown,
+            _ => return,
+        };
+        self.run_guarded(action, window, cx);
+    }
+
+    fn reveal_active_in_folder(&self, cx: &mut App) {
+        if let Some(path) = self.active_viewer().and_then(|v| v.read(cx).file(cx)) {
+            cx.reveal_path(&path);
+        }
+    }
+
+    fn move_active_tab_to_window(
+        &mut self,
+        window_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = session::workspaces(cx)
+            .into_iter()
+            .find(|h| h.window_id().as_u64() == window_id);
+        if let (Some(target), Some(tab)) = (target, self.model.active_tab().cloned()) {
+            self.transfer(&tab, Target::Window(target), window, cx);
+        }
+    }
+
+    /// Dispatches a unified GPUI action produced by `TabCommand::gpui_action`
+    /// directly onto this workspace so newly activated tabs act synchronously
+    /// without waiting for a rendered dispatch frame.
+    fn dispatch_tab_action(
+        &mut self,
+        action: &dyn gpui::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let any = action.as_any();
+        if any.is::<commands::NewTab>() {
+            self.run_guarded(Action::NewTab, window, cx);
+        } else if any.is::<commands::Close>() {
+            if let Some(tab) = self.model.active_tab().cloned() {
+                self.close_tab(&tab, window, cx);
+            }
+        } else if any.is::<commands::CloseOtherTabs>() {
+            self.close_relative_tabs(true, window, cx);
+        } else if any.is::<commands::CloseTabsToRight>() {
+            self.close_relative_tabs(false, window, cx);
+        } else if any.is::<commands::SplitRight>() {
+            self.split_linked_or_blank(Direction::Right, window, cx);
+        } else if any.is::<commands::SplitDown>() {
+            self.split_linked_or_blank(Direction::Down, window, cx);
+        } else if any.is::<commands::RevealInFolder>() {
+            self.reveal_active_in_folder(cx);
+        } else if any.is::<commands::CopyPath>() {
+            self.dispatch_viewer_action(Action::CopyPath, Origin::Platform, window, cx);
+        } else if any.is::<commands::MoveTabToNewWindow>() {
+            self.run_guarded(Action::MoveTabToNewWindow, window, cx);
+        } else if let Some(move_to) = any.downcast_ref::<MoveTabToWindow>() {
+            self.move_active_tab_to_window(move_to.window, window, cx);
+        } else {
+            debug_assert!(false, "unhandled tab command action: {}", action.name());
+        }
+    }
+
+    fn close_relative_tabs(&mut self, others: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.active_tab().cloned() else {
+            return;
+        };
+        let pane_tabs = self
+            .model
+            .pane_of(&tab)
+            .map(|pane| pane.tabs.clone())
+            .unwrap_or_default();
+        let Some(index) = pane_tabs.iter().position(|t| t == &tab) else {
+            return;
+        };
+        let closing: Vec<String> = pane_tabs
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| if others { *i != index } else { *i > index })
+            .map(|(_, t)| t)
+            .collect();
+        // An unsaved tab asks first and comes to the front to ask.
+        for other in closing {
+            self.close_tab(&other, window, cx);
+        }
     }
 
     /// The name the platform and the Window menu give this window (W20).
@@ -786,6 +846,40 @@ impl WorkspaceWindow {
             self.title = title;
             // The other windows' Window menus name this one.
             cx.defer(shell::menus);
+        }
+    }
+
+    pub(super) fn menu_snapshot(&self) -> MenuSnapshot {
+        self.menu_snapshot
+    }
+
+    fn sync_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (focus, scan_undo, scan_redo) = self
+            .active_viewer()
+            .map(|viewer| viewer.read(cx).menu_focus(window, cx))
+            .unwrap_or_default();
+        // `is_action_available` reads the rendered dispatch tree, which is empty
+        // during a window's first render before GPUI finishes painting it.
+        let text_field_focused = if self.frame_rendered {
+            window.is_action_available(&field::Cut, cx)
+        } else {
+            let entity = cx.entity();
+            window.on_next_frame(move |_, cx| {
+                entity.update(cx, |workspace, _| workspace.frame_rendered = true);
+            });
+            false
+        };
+        let next = MenuSnapshot {
+            focus,
+            text_field_focused,
+            scan_undo,
+            scan_redo,
+        };
+        if self.menu_snapshot != next {
+            self.menu_snapshot = next;
+            if window.is_window_active() {
+                cx.defer(shell::menus);
+            }
         }
     }
 
@@ -2321,6 +2415,7 @@ impl Render for WorkspaceWindow {
         if !cx.has_active_drag() {
             self.split_preview = None;
         }
+        self.sync_menus(window, cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let layout = match &self.maximized_pane {
             Some(pane) => Node::leaf(pane),
@@ -2476,6 +2571,7 @@ impl Render for WorkspaceWindow {
             commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),
             commands::PenTabletMode => Action::PenTabletMode,
             commands::NewWhiteboard => Action::NewWhiteboard,
+            commands::CopyPath => Action::CopyPath,
             // Focused `Field` elements consume these before they reach `Workspace`.
             field::SelectAll => Action::SelectAll,
             field::Copy => Action::Copy,
@@ -2511,14 +2607,23 @@ impl Render for WorkspaceWindow {
         .on_action(cx.listener(|w, _: &NewPaneDown, window, cx| {
             w.run_guarded(Action::NewPaneDown, window, cx)
         }))
-        .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
-            w.run_guarded(Action::SplitRight, window, cx)
+        .on_action(cx.listener(|w, _: &commands::CloseOtherTabs, window, cx| {
+            w.close_relative_tabs(true, window, cx);
         }))
         .on_action(
-            cx.listener(|w, _: &SplitDown, window, cx| {
-                w.run_guarded(Action::SplitDown, window, cx)
+            cx.listener(|w, _: &commands::CloseTabsToRight, window, cx| {
+                w.close_relative_tabs(false, window, cx);
             }),
         )
+        .on_action(cx.listener(|w, _: &commands::RevealInFolder, _, cx| {
+            w.reveal_active_in_folder(cx);
+        }))
+        .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
+            w.split_linked_or_blank(Direction::Right, window, cx);
+        }))
+        .on_action(cx.listener(|w, _: &SplitDown, window, cx| {
+            w.split_linked_or_blank(Direction::Down, window, cx);
+        }))
         .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
             w.run_guarded(Action::MoveTabToNewWindow, window, cx)
         }))
@@ -2538,12 +2643,7 @@ impl Render for WorkspaceWindow {
             window.minimize_window();
         }))
         .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
-            let target = session::workspaces(cx)
-                .into_iter()
-                .find(|h| h.window_id().as_u64() == action.window);
-            if let (Some(target), Some(tab)) = (target, w.model.active_tab().cloned()) {
-                w.transfer(&tab, Target::Window(target), window, cx);
-            }
+            w.move_active_tab_to_window(action.window, window, cx);
         }))
         .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
             let target = session::workspaces(cx)

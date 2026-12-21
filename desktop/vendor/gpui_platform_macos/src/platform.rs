@@ -480,13 +480,16 @@ impl MacPlatform {
                                 }
                             }
 
+                            let equivalent = match keystroke.key() {
+                                "enter" => std::borrow::Cow::Borrowed("\r"),
+                                "tab" => std::borrow::Cow::Borrowed("\t"),
+                                other => key_to_menu_equivalent(other),
+                            };
                             item = NSMenuItem::initWithTitle_action_keyEquivalent(
                                 NSMenuItem::alloc(self.1),
                                 &NSString::from_str(name),
                                 Some(selector),
-                                &NSString::from_str(
-                                    key_to_menu_equivalent(keystroke.key()).as_ref(),
-                                ),
+                                &NSString::from_str(equivalent.as_ref()),
                             );
                             if Self::os_version() >= Version::new(12, 0, 0) {
                                 item.setAllowsAutomaticKeyEquivalentLocalization(false);
@@ -1601,6 +1604,22 @@ pub fn cancel_termination() {
                 let _: () = msg_send![app, replyToApplicationShouldTerminate: Bool::NO];
             }
         }
+    }
+}
+
+/// EVB Viewer patch: show the standard macOS About panel (`orderFrontStandardAboutPanel:`).
+pub fn show_about_panel() {
+    unsafe {
+        let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+        let _: () = msg_send![app, orderFrontStandardAboutPanel: ptr::null_mut::<AnyObject>()];
+    }
+}
+
+/// EVB Viewer patch: bring all application windows to the front (`arrangeInFront:`).
+pub fn arrange_windows_in_front() {
+    unsafe {
+        let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+        let _: () = msg_send![app, arrangeInFront: ptr::null_mut::<AnyObject>()];
     }
 }
 

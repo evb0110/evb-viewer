@@ -477,6 +477,13 @@ impl Viewer {
                     .is_some_and(|focus| focus.is_focused(window)))
     }
 
+    pub(super) fn scan_history_available(&self, cx: &App) -> (bool, bool) {
+        self.shared().map_or((false, false), |shared| {
+            let scan = &shared.read(cx).scan;
+            (scan.can_undo(), scan.can_redo())
+        })
+    }
+
     /// Opens the workspace a checkpoint or a moved view names, without taking the keyboard.
     pub(super) fn scan_restore(&mut self, cx: &mut Context<Self>) {
         if self.scan.open {
