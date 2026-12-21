@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 
 private struct Titles: Decodable {
   let code, language, languageName, file, view, window, recent, close, settings: String
-  let edit, selectAll, numberPages, applicationMenu: String
+  let edit, selectAll, pages, numberPages, applicationMenu: String
 }
 
 // A language or history change replaces the entire menu bar, including its
@@ -85,10 +85,10 @@ extension Viewer {
     print("AX caret \(location), length 0 in \(value)")
   }
 
-  private func pressButton(_ title: String) async throws {
-    let button = try await ready("reader button \(title)") {
+  private func pressButton(_ title: String, role: String = "AXButton") async throws {
+    let button = try await ready("reader \(role) \(title)") {
       descendant(self.app) { node in
-        attribute(node, "AXRole") as? String == "AXButton"
+        attribute(node, "AXRole") as? String == role
           && ["AXTitle", "AXDescription"].contains {
             (attribute(node, $0) as? String)?.trimmingCharacters(in: .whitespaces) == title
           }
@@ -105,8 +105,10 @@ extension Viewer {
   // E168. Send the first new character immediately after AppKit's Select All.
   // No focus probe or wait is allowed to serialize the two actions.
   private func checkPrefix(_ titles: Titles) async throws {
+    // The application menu is anchored under its button; Number Pages is in its Pages submenu.
     try await pressButton(titles.applicationMenu)
-    try await pressButton(titles.numberPages)
+    try await pressButton(titles.pages, role: "AXMenuItem")
+    try await pressButton(titles.numberPages, role: "AXMenuItem")
     _ = try await ready("numbering panel") {
       descendant(self.app) { node in
         attribute(node, "AXRole") as? String == "AXTextField"

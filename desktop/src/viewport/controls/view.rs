@@ -10,11 +10,9 @@ use crate::shell::{
 use crate::ui::tokens;
 use crate::workspace::{recent::Entry, session};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
+    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Role,
     SharedString, Window, div, prelude::*, px, svg,
 };
-
-struct Tip(String, Theme);
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     let (message, error, percent) = update::notice(cx)?;
@@ -27,21 +25,6 @@ fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stat
             .whitespace_normal()
             .child(message),
     )
-}
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(self.1.border)
-            .bg(self.1.overlay)
-            .text_color(self.1.text)
-            .text_sm()
-            .child(self.0.clone())
-    }
 }
 
 fn diagnostic_id(action: Action) -> &'static str {
@@ -160,11 +143,7 @@ impl Viewer {
         let icon = icon_override.unwrap_or(default_icon);
         let label = text(cx, key);
         let shortcut = action.hint();
-        let tip = if shortcut.is_empty() {
-            label.clone()
-        } else {
-            format!("{label}  {shortcut}")
-        };
+        let tip = label.clone();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let control_w = if segmented {
             (control_h * 0.85).round()
@@ -182,7 +161,7 @@ impl Viewer {
             .id(id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_keyshortcuts(shortcut)
+            .aria_keyshortcuts(shortcut.clone())
             .aria_selected(state.selected)
             .flex_none()
             .flex()
@@ -230,7 +209,7 @@ impl Viewer {
         }
         let diag = diagnostic_id(action);
         track_button(
-            button.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into()),
+            button.tooltip(crate::ui::tooltip(tip, shortcut.clone())),
             diag,
             cx,
         )
@@ -314,7 +293,7 @@ impl Viewer {
                 }));
         }
         let primary = track_button(
-            primary.tooltip(move |_, cx| cx.new(|_| Tip(save_tip.clone(), theme)).into()),
+            primary.tooltip(crate::ui::tooltip(save_tip.clone(), "")),
             "save",
             cx,
         );
@@ -359,13 +338,14 @@ impl Viewer {
                             Action::Reader(Command::Save),
                             Action::Reader(Command::SaveAs),
                         ],
+                        "save",
+                        "toolbar.saveOptions",
                         window,
                         cx,
                     );
                 }));
         }
-        let trigger =
-            trigger.tooltip(move |_, cx| cx.new(|_| Tip(options_label.clone(), theme)).into());
+        let trigger = trigger.tooltip(crate::ui::tooltip(options_label.clone(), ""));
 
         div()
             .flex_none()
@@ -436,7 +416,7 @@ impl Viewer {
                 }));
         }
         button
-            .tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), theme)).into())
+            .tooltip(crate::ui::tooltip(label.clone(), ""))
             .into_any_element()
     }
 
@@ -481,7 +461,7 @@ impl Viewer {
             .id("page-navigation")
             .role(Role::Button)
             .aria_label(label)
-            .aria_keyshortcuts(shortcut)
+            .aria_keyshortcuts(shortcut.clone())
             .aria_description(value.clone())
             .flex_none()
             .flex()
@@ -514,7 +494,7 @@ impl Viewer {
                 }));
         }
         let display = track_button(
-            display.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into()),
+            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
             "page-navigation",
             cx,
         );
@@ -600,13 +580,15 @@ impl Viewer {
                             Action::RotateLeft,
                             Action::RotateRight,
                         ],
+                        "actual-size",
+                        "zoom.actualSize",
                         window,
                         cx,
                     );
                 }));
         }
         let display = track_button(
-            display.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into()),
+            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
             "actual-size",
             cx,
         );
@@ -678,7 +660,7 @@ impl Viewer {
             );
         }
         if enabled {
-            let actions = trigger.actions;
+            let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
             btn = btn
                 .keyboard_control(theme)
                 .cursor_pointer()
@@ -696,11 +678,11 @@ impl Viewer {
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(actions, window, cx);
+                    viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
         track_button(
-            btn.tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), theme)).into()),
+            btn.tooltip(crate::ui::tooltip(label.clone(), "")),
             trigger.id,
             cx,
         )
@@ -1532,7 +1514,7 @@ impl Viewer {
                     .id(("recent-reveal", index))
                     .role(Role::Button)
                     .aria_label(format!("{reveal_label}: {}", entry.file_name))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(reveal_tip.clone(), theme)).into())
+                    .tooltip(crate::ui::tooltip(reveal_tip.clone(), ""))
                     .w(px(28. * scale))
                     .h(px(24. * scale))
                     .flex()
@@ -1569,7 +1551,7 @@ impl Viewer {
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
                     .aria_description(tip.clone())
-                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+                    .tooltip(crate::ui::tooltip(tip.clone(), ""))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1875,27 +1857,6 @@ impl Viewer {
                 rows.push((text(cx, "common.close"), "Esc".to_owned()));
                 ("settings.updates", rows)
             }
-            Panel::Commands { actions, .. } => (
-                "toolbar.appMenu",
-                actions
-                    .iter()
-                    .map(|action| (text(cx, action.descriptor().1), action.hint()))
-                    .collect(),
-            ),
-            Panel::Choices { rows, .. } => (
-                "",
-                rows.iter()
-                    .map(|row| (row.clone(), String::new()))
-                    .collect(),
-            ),
-            Panel::Recent(entries) => {
-                let mut rows = entries
-                    .iter()
-                    .map(|entry| (recent_name(entry, cx), entry.location(entries)))
-                    .collect::<Vec<_>>();
-                rows.push((text(cx, "emptyState.clearHistory"), String::new()));
-                ("menu.openRecent", rows)
-            }
             Panel::ClearRecent => (
                 "emptyState.clearHistoryConfirmTitle",
                 vec![
@@ -1939,10 +1900,7 @@ impl Viewer {
                 unreachable!("rendered above")
             }
         };
-        let title = match &dialog.panel {
-            Panel::Choices { title, .. } => title.clone(),
-            _ => text(cx, title),
-        };
+        let title = text(cx, title);
         let mut panel = div()
             .id(&dialog.focus)
             .role(Role::Dialog)
@@ -2107,18 +2065,8 @@ impl Viewer {
                         && update::Command::ALL
                             .get(index)
                             .is_some_and(|command| !command.enabled(cx));
-                    let source = match &dialog.panel {
-                        Panel::Recent(entries) => {
-                            entries.get(index).map(|e| e.original_path.clone())
-                        }
-                        _ => None,
-                    };
                     let row = div()
                         .id(("choice", index))
-                        .when_some(source, |row, path| {
-                            row.aria_description(path.clone())
-                                .tooltip(move |_, cx| cx.new(|_| Tip(path.clone(), theme)).into())
-                        })
                         .role(Role::Button)
                         .aria_label(SharedString::from(format!("{label} {value}")))
                         .aria_selected(selected)

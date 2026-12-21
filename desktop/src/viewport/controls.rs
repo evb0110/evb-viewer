@@ -10,9 +10,9 @@ use crate::{
         commands::{Action, Focus, Origin},
         settings::{Settings, ZOOMS},
     },
+    ui,
     workspace::{
         close::{Changes, Confirmations, Decision, Scope},
-        recent::Entry,
         session,
     },
 };
@@ -35,20 +35,53 @@ mod sheet;
 mod status_bar;
 mod view;
 
-enum Panel {
-    Commands {
-        actions: Vec<Action>,
+/// What a menu row acts on, captured when the menu opened.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Choice {
+    Command {
+        action: Action,
         target: Option<u64>,
-        /// The pages its page commands act on, taken when the list opened (T1).
+        /// The pages its page commands act on, taken when the menu opened (T1).
         pages: Option<Targets>,
     },
-    Recent(Vec<Entry>),
-    /// A list the window shows on this view's surface, such as a tab's menu (W17). The chosen row
+    /// A window or application command with no reader action: a recent file, another window.
+    Dispatch(Dispatch),
+    /// A row of a list the window shows on this view, such as a tab's menu (W17). The chosen row
     /// goes back to the window as `TabEvent::Chosen`.
-    Choices {
-        title: String,
-        rows: Vec<String>,
-    },
+    Row(usize),
+}
+
+/// A GPUI action a menu row dispatches from the view.
+pub(super) struct Dispatch(Box<dyn gpui::Action>);
+
+impl Clone for Dispatch {
+    fn clone(&self) -> Self {
+        Self(self.0.boxed_clone())
+    }
+}
+
+impl PartialEq for Dispatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.partial_eq(other.0.as_ref())
+    }
+}
+
+impl std::fmt::Debug for Dispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.name())
+    }
+}
+
+/// A row of a list the window shows on a view's menu (W17).
+pub(crate) struct ChoiceRow {
+    pub label: String,
+    /// A `ph:` icon name, or empty.
+    pub icon: &'static str,
+    /// Rows of one section sit between separators.
+    pub section: u8,
+}
+
+enum Panel {
     ClearRecent,
     Updates,
     ConfirmClose {
@@ -94,6 +127,10 @@ struct Dialog {
 #[derive(Default)]
 pub(super) struct Controls {
     dialog: Option<Dialog>,
+    /// The view's one anchored menu: the application, tab and page menus (C3).
+    menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Where the next application menu opens when not under the toolbar's Menu button.
+    app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
@@ -137,13 +174,43 @@ impl Controls {
             )
     }
 
-    /// The open command menu's rows by name, for the diagnostic log.
-    pub(super) fn choices(&self) -> Vec<&'static str> {
-        match self.dialog.as_ref().map(|dialog| &dialog.panel) {
-            Some(Panel::Commands { actions, .. }) => {
-                actions.iter().map(|action| action.descriptor().0).collect()
-            }
-            _ => Vec::new(),
+    /// The open menu's enabled commands by name, in reading order, for the diagnostic log.
+    pub(super) fn choices(&self, cx: &App) -> Vec<&'static str> {
+        let Some((menu, _)) = &self.menu else {
+            return Vec::new();
+        };
+        menu.read(cx).values().iter().map(Choice::name).collect()
+    }
+
+    pub(super) fn menu_open(&self, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|(menu, _)| menu.read(cx).is_open())
+    }
+
+    /// The open menu's layer, above the view.
+    pub(super) fn menu_layer(&self, cx: &App) -> Option<gpui::AnyElement> {
+        ui::menu_layer(&self.menu.as_ref()?.0, cx)
+    }
+
+    /// The open menu's row for `action`, as a click on it would choose it.
+    #[cfg(test)]
+    pub(super) fn menu_choice(&self, action: Action, cx: &App) -> Option<Choice> {
+        let (menu, _) = self.menu.as_ref()?;
+        menu.read(cx)
+            .values()
+            .iter()
+            .find(|choice| matches!(choice, Choice::Command { action: a, .. } if *a == action))
+            .cloned()
+    }
+}
+
+impl Choice {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Command { action, .. } => action.descriptor().0,
+            Self::Dispatch(action) => action.0.name(),
+            Self::Row(_) => "row",
         }
     }
 }
@@ -386,20 +453,140 @@ impl Viewer {
         );
     }
 
-    /// Shows the window's `rows` on this view's command list, unless a dialog or a running task owns
-    /// the view. The window's own list stays separate from this surface (W17).
+    /// Shows the window's `rows` as this view's menu at `anchor`, unless a dialog or a running
+    /// task owns the view. The window's own list stays separate from this surface (W17).
     pub(crate) fn show_choices(
         &mut self,
         title: String,
-        rows: Vec<String>,
+        rows: Vec<ChoiceRow>,
+        anchor: ui::MenuAnchor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if rows.is_empty() || !self.accepts_input() {
             return false;
         }
-        self.show_panel(Panel::Choices { title, rows }, window, cx);
+        let mut entries = Vec::new();
+        let mut section = rows[0].section;
+        for (index, row) in rows.into_iter().enumerate() {
+            if row.section != section {
+                entries.push(ui::MenuEntry::Separator);
+                section = row.section;
+            }
+            entries.push(
+                ui::MenuItem::new(Choice::Row(index), row.label)
+                    .icon(row.icon)
+                    .into(),
+            );
+        }
+        self.open_menu(
+            title,
+            entries,
+            anchor,
+            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
         true
+    }
+
+    /// The application menu: Stable's menu bar menus (C4's, `shell::menus`), each a submenu.
+    fn app_menu_entries(&self, window: &Window, cx: &App) -> Vec<ui::MenuEntry<Choice>> {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let label = |key| strings.text(key).to_owned();
+        let mut context = crate::workspace::actions::context(cx, label);
+        // This view is the one in front; its state is the one the menu shows.
+        context.has_window = true;
+        context.focus = self.focus_state(window, cx);
+        let target = context.focus.document;
+        shell::menus::build(context, &strings)
+            .into_iter()
+            .filter(|menu| !menu.items.is_empty())
+            .map(|menu| ui::MenuEntry::Submenu {
+                label: menu.name,
+                icon: None,
+                disabled: menu.disabled,
+                entries: menu_rows(menu.items, target, &strings),
+            })
+            .collect()
+    }
+
+    /// The application menu from the window menu button, under it (Stable's `WindowMenuButton`).
+    pub(crate) fn app_menu_from(
+        &mut self,
+        button: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.controls.app_menu_at = Some(ui::MenuAnchor::Below(button));
+        let target = self.document.as_ref().map(|doc| doc.id);
+        self.dispatch(Action::Menu, Origin::Platform, target, window, cx);
+        self.controls.app_menu_at = None;
+    }
+
+    /// Where a menu of the toolbar's Menu button opens: under it, else at the view's top end.
+    fn menu_button_anchor(&self, window: &Window) -> ui::MenuAnchor {
+        match self.buttons.iter().find(|(id, _)| *id == "menu") {
+            Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
+            None => ui::MenuAnchor::Point(gpui::point(window.viewport_size().width, gpui::px(0.))),
+        }
+    }
+
+    fn open_menu(
+        &mut self,
+        label: String,
+        entries: Vec<ui::MenuEntry<Choice>>,
+        anchor: ui::MenuAnchor,
+        min_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        // The menu's commands in reading order, for lanes that walk it with the keyboard.
+        let mut values = Vec::new();
+        ui::menu::collect(&entries, &mut values);
+        self.record(json!({"event": "menu", "label": label,
+            "commands": values.iter().map(Choice::name).collect::<Vec<_>>()}));
+        let menu = match &self.controls.menu {
+            Some((menu, _)) => menu.clone(),
+            None => {
+                let menu = ui::Menu::new(cx);
+                let chosen = cx.subscribe_in(
+                    &menu,
+                    window,
+                    |viewer, _, ui::MenuChosen(choice): &ui::MenuChosen<Choice>, window, cx| {
+                        viewer.chosen(choice.clone(), window, cx)
+                    },
+                );
+                self.controls.menu = Some((menu.clone(), chosen));
+                menu
+            }
+        };
+        menu.update(cx, |menu, cx| {
+            menu.open(label, entries, anchor, min_width, window, cx)
+        });
+        cx.notify();
+    }
+
+    pub(super) fn chosen(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        match choice {
+            Choice::Command {
+                action,
+                target,
+                pages,
+            } => self.dispatch_on(action, Origin::Menu, target, pages, window, cx),
+            Choice::Dispatch(action) => window.dispatch_action(action.0, cx),
+            Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
+        }
+    }
+
+    /// Closes this view's menu, as when what it acts on is gone.
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.controls.menu {
+            menu.update(cx, |menu, cx| menu.close(window, cx));
+        }
     }
 
     /// The file this view's document was opened from or last saved to.
@@ -408,6 +595,8 @@ impl Viewer {
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog takes over from an open menu.
+        self.close_menu(window, cx);
         // Replacing a dialog (for example, Recents with Clear Recent) must
         // return to the original control, not the newly retired dialog.
         let previous = self
@@ -528,14 +717,6 @@ impl Viewer {
             return serde_json::Value::Null;
         };
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
-            Panel::Commands { actions, .. } => (
-                "commands",
-                actions
-                    .iter()
-                    .map(|action| action.descriptor().0.to_owned())
-                    .collect(),
-            ),
-            Panel::Choices { rows, .. } => ("choices", rows.clone()),
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
             Panel::Numbering(_) => ("numbering", Vec::new()),
@@ -550,36 +731,52 @@ impl Viewer {
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
     }
 
+    /// A toolbar dropdown (Stable's save split, zoom and task menus): `candidates` that can run
+    /// now, under the control `trigger` (its toolbar id), else at the pointer, named `label`.
     pub(super) fn open_command_menu(
         &mut self,
         candidates: &[Action],
+        trigger: &'static str,
+        label: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let focus = self.focus_state(window, cx);
-        let actions: Vec<Action> = candidates
+        let pages = self.page_targets();
+        let entries: Vec<ui::MenuEntry<Choice>> = candidates
             .iter()
             .copied()
             .filter(|action| action.state(focus).enabled)
+            .map(|action| {
+                let state = action.state(focus);
+                let mut item = ui::MenuItem::new(
+                    Choice::Command {
+                        action,
+                        target: state.target,
+                        pages: Some(pages.clone()),
+                    },
+                    text(cx, action.descriptor().1),
+                )
+                .shortcut(action.hint())
+                .icon(shell::menu_icons::icon(action));
+                if state.selected {
+                    item = item.checked(true);
+                }
+                item.into()
+            })
             .collect();
-        if actions.is_empty() {
-            return;
-        }
-        self.record(serde_json::json!({
-            "event": "commands",
-            "actions": actions.iter().map(|action| action.descriptor().0).collect::<Vec<_>>(),
-        }));
-        let pages = Some(self.page_targets());
-        self.show_panel(
-            Panel::Commands {
-                actions,
-                target: focus.document,
-                pages,
-            },
+        let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
+            None => ui::MenuAnchor::Point(window.mouse_position()),
+        };
+        self.open_menu(
+            text(cx, label),
+            entries,
+            anchor,
+            ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH,
             window,
             cx,
         );
-        cx.notify();
     }
 
     pub(super) fn jump_edge(&mut self, last: bool, cx: &mut Context<Self>) {
@@ -665,25 +862,32 @@ impl Viewer {
         self.dispatch(action, Origin::Platform, target, window, cx);
     }
 
-    /// A right-click on one-based `page`, or beside the pages, opens the command list. Its page
-    /// commands act on that page, or on the selection when it holds the page, as they were when it
-    /// opened (T1): the current page and the selection may change before a row is chosen.
+    /// A right-click at `position` on one-based `page`, or beside the pages, opens the page menu
+    /// there. Its commands act on that page, or on the selection when it holds the page, as they
+    /// were when it opened (T1): the current page and the selection may change before a row is
+    /// chosen.
     pub(super) fn page_menu(
         &mut self,
         page: Option<usize>,
+        position: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pages = match page {
+        if !self.accepts_input() || !update::accepting(cx) {
+            return;
+        }
+        let targets = match page {
             Some(page) => self.page_targets_at(page),
             None => self.page_targets(),
         };
-        let target = self.document.as_ref().map(|doc| doc.id);
-        self.dispatch_on(
-            Action::Menu,
-            Origin::Platform,
-            target,
-            Some(pages),
+        let focus = self.focus_state(window, cx);
+        let entries = self.page_menu_entries(targets, focus, cx);
+        let label = text(cx, "contextMenu.pageMenu");
+        self.open_menu(
+            label,
+            entries,
+            ui::MenuAnchor::Point(position),
+            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
             window,
             cx,
         );
@@ -729,12 +933,6 @@ impl Viewer {
         let centre = self.centre();
         match action {
             Reader(OpenFile) => self.choose(window, cx),
-            OpenRecent => {
-                let entries = session::recent_entries(cx);
-                if !entries.is_empty() {
-                    self.show_panel(Panel::Recent(entries.to_vec()), window, cx);
-                }
-            }
             ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
             Reader(Settings) => {
                 if self.document.is_none() && matches!(self.status, Status::Empty) {
@@ -934,8 +1132,15 @@ impl Viewer {
                 }
             }
             SetOpeningPage => {
-                if self.targets_current(self.shown_generation(), cx) {
-                    self.set_opening_page(Some(self.page.saturating_sub(1) as u32), cx)
+                // A page menu's one page, else the current page.
+                let targets = pages.unwrap_or_else(|| Targets {
+                    pages: vec![self.page.saturating_sub(1) as u32],
+                    generation: self.shown_generation(),
+                });
+                if let [page] = targets.pages[..]
+                    && self.targets_current(targets.generation, cx)
+                {
+                    self.set_opening_page(Some(page), cx)
                 }
             }
             ResetOpeningPage => self.set_opening_page(None, cx),
@@ -945,73 +1150,17 @@ impl Viewer {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {
-                let actions = Command::ALL
-                    .iter()
-                    .copied()
-                    .map(Reader)
-                    .chain((!session::recent_entries(cx).is_empty()).then_some(OpenRecent))
-                    .chain([
-                        RepairAndSave,
-                        CombineFiles,
-                        NewWhiteboard,
-                        PreviousPage,
-                        NextPage,
-                        ZoomOut,
-                        ZoomToArea,
-                        RotateLeft,
-                        RotateRight,
-                        RotatePagesClockwise,
-                        RotatePagesCounterclockwise,
-                        DeletePages,
-                        ExtractPages,
-                        ExportImages,
-                        ExportTiff,
-                        ConvertDjvu,
-                        InsertPagesBefore,
-                        InsertPagesAfter,
-                        NumberPages,
-                        SetOpeningPage,
-                        ResetOpeningPage,
-                        Copy,
-                        CopyPath,
-                        SelectAll,
-                        Find,
-                        Highlight,
-                        Underline,
-                        StrikeOut,
-                        Squiggly,
-                        TextBox,
-                        Draw,
-                        Rectangle,
-                        Circle,
-                        Line,
-                        Arrow,
-                        Image,
-                        PasteImage,
-                        DeleteAnnotation,
-                        Edit,
-                        NewTab,
-                        SplitRight,
-                        SplitDown,
-                        NewPaneRight,
-                        NewPaneDown,
-                        MoveTabToNewWindow,
-                        MergeWindows,
-                        Close,
-                        Quit,
-                    ])
-                    .filter(|item| item.state(focus).enabled)
-                    .collect::<Vec<_>>();
-                // The list's order, for lanes that walk it with the keyboard.
-                self.record(serde_json::json!({"event": "commands",
-                    "actions": actions.iter().map(|action| action.descriptor().0).collect::<Vec<_>>()}));
-                let pages = Some(pages.unwrap_or_else(|| self.page_targets()));
-                self.show_panel(
-                    Panel::Commands {
-                        actions,
-                        target,
-                        pages,
-                    },
+                let entries = self.app_menu_entries(window, cx);
+                let anchor = match self.controls.app_menu_at.take() {
+                    Some(anchor) => anchor,
+                    None => self.menu_button_anchor(window),
+                };
+                let label = text(cx, "toolbar.appMenu");
+                self.open_menu(
+                    label,
+                    entries,
+                    anchor,
+                    ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH,
                     window,
                     cx,
                 );
@@ -1042,15 +1191,6 @@ impl Viewer {
                     // Cancel a held restart just like Escape, returning
                     // focus to the editor whose work prevented the restart.
                     self.dismiss(window, cx);
-                }
-            }
-            Panel::Recent(entries) => {
-                if let Some(entry) = entries.get(index) {
-                    let path = PathBuf::from(&entry.original_path);
-                    self.dismiss(window, cx);
-                    session::open_recent(path, cx);
-                } else if index == entries.len() {
-                    return self.show_panel(Panel::ClearRecent, window, cx);
                 }
             }
             Panel::ClearRecent => {
@@ -1113,25 +1253,6 @@ impl Viewer {
                     self.dismiss(window, cx);
                 }
             }
-            Panel::Commands {
-                actions,
-                target,
-                pages,
-            } => {
-                let Some(&action) = actions.get(index) else {
-                    return;
-                };
-                let (target, pages) = (*target, pages.clone());
-                self.dismiss(window, cx);
-                self.dispatch_on(action, Origin::Menu, target, pages, window, cx);
-            }
-            Panel::Choices { rows, .. } => {
-                if index >= rows.len() {
-                    return;
-                }
-                self.dismiss(window, cx);
-                cx.emit(super::TabEvent::Chosen(index));
-            }
         }
         cx.notify();
     }
@@ -1145,6 +1266,10 @@ impl Viewer {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         if self.capture_key(event, window, cx) {
+            return true;
+        }
+        // An open menu owns the keyboard: its own keys are bound actions, the rest go nowhere.
+        if self.controls.menu_open(cx) {
             return true;
         }
         if self.converting() {
@@ -1168,10 +1293,7 @@ impl Viewer {
                 Panel::Updates => update::Command::ALL.len() + 1,
                 Panel::ClearRecent => 2,
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
-                Panel::Recent(entries) => entries.len() + 1,
                 Panel::ConfirmClose { .. } => 3,
-                Panel::Commands { actions, .. } => actions.len(),
-                Panel::Choices { rows, .. } => rows.len(),
                 Panel::Page(_) => return true,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Numbering(_) => return self.numbering_key(event, window, cx),
@@ -1217,4 +1339,62 @@ impl Viewer {
         }
         false
     }
+}
+
+fn text(cx: &App, key: &'static str) -> String {
+    cx.global::<Settings>().active.strings.text(key).to_owned()
+}
+
+/// A menu bar menu's rows: reader commands act on `target`; the rest dispatch their action.
+fn menu_rows(
+    items: Vec<gpui::MenuItem>,
+    target: Option<u64>,
+    strings: &crate::shell::catalog::Strings,
+) -> Vec<ui::MenuEntry<Choice>> {
+    let mut rows = Vec::new();
+    for item in items {
+        match item {
+            gpui::MenuItem::Separator => rows.push(ui::MenuEntry::Separator),
+            gpui::MenuItem::SystemMenu(_) => {}
+            gpui::MenuItem::Submenu(menu) => {
+                let icon = shell::menu_icons::submenu(&menu.name, strings);
+                rows.push(ui::MenuEntry::Submenu {
+                    label: menu.name,
+                    icon,
+                    disabled: menu.disabled,
+                    entries: menu_rows(menu.items, target, strings),
+                })
+            }
+            gpui::MenuItem::Action {
+                name,
+                action,
+                checked,
+                disabled,
+                ..
+            } => {
+                let command = Action::from_gpui_action(action.as_ref());
+                let (choice, shortcut, icon) = match command {
+                    Some(command) => (
+                        Choice::Command {
+                            action: command,
+                            target,
+                            pages: None,
+                        },
+                        command.hint(),
+                        shell::menu_icons::icon(command),
+                    ),
+                    None => (Choice::Dispatch(Dispatch(action)), String::new(), ""),
+                };
+                let mut row = ui::MenuItem::new(choice, name)
+                    .shortcut(shortcut)
+                    .icon(icon)
+                    .disabled(disabled);
+                if checked {
+                    row = row.checked(true);
+                }
+                rows.push(row.into());
+            }
+        }
+    }
+    rows
 }

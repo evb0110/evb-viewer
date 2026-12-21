@@ -2706,14 +2706,6 @@ pub(super) mod tests {
             .collect()
     }
 
-    pub(in crate::viewport) fn key(name: &'static str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(name).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        }
-    }
-
     fn toggle() -> gpui::Modifiers {
         if cfg!(target_os = "macos") {
             gpui::Modifiers {
@@ -2859,23 +2851,18 @@ pub(super) mod tests {
         let choose = |action: Action, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 a.update(cx, |viewer, cx| {
-                    let row = viewer
+                    let choice = viewer
                         .controls
-                        .choices()
-                        .iter()
-                        .position(|id| *id == action.descriptor().0)
-                        .expect("the command is listed");
-                    for _ in 0..row {
-                        viewer.shell_key(&key("down"), window, cx);
-                    }
-                    viewer.shell_key(&key("enter"), window, cx);
+                        .menu_choice(action, cx)
+                        .expect("the command is offered");
+                    viewer.chosen(choice, window, cx);
                 })
             })
         };
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
                 viewer.page = 4;
-                viewer.page_menu(Some(3), window, cx);
+                viewer.page_menu(Some(3), gpui::point(px(10.), px(10.)), window, cx);
                 // Momentum after the right-click scrolls on.
                 viewer.page = 2;
             })
@@ -2894,14 +2881,18 @@ pub(super) mod tests {
                 viewer.rail.selection.click(3, toggle());
                 assert_eq!(viewer.page_targets_at(3).pages, [0, 2]);
                 assert_eq!(viewer.page_targets_at(4).pages, [3]);
-                viewer.page_menu(Some(4), window, cx);
+                viewer.page_menu(Some(4), gpui::point(px(10.), px(10.)), window, cx);
             })
         });
         choose(Action::RotatePagesClockwise, cx);
         assert_eq!(operated(&log, "tab-a").last(), Some(&json!([4])));
         cx.run_until_parked();
         // The pages change while the list is open: its commands name the old places and are refused.
-        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.page_menu(Some(3), window, cx)));
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(3), gpui::point(px(10.), px(10.)), window, cx)
+            })
+        });
         let moved = crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap();
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
         choose(Action::DeletePages, cx);
@@ -2914,6 +2905,48 @@ pub(super) mod tests {
             Some(json!("stale"))
         );
         cx.run_until_parked();
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// C3: F10 opens the application menu anchored to its button, not a modal list, with the menu
+    /// bar's commands; a page's menu offers Stable's page commands for the page it opened on.
+    #[gpui::test]
+    fn menus_are_anchored_not_modal(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "anchored-menus");
+        let a = cx.update(|_, cx| linked.read(cx).a.clone());
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Menu,
+                    crate::shell::commands::Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                assert_eq!(viewer.controls.dialog_kind(), None, "no modal list");
+                assert!(viewer.controls.menu_open(cx));
+                let choices = viewer.controls.choices(cx);
+                for id in ["open-file", "delete-pages", "zoom", "fullscreen"] {
+                    assert!(choices.contains(&id), "{id} in {choices:?}");
+                }
+                viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                assert_eq!(viewer.controls.dialog_kind(), None);
+                assert_eq!(
+                    viewer.controls.choices(cx),
+                    [
+                        "delete-pages",
+                        "extract-pages",
+                        "rotate-pages-cw",
+                        "rotate-pages-ccw",
+                        "insert-pages-before",
+                        "insert-pages-after"
+                    ],
+                    "the opening page waits for the catalog the test document has none of"
+                );
+            })
+        });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
     }

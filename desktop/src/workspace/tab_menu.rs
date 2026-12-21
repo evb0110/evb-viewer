@@ -20,6 +20,31 @@ pub enum TabCommand {
 }
 
 impl TabCommand {
+    /// Stable's icon for the command (`TabBar.vue`).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::NewTab => "ph:plus",
+            Self::Close => "ph:x",
+            Self::CloseOthers => "ph:x-circle",
+            Self::CloseToRight => "ph:arrow-line-right",
+            Self::SplitRight => "ph:square-split-horizontal",
+            Self::SplitDown => "ph:square-split-vertical",
+            Self::RevealInFolder => "ph:folder-open",
+            Self::CopyPath => "ph:copy",
+            Self::MoveToNewWindow | Self::MoveToWindow(_) => "ph:arrow-square-out",
+        }
+    }
+
+    /// Stable's menu section (`menuSections`): tabs, splits, the file, windows.
+    pub fn section(self) -> u8 {
+        match self {
+            Self::NewTab | Self::Close | Self::CloseOthers | Self::CloseToRight => 0,
+            Self::SplitRight | Self::SplitDown => 1,
+            Self::RevealInFolder | Self::CopyPath => 2,
+            Self::MoveToNewWindow | Self::MoveToWindow(_) => 3,
+        }
+    }
+
     /// The unified GPUI action dispatched for this tab context-menu command (C4).
     pub fn gpui_action(self) -> Box<dyn gpui::Action> {
         match self {
