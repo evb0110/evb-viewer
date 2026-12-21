@@ -1,6 +1,7 @@
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
+use evb_pointer::{PointerSample, Source};
 use gpui_util::ResultExt;
 use windows::{
     Win32::{
@@ -10,7 +11,10 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::{Ime::*, KeyboardAndMouse::*},
+            Input::{
+                GetCurrentInputMessageSource, IMDT_TOUCH, INPUT_MESSAGE_DEVICE_TYPE,
+                INPUT_MESSAGE_SOURCE, Ime::*, KeyboardAndMouse::*, Pointer::*,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -79,6 +83,134 @@ impl Drop for DrawWindowGuard<'_> {
     }
 }
 
+fn pen_sample(
+    pen: &POINTER_PEN_INFO,
+    history: &[POINTER_PEN_INFO],
+    offset: POINT,
+    scale: f32,
+) -> (PointerSample, Point<Pixels>, MouseButton) {
+    let position = |p: &POINTER_PEN_INFO| {
+        let pt = p.pointerInfo.ptPixelLocation;
+        logical_point((pt.x + offset.x) as f32, (pt.y + offset.y) as f32, scale)
+    };
+    let mut sample = PointerSample::new(
+        if pen.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED) != 0 {
+            Source::Eraser
+        } else {
+            Source::Pen
+        },
+    );
+    let info = &pen.pointerInfo;
+    let button = if pen.penFlags & PEN_FLAG_BARREL != 0
+        || info.pointerFlags.contains(POINTER_FLAG_SECONDBUTTON)
+        || info.ButtonChangeType == POINTER_CHANGE_SECONDBUTTON_UP
+    {
+        MouseButton::Right
+    } else {
+        MouseButton::Left
+    };
+    if pen.penMask & PEN_MASK_PRESSURE != 0 {
+        sample.pressure = Some(pen.pressure as f32 / 1024.);
+    }
+    let tilt = PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
+    if pen.penMask & tilt == tilt {
+        sample.tilt = Some([pen.tiltX as f32, pen.tiltY as f32]);
+    }
+    // GetPointerPenInfoHistory puts the most recent contact first.
+    sample.coalesced = history
+        .iter()
+        .rev()
+        .map(|h| {
+            let p = position(h);
+            [p.x.into(), p.y.into()]
+        })
+        .collect();
+    (sample, position(pen), button)
+}
+
+fn mouse_source(device: INPUT_MESSAGE_DEVICE_TYPE) -> Source {
+    if device == IMDT_TOUCH {
+        Source::Touch
+    } else {
+        Source::Mouse
+    }
+}
+
+fn mouse_sample() -> PointerSample {
+    let mut source = INPUT_MESSAGE_SOURCE::default();
+    let _ = unsafe { GetCurrentInputMessageSource(&mut source) };
+    PointerSample::new(mouse_source(source.deviceType))
+}
+
+#[cfg(test)]
+mod pen_tests {
+    use super::*;
+    use windows::Win32::UI::Input::{IMDT_MOUSE, IMDT_TOUCHPAD};
+
+    fn pen(x: i32, flags: u32) -> POINTER_PEN_INFO {
+        POINTER_PEN_INFO {
+            pointerInfo: POINTER_INFO {
+                ptPixelLocation: POINT { x, y: 300 },
+                ..Default::default()
+            },
+            penFlags: flags,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_inverted_tip_and_a_barrel_are_distinct_from_an_ordinary_tip() {
+        let sample = |pen: POINTER_PEN_INFO| {
+            let (sample, _, button) = pen_sample(&pen, &[], POINT::default(), 1.);
+            (sample.source, button)
+        };
+        assert_eq!(
+            sample(pen(0, PEN_FLAG_ERASER)),
+            (Source::Eraser, MouseButton::Left)
+        );
+        assert_eq!(
+            sample(pen(0, PEN_FLAG_INVERTED)),
+            (Source::Eraser, MouseButton::Left)
+        );
+        assert_eq!(
+            sample(pen(0, PEN_FLAG_NONE)),
+            (Source::Pen, MouseButton::Left)
+        );
+        assert_eq!(
+            sample(pen(0, PEN_FLAG_BARREL)),
+            (Source::Pen, MouseButton::Right)
+        );
+        let mut lift = pen(0, PEN_FLAG_NONE);
+        lift.pointerInfo.ButtonChangeType = POINTER_CHANGE_SECONDBUTTON_UP;
+        assert_eq!(sample(lift), (Source::Pen, MouseButton::Right));
+    }
+
+    #[test]
+    fn newest_first_screen_history_becomes_logical_client_positions() {
+        let mut end = pen(260, PEN_FLAG_NONE);
+        end.penMask = PEN_MASK_PRESSURE | PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
+        end.pressure = 512;
+        end.tiltX = -23;
+        end.tiltY = 41;
+        let history = [end, pen(245, 0), pen(230, 0)];
+        let (sample, pos, _) = pen_sample(&end, &history, POINT { x: -200, y: -90 }, 1.5);
+        assert_eq!(pos, point(px(40.), px(140.)));
+        assert_eq!(sample.pressure, Some(0.5));
+        assert_eq!(sample.tilt, Some([-23., 41.]));
+        assert_eq!(
+            sample.positions([40., 140.]).collect::<Vec<_>>(),
+            [[20., 140.], [30., 140.], [40., 140.]]
+        );
+    }
+
+    #[test]
+    fn promoted_touch_is_distinct_from_a_mouse_or_precision_touchpad() {
+        assert_eq!(mouse_source(IMDT_TOUCH), Source::Touch);
+        assert_eq!(mouse_source(IMDT_MOUSE), Source::Mouse);
+        assert_eq!(mouse_source(IMDT_TOUCHPAD), Source::Mouse);
+    }
+}
+
 impl WindowsWindowInner {
     pub(crate) fn handle_msg(
         self: &Rc<Self>,
@@ -110,6 +242,9 @@ impl WindowsWindowInner {
             WM_PAINT => self.handle_paint_msg(handle),
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERLEAVE => {
+                self.handle_pen_msg(handle, msg, u32::from(wparam.loword()))
+            }
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
@@ -351,6 +486,78 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    fn handle_pen_msg(&self, handle: HWND, msg: u32, id: u32) -> Option<isize> {
+        let mut pen = POINTER_PEN_INFO::default();
+        // Non-pen pointers retain the normal Windows routing and mouse promotion.
+        unsafe { GetPointerPenInfo(id, &mut pen).ok()? };
+        let mut count = pen.pointerInfo.historyCount;
+        let mut history = Vec::new();
+        if count > 1 {
+            history.resize(count as usize, POINTER_PEN_INFO::default());
+            if unsafe { GetPointerPenInfoHistory(id, &mut count, Some(history.as_mut_ptr())) }
+                .is_ok()
+            {
+                history.truncate(count as usize);
+            } else {
+                history.clear();
+            }
+        }
+
+        let mut offset = POINT::default();
+        unsafe { ScreenToClient(handle, &mut offset).ok().log_err()? };
+        let (sample, position, button) =
+            pen_sample(&pen, &history, offset, self.state.scale_factor.get());
+        let modifiers = current_modifiers();
+        let pressed_button = pen
+            .pointerInfo
+            .pointerFlags
+            .contains(POINTER_FLAG_INCONTACT)
+            .then_some(button);
+        let input = match msg {
+            WM_POINTERDOWN => {
+                let pt = pen.pointerInfo.ptPixelLocation;
+                let physical = point(DevicePixels(pt.x + offset.x), DevicePixels(pt.y + offset.y));
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button,
+                    modifiers,
+                    click_count: self.state.click_state.update(button, physical),
+                    first_mouse: false,
+                })
+            }
+            WM_POINTERUP => PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button,
+                modifiers,
+                click_count: self.state.click_state.current_count.get(),
+            }),
+            WM_POINTERLEAVE => PlatformInput::MouseExited(MouseExitEvent {
+                position,
+                pressed_button,
+                modifiers,
+            }),
+            _ => PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button,
+                modifiers,
+            }),
+        };
+        if msg != WM_POINTERLEAVE {
+            self.start_tracking_mouse(handle, TME_LEAVE);
+            self.restore_cursor_after_hide();
+            self.state.mouse_position.set(position);
+        }
+        if let Some(mut func) = self.state.callbacks.input.take() {
+            sample.dispatch(|| func(input));
+            self.state.callbacks.input.set(Some(func));
+        }
+        if msg == WM_POINTERLEAVE {
+            self.handle_mouse_leave_msg();
+        }
+        // DefWindowProc would promote the same pen contact to a mouse event.
+        Some(0)
+    }
+
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE);
         self.restore_cursor_after_hide();
@@ -391,7 +598,7 @@ impl WindowsWindowInner {
             pressed_button,
             modifiers: current_modifiers(),
         });
-        let handled = !func(input).propagate;
+        let handled = !mouse_sample().dispatch(|| func(input)).propagate;
         self.state.callbacks.input.set(Some(func));
         if handled { Some(0) } else { Some(1) }
     }
@@ -504,7 +711,7 @@ impl WindowsWindowInner {
             click_count,
             first_mouse: false,
         });
-        let handled = !func(input).propagate;
+        let handled = !mouse_sample().dispatch(|| func(input)).propagate;
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
@@ -532,7 +739,7 @@ impl WindowsWindowInner {
             modifiers: current_modifiers(),
             click_count,
         });
-        let handled = !func(input).propagate;
+        let handled = !mouse_sample().dispatch(|| func(input)).propagate;
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
