@@ -637,11 +637,17 @@ impl Viewer {
                         .items_center()
                 })
                 .min_w_0()
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .whitespace_normal()
-                .child(label);
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .whitespace_normal()
+                        .child(label),
+                );
             let control_col = div()
                 .flex()
                 .flex_col()
