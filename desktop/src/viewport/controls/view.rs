@@ -1021,8 +1021,10 @@ impl Viewer {
         self.control(action, focus, cx)
     }
 
-    /// A queued path has no tab yet. Keep the same marker over its page
-    /// until the canvas has actually painted, without resizing the viewport.
+    /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
+    /// revealed only after `LOADING_REVEAL_DELAY` (300 ms), rendered as a plain
+    /// spinner and muted label with no card or static progress bar, and never
+    /// shown on the same frame the page paints.
     pub(in crate::viewport) fn opening_indicator(
         &self,
         cx: &mut Context<Self>,
@@ -1040,7 +1042,10 @@ impl Viewer {
                     .as_deref()
                     .and_then(|p| p.file_name())
                     .map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Presenting) && self.health.problem.is_none() {
+            } else if matches!(self.status, Status::Presenting)
+                && self.health.problem.is_none()
+                && !self.opening_page_ready()
+            {
                 let document = self.document.as_ref()?;
                 if document.source.unavailable(self.page) {
                     return None;
@@ -1055,25 +1060,39 @@ impl Viewer {
                 None => message,
             }
         };
+        if !self.opening_delay.is_shown() {
+            return None;
+        }
         let theme = Theme::new(active.dark);
-        let mut body = div()
+        let scale = active.scale();
+        let spinner = icons::svg("ph:circle-notch").map(|data| {
+            svg()
+                .data(data)
+                .size(px(16. * scale))
+                .flex_none()
+                .text_color(theme.muted)
+        });
+        let mut status = div()
+            .id("opening-document")
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .max_w_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
+            .gap_2()
             .text_sm()
-            .text_color(theme.text)
+            .text_color(theme.muted)
+            .children(spinner)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .child(label.clone()),
+                    .child(label),
             );
         if pending != 0 {
             let cancel = text(cx, "common.cancel");
-            body = body.child(
+            status = status.child(
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
@@ -1093,30 +1112,8 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .px_3()
-                .child(
-                    div()
-                        .id("opening-document")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.overlay)
-                        .child(body)
-                        .child(
-                            div()
-                                .id("opening-progress")
-                                .role(Role::ProgressIndicator)
-                                .aria_label(label)
-                                .h(px(3.))
-                                .bg(theme.primary),
-                        ),
-                )
+                .px_6()
+                .child(status)
                 .into_any_element(),
         )
     }

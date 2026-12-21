@@ -3309,6 +3309,10 @@ impl Viewer {
         }));
     }
 
+    pub(super) fn scan_preview_pending(&self) -> bool {
+        self.scan.pending.is_some()
+    }
+
     fn scan_status(&self, cx: &App) -> Option<(String, bool)> {
         let shared = self.shared()?;
         let document = shared.read(cx);
@@ -3395,7 +3399,7 @@ impl Viewer {
                 true,
             ));
         }
-        if self.scan.pending.is_some() {
+        if self.scan.pending.is_some() && self.scan_loading.is_shown() {
             return Some((
                 strings
                     .text(if self.scan.shown.is_some() {
