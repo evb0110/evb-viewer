@@ -15,6 +15,24 @@ import { killSpawnedProcessTree } from '@scripts/electron-run/electronRunProcess
 import { memoryMethodForPlatform, sampleProcessTreeMemory, type IProcessTreeMemorySample } from '@scripts/diagnostics/processTreeMemory';
 
 const CYCLES = 10;
+
+/**
+ * Maximum allowed one-time warmup delta between `idle` and the post-warmup
+ * closed baseline (`median(closed(2..4))`). Sized at ~2x the largest legitimate
+ * warmup measured across platforms:
+ * - Linux x64 X11: 8.2 MiB (M07), 8.09 MiB (N5 baseline), 8.07 MiB (N5 rerun)
+ *   on empty-window teardown (one-time Mesa RADV LLVM `PassRegistry` + glibc
+ *   `M_MMAP_THRESHOLD` warmup); 1.08–1.37 MiB (N5 / M10) to -3.33 MiB (M25)
+ *   on reader teardown.
+ * - Linux x64 Wayland: 3.9 MiB (M07).
+ * - Windows 11 x64 (D3D11 on WARP): <= 0 (ended below idle in M07 and M10).
+ * - Hosted macOS arm64 (Apple Paravirtual virtual GPU): grows +25%–+32%
+ *   (~2.58 MiB/close in unmapped wired regions, already flagged by `grew`);
+ *   physical macOS teardown is deferred to before M29.
+ * Keeping this cap ensures a regression that retains a full window after the
+ * first close (e.g. 40 MiB) and then stays flat is still flagged.
+ */
+export const TEARDOWN_WARMUP_MAX_BYTES = 16 * 1024 * 1024;
 const eventSchema = v.object({ event: v.string() });
 const ledgerSchema = v.object({ empty: v.boolean(), cpu: v.number(), gpu: v.number(), leases: v.number() });
 const cycleSchema = v.object({ cycle: v.number(), t: v.number(), ledger: ledgerSchema });
@@ -40,16 +58,19 @@ interface IMarked<TMark> {
     readonly memory: IProcessTreeMemorySample;
 }
 
+function medianOfThree(values: readonly number[]) {
+    return [...values].sort((a, b) => a - b)[1]!;
+}
+
 /**
  * G09 growth from the median of cycles 2–4 to the median of cycles 8–10, more
  * than 10% to investigate. Single samples let one cycle's working-set dip trip
  * the rule: on Windows cycle 3 fell 4 MiB below its neighbours in every series (M07).
  */
 function cycleGrowth(bytesByCycle: readonly number[]) {
-    const median = (values: readonly number[]) => [...values].sort((a, b) => a - b)[1]!;
-    const early = median(bytesByCycle.slice(1, 4));
-    const late = median(bytesByCycle.slice(7, 10));
-    return { growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
+    const early = medianOfThree(bytesByCycle.slice(1, 4));
+    const late = medianOfThree(bytesByCycle.slice(7, 10));
+    return { early, late, growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
 }
 
 export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cycleSchema>>[]) {
@@ -67,9 +88,15 @@ export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cy
 
 /**
  * Memory returns when closing the second window gives back what opening it
- * took, cycle after cycle: the after-close samples follow the G09 rule of
- * `cycleGrowth` and the last close keeps at most half of the last open's
- * increase over the idle start.
+ * took, cycle after cycle: the one-time warmup (`warmupBaseline - idle`) stays
+ * within `TEARDOWN_WARMUP_MAX_BYTES`, the after-close samples follow the G09
+ * rule of `cycleGrowth` (cycles 2–4 vs 8–10, past one-time swapchain/LLVM/glibc
+ * arena warmup), and the late closes (median of cycles 8–10) keep at most half
+ * of what the late opens (median of cycles 8–10) added above that same
+ * post-warmup closed baseline (`early`, median of cycles 2–4). Using the
+ * cycles 8–10 median also prevents a single-cycle shared-page PSS step (for
+ * example another process exiting on a shared Linux host) from tripping the
+ * rule without sustained retention.
  */
 export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[], reader = false) {
     const expected = [
@@ -88,11 +115,19 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
     }
     const bytes = (phase: 'open' | 'closed', cycle: number) => samples[phase === 'open' ? 2 * cycle - 1 : 2 * cycle]!.memory.bytes;
     const idle = samples[0]!.memory.bytes;
-    const { growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
-    const keptFraction = (bytes('closed', CYCLES) - idle) / Math.max(1, bytes('open', CYCLES) - idle);
+    const closedByCycle = Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1));
+    const openByCycle = Array.from({ length: CYCLES }, (_, i) => bytes('open', i + 1));
+    const { early: warmupBaseline, late: lateClosed, growthPercent, grew } = cycleGrowth(closedByCycle);
+    const warmupDeltaBytes = warmupBaseline - idle;
+    const warmupExceeded = warmupDeltaBytes > TEARDOWN_WARMUP_MAX_BYTES;
+    const lateOpen = medianOfThree(openByCycle.slice(7, 10));
+    const keptFraction = (lateClosed - warmupBaseline) / Math.max(1, lateOpen - warmupBaseline);
     const retained = reader ? checkReaders(samples) : [];
     return {
         idleBytes: idle,
+        warmupBaselineBytes: warmupBaseline,
+        warmupDeltaBytes,
+        maxWarmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
         perCycle: Array.from({ length: CYCLES }, (_, i) => ({
             cycle: i + 1,
             openedBytes: bytes('open', i + 1) - idle,
@@ -101,7 +136,7 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
         growthPercent,
         keptFraction,
         ...(reader && { retainedPoolCycles: retained }),
-        investigate: grew || keptFraction > 0.5 || retained.length > 0,
+        investigate: grew || keptFraction > 0.5 || warmupExceeded || retained.length > 0,
     };
 }
 

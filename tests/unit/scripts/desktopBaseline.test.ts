@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import { pairedHasFailure, runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
 import { METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
-import { evaluateCycles, evaluateTeardown, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
+import {
+    evaluateCycles,
+    evaluateTeardown,
+    measureDesktopCycles,
+    TEARDOWN_WARMUP_MAX_BYTES,
+} from '@scripts/diagnostics/desktopBaselineCycles';
 import { parseKwinGeometryLog, resolveKwinCaptureOrigin } from '@scripts/diagnostics/desktopBaselineNativeCapture';
 import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
@@ -145,26 +150,79 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');
     });
 
-    it('judges second-window teardown by after-close growth and by what the last close kept', () => {
+    it('judges second-window teardown after warmup by after-close growth and late-cycle kept fraction', () => {
         const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
             mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
             memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
         });
+        // One-time warmup can settle on cycle 1 or cycle 2 (glibc M_MMAP_THRESHOLD):
+        // idle=100, closed(1)=100, closed(2)=125, closed(3..7)=120 (median 2..4 = 120),
+        // open(8..10)=160, closed(8..10)=130 -> keptFraction = (130 - 120) / (160 - 120) = 0.25.
         const samples = [
             sample('idle', 0, 100),
-            ...Array.from({ length: 10 }, (_, index) => [sample('open', index + 1, 140), sample('closed', index + 1, 110)]).flat(),
+            sample('open', 1, 140),
+            sample('closed', 1, 100),
+            sample('open', 2, 160),
+            sample('closed', 2, 125),
+            ...Array.from({ length: 5 }, (_, index) => [sample('open', index + 3, 160), sample('closed', index + 3, 120)]).flat(),
+            ...Array.from({ length: 3 }, (_, index) => [sample('open', index + 8, 160), sample('closed', index + 8, 130)]).flat(),
         ];
-        expect(evaluateTeardown(samples)).toMatchObject({ growthPercent: 0, keptFraction: 0.25, investigate: false });
-        samples[20]!.memory.bytes = 125;
-        expect(evaluateTeardown(samples)).toMatchObject({ investigate: true });
-        samples[20]!.memory.bytes = 121;
+        expect(evaluateTeardown(samples)).toMatchObject({
+            idleBytes: 100,
+            warmupBaselineBytes: 120,
+            warmupDeltaBytes: 20,
+            keptFraction: 0.25,
+            investigate: false,
+        });
+        // One single-cycle PSS step on cycle 10 does not move the cycles 8-10 median.
+        samples[20]!.memory.bytes = 190;
+        expect(evaluateTeardown(samples)).toMatchObject({ keptFraction: 0.25, investigate: false });
+        // Sustained retention across late cycles (8-10) over 50% of open delta flags investigation.
+        samples[16]!.memory.bytes = 141;
+        samples[18]!.memory.bytes = 141;
+        samples[20]!.memory.bytes = 141;
         expect(evaluateTeardown(samples).keptFraction).toBeCloseTo(0.525);
         expect(evaluateTeardown(samples).investigate).toBe(true);
-        samples[20]!.memory.bytes = 110;
+        samples[16]!.memory.bytes = 130;
+        samples[18]!.memory.bytes = 130;
+        samples[20]!.memory.bytes = 130;
         samples[4]!.mark.windows = 2;
         expect(() => evaluateTeardown(samples)).toThrow('one window left');
         samples[4]!.mark.windows = 1;
         expect(() => evaluateTeardown([...samples.slice(0, 3), ...samples.slice(4)])).toThrow('ordered');
+    });
+
+    it('flags a large one-time retention after cycle 1 even when later cycles stay flat', () => {
+        const MiB = 1024 * 1024;
+        const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
+            mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
+            memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
+        });
+        const buildFlatAfterCycle1 = (keptAfterCycle1Bytes: number) => {
+            const idle = 100 * MiB;
+            const closed = idle + keptAfterCycle1Bytes;
+            const open = closed + 10 * MiB;
+            return [
+                sample('idle', 0, idle),
+                ...Array.from({ length: 10 }, (_, index) => [sample('open', index + 1, open), sample('closed', index + 1, closed)]).flat(),
+            ];
+        };
+        // Exactly at the warmup cap (16 MiB) stays green when flat.
+        expect(evaluateTeardown(buildFlatAfterCycle1(TEARDOWN_WARMUP_MAX_BYTES))).toMatchObject({
+            warmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
+            maxWarmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
+            growthPercent: 0,
+            keptFraction: 0,
+            investigate: false,
+        });
+        // Retaining an extra window (~40 MiB) on cycle 1 and staying flat must still fail.
+        expect(evaluateTeardown(buildFlatAfterCycle1(40 * MiB))).toMatchObject({
+            warmupDeltaBytes: 40 * MiB,
+            maxWarmupDeltaBytes: TEARDOWN_WARMUP_MAX_BYTES,
+            growthPercent: 0,
+            keptFraction: 0,
+            investigate: true,
+        });
     });
 
     it('requires a painted second page, a fresh surviving frame and exactly the outstanding pool charges', () => {
