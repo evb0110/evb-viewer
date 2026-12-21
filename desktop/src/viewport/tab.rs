@@ -298,6 +298,8 @@ pub(super) struct Sidebar {
     pub live_width: Option<f32>,
     /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
     pub numbering_open: bool,
+    /// Inline Number Pages form state when expanded in `Panel::Pages`.
+    pub numbering: Option<super::controls::numbering::SidebarNumbering>,
     /// Last measured viewer body width (logical pixels) for the 548 px dock threshold.
     pub pane_width: f32,
 }
@@ -318,6 +320,7 @@ impl Sidebar {
             dragging: None,
             live_width: None,
             numbering_open: false,
+            numbering: None,
             pane_width: 0.0,
         }
     }
@@ -1491,26 +1494,20 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
+        let scale = active.scale();
         let opening_page = doc
             .edits
             .as_ref()
             .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
             .map(|zero_based| zero_based + 1);
-        let current_label = doc
-            .labels
-            .label(self.page)
-            .unwrap_or_else(|| self.page.to_string());
-        let primary_fg = gpui::rgba(if active.dark {
-            crate::ui::tokens::DARK.primary_fg
-        } else {
-            crate::ui::tokens::LIGHT.primary_fg
-        });
-        let total = doc.pages.len();
         let can_number = doc
             .edits
             .as_ref()
             .and_then(|edits| edits.metadata().labels.as_ref())
             .is_some();
+        let inline_form = open
+            .then(|| self.render_sidebar_numbering(can_number, cx))
+            .flatten();
 
         Some(
             div()
@@ -1540,15 +1537,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(move |s| s.bg(theme.hover))
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                                let next_open = !sidebar.numbering_open;
-                                sidebar.numbering_open = next_open;
-                                viewer.record(json!({
-                                    "event": "sidebar-number-pages-toggle",
-                                    "open": next_open
-                                }));
-                                cx.notify();
-                            }
+                            viewer.toggle_sidebar_numbering(cx);
                         }))
                         .child(
                             div()
@@ -1586,53 +1575,12 @@ impl Viewer {
                             .id("sidebar-number-pages-body")
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap_2()
+                            .max_h(px(360. * scale))
+                            .overflow_y_scroll()
                             .px_1()
                             .pb_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(format!(
-                                        "{} {current_label} / {total}",
-                                        strings.text("annotations.page")
-                                    )),
-                            )
-                            .when(can_number, |body| {
-                                body.child(
-                                    div()
-                                        .id("sidebar-number-pages-open")
-                                        .role(Role::Button)
-                                        .keyboard_control(theme)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme.primary)
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(primary_fg)
-                                        .cursor_pointer()
-                                        .child(
-                                            strings
-                                                .text("pageNumbering.applyNumbering")
-                                                .to_owned(),
-                                        )
-                                        .on_click(cx.listener(
-                                            |viewer, _: &ClickEvent, window, cx| {
-                                                viewer.run_action(
-                                                    Action::NumberPages,
-                                                    Origin::Toolbar,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                )
-                            })
+                            .children(inline_form)
                             .child(
                                 div()
                                     .flex()
@@ -1787,6 +1735,7 @@ impl Viewer {
         let summary = self.sidebar_summary(panel, &strings);
         let header = self.sidebar_header(panel, summary, theme, &strings, cx);
         let pages = (panel == Panel::Pages).then(|| {
+            self.sync_sidebar_numbering(cx);
             (
                 self.rail_element(cx),
                 self.number_pages_footer(numbering_open, cx),
@@ -1865,7 +1814,7 @@ impl Viewer {
                     )
                     .icon(Some("ph:magnifying-glass"))
                     .clear_button(
-                        strings.text("common.clear").to_owned(),
+                        strings.text("search.clearSearchLabel").to_owned(),
                         move |window, cx| {
                             clear_query.update(cx, |field, cx| field.clear_text(cx));
                             let focus = clear_query.focus_handle(cx);
@@ -2158,16 +2107,35 @@ pub(super) mod tests {
         name: &str,
         cx: &'a mut TestAppContext,
     ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        tab_on_sample(name, true, cx)
+    }
+
+    /// A tab whose document has no edit state, so no engine job can start.
+    pub(in crate::viewport) fn uneditable_tab<'a>(
+        name: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        tab_on_sample(name, false, cx)
+    }
+
+    fn tab_on_sample<'a>(
+        name: &str,
+        editable: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("sample.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
+        let edits = editable.then(|| {
+            let mut edits = PilotEdit::new(path.clone(), None);
+            edits.import(vec![], "rev-1").unwrap();
+            edits
+        });
         install(cx, None, None);
         cx.update(crate::field::install);
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
+            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), edits, cx));
             test_tab("editing", shared, &grant, window, cx)
         });
         cx.refresh().unwrap();
