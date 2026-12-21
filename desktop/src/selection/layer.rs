@@ -710,7 +710,10 @@ impl Layer {
     pub fn release(&mut self, position: Point<Pixels>) -> Option<LinkKey> {
         self.extend(position);
         match self.drag.take() {
-            Some(Drag::Link(_, key)) if self.link_key(position) == Some(key) => Some(key),
+            Some(Drag::Link(_, key)) if self.link_key(position) == Some(key) => {
+                self.range = None;
+                Some(key)
+            }
             _ => None,
         }
     }

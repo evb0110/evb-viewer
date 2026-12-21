@@ -389,6 +389,9 @@ fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
     let link = text.release(pointer(113., 96.)).unwrap();
     assert_eq!(text.link_target(link), Some(2));
     assert!(text.copy_text().is_empty());
+    let mut after_jump = text.clone();
+    after_jump.place(std::iter::empty());
+    assert_eq!(after_jump.bytes(), 0, "a click keeps no selected text");
     text.begin(from, 1);
     assert!(text.release(to).is_none(), "release alone can end a drag");
     assert_eq!(text.copy_text(), "😀");
