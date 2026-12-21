@@ -348,6 +348,38 @@ fn assert_tile(reply: &Reply, generation: u64) {
 }
 
 #[test]
+fn a_non_djvu_download_names_its_format_without_replacing_the_open_document() {
+    let scratch = Scratch::new("format");
+    let path = scratch.0.join("download.DjV");
+    let mut session = Live::start();
+    let (index, low, high) = scratch.indirect();
+    let book = open(&index, &[("low-dpi.djvu", &low), ("high-dpi.djvu", &high)]);
+    assert_eq!(session.send(&book).header["type"], "opened");
+    for (bytes, code) in [
+        (b"<html><head>download failed".as_slice(), "not-djvu-html"),
+        (b"  <!DOCTYPE html>\n<body>", "not-djvu-html"),
+        (b"\n%PDF-1.7\n", "not-djvu-pdf"),
+        (b"PK\x03\x04", "not-djvu-zip"),
+        (b"PK\x05\x06", "not-djvu-zip"),
+        (b"", "not-djvu-empty"),
+        (b"unknown download", "not-djvu"),
+        (b"FORM", "invalid-djvu"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let reply = session.send(&open(&path, &[]));
+        assert_eq!(reply.header["code"], code, "{}", reply.header);
+        assert_eq!(reply.header["type"], "error");
+        assert_eq!(reply.header["bytes"], 0);
+    }
+    let page = session.send(&tile(1, 1, (320, 240), 0, [0, 0, 32, 32]));
+    assert_tile(&page, 1);
+    assert_eq!(page.header["counters"]["epoch"], 1);
+    let pdf = scratch.0.join("download.pdf");
+    fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    assert_eq!(session.send(&open(&pdf, &[])).header["type"], "opened");
+}
+
+#[test]
 fn refused_components_leave_the_session_usable() {
     let scratch = Scratch::new("components");
     let (index, low, high) = scratch.indirect();
