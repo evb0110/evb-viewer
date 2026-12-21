@@ -3967,7 +3967,11 @@ impl Render for Viewer {
             .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
                 if viewer.accepts_input() {
-                    application::submit(paths.paths().to_vec(), cx);
+                    if viewer.is_combine_page() {
+                        viewer.combine_add_paths(paths.paths().to_vec(), cx);
+                    } else {
+                        application::submit(paths.paths().to_vec(), cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
@@ -4052,6 +4056,9 @@ impl Viewer {
         let mut items = self.notice_toasts(tab_id, viewer, cx);
         if let Some(ocr) = self.ocr_toast(tab_id, viewer, cx) {
             items.push(ocr);
+        }
+        if let Some(combine) = self.combine_toast(tab_id, viewer, cx) {
+            items.push(combine);
         }
         if let Some(scan) = self.scan_toast(tab_id, cx) {
             items.push(scan);

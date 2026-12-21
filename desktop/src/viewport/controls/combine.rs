@@ -1,30 +1,93 @@
-//! Combine Files to PDF (M18 piece 3b), after `CombinePdfPage.vue`: files in the order shown, each a
-//! row the keyboard moves (Alt+Up, Alt+Down) and removes (Delete); Choose Files adds more, the toggle
-//! gives every image page the A4 width, and Combine makes one PDF with progress and Cancel (Escape).
-//! The result opens as a new unsaved document in a tab in front; nothing is written next to the inputs
-//! until the reader saves it. D28: a list dialog, not a page; no drag and drop, no camera.
-use super::{Dialog, Panel, Viewer};
+//! Combine Files to PDF page, matching Stable's `CombinePdfPage.vue`,
+//! `CombinePdfFileList.vue`, `CombinePdfOptions.vue`, `useCombinePdfQueue.ts`,
+//! and `useCombinePdfOperation.ts`: hosted inside the Start tab's unified shell
+//! (no modal dialog). Empty state shows only the drop zone with icon, title,
+//! description and primary Choose Files button; adding files switches to the
+//! compact Add More drop zone plus Output Order workbench with drag & keyboard
+//! reordering, row removal, Clear, `ui::Switch` for matching image widths,
+//! progress with Cancel, and pending-result Save As / Discard / Retry handling.
+//! Drag-and-drop from the OS file manager adds files directly to the queue.
+use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
     pilot_edit::{PilotEdit, combine},
-    shell::{settings::Settings, theme::Theme},
-    ui,
+    shell::{
+        catalog::Strings,
+        icons,
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{self, SwitchSize, ToastItem, ToastLifetime, ToastTone, tokens},
     workspace::{document, session},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent,
-    PathPromptOptions, Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Role, ScrollHandle,
+    SharedString, Window, div, prelude::*, px, relative, svg,
 };
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub(in crate::viewport) struct CombineDialog {
-    files: Vec<PathBuf>,
+/// One queued input file in the Combine workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::viewport) struct CombineFile {
+    pub id: u64,
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub is_image: bool,
+}
+
+/// A combined PDF waiting to open, be saved via Save As, or be discarded.
+pub(in crate::viewport) struct PendingCombine {
+    edits: PilotEdit,
+    name: PathBuf,
+    pages: u64,
+}
+
+impl PendingCombine {
+    fn retire(self) {
+        let _ = self.edits.retire(true);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CombineNotice {
+    seq: u64,
+    message: String,
+    is_failure: bool,
+}
+
+pub(in crate::viewport) struct CombinePage {
+    files: Vec<CombineFile>,
+    next_id: u64,
     match_widths: bool,
-    /// The run and its progress, while it runs.
+    /// The active run: `(stop, processed, total)`.
     running: Option<(Stop, u32, u32)>,
-    status: Option<(String, bool)>,
+    /// A finished combined PDF that could not be opened yet (Retry / Save As / Discard).
+    pending: Option<PendingCombine>,
+    saving_pending: bool,
+    /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
+    selected: Option<usize>,
+    /// Pointer drag-to-reorder source and hovered target index.
+    drag_from: Option<usize>,
+    drag_over: Option<usize>,
+    /// Polite status announcement for assistive tech after reordering.
+    announcement: Option<String>,
+    /// One-time warning or failure routed into the window toast stack.
+    notice: Option<CombineNotice>,
+    next_notice_seq: u64,
+    scroll: ScrollHandle,
+}
+
+impl Drop for CombinePage {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(pending) = self.pending.take() {
+            pending.retire();
+        }
+    }
 }
 
 enum Ran {
@@ -36,86 +99,258 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-impl CombineDialog {
+fn icon_svg(name: &str, size: f32, color: Hsla) -> Option<gpui::Svg> {
+    icons::svg(name).map(|data| {
+        svg()
+            .data(data)
+            .size(px(size))
+            .text_color(color)
+            .flex_none()
+    })
+}
+
+fn is_image_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "gif" | "bmp")
+    )
+}
+
+impl CombinePage {
     pub(in crate::viewport) fn new() -> Self {
         Self {
             files: Vec::new(),
+            next_id: 1,
             match_widths: false,
             running: None,
-            status: None,
+            pending: None,
+            saving_pending: false,
+            selected: None,
+            drag_from: None,
+            drag_over: None,
+            announcement: None,
+            notice: None,
+            next_notice_seq: 0,
+            scroll: ScrollHandle::new(),
         }
     }
 
-    pub(super) fn stop(&self) {
+    pub(in crate::viewport) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub(in crate::viewport) fn is_busy(&self) -> bool {
+        self.running.is_some() || self.pending.is_some() || self.saving_pending
+    }
+
+    pub(in crate::viewport) fn stop(&self) {
         if let Some((stop, ..)) = &self.running {
             stop.stop();
         }
     }
 
-    fn rows(&self) -> usize {
-        self.files.len() + 4
+    fn set_notice(&mut self, message: String, is_failure: bool) {
+        self.next_notice_seq = self.next_notice_seq.wrapping_add(1);
+        self.notice = Some(CombineNotice {
+            seq: self.next_notice_seq,
+            message,
+            is_failure,
+        });
+    }
+
+    /// Adds supported non-empty files to the queue. Returns the number of skipped inputs.
+    pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
+        if self.is_busy() {
+            return 0;
+        }
+        let mut skipped = 0usize;
+        for path in paths {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if !combine::combinable(&path) || size == 0 {
+                skipped += 1;
+                continue;
+            }
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let id = self.next_id;
+            self.next_id += 1;
+            self.files.push(CombineFile {
+                id,
+                is_image: is_image_path(&path),
+                path,
+                name,
+                size,
+            });
+        }
+        if skipped > 0 {
+            self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
+        }
+        if self.selected.is_none() && !self.files.is_empty() {
+            self.selected = Some(0);
+        }
+        skipped
+    }
+
+    pub(super) fn clear_files(&mut self) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        self.files.clear();
+        self.selected = None;
+        self.drag_from = None;
+        self.drag_over = None;
+        self.announcement = None;
+        self.notice = None;
+        true
+    }
+
+    pub(super) fn remove_file(&mut self, index: usize) -> bool {
+        if self.is_busy() || index >= self.files.len() {
+            return false;
+        }
+        self.files.remove(index);
+        self.selected = if self.files.is_empty() {
+            None
+        } else {
+            Some(index.min(self.files.len() - 1))
+        };
+        true
+    }
+
+    pub(super) fn move_file(&mut self, from: usize, to: usize, strings: &Strings) -> bool {
+        if self.is_busy() || from >= self.files.len() || to >= self.files.len() || from == to {
+            return false;
+        }
+        let item = self.files.remove(from);
+        let name = item.name.clone();
+        self.files.insert(to, item);
+        self.selected = Some(to);
+        self.announcement = Some(
+            strings
+                .text("combinePdf.reorderAnnouncement")
+                .replace("{name}", &name)
+                .replace("{position}", &(to + 1).to_string())
+                .replace("{total}", &self.files.len().to_string()),
+        );
+        true
+    }
+
+    pub(super) fn discard_pending(&mut self) {
+        if self.running.is_some() || self.saving_pending {
+            return;
+        }
+        if let Some(pending) = self.pending.take() {
+            pending.retire();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_names(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.name.clone()).collect()
     }
 }
 
 impl Viewer {
-    fn combine_dialog(&mut self) -> Option<(&mut usize, &mut CombineDialog)> {
-        match &mut self.controls.dialog {
-            Some(Dialog {
-                panel: Panel::Combine(dialog),
-                selected,
-                ..
-            }) => Some((selected, dialog)),
-            _ => None,
-        }
+    pub(crate) fn is_combine_page(&self) -> bool {
+        self.controls.combine_page.is_some()
     }
 
-    /// The rows for the diagnostic log: each file by name, then the four actions.
-    pub(super) fn combine_rows(&self) -> Vec<String> {
-        let Some(Dialog {
-            panel: Panel::Combine(dialog),
-            ..
-        }) = &self.controls.dialog
-        else {
-            return Vec::new();
-        };
-        let mut rows: Vec<String> = dialog
-            .files
-            .iter()
-            .map(|file| {
-                format!(
-                    "file:{}",
-                    file.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
-            .collect();
-        rows.push("add".into());
-        rows.push(format!("match-widths:{}", dialog.match_widths));
-        rows.push(format!("combine:{}", dialog.running.is_some()));
-        rows.push("clear".into());
-        rows
+    pub(crate) fn combine_busy(&self) -> bool {
+        self.controls
+            .combine_page
+            .as_ref()
+            .is_some_and(CombinePage::is_busy)
     }
 
-    pub(super) fn combine_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((selected, dialog)) = self.combine_dialog() else {
-            return;
-        };
-        *selected = index;
-        let files = dialog.files.len();
-        if dialog.running.is_some() || index < files {
-            return;
+    pub(crate) fn combine_running(&self) -> bool {
+        self.controls
+            .combine_page
+            .as_ref()
+            .is_some_and(CombinePage::is_running)
+    }
+
+    pub(crate) fn open_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        self.controls.settings_page = None;
+        if self.controls.combine_page.is_none() {
+            self.controls.combine_page = Some(CombinePage::new());
         }
-        match index - files {
-            0 => self.combine_pick(cx),
-            1 => dialog.match_widths = !dialog.match_widths,
-            2 if files > 0 => self.combine_run(cx),
-            3 => {
-                dialog.files.clear();
-                dialog.status = None;
-                *selected = 0;
-            }
-            _ => {}
-        }
+        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    pub(super) fn close_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.combine_busy() {
+            return;
+        }
+        if self.controls.combine_page.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::viewport) fn combine_add_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let skipped = self
+            .controls
+            .combine_page
+            .as_mut()
+            .map_or(0, |page| page.add_paths(paths, &strings));
+        self.record(json!({"event": "combine-files", "skipped": skipped}));
+        cx.notify();
+    }
+
+    pub(in crate::viewport) fn combine_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &App,
+    ) -> Option<ToastItem> {
+        let notice = self.controls.combine_page.as_ref()?.notice.as_ref()?;
+        let seq = notice.seq;
+        let title = text(cx, "combinePdf.title");
+        let desc = notice.message.clone();
+        let weak = viewer.downgrade();
+        let mut item = ToastItem::new(
+            format!("viewer-combine-{tab_id}-{seq}"),
+            if notice.is_failure {
+                ToastTone::Error
+            } else {
+                ToastTone::Warning
+            },
+            title,
+        )
+        .description(desc.clone())
+        .lifetime(if notice.is_failure {
+            ToastLifetime::Failure
+        } else {
+            ToastLifetime::Default
+        })
+        .on_dismiss(move |_, cx| {
+            let _ = weak.update(cx, |viewer, cx| {
+                if let Some(page) = viewer.controls.combine_page.as_mut()
+                    && page.notice.as_ref().is_some_and(|n| n.seq == seq)
+                {
+                    page.notice = None;
+                    cx.notify();
+                }
+            });
+        });
+        if notice.is_failure {
+            item = item.details(desc.clone()).copy_text(desc);
+        }
+        Some(item)
     }
 
     pub(super) fn combine_key(
@@ -124,53 +359,65 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let key = event.keystroke.key.as_str();
-        let m = event.keystroke.modifiers;
-        let Some((selected, dialog)) = self.combine_dialog() else {
+        let Some(page) = self.controls.combine_page.as_mut() else {
             return false;
         };
-        let row = *selected;
-        let rows = dialog.rows();
-        let files = dialog.files.len();
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        let strings = cx.global::<Settings>().active.strings.clone();
         match key {
-            "escape" => {
-                if let Some((stop, ..)) = &dialog.running {
-                    stop.stop();
-                } else {
-                    self.dismiss(window, cx);
+            "escape" if !m.modified() => {
+                if page.is_running() {
+                    page.stop();
+                    cx.notify();
+                } else if !page.is_busy() {
+                    self.close_combine_page(window, cx);
+                }
+                return true;
+            }
+            "up" | "down" if m.alt && !page.is_busy() => {
+                if let Some(row) = page.selected {
+                    let target = if key == "up" {
+                        row.checked_sub(1)
+                    } else {
+                        Some(row + 1)
+                    };
+                    if let Some(to) = target
+                        && page.move_file(row, to, &strings)
+                    {
+                        cx.notify();
+                        return true;
+                    }
                 }
             }
-            "up" | "down" if m.alt && row < files && dialog.running.is_none() => {
-                let to = if key == "up" {
-                    row.checked_sub(1)
-                } else {
-                    Some(row + 1)
+            "up" | "down" if !m.modified() && !page.files.is_empty() => {
+                let len = page.files.len();
+                let next = match page.selected {
+                    None => 0,
+                    Some(row) if key == "up" => row.saturating_sub(1),
+                    Some(row) => (row + 1).min(len - 1),
                 };
-                if let Some(to) = to.filter(|to| *to < files) {
-                    dialog.files.swap(row, to);
-                    *selected = to;
+                page.selected = Some(next);
+                cx.notify();
+                return true;
+            }
+            "delete" | "backspace" if !m.modified() && !page.is_busy() => {
+                if let Some(row) = page.selected
+                    && page.remove_file(row)
+                {
+                    cx.notify();
+                    return true;
                 }
             }
-            "tab" | "down" | "up" => {
-                let back = key == "up" || (key == "tab" && m.shift);
-                *selected = if back {
-                    (row + rows - 1) % rows
-                } else {
-                    (row + 1) % rows
-                };
-            }
-            "delete" | "backspace" if row < files && dialog.running.is_none() => {
-                dialog.files.remove(row);
-                *selected = row.min(dialog.files.len());
-            }
-            "enter" | "space" if !event.is_held => self.combine_row(row, cx),
             _ => {}
         }
-        cx.notify();
-        true
+        false
     }
 
     fn combine_pick(&mut self, cx: &mut Context<Self>) {
+        if self.combine_busy() {
+            return;
+        }
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -182,44 +429,49 @@ impl Viewer {
             let outcome = response.await;
             let _ = this.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
-                let Ok(Ok(Some(paths))) = outcome else {
-                    return;
-                };
-                let skipped = paths
-                    .iter()
-                    .filter(|path| !combine::combinable(path))
-                    .count();
-                let strings = cx.global::<Settings>().active.strings.clone();
-                if let Some((_, dialog)) = viewer.combine_dialog() {
-                    dialog
-                        .files
-                        .extend(paths.into_iter().filter(|path| combine::combinable(path)));
-                    dialog.status = (skipped > 0)
-                        .then(|| (strings.count("combinePdf.unsupportedFiles", skipped), true));
+                if let Ok(Ok(Some(paths))) = outcome {
+                    viewer.combine_add_paths(paths, cx);
+                } else {
+                    cx.notify();
                 }
-                viewer.record(json!({"event": "combine-files", "skipped": skipped}));
-                cx.notify();
             });
         })
         .detach();
     }
 
     fn combine_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            if page.is_running() || page.saving_pending {
+                return;
+            }
+            // Retry opening an already-built pending combined PDF without re-combining.
+            if let Some(pending) = page.pending.take() {
+                self.open_combined_result(pending, cx);
+                return;
+            }
+            if page.files.is_empty() {
+                return;
+            }
+        } else {
+            return;
+        }
+
         let store = cx.global::<session::Session>().store.clone();
         let owner = session::next_key(cx);
-        let Some((_, dialog)) = self.combine_dialog() else {
+        let Some(page) = self.controls.combine_page.as_mut() else {
             return;
         };
         let Some(store) = store else {
-            dialog.status = Some((String::new(), true));
+            page.set_notice(text(cx, "combinePdf.combineFailed"), true);
+            cx.notify();
             return;
         };
         let stop = Stop::default();
-        let total = dialog.files.len() as u32;
-        dialog.running = Some((stop.clone(), 0, total));
-        dialog.status = None;
-        let files = dialog.files.clone();
-        let match_widths = dialog.match_widths;
+        let files: Vec<PathBuf> = page.files.iter().map(|f| f.path.clone()).collect();
+        let total = files.len() as u32;
+        let match_widths = page.match_widths;
+        page.running = Some((stop.clone(), 0, total));
+        page.notice = None;
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
         );
@@ -271,43 +523,110 @@ impl Viewer {
         cx.notify();
     }
 
+    fn open_combined_result(&mut self, pending: PendingCombine, cx: &mut Context<Self>) {
+        self.record(json!({
+            "event": "combined",
+            "pages": pending.pages,
+            "name": pending.name.file_name().unwrap_or_default().to_string_lossy(),
+        }));
+        let made = document::recovered(pending.name, pending.edits, Default::default(), cx);
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            page.files.clear();
+            page.selected = None;
+            page.announcement = None;
+        }
+        cx.emit(super::super::TabEvent::OpenDocument(made));
+        cx.notify();
+    }
+
+    fn combine_save_pending_as(&mut self, cx: &mut Context<Self>) {
+        let (lease, suggested_name) = {
+            let Some(page) = self.controls.combine_page.as_mut() else {
+                return;
+            };
+            if page.is_running() || page.saving_pending {
+                return;
+            }
+            let Some(pending) = page.pending.as_ref() else {
+                return;
+            };
+            let Some(lease) = pending.edits.working() else {
+                page.set_notice(text(cx, "errors.file.save"), true);
+                cx.notify();
+                return;
+            };
+            page.saving_pending = true;
+            let file_name = pending
+                .name
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "combined.pdf".to_owned());
+            (lease, file_name)
+        };
+        let dir = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let response = cx.prompt_for_new_path(&dir, Some(&suggested_name));
+        self.controls.set_picker(true);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = response.await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.controls.set_picker(false);
+                if let Some(page) = viewer.controls.combine_page.as_mut() {
+                    page.saving_pending = false;
+                }
+                if let Ok(Ok(Some(dest))) = outcome {
+                    match std::fs::copy(&lease.path, &dest) {
+                        Ok(_) => {
+                            if let Some(page) = viewer.controls.combine_page.as_mut() {
+                                page.discard_pending();
+                            }
+                        }
+                        Err(_) => {
+                            let err = text(cx, "errors.file.save");
+                            if let Some(page) = viewer.controls.combine_page.as_mut() {
+                                page.set_notice(err, true);
+                            }
+                        }
+                    }
+                }
+                drop(lease);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn combine_event(&mut self, event: Ran, cx: &mut Context<Self>) {
         let failed = text(cx, "combinePdf.combineFailed");
         match event {
             Ran::Progress(done, total) => {
-                if let Some((_, dialog)) = self.combine_dialog()
-                    && let Some(running) = &mut dialog.running
+                if let Some(page) = self.controls.combine_page.as_mut()
+                    && let Some(running) = &mut page.running
                 {
                     (running.1, running.2) = (done, total);
                 }
             }
             Ran::Done(result) => {
                 let result = *result;
-                if let Some((_, dialog)) = self.combine_dialog() {
-                    dialog.running = None;
+                if let Some(page) = self.controls.combine_page.as_mut() {
+                    page.running = None;
                 }
                 match result {
                     Ok((edits, name, pages)) => {
-                        self.record(json!({"event": "combined", "pages": pages,
-                            "name": name.file_name().unwrap_or_default().to_string_lossy()}));
-                        let made = document::recovered(name, edits, Default::default(), cx);
-                        // The new tab in front takes the focus the dialog had.
-                        if self.combine_dialog().is_some() {
-                            self.controls.dialog = None;
-                        }
-                        cx.emit(super::super::TabEvent::OpenDocument(made));
+                        self.open_combined_result(PendingCombine { edits, name, pages }, cx);
                     }
                     Err(None) => self.record(json!({"event": "combine-cancelled"})),
                     Err(Some(error)) => {
-                        // A file the engine could not read is named; the list stays as it was.
                         let file = (error.code == "input").then(|| error.message.clone());
                         self.record(
                             json!({"event": "combine-failed", "code": error.code, "file": file}),
                         );
-                        if let Some((_, dialog)) = self.combine_dialog() {
+                        if let Some(page) = self.controls.combine_page.as_mut() {
                             let line =
                                 file.map_or(failed.clone(), |file| format!("{failed} {file}"));
-                            dialog.status = Some((line, true));
+                            page.set_notice(line, true);
                         }
                     }
                 }
@@ -316,174 +635,841 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn combine_overlay(
+    pub(super) fn combine_page_element(
         &self,
-        shell: &Dialog,
-        dialog: &CombineDialog,
+        page: &CombinePage,
+        theme: Theme,
+        scale: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
-        let theme = Theme::new(active.dark);
-        let max_body_height = (f32::from(window.viewport_size().height) - 220.0).max(160.0);
-        let mut body_rows: Vec<(usize, String, String)> = dialog
-            .files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| {
-                (
-                    index,
-                    file.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    format!("{}", index + 1),
-                )
-            })
-            .collect();
-        let files = dialog.files.len();
-        let add = if dialog.files.is_empty() {
-            "combinePdf.chooseFiles"
+        let t = |key: &'static str| text(cx, key);
+        let palette = if active.dark {
+            tokens::DARK
         } else {
-            "combinePdf.addMore"
+            tokens::LIGHT
         };
-        body_rows.push((files, text(cx, add), String::new()));
-        body_rows.push((
-            files + 1,
-            text(cx, "combinePdf.matchImagePageWidths"),
-            if dialog.match_widths { "✓" } else { "—" }.into(),
-        ));
+        let primary_fg: Hsla = gpui::rgb(palette.primary_fg).into();
+        let primary_hover: Hsla = gpui::rgb(palette.primary_hover).into();
+        let viewport_width = f32::from(window.viewport_size().width);
+        let layout = super::settings_page::start_layout(viewport_width, scale);
+        let wide_split = viewport_width >= 1040.0 * scale;
+        let has_files = !page.files.is_empty();
+        let locked = page.is_busy();
+        let running = page.is_running();
+        let has_pending = page.pending.is_some();
 
-        let combine_index = files + 2;
-        let clear_index = files + 3;
-        let combine_label = match dialog.running {
-            Some(_) => text(cx, "combinePdf.combining"),
-            None => strings.count("combinePdf.combineCountAction", dialog.files.len()),
+        // Compact header with Back button (matches AppToolPageShell when rail collapses).
+        let compact_header = (!layout.side_rail).then(|| {
+            let back_label = t("common.back");
+            let mut back_btn = div()
+                .id("combine-back")
+                .role(Role::Button)
+                .aria_label(back_label.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .px(px(tokens::SPACE_5XL * scale))
+                .py(px(tokens::SPACE_SM * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .text_color(theme.text)
+                .children(icon_svg("ph:arrow-left", 14.0 * scale, theme.text))
+                .child(back_label);
+            if locked {
+                back_btn = back_btn
+                    .opacity(tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+            } else {
+                back_btn = back_btn
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.close_combine_page(window, cx);
+                    }));
+            }
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(tokens::SPACE_7XL * scale))
+                .pb(px(tokens::SPACE_5XL * scale))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(back_btn)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                .text_color(theme.muted)
+                                .child(t("combinePdf.pageEyebrow")),
+                        )
+                        .child(
+                            div()
+                                .font_family(ui::display_font(cx))
+                                .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
+                                .text_color(theme.strong)
+                                .child(t("combinePdf.title")),
+                        ),
+                )
+        });
+
+        // Drop zone: full centered hero when empty, compact Add More panel when files are queued.
+        let choose_label = if has_files {
+            t("combinePdf.addMore")
+        } else {
+            t("combinePdf.chooseFiles")
         };
-        let clear_label = text(cx, "combinePdf.clear");
-        let can_combine = dialog.running.is_none() && !dialog.files.is_empty();
-        let can_clear = dialog.running.is_none() && !dialog.files.is_empty();
+        let choose_primary = !has_files;
+        let choose_fg = if choose_primary {
+            primary_fg
+        } else {
+            theme.text
+        };
+        let mut choose_btn = div()
+            .id(if has_files {
+                "combine-add-more"
+            } else {
+                "combine-choose-files"
+            })
+            .role(Role::Button)
+            .aria_label(choose_label.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_3XL * scale))
+            .px(px(tokens::SPACE_12XL * scale))
+            .py(px(tokens::SPACE_3XL * scale))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .border_1()
+            .border_color(if choose_primary {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .when(choose_primary, |s| s.bg(theme.primary))
+            .when(!choose_primary, |s| s.bg(theme.overlay))
+            .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(choose_fg)
+            .children(icon_svg("ph:folder-open", 15.0 * scale, choose_fg))
+            .child(choose_label);
+        if locked {
+            choose_btn = choose_btn
+                .opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+        } else {
+            choose_btn = choose_btn
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| {
+                    if choose_primary {
+                        s.bg(primary_hover).border_color(primary_hover)
+                    } else {
+                        s.bg(theme.hover)
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.combine_pick(cx);
+                }));
+        }
 
-        let mut list = div()
-            .id("combine-rows")
-            .role(Role::Group)
+        let drop_zone = div()
+            .id("combine-dropzone")
             .flex()
             .flex_col()
-            .gap_1()
-            .min_h_0()
-            .max_h(px(max_body_height))
-            .overflow_y_scroll()
-            .track_scroll(&shell.scroll);
-        for (index, label, value) in body_rows {
-            let selected = index == shell.selected;
-            list = list.child(
-                div()
-                    .id(("combine-row", index))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(if value.is_empty() {
-                        label.clone()
-                    } else {
-                        format!("{label} {value}")
-                    }))
-                    .aria_selected(selected)
-                    .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .rounded_md()
-                    .px_2()
-                    .py_2()
-                    .gap_3()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.selected))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .child(div().min_w_0().whitespace_normal().child(label))
-                    .child(div().flex_none().text_color(theme.primary).child(value))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        if let Some(dialog) = &mut viewer.controls.dialog {
-                            dialog.selected = index;
-                        }
-                        viewer.activate_row(index, 1, window, cx)
-                    })),
-            );
-        }
-
-        // Secondary action left (`Clear`), primary action right (`Combine`).
-        let footer_selected = if shell.selected == clear_index {
-            Some(0)
-        } else if shell.selected == combine_index {
-            Some(1)
-        } else {
-            None
-        };
-        let status = match &dialog.running {
-            Some((_, done, total)) => Some((
-                format!(
-                    "{} · {}",
-                    text(cx, "combinePdf.progressTitle"),
-                    text(cx, "combinePdf.progressDetail")
-                        .replace("{processed}", &done.to_string())
-                        .replace("{total}", &total.to_string())
-                ),
-                false,
-            )),
-            None => dialog
-                .status
-                .clone()
-                .or_else(|| Some((text(cx, "combinePdf.outputHint"), false))),
-        };
-
-        let entity = cx.entity();
-        let on_dismiss = entity.clone();
-        let on_clear = entity.clone();
-        let on_combine = entity;
-        let mut modal = ui::Dialog::new(&shell.focus, text(cx, "combinePdf.title"))
-            .panel_layout()
-            .description(text(cx, "combinePdf.dropDescription"))
-            .width(480.)
-            .keyboard(false)
-            .selected(footer_selected)
-            .on_dismiss(text(cx, "common.close"), move |window, cx| {
-                on_dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            .items_center()
+            .justify_center()
+            .gap(px(if has_files {
+                tokens::SPACE_5XL * scale
+            } else {
+                tokens::SPACE_9XL * scale
+            }))
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.overlay)
+            .when(!has_files, |d| {
+                d.w_full()
+                    .max_w(px(640.0 * scale))
+                    .min_h(px(340.0 * scale))
+                    .mx_auto()
+                    .px(px(tokens::SPACE_16XL * scale))
+                    .py(px(tokens::SPACE_16XL * scale))
             })
-            .button(
-                ui::DialogButton::secondary(clear_label, move |window, cx| {
-                    on_clear.update(cx, |viewer, cx| {
-                        if let Some(dialog) = &mut viewer.controls.dialog {
-                            dialog.selected = clear_index;
-                        }
-                        viewer.activate_row(clear_index, 1, window, cx)
-                    })
-                })
-                .disabled(!can_clear),
-            )
-            .button(
-                ui::DialogButton::primary(combine_label, move |window, cx| {
-                    on_combine.update(cx, |viewer, cx| {
-                        if let Some(dialog) = &mut viewer.controls.dialog {
-                            dialog.selected = combine_index;
-                        }
-                        viewer.activate_row(combine_index, 1, window, cx)
-                    })
-                })
-                .disabled(!can_combine),
-            )
-            .child(list);
-        if let Some((line, warning)) = status {
-            modal = modal.child(
+            .when(has_files && wide_split, |d| {
+                d.flex_none()
+                    .w(px(280.0 * scale))
+                    .min_h(px(320.0 * scale))
+                    .px(px(tokens::SPACE_10XL * scale))
+                    .py(px(tokens::SPACE_12XL * scale))
+            })
+            .when(has_files && !wide_split, |d| {
+                d.flex_none()
+                    .w_full()
+                    .px(px(tokens::SPACE_9XL * scale))
+                    .py(px(tokens::SPACE_7XL * scale))
+            })
+            .child(
                 div()
-                    .id("combine-status")
-                    .role(if warning { Role::Alert } else { Role::Status })
-                    .aria_label(SharedString::from(line.clone()))
-                    .text_color(if warning { theme.warning } else { theme.text })
-                    .whitespace_normal()
-                    .child(line),
-            );
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px((if has_files { 36.0 } else { 48.0 }) * scale))
+                    .rounded_full()
+                    .bg(theme.selected)
+                    .children(icon_svg(
+                        "ph:files",
+                        (if has_files { 18.0 } else { 24.0 }) * scale,
+                        theme.primary,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .child(
+                        div()
+                            .id("combine-drop-title")
+                            .role(Role::Heading)
+                            .aria_label(t("combinePdf.dropTitle"))
+                            .font_family(ui::display_font(cx))
+                            .text_size(px((if has_files {
+                                tokens::TEXT_SIZE_BODY
+                            } else {
+                                tokens::TEXT_SIZE_DISPLAY
+                            }) * scale))
+                            .text_color(theme.strong)
+                            .text_center()
+                            .child(t("combinePdf.dropTitle")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_color(theme.muted)
+                            .text_center()
+                            .whitespace_normal()
+                            .child(t("combinePdf.dropDescription")),
+                    ),
+            )
+            .child(choose_btn);
+
+        let mut body = div()
+            .id("combine-page")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap(px(tokens::START_MAIN_GAP * scale))
+            .when(!has_files, |d| d.flex_col().items_center().justify_center())
+            .when(has_files && wide_split, |d| d.flex_row().items_stretch())
+            .when(has_files && !wide_split, |d| d.flex_col().items_stretch())
+            .child(drop_zone);
+
+        if has_files {
+            let file_count = page.files.len();
+            let count_label = strings.count("combinePdf.fileCount", file_count);
+            let list_title = t("combinePdf.listTitle");
+
+            let small_btn = |id: &'static str,
+                             icon: &'static str,
+                             label: String,
+                             outlined: bool,
+                             enabled: bool| {
+                let mut b = div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .px(px(tokens::SPACE_5XL * scale))
+                    .py(px(tokens::SPACE_SM * scale))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .when(outlined, |s| s.border_1().border_color(theme.border))
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .text_color(theme.text)
+                    .children(icon_svg(icon, 13.5 * scale, theme.muted))
+                    .child(label);
+                if enabled {
+                    b = b
+                        .keyboard_control(theme)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.hover))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+                } else {
+                    b = b
+                        .opacity(tokens::OPACITY_DISABLED)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                }
+                b
+            };
+
+            let mut header_actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale));
+            if has_pending && !running {
+                let save_as = small_btn(
+                    "combine-save-pending",
+                    "ph:floppy-disk",
+                    t("toolbar.saveAs"),
+                    true,
+                    !page.saving_pending,
+                )
+                .when(!page.saving_pending, |b| {
+                    b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.combine_save_pending_as(cx);
+                    }))
+                });
+                let discard = small_btn(
+                    "combine-discard-pending",
+                    "ph:x-circle",
+                    t("combinePdf.discardPending"),
+                    false,
+                    !page.saving_pending,
+                )
+                .when(!page.saving_pending, |b| {
+                    b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut() {
+                            page.discard_pending();
+                            cx.notify();
+                        }
+                    }))
+                });
+                header_actions = header_actions.child(save_as).child(discard);
+            }
+            let clear_btn = small_btn(
+                "combine-clear",
+                "ph:trash",
+                t("combinePdf.clear"),
+                false,
+                !locked,
+            )
+            .when(!locked, |b| {
+                b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut()
+                        && page.clear_files()
+                    {
+                        cx.notify();
+                    }
+                }))
+            });
+            header_actions = header_actions.child(clear_btn);
+
+            let wb_header = div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens::SPACE_5XL * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .py(px(tokens::SPACE_7XL * scale))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("combine-list-title")
+                                .role(Role::Heading)
+                                .aria_label(list_title.clone())
+                                .font_family(ui::display_font(cx))
+                                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                                .text_color(theme.strong)
+                                .child(list_title),
+                        )
+                        .child(
+                            div()
+                                .id("combine-file-count")
+                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                .text_color(theme.muted)
+                                .child(count_label),
+                        ),
+                )
+                .child(header_actions);
+
+            let drag_tip = t("combinePdf.dragToReorder");
+            let move_up_label = t("combinePdf.moveUp");
+            let move_down_label = t("combinePdf.moveDown");
+            let remove_label = t("combinePdf.removeFile");
+            let mut list = div()
+                .id("combine-file-list")
+                .role(Role::List)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&page.scroll)
+                .px(px(tokens::SPACE_5XL * scale))
+                .py(px(tokens::SPACE_3XL * scale))
+                .gap(px(tokens::SPACE_SM * scale));
+
+            for (index, file) in page.files.iter().enumerate() {
+                let selected = page.selected == Some(index);
+                let is_dragging = page.drag_from == Some(index);
+                let is_drop_target =
+                    page.drag_from.is_some() && page.drag_over == Some(index) && !is_dragging;
+                let can_up = index > 0 && !locked;
+                let can_down = index + 1 < file_count && !locked;
+                let size_text = format_bytes(file.size, strings);
+                let file_icon = if file.is_image {
+                    "ph:image"
+                } else {
+                    "ph:file-text"
+                };
+
+                let row_icon_btn =
+                    |id: (&'static str, u64), icon: &'static str, label: String, enabled: bool| {
+                        let mut b = div()
+                            .id(id)
+                            .role(Role::Button)
+                            .aria_label(label.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(26.0 * scale))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .children(icon_svg(icon, 13.5 * scale, theme.muted))
+                            .tooltip(ui::tooltip(label, ""));
+                        if enabled {
+                            b = b
+                                .keyboard_control(theme)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.hover))
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                });
+                        } else {
+                            b = b
+                                .opacity(tokens::OPACITY_DISABLED)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                        }
+                        b
+                    };
+
+                let up_btn = row_icon_btn(
+                    ("combine-up", file.id),
+                    "ph:caret-up",
+                    move_up_label.clone(),
+                    can_up,
+                )
+                .when(can_up, |b| {
+                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        let strings = cx.global::<Settings>().active.strings.clone();
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.move_file(index, index - 1, &strings)
+                        {
+                            cx.notify();
+                        }
+                    }))
+                });
+
+                let down_btn = row_icon_btn(
+                    ("combine-down", file.id),
+                    "ph:caret-down",
+                    move_down_label.clone(),
+                    can_down,
+                )
+                .when(can_down, |b| {
+                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        let strings = cx.global::<Settings>().active.strings.clone();
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.move_file(index, index + 1, &strings)
+                        {
+                            cx.notify();
+                        }
+                    }))
+                });
+
+                let remove_btn = row_icon_btn(
+                    ("combine-remove", file.id),
+                    "ph:x",
+                    remove_label.clone(),
+                    !locked,
+                )
+                .when(!locked, |b| {
+                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.remove_file(index)
+                        {
+                            cx.notify();
+                        }
+                    }))
+                });
+
+                let grip = div()
+                    .id(("combine-drag", file.id))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.0 * scale))
+                    .when(!locked, |d| d.cursor_grab())
+                    .children(icon_svg("ph:dots-six-vertical", 14.0 * scale, theme.muted))
+                    .tooltip(ui::tooltip(drag_tip.clone(), ""))
+                    .when(!locked, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
+                                if let Some(page) = viewer.controls.combine_page.as_mut() {
+                                    page.drag_from = Some(index);
+                                    page.drag_over = Some(index);
+                                    page.selected = Some(index);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                    });
+
+                let row = div()
+                    .id(("combine-row", file.id))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(format!(
+                        "{}. {} ({size_text})",
+                        index + 1,
+                        file.name
+                    )))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(tokens::SPACE_5XL * scale))
+                    .px(px(tokens::SPACE_5XL * scale))
+                    .py(px(tokens::SPACE_3XL * scale))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(if is_drop_target {
+                        theme.primary
+                    } else if selected {
+                        theme.border
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(selected || is_dragging, |s| s.bg(theme.selected))
+                    .when(is_dragging, |s| s.opacity(0.65))
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
+                            if let Some(page) = viewer.controls.combine_page.as_mut() {
+                                page.selected = Some(index);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |viewer, _: &MouseMoveEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.drag_from.is_some()
+                            && page.drag_over != Some(index)
+                        {
+                            page.drag_over = Some(index);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |viewer, _: &MouseUpEvent, _, cx| {
+                            let strings = cx.global::<Settings>().active.strings.clone();
+                            if let Some(page) = viewer.controls.combine_page.as_mut()
+                                && let Some(from) = page.drag_from.take()
+                            {
+                                let to = page.drag_over.take().unwrap_or(index);
+                                let _ = page.move_file(from, to, &strings);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(grip)
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(20.0 * scale))
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_color(theme.muted)
+                            .child((index + 1).to_string()),
+                    )
+                    .children(icon_svg(file_icon, 16.0 * scale, theme.primary))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(file.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                    .text_color(theme.muted)
+                                    .child(size_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.0 * scale))
+                            .child(up_btn)
+                            .child(down_btn)
+                            .child(remove_btn),
+                    );
+                list = list.child(row);
+            }
+
+            // Progress bar (only while combining).
+            let progress_el = page.running.as_ref().map(|(_, done, total)| {
+                let pct = if *total > 0 {
+                    (*done as f32 / *total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let detail = t("combinePdf.progressDetail")
+                    .replace("{processed}", &done.to_string())
+                    .replace("{total}", &total.to_string());
+                div()
+                    .id("combine-progress")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(format!(
+                        "{} {detail}",
+                        t("combinePdf.progressTitle")
+                    )))
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .px(px(tokens::SPACE_9XL * scale))
+                    .py(px(tokens::SPACE_5XL * scale))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_color(theme.text)
+                            .child(t("combinePdf.progressTitle"))
+                            .child(div().text_color(theme.muted).child(detail)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0 * scale))
+                            .rounded_full()
+                            .bg(theme.border)
+                            .overflow_hidden()
+                            .child(div().h_full().w(relative(pct)).bg(theme.primary)),
+                    )
+            });
+
+            // Options row (`CombinePdfOptions.vue`): real `ui::Switch` with hint.
+            let entity = cx.entity();
+            let options_el = div()
+                .id("combine-options")
+                .flex_none()
+                .px(px(tokens::SPACE_9XL * scale))
+                .py(px(tokens::SPACE_7XL * scale))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    ui::Switch::new("combine-match-widths", page.match_widths)
+                        .size(SwitchSize::Sm)
+                        .label(t("combinePdf.matchImagePageWidths"))
+                        .description(t("combinePdf.matchImagePageWidthsHint"))
+                        .disabled(running)
+                        .on_change(move |checked, _, cx| {
+                            entity.update(cx, |viewer, cx| {
+                                if let Some(page) = viewer.controls.combine_page.as_mut() {
+                                    page.match_widths = checked;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+
+            // Footer: output hint + Cancel (when running) + Primary Combine / Retry action.
+            let primary_label = if running {
+                t("combinePdf.combining")
+            } else if has_pending {
+                t("common.retry")
+            } else {
+                strings.count("combinePdf.combineCountAction", file_count)
+            };
+            let mut primary_btn = div()
+                .id("combine-submit")
+                .role(Role::Button)
+                .aria_label(primary_label.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(tokens::SPACE_3XL * scale))
+                .px(px(tokens::SPACE_12XL * scale))
+                .py(px(tokens::SPACE_3XL * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .bg(theme.primary)
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(primary_fg)
+                .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
+                .child(primary_label);
+            if running || page.saving_pending {
+                primary_btn = primary_btn
+                    .opacity(tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+            } else {
+                primary_btn = primary_btn
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(primary_hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.combine_run(cx);
+                    }));
+            }
+
+            let cancel_btn = running.then(|| {
+                let label = t("common.cancel");
+                div()
+                    .id("combine-cancel")
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .keyboard_control(theme)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .px(px(tokens::SPACE_9XL * scale))
+                    .py(px(tokens::SPACE_3XL * scale))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .text_color(theme.text)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .children(icon_svg("ph:x", 14.0 * scale, theme.text))
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_ref() {
+                            page.stop();
+                            cx.notify();
+                        }
+                    }))
+            });
+
+            let footer = div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens::SPACE_7XL * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .py(px(tokens::SPACE_7XL * scale))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0 * scale))
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(t("combinePdf.outputHint")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(tokens::SPACE_3XL * scale))
+                        .children(cancel_btn)
+                        .child(primary_btn),
+                );
+
+            let workbench = div()
+                .id("combine-workbench")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(theme.overlay)
+                .border_1()
+                .border_color(theme.border)
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.drag_from.is_some()
+                        {
+                            page.drag_from = None;
+                            page.drag_over = None;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(wb_header)
+                .children(page.announcement.as_ref().map(|msg| {
+                    div()
+                        .id("combine-reorder-status")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(msg.clone()))
+                        .h(px(0.0))
+                        .overflow_hidden()
+                }))
+                .child(list)
+                .children(progress_el)
+                .child(options_el)
+                .child(footer);
+
+            body = body.child(workbench);
         }
-        modal.into_any_element()
+
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap(px(tokens::SPACE_7XL * scale))
+            .children(compact_header)
+            .child(body)
+            .into_any_element();
+
+        self.start_shell(StartRailSection::Combine, main, window, cx)
     }
 }
 
@@ -491,13 +1477,149 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn combine_queue_adds_filters_reorders_removes_and_clears() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.pdf");
+        let b = dir.path().join("b.png");
+        let empty = dir.path().join("empty.pdf");
+        let unsupported = dir.path().join("notes.txt");
+        std::fs::write(&a, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&b, b"pngbytes").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&unsupported, b"hello").unwrap();
+
+        let strings = Strings::default();
+        let mut page = CombinePage::new();
+        assert!(page.files.is_empty());
+
+        let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
+        assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
+        assert_eq!(page.file_names(), vec!["a.pdf", "b.png"]);
+        assert!(!page.files[0].is_image);
+        assert!(page.files[1].is_image);
+        assert!(
+            page.notice.is_some(),
+            "skipped files produce warning notice"
+        );
+
+        // Reorder and announce.
+        assert!(page.move_file(1, 0, &strings));
+        assert_eq!(page.file_names(), vec!["b.png", "a.pdf"]);
+        assert!(
+            page.announcement
+                .as_deref()
+                .is_some_and(|s| s.contains("b.png") && s.contains('1')),
+            "reorder updates polite status announcement"
+        );
+
+        // Remove and clear.
+        assert!(page.remove_file(0));
+        assert_eq!(page.file_names(), vec!["a.pdf"]);
+        assert!(page.clear_files());
+        assert!(page.files.is_empty());
+    }
+
     #[gpui::test]
-    fn combine_dialog_renders_through_ui_dialog_and_dismisses(cx: &mut gpui::TestAppContext) {
+    fn combine_page_renders_empty_and_queued_states_without_modal_dialog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("one.pdf");
+        let f2 = dir.path().join("two.png");
+        std::fs::write(&f1, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&f2, b"png").unwrap();
+
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
-            viewer.show_panel(Panel::Combine(CombineDialog::new()), window, cx);
+            viewer.document = None;
+            viewer.status = crate::viewport::Status::Empty;
+
+            // Open Combine page: hosted in Start shell, NOT a modal Panel.
+            viewer.open_combine_page(window, cx);
+            assert!(viewer.is_combine_page());
+            assert!(viewer.controls.dialog.is_none());
             assert!(viewer.overlay(window, cx).is_some());
-            viewer.dismiss(window, cx);
-            assert!(viewer.overlay(window, cx).is_none());
+
+            // Add files (simulating drag-and-drop or file picker) and verify render.
+            viewer.combine_add_paths(vec![f1, f2], cx);
+            assert_eq!(
+                viewer.controls.combine_page.as_ref().unwrap().file_names(),
+                vec!["one.pdf", "two.png"]
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+
+            // Alt+Down reorders row 0 -> 1 via keyboard.
+            let alt_down = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("alt-down").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(viewer.combine_key(&alt_down, window, cx));
+            assert_eq!(
+                viewer.controls.combine_page.as_ref().unwrap().file_names(),
+                vec!["two.png", "one.pdf"]
+            );
+
+            // Escape closes Combine page back to Start Recent.
+            let esc = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(viewer.combine_key(&esc, window, cx));
+            assert!(!viewer.is_combine_page());
         });
+    }
+
+    #[test]
+    fn every_combine_page_key_exists_in_all_nine_locales() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for key in [
+                "combinePdf.title",
+                "combinePdf.pageEyebrow",
+                "combinePdf.dropTitle",
+                "combinePdf.dropDescription",
+                "combinePdf.chooseFiles",
+                "combinePdf.addMore",
+                "combinePdf.listTitle",
+                "combinePdf.clear",
+                "combinePdf.combining",
+                "combinePdf.combineFailed",
+                "combinePdf.removeFile",
+                "combinePdf.moveUp",
+                "combinePdf.moveDown",
+                "combinePdf.dragToReorder",
+                "combinePdf.reorderAnnouncement",
+                "combinePdf.progressTitle",
+                "combinePdf.progressDetail",
+                "combinePdf.outputHint",
+                "combinePdf.discardPending",
+                "combinePdf.leaveWhileRunning",
+                "combinePdf.matchImagePageWidths",
+                "combinePdf.matchImagePageWidthsHint",
+                "dialogs.combineFiles",
+                "toolbar.saveAs",
+                "common.back",
+                "common.cancel",
+                "common.retry",
+            ] {
+                let value = strings.text(key);
+                assert!(value != key && !value.trim().is_empty(), "{code} {key}");
+            }
+            for count_key in [
+                "combinePdf.fileCount",
+                "combinePdf.combineCountAction",
+                "combinePdf.unsupportedFiles",
+            ] {
+                let one = strings.count(count_key, 1);
+                let three = strings.count(count_key, 3);
+                assert!(one != count_key && !one.contains('{'), "{code} {count_key}");
+                assert!(
+                    three != count_key && !three.contains('{'),
+                    "{code} {count_key}"
+                );
+            }
+        }
     }
 }

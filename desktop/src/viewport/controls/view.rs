@@ -1728,6 +1728,11 @@ impl Viewer {
                 return Some(self.settings_page_element(page, theme, scale, window, cx));
             }
         }
+        if let Some(page) = &self.controls.combine_page
+            && self.controls.dialog.is_none()
+        {
+            return Some(self.combine_page_element(page, theme, scale, window, cx));
+        }
         let Some(dialog) = &self.controls.dialog else {
             if self.document.is_some()
                 || !matches!(self.status, Status::Empty)
@@ -1852,9 +1857,6 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
         }
-        if let Panel::Combine(combine) = &dialog.panel {
-            return Some(self.combine_overlay(dialog, combine, window, cx));
-        }
         if let Panel::Optimize(optimize) = &dialog.panel {
             return Some(self.optimize_overlay(dialog, optimize, window, cx));
         }
@@ -1905,7 +1907,6 @@ impl Viewer {
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
-            | Panel::Combine(_)
             | Panel::Optimize(_) => {
                 unreachable!("rendered above")
             }
