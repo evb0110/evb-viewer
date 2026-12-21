@@ -366,10 +366,17 @@ jobs:
 
       - name: Restore Linux native Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
         with:
           workspaces: native -> target
           shared-key: native-ci-linux-x64
+          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'true'
+          cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux native tools
@@ -377,6 +384,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
         run: node scripts/build-native-tool.mjs --all
 
       - name: Save staged Electron native binaries on main
@@ -1169,6 +1177,16 @@ jobs:
       - name: Install the desktop toolchain
         run: rustup toolchain install --profile minimal
 
+      - name: Exclude workspace and Cargo from Windows Defender
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Add-MpPreference skipped: $_"
+          }
+
       - name: Enable lld-link on Windows
         if: ${{ runner.os == 'Windows' }}
         run: |
@@ -1288,6 +1306,15 @@ jobs:
         run: |
           rustup toolchain install --profile minimal
           rustup component add llvm-tools
+
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Add-MpPreference skipped: $_"
+          }
 
       - name: Enable lld-link on Windows
         run: |
@@ -1542,6 +1569,15 @@ jobs:
             !/landing/public/films/
           sparse-checkout-cone-mode: false
 
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Add-MpPreference skipped: $_"
+          }
+
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
@@ -1551,12 +1587,29 @@ jobs:
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
+      - name: Enable lld-link on Windows
+        shell: bash
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
       - name: Restore Windows Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
         with:
           workspaces: native -> target
           shared-key: windows-native-ci-v2
+          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'true'
+          cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore Windows native tools
@@ -1575,6 +1628,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
         run: node scripts/build-native-tool.mjs --all
 
       - name: Save Windows native tools on main

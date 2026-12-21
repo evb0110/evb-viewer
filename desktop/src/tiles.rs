@@ -211,6 +211,7 @@ pub enum PageReveal<'a, I> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub requests: u64,
+    pub rail_requests: u64,
     pub delivered: u64,
     pub stale: u64,
     pub refused: u64,
@@ -665,6 +666,7 @@ impl<I> Tiles<I> {
         self.rail_in_flight
             .push_back((key.clone(), generation, Instant::now()));
         self.counts.requests += 1;
+        self.counts.rail_requests += 1;
         Some(key)
     }
 

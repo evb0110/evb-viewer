@@ -2,6 +2,7 @@
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
 pub mod chrome;
+pub mod color_picker;
 pub mod dialog;
 pub mod menu;
 pub mod menu_bar;
@@ -9,6 +10,9 @@ pub mod slider;
 pub mod tokens;
 pub mod tooltip;
 
+pub use color_picker::{
+    ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
+};
 pub use dialog::{Dialog, DialogButton};
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, menu_layer};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};

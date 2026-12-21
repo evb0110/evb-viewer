@@ -34,6 +34,10 @@ const MIN_THUMB: f64 = 24.0;
 const DRAG_START: f32 = 6.0;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
+/// Maximum single-tile thumbnail raster width (covers `SIDEBAR_WIDTH_MAX` 520 px at 2x DPR).
+const MAX_THUMBNAIL_RASTER_PX: u32 = 1024;
+/// Maximum single-tile thumbnail raster height for tall aspect ratios.
+const MAX_THUMBNAIL_RASTER_HEIGHT_PX: u32 = 1536;
 /// Auto-follow timing constants (`documentThumbnailViewport.ts`, SB-T6).
 pub(super) const AUTO_FOLLOW_COOLDOWN: Duration = Duration::from_millis(700);
 pub(super) const PROGRAMMATIC_SCROLL_GUARD: Duration = Duration::from_millis(160);
@@ -196,6 +200,10 @@ pub(super) struct Rail {
     dragged: bool,
     /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
     shown: Option<Bounds<Pixels>>,
+    /// Last settled 32 px raster width bucket outside an active sidebar sash drag.
+    settled_bucket_w: Option<u32>,
+    /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
+    blank_rows: usize,
 }
 
 impl Rail {
@@ -239,6 +247,10 @@ impl Rail {
 
     pub(super) fn dropping_slot(&self) -> Option<u32> {
         self.dropping
+    }
+
+    pub(super) fn blank_rows(&self) -> usize {
+        self.blank_rows
     }
 
     /// The rail is not shown: it wants no thumbnails.
@@ -303,6 +315,31 @@ impl Viewer {
         if self.rail.layout_key == Some(key) && self.rail.tops.len() == self.pages().len() {
             return;
         }
+        // Preserve the top-visible row anchor when only the rail width changes (e.g. sash drag).
+        let scroll_anchor = self
+            .rail
+            .layout_key
+            .filter(|prev| {
+                prev.document_id == doc_id
+                    && prev.pages_generation == pages_gen
+                    && prev.rotation == self.rotation
+                    && !self.rail.tops.is_empty()
+                    && self.rail.scroll > 0.0
+            })
+            .map(|_| {
+                let scroll = f64::from(self.rail.scroll);
+                let idx = self
+                    .rail
+                    .tops
+                    .partition_point(|&(top, height, _)| {
+                        top + Rail::row_total_height(height) <= scroll
+                    })
+                    .min(self.rail.tops.len().saturating_sub(1));
+                let (top, height, _) = self.rail.tops[idx];
+                let frac =
+                    ((scroll - top) / Rail::row_total_height(height).max(1.0)).clamp(0.0, 1.0);
+                (idx, frac)
+            });
         let mut y = f64::from(MARGIN);
         let tops: Vec<(f64, f64, f64)> = self
             .pages()
@@ -319,25 +356,30 @@ impl Viewer {
         self.rail.content_height = tops.last().map_or(0.0, |&(top, height, _)| {
             top + Rail::row_total_height(height) + f64::from(MARGIN)
         });
+        if let Some((idx, frac)) = scroll_anchor
+            && let Some(&(new_top, new_height, _)) = tops.get(idx)
+        {
+            self.rail.scroll = (new_top + frac * Rail::row_total_height(new_height)) as f32;
+        }
         self.rail.tops = tops;
         self.rail.layout_key = Some(key);
     }
 
-    fn thumbnail_key_for(&self, index: usize, inner: f64, scale_factor: f32) -> Option<TileKey> {
+    fn thumbnail_key_for(&self, index: usize, bucket_w: u32) -> Option<TileKey> {
         let page_box = self.pages().get(index)?;
         let (turned_w, turned_h) = page_box.turned_size(self.rotation);
         if turned_w <= 0.0 || turned_h <= 0.0 {
             return None;
         }
-        let sf = f64::from(scale_factor);
-        let tile_cap = self.options.tile.max(RASTER_WIDTH_BUCKET);
-        let bucket_w = raster_width_bucket(inner, sf).min(tile_cap);
+        let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
+        let max_h = MAX_THUMBNAIL_RASTER_HEIGHT_PX.max(self.options.tile);
+        let bucket_w = bucket_w.clamp(RASTER_WIDTH_BUCKET, max_w);
         let mut scale = f64::from(bucket_w) / turned_w;
         let mut pixel_w = bucket_w;
         let mut pixel_h = (turned_h * scale).round().max(1.0) as u32;
-        if pixel_h > tile_cap {
-            scale = f64::from(tile_cap) / turned_h;
-            pixel_h = tile_cap;
+        if pixel_h > max_h {
+            scale = f64::from(max_h) / turned_h;
+            pixel_h = max_h;
             pixel_w = (turned_w * scale).round().max(1.0) as u32;
         }
         let placed = Placed {
@@ -348,7 +390,8 @@ impl Viewer {
             rotation: (page_box.rotation + self.rotation) % 360,
         };
         let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
-        tiles::grid(pixel_w, pixel_h, full, tile_cap)
+        let single_tile = pixel_w.max(pixel_h).max(self.options.tile);
+        tiles::grid(pixel_w, pixel_h, full, single_tile)
             .first()
             .and_then(|rect| self.key(&placed, *rect))
     }
@@ -360,7 +403,20 @@ impl Viewer {
         self.rail.shown = Some(bounds);
         let inner =
             f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN - SCROLLBAR_WIDTH).max(1.0);
+        let prev_layout_key = self.rail.layout_key;
         self.ensure_rail_layout(inner);
+        let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
+        let live_bucket_w = raster_width_bucket(inner, f64::from(scale_factor)).min(max_w);
+        let resizing = self.sidebar_dragging();
+        let request_bucket_w = if resizing {
+            self.rail.settled_bucket_w.unwrap_or(live_bucket_w)
+        } else {
+            self.rail.settled_bucket_w = Some(live_bucket_w);
+            live_bucket_w
+        };
+        if !resizing && prev_layout_key != self.rail.layout_key {
+            self.rested = false;
+        }
         let content = self.rail.content_height;
         let visible = f64::from(f32::from(bounds.size.height));
         let now = Instant::now();
@@ -421,7 +477,7 @@ impl Viewer {
             let is_visible = top + total_h >= scroll && top <= scroll + visible;
             let in_render_band = render_range.contains(&index);
             let key = if in_render_band {
-                self.thumbnail_key_for(index, inner, scale_factor)
+                self.thumbnail_key_for(index, request_bucket_w)
             } else {
                 None
             };
@@ -1149,6 +1205,7 @@ impl Viewer {
                     },
                     move |bounds, (), window, cx| {
                         let mut painted = Vec::new();
+                        let mut blank_rows = 0usize;
                         let viewer = entity.read(cx);
                         let Some(document) = &viewer.document else {
                             return;
@@ -1189,6 +1246,8 @@ impl Viewer {
                                     .is_ok()
                             {
                                 painted.push(painted_key.clone());
+                            } else {
+                                blank_rows += 1;
                             }
                             // The slot a drop lands in: a bar above its page, or below the last.
                             let bar = |y: Pixels| {
@@ -1228,7 +1287,10 @@ impl Viewer {
                             window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
                             window.paint_quad(fill(thumb, color).corner_radii(px(3.0)));
                         }
-                        entity.update(cx, |viewer, _| viewer.rail.painted = painted);
+                        entity.update(cx, |viewer, _| {
+                            viewer.rail.painted = painted;
+                            viewer.rail.blank_rows = blank_rows;
+                        });
                     },
                 )
                 .absolute()
@@ -1394,6 +1456,107 @@ mod tests {
             assert!(count > 0);
             viewer.platform(Action::SelectAll, window, cx);
             assert_eq!(viewer.rail.selection.pages.len(), count);
+        });
+    }
+
+    /// B4 follow-up (Handoff 11 / W34): thumbnails resize live as the sidebar sash is
+    /// dragged from 272 px to 392 px without intermediate bucket thrashing or blank rows,
+    /// settle in one 32 px bucket change on release, and follow the 548 px overlay mode.
+    #[gpui::test]
+    fn sash_drag_resizes_thumbnails_live_without_intermediate_bucket_thrashing_or_blank_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::RenderImage;
+        use std::sync::Arc;
+
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            viewer.record_sidebar_pane_width(900.0, cx);
+            assert!(!super::super::tab::sidebar_is_overlay(900.0));
+
+            let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
+            viewer.prepare_rail(bounds_for(272.0), 2.0);
+            let initial_w = f32::from(viewer.rail.items[0].bounds.size.width);
+            let initial_key = viewer.rail.wanted_visible[0].clone();
+            assert_eq!(initial_key.raster.0, 512);
+            assert!((initial_w - 242.0).abs() < 1.0);
+
+            // Commit a thumbnail image for the initial 272 px bucket.
+            let dummy = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(4, 4),
+            )]));
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                let visible = viewer.rail.wanted_visible.clone();
+                doc.tiles.plan_with_rail(
+                    Vec::new(),
+                    visible,
+                    Vec::new(),
+                    Vec::new(),
+                    &mut viewer.ledger,
+                );
+                let mut req_gen = 1u64;
+                while let Some(key) = doc.tiles.next_rail_request(req_gen, &viewer.ledger) {
+                    let _ = doc.tiles.delivered(req_gen, true, &mut viewer.ledger);
+                    doc.tiles.uploaded(&key, dummy.clone());
+                    req_gen += 1;
+                }
+            }
+
+            // Begin dragging the sash from 272 px across intermediate widths to 392 px.
+            {
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                sidebar.dragging = Some((px(272.0), 272.0));
+                sidebar.live_width = Some(272.0);
+            }
+            for step_w in [300.0_f32, 332.0, 364.0, 392.0] {
+                viewer.tab.sidebar.as_mut().unwrap().live_width = Some(step_w);
+                viewer.prepare_rail(bounds_for(step_w), 2.0);
+                let thumb_w = f32::from(viewer.rail.items[0].bounds.size.width);
+                assert!(
+                    (thumb_w - (step_w - 2.0 * MARGIN - SCROLLBAR_WIDTH)).abs() < 1.0,
+                    "thumbnail width {thumb_w} must track live sidebar width {step_w}"
+                );
+                // During drag, tile demand holds the pre-drag bucket (no intermediate bucket churn).
+                assert_eq!(
+                    viewer.rail.wanted_visible[0].raster.0, initial_key.raster.0,
+                    "sash drag must not thrash intermediate buckets at width {step_w}"
+                );
+                // Existing cached thumbnail continues to paint with zero blank rows.
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&viewer.rail.wanted_visible[0])
+                        .is_some()
+                );
+            }
+
+            // Release the sash drag at 392 px: persists width and settles in ONE bucket change.
+            viewer.finish_sidebar_drag(cx);
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, 392.0);
+            viewer.prepare_rail(bounds_for(392.0), 2.0);
+            let settled_key = viewer.rail.wanted_visible[0].clone();
+            assert_eq!(settled_key.raster.0, 736);
+            assert_eq!(settled_key.raster.0 % RASTER_WIDTH_BUCKET, 0);
+            // Even before the 736 px tile returns, the 512 px bitmap prevents blank rows.
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .thumbnail_image(&settled_key)
+                    .is_some()
+            );
+
+            // Below the 548 px dock threshold, sidebar enters overlay mode and thumbnails fit cleanly.
+            viewer.record_sidebar_pane_width(500.0, cx);
+            assert!(super::super::tab::sidebar_is_overlay(500.0));
+            viewer.prepare_rail(bounds_for(392.0), 2.0);
+            assert!((f32::from(viewer.rail.items[0].bounds.size.width) - 362.0).abs() < 1.0);
         });
     }
 }

@@ -166,10 +166,17 @@ jobs:
       - name: Restore Linux native Rust dependency cache
         if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
         with:
           workspaces: native -> target
           shared-key: native-ci-linux-x64
+          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'true'
+          cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux native tools
@@ -178,6 +185,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
         run: node scripts/build-native-tool.mjs --all
 
       - name: Save staged Electron native binaries on main
