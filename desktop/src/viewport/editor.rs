@@ -742,7 +742,14 @@ impl Viewer {
         let page = doc.pages[number - 1];
         doc.text.clear();
         if tool == Tool::Text {
-            self.editor.placing = Some(Label::new(number, page, point, position, text_size));
+            self.editor.placing = Some(Label::new(
+                number,
+                page,
+                point,
+                position,
+                text_size,
+                self.rotation,
+            ));
             window.focus(&self.focus, cx);
             cx.notify();
             return true;
@@ -854,7 +861,7 @@ impl Viewer {
         let (id, number) = (doc.id, note.page());
         let page = doc.pages[number - 1];
         if let Some(label) = draft.label {
-            note.set_box_rect(label.fit(draft.field.read(cx), window));
+            note.set_box_rect(label.layout(label.fit(draft.field.read(cx), window)));
         }
         let field = draft.field.clone();
         let submitted = if discard_comment && note.markup_comment() {

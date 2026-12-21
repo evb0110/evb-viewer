@@ -5856,7 +5856,8 @@ mod tests {
     #[gpui::test]
     fn narrow_panes_keep_the_preview_and_every_command_on_screen(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase};
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-narrow", cx);
+        // Detection runs on a real thread, which the test scheduler refuses.
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-narrow", cx);
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
         for locale in ["de", "ru"] {
             cx.update(|window, cx| {

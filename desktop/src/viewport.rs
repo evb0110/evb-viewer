@@ -2864,10 +2864,11 @@ impl Viewer {
         }
         let defer_full_res = !priority_previews.is_empty()
             && document.tiles.has_pending_priority_rail(priority_previews);
+        // Priority 1 (full-res): visible viewport tiles only.
         while failed.is_none() && !defer_full_res && document.tiles.in_flight_len() < max_in_flight
         {
             let next_id = self.tile_request_id.wrapping_add(1);
-            let Some(key) = document.tiles.next_request(next_id, &self.ledger) else {
+            let Some(key) = document.tiles.next_visible_request(next_id, &self.ledger) else {
                 break;
             };
             self.tile_request_id = next_id;
@@ -2876,40 +2877,79 @@ impl Viewer {
                 break;
             }
         }
-        // SB-T4: separate thumbnail lane with tier concurrency (1/2/4), visible before overscan.
-        while failed.is_none() && document.tiles.rail_in_flight_len() < max_rail_in_flight {
-            let next_id = self.tile_request_id.wrapping_add(1);
-            let Some(key) = document.tiles.next_rail_request(next_id, &self.ledger) else {
-                break;
-            };
-            self.tile_request_id = next_id;
-            if let Err(error) = send_tile(document, key, next_id) {
-                failed = Some(error);
-                break;
-            }
-        }
+        // Priority 2 (speed review R02.1): dispatch visible page text layer and
+        // DjVu search zones BEFORE offscreen read-ahead tiles or rail thumbnails,
+        // so selection/links/search hits never wait behind background decodes in
+        // the single FIFO evb-engine pipe.
+        let mut started_text_or_zones = false;
         if failed.is_none()
-            // Read-ahead never delays the page text (and its notice).
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.missing() == 0
             && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(generation, self.page)
-            && let Err(error) = document.session.read_viewer_data(generation, query)
         {
-            failed = Some(error.to_string());
+            if let Err(error) = document.session.read_viewer_data(generation, query) {
+                failed = Some(error.to_string());
+            } else {
+                started_text_or_zones = true;
+            }
         }
         // DjVu zones of pages in view with a match in the result window.
         let wanted = self.djvu_mark_pages();
         if failed.is_none()
+            && !started_text_or_zones
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.missing() == 0
             && self.zoom_settles.is_none()
             && let Source::Djvu(view) = &mut document.source
             && let Some(task) = view.zone_request(generation, &wanted)
-            && let Err(error) = document.session.read_djvu(generation, task)
         {
-            failed = Some(error.to_string());
+            if let Err(error) = document.session.read_djvu(generation, task) {
+                failed = Some(error.to_string());
+            } else {
+                started_text_or_zones = true;
+            }
+        }
+        // Priority 3: offscreen read-ahead tiles (only once visible tiles and the
+        // current page's text/zone read are not waiting on the engine pipe).
+        if failed.is_none()
+            && !started_text_or_zones
+            && !defer_full_res
+            && let Some(document) = self.document.as_mut()
+            && document.tiles.wanted_in_flight() == 0
+            && document.tiles.missing() == 0
+        {
+            while document.tiles.in_flight_len() < max_in_flight {
+                let next_id = self.tile_request_id.wrapping_add(1);
+                let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
+                    break;
+                };
+                self.tile_request_id = next_id;
+                if let Err(error) = send_tile(document, key, next_id) {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        // Priority 4 (SB-T4): separate thumbnail lane with tier concurrency (1/2/4),
+        // visible before overscan. Yield to an immediately-started text/zone read so
+        // the visible page's text layer never queues behind thumbnails.
+        if failed.is_none()
+            && !started_text_or_zones
+            && let Some(document) = self.document.as_mut()
+        {
+            while document.tiles.rail_in_flight_len() < max_rail_in_flight {
+                let next_id = self.tile_request_id.wrapping_add(1);
+                let Some(key) = document.tiles.next_rail_request(next_id, &self.ledger) else {
+                    break;
+                };
+                self.tile_request_id = next_id;
+                if let Err(error) = send_tile(document, key, next_id) {
+                    failed = Some(error);
+                    break;
+                }
+            }
         }
         if let Some(error) = failed {
             self.fault(&error, cx);
@@ -3680,7 +3720,10 @@ impl Render for Viewer {
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
             self.close_menu(window, cx);
+            self.close_page_editor(false, window, cx);
+            self.close_zoom_popover(false, window, cx);
         }
+        self.sync_inline_editors(window, cx);
         // Only shown tabs render (`health.rs`); a view shown again takes
         // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
@@ -3986,11 +4029,17 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
-                viewer.commit_page(window, cx)
+                viewer.commit_page_editor(true, window, cx)
             }))
-            .on_action(
-                cx.listener(|viewer, _: &field::CancelPage, window, cx| viewer.dismiss(window, cx)),
-            )
+            .on_action(cx.listener(|viewer, _: &field::CancelPage, window, cx| {
+                viewer.cancel_page_editor(true, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CommitZoom, window, cx| {
+                viewer.commit_zoom_custom(window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelZoom, window, cx| {
+                viewer.close_zoom_popover(true, window, cx)
+            }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
             }))
@@ -4052,6 +4101,7 @@ impl Render for Viewer {
             .child(status_bar)
             .children(hint)
             .children(modal)
+            .children(self.zoom_popover_layer(window, cx))
             .children(self.controls.menu_layer(cx))
     }
 }

@@ -4,8 +4,9 @@
 //! switching tabs or opening another book leaves it going.
 //!
 //! Everything the dialog offers is one list of rows that the keyboard walks with Tab, Up and Down
-//! and activates with Enter or Space; Left and Right step a row that has values. The language search
-//! field takes the text and Enter adds its first match, as in Electron.
+//! and activates with Enter or Space. A row with values is a `ui::Select`: activating it opens the
+//! list, and Left and Right also step it. The language search field takes the text and Enter adds
+//! its first match, as in Electron.
 use super::{Dialog, Panel, Viewer};
 use crate::{
     field::{self, Field},
@@ -19,6 +20,7 @@ use crate::{
         session::{self, Outcome, Status},
     },
     shell::{settings::Settings, status, theme::Theme},
+    ui,
     workspace::document::SharedDocument,
 };
 use gpui::{
@@ -56,6 +58,43 @@ enum Act {
     Hide,
     Acknowledge,
     ExportDocx,
+    CopyLogs,
+}
+
+/// The rows that pick one of several values.
+const CHOICES: [Act; 5] = [
+    Act::PageRange,
+    Act::Policy,
+    Act::Quality,
+    Act::Preprocessing,
+    Act::Segmentation,
+];
+const PAGE_RANGES: [PageRange; 3] = [PageRange::All, PageRange::Current, PageRange::Custom];
+
+fn position<T: PartialEq>(all: &[T], value: &T) -> usize {
+    all.iter().position(|item| item == value).unwrap_or(0)
+}
+
+fn choice_index(act: Act, settings: &Choice) -> usize {
+    match act {
+        Act::PageRange => position(&PAGE_RANGES, &settings.page_range),
+        Act::Policy => position(&Policy::ALL, &settings.policy),
+        Act::Quality => position(&Quality::ALL, &settings.quality),
+        Act::Preprocessing => position(&Preprocessing::ALL, &settings.preprocessing),
+        Act::Segmentation => position(&Segmentation::ALL, &settings.segmentation),
+        _ => 0,
+    }
+}
+
+fn choose(act: Act, settings: &mut Choice, index: usize) {
+    match act {
+        Act::PageRange => settings.page_range = PAGE_RANGES[index],
+        Act::Policy => settings.policy = Policy::ALL[index],
+        Act::Quality => settings.set_quality(Quality::ALL[index]),
+        Act::Preprocessing => settings.preprocessing = Preprocessing::ALL[index],
+        Act::Segmentation => settings.segmentation = Segmentation::ALL[index],
+        _ => {}
+    }
 }
 
 impl Act {
@@ -83,7 +122,7 @@ enum Item {
     Heading(String),
     Note { text: String, alert: bool },
     Outcome { title: String, warn: bool },
-    Field(Entity<Field>),
+    Field(Entity<ui::SearchField>, &'static str),
     Progress(String, Option<f32>),
 }
 
@@ -93,6 +132,11 @@ pub(in crate::viewport) struct OcrDialog {
     draft: Option<Choice>,
     search: Entity<Field>,
     custom: Entity<Field>,
+    search_frame: Entity<ui::SearchField>,
+    custom_frame: Entity<ui::SearchField>,
+    choices: Vec<(Act, Entity<ui::Select<usize>>)>,
+    /// Diagnostics of the last failed run are on the clipboard.
+    logs_copied: bool,
     /// Each model's state; `None` while it is being read.
     states: Option<HashMap<&'static str, State>>,
     /// The session generation `states` was read at.
@@ -118,10 +162,27 @@ impl Viewer {
         let Some(document) = self.ocr_document() else {
             return;
         };
-        let custom_text = document.read(cx).ocr.settings.custom.clone();
-        let search = cx.new(|cx| Field::search("", cx));
-        let custom = cx.new(|cx| Field::search(&custom_text, cx));
-        let changes = vec![
+        let settings = document.read(cx).ocr.settings.clone();
+        let search_label = text(cx, "ocr.languagePicker.searchPlaceholder");
+        let custom_label = text(cx, "ocr.customRange");
+        let search = cx.new(|cx| Field::inline_search("", search_label, cx));
+        let custom = cx.new(|cx| Field::inline_search(&settings.custom, custom_label, cx));
+        let search_frame = ui::SearchField::from_field(search.clone(), cx);
+        let custom_frame = ui::SearchField::from_field(custom.clone(), cx);
+        let choices: Vec<_> = CHOICES
+            .into_iter()
+            .map(|act| {
+                let options = self
+                    .ocr_choice_labels(act, cx)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, label)| ui::SelectOption::new(index, label))
+                    .collect();
+                let select = ui::Select::new(options, Some(choice_index(act, &settings)), cx);
+                (act, select)
+            })
+            .collect();
+        let mut changes = vec![
             cx.observe(&search, |viewer, _, cx| {
                 if let Some(dialog) = &mut viewer.controls.dialog {
                     dialog.selected = 0;
@@ -139,14 +200,48 @@ impl Viewer {
                     });
                 }
             }),
-            cx.observe(&document, |viewer, _, cx| viewer.refresh_ocr_states(cx)),
+            cx.observe(&document, |viewer, _, cx| {
+                viewer.refresh_ocr_states(cx);
+                viewer.sync_ocr_choices(cx);
+            }),
         ];
+        for (act, select) in &choices {
+            let act = *act;
+            changes.push(cx.subscribe_in(
+                select,
+                window,
+                move |viewer, _, event: &ui::SelectChanged<usize>, window, cx| {
+                    let index = event.0;
+                    viewer.input(
+                        "ocr",
+                        serde_json::json!({"act": act.id().to_string(), "choice": index}),
+                    );
+                    viewer.edit_ocr(cx, |s| choose(act, s, index));
+                    viewer.focus_custom_range(act, window, cx);
+                },
+            ));
+            // A closed list hands the keyboard back to the dialog's rows.
+            changes.push(cx.observe_in(select, window, |viewer, select, window, cx| {
+                if !select.read(cx).is_open()
+                    && let Some(ocr) = viewer.ocr_dialog()
+                    && !ocr.custom.focus_handle(cx).is_focused(window)
+                    && !ocr.search.focus_handle(cx).is_focused(window)
+                    && let Some(dialog) = &viewer.controls.dialog
+                {
+                    window.focus(&dialog.focus, cx);
+                }
+            }));
+        }
         self.show_panel(
             Panel::Ocr(Box::new(OcrDialog {
                 page: Page::Main,
                 draft: None,
                 search,
                 custom,
+                search_frame,
+                custom_frame,
+                choices,
+                logs_copied: false,
                 states: None,
                 read_at: None,
                 announce_result: false,
@@ -172,6 +267,7 @@ impl Viewer {
             return;
         }
         dialog.announce_result = dialog.read_at.replace(generation).is_some();
+        dialog.logs_copied = false;
         // An outcome displayed in this dialog does not need a second
         // announcement from the status bar when the dialog closes.
         if document.read(cx).ocr.unseen {
@@ -218,6 +314,69 @@ impl Viewer {
         }
     }
 
+    fn ocr_choice_labels(&self, act: Act, cx: &App) -> Vec<String> {
+        let strings = &cx.global::<Settings>().active.strings;
+        let t = |key: &'static str| strings.text(key).to_owned();
+        match act {
+            Act::PageRange => vec![
+                strings.count("ocr.allPages", self.pages().len()),
+                session::fill(
+                    strings.text("ocr.currentPage"),
+                    &[("page", self.page.to_string())],
+                ),
+                t("ocr.customRange"),
+            ],
+            Act::Policy => Policy::ALL.map(|v| t(v.label().0)).to_vec(),
+            Act::Quality => Quality::ALL.map(|v| t(v.label().0)).to_vec(),
+            Act::Preprocessing => Preprocessing::ALL.map(|v| t(v.label().0)).to_vec(),
+            Act::Segmentation => Segmentation::ALL.map(|v| t(v.label().0)).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Shows the edited settings in the lists: a choice can change another row's value.
+    fn sync_ocr_choices(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.ocr_document() else {
+            return;
+        };
+        let Some(dialog) = self.ocr_dialog() else {
+            return;
+        };
+        let form = dialog
+            .draft
+            .as_ref()
+            .unwrap_or(&document.read(cx).ocr.settings);
+        let values: Vec<_> = dialog
+            .choices
+            .iter()
+            .map(|(act, select)| (select.clone(), choice_index(*act, form)))
+            .collect();
+        for (select, index) in values {
+            select.update(cx, |select, cx| select.set_selected(Some(index), cx));
+        }
+    }
+
+    /// The diagnostics a failed or partial run leaves, for a bug report.
+    fn copy_ocr_logs(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.ocr_document() else {
+            return;
+        };
+        let session = &document.read(cx).ocr;
+        let Status::Finished(outcome) = &session.status else {
+            return;
+        };
+        let report = format!(
+            "EVB Viewer OCR diagnostics\ncurrentPage={}\ntotalPages={}\nsettings={:?}\noutcome={outcome:?}",
+            self.page,
+            self.pages().len(),
+            session.settings,
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(report));
+        if let Some(dialog) = self.ocr_dialog_mut() {
+            dialog.logs_copied = true;
+        }
+    }
+
     fn ocr_items(&self, dialog: &OcrDialog, cx: &App) -> (String, Vec<Item>) {
         let Some(document) = self.shared() else {
             return (String::new(), Vec::new());
@@ -246,6 +405,14 @@ impl Viewer {
             })
         };
         let total = self.pages().len() as u32;
+        let copy_logs = || {
+            let key = if dialog.logs_copied {
+                "ocr.logsCopied"
+            } else {
+                "ocr.copyLogs"
+            };
+            row(Act::CopyLogs, t(key), String::new(), true)
+        };
         match (&session.status, dialog.page) {
             (Status::Running(_) | Status::Applying, _) => {
                 let (line, percent) = session::progress(&session.status, strings);
@@ -271,6 +438,9 @@ impl Viewer {
                         alert: warn,
                     });
                 }
+                if warn {
+                    items.push(copy_logs());
+                }
                 items.push(row(
                     Act::Acknowledge,
                     t("common.close"),
@@ -292,6 +462,9 @@ impl Viewer {
                     for text in lines {
                         items.push(Item::Note { text, alert: warn });
                     }
+                    if warn {
+                        items.push(copy_logs());
+                    }
                 }
                 if let Some(key) = dialog.refusal {
                     items.push(Item::Note {
@@ -299,17 +472,15 @@ impl Viewer {
                         alert: true,
                     });
                 }
-                let range = match form.page_range {
-                    PageRange::All => strings.count("ocr.allPages", total as usize),
-                    PageRange::Current => session::fill(
-                        strings.text("ocr.currentPage"),
-                        &[("page", self.page.to_string())],
-                    ),
-                    PageRange::Custom => t("ocr.customRange"),
-                };
+                let range = self.ocr_choice_labels(Act::PageRange, cx)
+                    [choice_index(Act::PageRange, form)]
+                .clone();
                 items.push(row(Act::PageRange, t("ocr.pages"), range, true));
                 if form.page_range == PageRange::Custom {
-                    items.push(Item::Field(dialog.custom.clone()));
+                    items.push(Item::Field(
+                        dialog.custom_frame.clone(),
+                        "ocr.customRangePlaceholder",
+                    ));
                     if !form.custom.trim().is_empty()
                         && chooser::custom_problem(&form.custom, total)
                     {
@@ -373,7 +544,10 @@ impl Viewer {
             }
             (_, Page::Languages) => {
                 let query = dialog.search.read(cx).text().to_owned();
-                items.push(Item::Field(dialog.search.clone()));
+                items.push(Item::Field(
+                    dialog.search_frame.clone(),
+                    "ocr.languagePicker.searchPlaceholder",
+                ));
                 let Some(_) = states else {
                     items.push(Item::Note {
                         text: t("ocr.languagePicker.inventoryLoading"),
@@ -553,6 +727,7 @@ impl Viewer {
             && let Some(draft) = &mut dialog.draft
         {
             change(draft);
+            self.sync_ocr_choices(cx);
             cx.notify();
             return;
         }
@@ -581,6 +756,7 @@ impl Viewer {
         search.update(cx, |field, cx| {
             field.clear_text(cx);
         });
+        self.sync_ocr_choices(cx);
         if let Some(dialog) = &mut self.controls.dialog {
             dialog.selected = 0;
             dialog.scroll = Default::default();
@@ -614,46 +790,50 @@ impl Viewer {
         }
     }
 
-    fn ocr_activate(
-        &mut self,
-        act: Act,
-        delta: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Left and Right: the next or previous value of a row, without opening its list.
+    fn ocr_step(&mut self, act: Act, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.input(
             "ocr",
             serde_json::json!({"act": act.id().to_string(), "delta": delta}),
         );
+        let len = self.ocr_choice_labels(act, cx).len() as isize;
+        self.edit_ocr(cx, |s| {
+            let next = (choice_index(act, s) as isize + delta).rem_euclid(len);
+            choose(act, s, next as usize);
+        });
+        self.focus_custom_range(act, window, cx);
+        cx.notify();
+    }
+
+    /// `focusCustomRange`: a custom range is typed next.
+    fn focus_custom_range(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let custom = act == Act::PageRange
+            && self
+                .ocr_document()
+                .is_some_and(|d| d.read(cx).ocr.settings.page_range == PageRange::Custom);
+        if custom && let Some(dialog) = self.ocr_dialog() {
+            window.focus(&dialog.custom.focus_handle(cx), cx);
+        }
+    }
+
+    fn ocr_activate(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.input("ocr", serde_json::json!({"act": act.id().to_string()}));
         match act {
-            Act::PageRange => {
-                self.edit_ocr(cx, |s| {
-                    s.page_range = chooser::step(
-                        &[PageRange::All, PageRange::Current, PageRange::Custom],
-                        s.page_range,
-                        delta,
-                    )
-                });
-                // `focusCustomRange`: a custom range is typed next.
-                let custom = self
-                    .ocr_document()
-                    .is_some_and(|d| d.read(cx).ocr.settings.page_range == PageRange::Custom);
-                if custom && let Some(dialog) = self.ocr_dialog() {
-                    window.focus(&dialog.custom.focus_handle(cx), cx);
+            Act::PageRange
+            | Act::Policy
+            | Act::Quality
+            | Act::Preprocessing
+            | Act::Segmentation => {
+                let select = self
+                    .ocr_dialog()
+                    .and_then(|dialog| dialog.choices.iter().find(|(choice, _)| *choice == act));
+                if let Some((_, select)) = select {
+                    select
+                        .clone()
+                        .update(cx, |select, cx| select.open(window, cx));
                 }
             }
-            Act::Policy => self.edit_ocr(cx, |s| {
-                s.policy = chooser::step(&Policy::ALL, s.policy, delta)
-            }),
-            Act::Quality => self.edit_ocr(cx, |s| {
-                s.set_quality(chooser::step(&Quality::ALL, s.quality, delta))
-            }),
-            Act::Preprocessing => self.edit_ocr(cx, |s| {
-                s.preprocessing = chooser::step(&Preprocessing::ALL, s.preprocessing, delta)
-            }),
-            Act::Segmentation => self.edit_ocr(cx, |s| {
-                s.segmentation = chooser::step(&Segmentation::ALL, s.segmentation, delta)
-            }),
+            Act::CopyLogs => self.copy_ocr_logs(cx),
             Act::Defaults => self.edit_ocr(cx, Choice::reset_options),
             Act::Promote(_) | Act::Remove(_) | Act::Toggle(_) => {
                 self.edit_ocr(cx, |s| match act {
@@ -751,6 +931,10 @@ impl Viewer {
         let shift = event.keystroke.modifiers.shift;
         let in_field = dialog.search.focus_handle(cx).is_focused(window)
             || dialog.custom.focus_handle(cx).is_focused(window);
+        // An open list owns the keyboard.
+        if dialog.choices.iter().any(|(_, s)| s.read(cx).is_open()) {
+            return true;
+        }
         let page = dialog.page;
         let targets = self.ocr_targets(cx);
         let Some(state) = &mut self.controls.dialog else {
@@ -780,21 +964,14 @@ impl Viewer {
             }
             "left" | "right" if !in_field => {
                 if let Some(&act) = targets.get(state.selected)
-                    && matches!(
-                        act,
-                        Act::PageRange
-                            | Act::Policy
-                            | Act::Quality
-                            | Act::Preprocessing
-                            | Act::Segmentation
-                    )
+                    && CHOICES.contains(&act)
                 {
-                    self.ocr_activate(act, if key == "left" { -1 } else { 1 }, window, cx);
+                    self.ocr_step(act, if key == "left" { -1 } else { 1 }, window, cx);
                 }
             }
             "space" | "enter" if !in_field && !event.is_held => {
                 if let Some(&act) = targets.get(state.selected) {
-                    self.ocr_activate(act, 1, window, cx);
+                    self.ocr_activate(act, window, cx);
                 }
             }
             _ => {}
@@ -815,18 +992,22 @@ impl Viewer {
             .into_iter()
             .find(|act| matches!(act, Act::Toggle(_)));
         if let Some(act) = first {
-            self.ocr_activate(act, 1, window, cx);
+            self.ocr_activate(act, window, cx);
         }
     }
 
-    /// Escape in a field: a query clears first, then the page closes (`dismissEditor`).
+    /// Escape in a field never closes the dialog: a query clears first, then the page closes
+    /// (`dismissEditor`); the custom range keeps its text and hands the keyboard to the rows.
     fn ocr_cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.ocr_dialog() else {
             return;
         };
         let search = dialog.search.clone();
         if dialog.page == Page::Main {
-            self.dismiss(window, cx);
+            if let Some(dialog) = &self.controls.dialog {
+                window.focus(&dialog.focus, cx);
+            }
+            cx.notify();
         } else if !search.read(cx).text().is_empty() {
             search.update(cx, |field, cx| {
                 field.clear_text(cx);
@@ -896,6 +1077,49 @@ impl Viewer {
                 }
                 let selected = row.enabled && modal_focused && position == dialog.selected;
                 let act = row.act;
+                if let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) {
+                    let name = SharedString::from(format!("{} {}", row.label, row.value));
+                    list = list.child(
+                        div()
+                            .id(("ocr-choice", index))
+                            .role(Role::Group)
+                            .aria_label(name.clone())
+                            .aria_selected(selected)
+                            .when_some(row.help.clone(), |s, help| s.aria_description(help))
+                            .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap_1()
+                            .rounded_md()
+                            .px_2()
+                            .py_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(div().min_w_0().whitespace_normal().child(row.label))
+                                    .child(div().w(relative(0.6)).flex_none().child(ui::select(
+                                        select,
+                                        act.id(),
+                                        name,
+                                        cx,
+                                    ))),
+                            )
+                            .when_some(row.help, |s, help| {
+                                s.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted)
+                                        .whitespace_normal()
+                                        .child(help),
+                                )
+                            }),
+                    );
+                    continue;
+                }
                 let aria =
                     if row.value.is_empty() || matches!(act, Act::Promote(_) | Act::Remove(_)) {
                         row.label.clone()
@@ -962,7 +1186,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(move |s| s.bg(theme.selected))
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                            viewer.ocr_activate(act, 1, window, cx)
+                            viewer.ocr_activate(act, window, cx)
                         }))
                 } else {
                     element.opacity(0.45)
@@ -989,7 +1213,21 @@ impl Viewer {
                     .text_color(if alert { theme.warning } else { theme.muted })
                     .child(text)
                     .into_any_element(),
-                Item::Field(field) => div().py_1().child(field).into_any_element(),
+                Item::Field(field, placeholder) => {
+                    let frame = ui::search_field(
+                        &field,
+                        ("ocr-field", index),
+                        text(cx, placeholder),
+                        text(cx, "search.clearSearchLabel"),
+                        cx,
+                    );
+                    let frame = if placeholder == "ocr.customRangePlaceholder" {
+                        frame.icon(None)
+                    } else {
+                        frame
+                    };
+                    div().py_1().child(frame).into_any_element()
+                }
                 Item::Outcome { title, warn } => if ocr.announce_result {
                     status::outcome("ocr-result", title.clone(), warn)
                 } else {
@@ -1058,7 +1296,7 @@ impl Viewer {
             let entity = entity.clone();
             modal = modal.button(
                 crate::ui::DialogButton::new(kind, row.label, move |window, cx| {
-                    entity.update(cx, |viewer, cx| viewer.ocr_activate(act, 1, window, cx))
+                    entity.update(cx, |viewer, cx| viewer.ocr_activate(act, window, cx))
                 })
                 .disabled(!row.enabled),
             );
@@ -1154,5 +1392,74 @@ impl Viewer {
 impl OcrDialog {
     pub(super) fn focus(&self, cx: &App) -> Option<FocusHandle> {
         (self.page == Page::Languages).then(|| self.search.focus_handle(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::tab::tests::editable_tab;
+    use gpui::VisualTestContext;
+
+    fn open(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.open_ocr(window, cx)));
+        cx.run_until_parked();
+    }
+
+    fn press(keys: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_option_row_opens_its_list_and_changes_only_on_a_pick(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-select", cx);
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx)
+            })
+        });
+        let draft = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).ocr_dialog().unwrap().draft.clone().unwrap())
+        };
+        let before = draft(cx);
+        press("enter", cx);
+        assert_eq!(draft(cx), before);
+        press("down enter", cx);
+        let after = draft(cx);
+        let mut expected = before.clone();
+        choose(
+            Act::Quality,
+            &mut expected,
+            (choice_index(Act::Quality, &before) + 1) % Quality::ALL.len(),
+        );
+        assert_ne!(expected.quality, before.quality);
+        assert_eq!(after, expected);
+        // The keyboard is back on the rows.
+        press("down enter escape", cx);
+        assert_eq!(draft(cx), after);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn escape_in_the_custom_range_leaves_the_field_and_keeps_the_dialog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-range-escape", cx);
+        open(&view, cx);
+        press("enter", cx);
+        press("end enter", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("1");
+        press("escape", cx);
+        cx.read(|cx| {
+            let dialog = view.read(cx).ocr_dialog().expect("the dialog stays");
+            assert_eq!(dialog.custom.read(cx).text(), "1");
+        });
+        press("escape", cx);
+        cx.read(|cx| assert!(view.read(cx).ocr_dialog().is_none()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

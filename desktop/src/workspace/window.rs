@@ -44,9 +44,10 @@ use crate::{
 use futures::channel::oneshot;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, Role, Styled, Subscription, Window, WindowBounds, WindowHandle, WindowId,
-    WindowOptions, canvas, div, prelude::*, px, relative, size, svg,
+    FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled,
+    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point,
+    prelude::*, px, relative, size, svg,
 };
 use serde_json::json;
 use std::{
@@ -365,6 +366,14 @@ pub struct WorkspaceWindow {
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
+    /// Per-tab focus handles for arrow/Home/End keyboard navigation along the strip.
+    tab_focuses: HashMap<String, FocusHandle>,
+    /// Per-pane horizontal scroll handles for overflowing tab strips.
+    tab_scrolls: HashMap<String, ScrollHandle>,
+    /// Tab and pointer position where a middle-button press began (closed on matching release).
+    middle_press: Option<(String, Point<Pixels>)>,
+    /// Pane whose non-title-row empty strip received a left press (opens a new tab on double-click).
+    empty_strip_down: Option<String>,
     /// Each pane's split-view trigger button as last painted.
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
@@ -401,6 +410,28 @@ pub struct WorkspaceWindow {
 /// Minimum logical window size that keeps the collapsed desktop toolbar (`ToolbarLayout::for_width(480)`),
 /// status bar, and Linux CSD inset free of clipping or overlap.
 const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
+
+/// Scrolls an overflowing horizontal tab list from either horizontal or vertical
+/// wheel deltas; returns `true` when the strip overflows and handled the wheel.
+fn scroll_tab_strip(scroll: &ScrollHandle, event: &ScrollEvent, line_height: Pixels) -> bool {
+    let max_x = scroll.max_offset().x;
+    if max_x <= px(0.) {
+        return false;
+    }
+    let delta = event.delta.pixel_delta(line_height);
+    let dx = if f32::from(delta.x).abs() > 0.01 {
+        delta.x
+    } else {
+        delta.y
+    };
+    if f32::from(dx).abs() <= 0.01 {
+        return false;
+    }
+    let current = scroll.offset();
+    let next_x = (current.x + dx).clamp(-max_x, px(0.));
+    scroll.set_offset(point(next_x, current.y));
+    true
+}
 
 fn pane_title_row_reserve_end(
     right_edge: bool,
@@ -563,6 +594,10 @@ impl WorkspaceWindow {
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
+            tab_focuses: HashMap::new(),
+            tab_scrolls: HashMap::new(),
+            middle_press: None,
+            empty_strip_down: None,
             pane_split_bounds: HashMap::new(),
             split_menu,
             split_direction: Direction::Right,
@@ -793,12 +828,104 @@ impl WorkspaceWindow {
     fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.model.activate(tab);
         self.record_activation(tab);
+        self.scroll_tab_into_view(tab);
         self.focus_active(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
+    }
+
+    fn scroll_tab_into_view(&self, tab: &str) {
+        let Some(pane) = self.model.pane_of(tab) else {
+            return;
+        };
+        let Some(index) = pane.tabs.iter().position(|id| id == tab) else {
+            return;
+        };
+        if let Some(scroll) = self.tab_scrolls.get(&pane.id) {
+            scroll.scroll_to_item(index);
+        }
+    }
+
+    /// Maximum pointer travel (logical px) between middle-button press and release
+    /// that still counts as a middle-click rather than a middle-drag.
+    const MIDDLE_CLICK_DRAG_LIMIT: f32 = 8.0;
+
+    fn take_middle_click(&mut self, tab: &str, release: Point<Pixels>) -> bool {
+        let Some((pressed_tab, origin)) = self.middle_press.take() else {
+            return false;
+        };
+        if pressed_tab != tab {
+            return false;
+        }
+        let dx = f32::from(release.x - origin.x);
+        let dy = f32::from(release.y - origin.y);
+        dx * dx + dy * dy <= Self::MIDDLE_CLICK_DRAG_LIMIT * Self::MIDDLE_CLICK_DRAG_LIMIT
+    }
+
+    fn move_tab_focus(
+        &mut self,
+        from_tab: &str,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane) = self.model.pane_of(from_tab) else {
+            return false;
+        };
+        let len = pane.tabs.len();
+        let Some(index) = pane.tabs.iter().position(|id| id == from_tab) else {
+            return false;
+        };
+        let target_index = match key {
+            "left" | "up" if len > 1 => (index + len - 1) % len,
+            "right" | "down" if len > 1 => (index + 1) % len,
+            "home" if index != 0 => 0,
+            "end" if index + 1 < len => len - 1,
+            _ => return false,
+        };
+        let target_tab = pane.tabs[target_index].clone();
+        if let Some(scroll) = self.tab_scrolls.get(&pane.id) {
+            scroll.scroll_to_item(target_index);
+        }
+        let handle = self
+            .tab_focuses
+            .entry(target_tab)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        window.focus(&handle, cx);
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn focus_tab_for_test(
+        &mut self,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self
+            .tab_focuses
+            .entry(tab.to_owned())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_frame_for_test(&mut self, frame: Frame, cx: &mut Context<Self>) {
+        self.frame = frame;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn tab_scroll_offset_for_test(&self, pane: &str) -> Option<(Pixels, Pixels)> {
+        let scroll = self.tab_scrolls.get(pane)?;
+        Some((scroll.offset().x, scroll.max_offset().x))
     }
 
     /// Opens `tab`'s menu on its pane's shown view, at the pointer `at`, else under the tab (Shift+F10).
@@ -2178,6 +2305,14 @@ impl WorkspaceWindow {
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
+        self.tab_focuses.remove(tab);
+        if self
+            .middle_press
+            .as_ref()
+            .is_some_and(|(pressed, _)| pressed == tab)
+        {
+            self.middle_press = None;
+        }
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
             self.add(
@@ -2777,8 +2912,10 @@ impl WorkspaceWindow {
         // Only the front pane's shown tab joins the toolbar at full contrast (`split-inactive`).
         let quiet = self.model.panes.len() > 1 && !active_pane;
         let only = pane.tabs.len() == 1;
+        let pane_scroll = self.tab_scrolls.get(&pane.id).cloned();
         let mut list = div()
             .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
+            .debug_selector(|| format!("tab-list-{}", pane.id))
             .role(Role::TabList)
             .aria_label(strings.text("tabs.tabListLabel").to_owned())
             .flex()
@@ -2786,6 +2923,7 @@ impl WorkspaceWindow {
             .min_w_0()
             .items_stretch()
             .overflow_x_scroll()
+            .when_some(pane_scroll.as_ref(), |el, scroll| el.track_scroll(scroll))
             .pl(px(tokens::SPACE_3XL * scale))
             .pt(px(tokens::SPACE_3XS * scale));
         let mut previous_shown = true;
@@ -2819,8 +2957,12 @@ impl WorkspaceWindow {
             let id = tab.clone();
             let menu_id = tab.clone();
             let keyboard_id = tab.clone();
+            let middle_down_id = tab.clone();
+            let middle_up_id = tab.clone();
             let close_id = tab.clone();
             let drop_target = tab.clone();
+            let tab_focus = self.tab_focuses.get(tab).cloned();
+            let tab_scroll = pane_scroll.clone();
             let dragged = DraggedTab {
                 tab: tab.clone(),
                 title: title.clone(),
@@ -2857,6 +2999,7 @@ impl WorkspaceWindow {
                     .group(group.clone())
                     .debug_selector(|| format!("tab-{tab}"))
                     .role(Role::Tab)
+                    .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
                     .keyboard_control(theme)
                     .aria_label(if unsaved {
                         format!("{label}, {}", strings.text("tabs.unsavedChanges"))
@@ -2915,12 +3058,38 @@ impl WorkspaceWindow {
                     })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            workspace.middle_press = Some((middle_down_id.clone(), event.position));
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if workspace.take_middle_click(&middle_up_id, event.position) {
+                                workspace.close_tab(&middle_up_id, window, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             workspace.tab_menu(&menu_id, Some(event.position), window, cx);
                         }),
                     )
+                    .when_some(tab_scroll, |el, scroll| {
+                        el.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
+                            if scroll_tab_strip(&scroll, event, window.line_height()) {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                    })
                     .on_key_down(
                         cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
                             let key = &event.keystroke;
@@ -2936,12 +3105,42 @@ impl WorkspaceWindow {
                             if trigger {
                                 cx.stop_propagation();
                                 workspace.tab_menu(&keyboard_id, None, window, cx);
+                                return;
+                            }
+                            if key.modifiers.modified() {
+                                return;
+                            }
+                            match key.key.as_str() {
+                                "left" | "right" | "up" | "down" | "home" | "end" => {
+                                    if workspace.move_tab_focus(
+                                        &keyboard_id,
+                                        key.key.as_str(),
+                                        window,
+                                        cx,
+                                    ) {
+                                        cx.stop_propagation();
+                                    }
+                                }
+                                "enter" | "space" if !event.is_held => {
+                                    cx.stop_propagation();
+                                    workspace.activate(&keyboard_id, window, cx);
+                                }
+                                _ => {}
                             }
                         }),
                     )
-                    .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                        workspace.activate(&id, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                            workspace.activate(&id, window, cx);
+                            if event.click_count() == 2
+                                && event.standard_click()
+                                && !cx.has_active_drag()
+                                && workspace.model.panes.len() > 1
+                            {
+                                workspace.run(Action::MaximizePane, window, cx);
+                            }
+                        }),
+                    )
                     // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
                     .on_drag(dragged, move |dragged, _, window, cx| {
                         let _ = workspace
@@ -3146,6 +3345,7 @@ impl WorkspaceWindow {
 
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
+            .debug_selector(|| format!("tabs-{}", pane.id))
             .flex()
             .flex_none()
             .items_stretch()
@@ -3168,6 +3368,29 @@ impl WorkspaceWindow {
             .children(sidebar_toggle);
         if title_row {
             strip = chrome::drag_area(strip, &self.title_drag);
+        } else {
+            let down_pane = pane.id.clone();
+            let click_pane = pane.id.clone();
+            strip = strip
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |workspace, _, window, _| {
+                        workspace.empty_strip_down =
+                            (!window.default_prevented()).then(|| down_pane.clone());
+                    }),
+                )
+                .on_click(
+                    cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2
+                            && event.standard_click()
+                            && workspace.empty_strip_down.take().as_deref()
+                                == Some(click_pane.as_str())
+                        {
+                            workspace.model.activate_pane(&click_pane);
+                            workspace.run(Action::NewTab, window, cx);
+                        }
+                    }),
+                );
         }
         let strip_pane = pane.id.clone();
         strip = strip.on_drop(
@@ -3486,6 +3709,17 @@ impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
+        self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));
+        for tab in self.tabs.keys() {
+            self.tab_focuses
+                .entry(tab.clone())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        self.tab_scrolls
+            .retain(|pane_id, _| self.model.pane(pane_id).is_some());
+        for pane in &self.model.panes {
+            self.tab_scrolls.entry(pane.id.clone()).or_default();
+        }
         if !cx.has_active_drag() {
             self.split_preview = None;
         }
@@ -3747,6 +3981,12 @@ impl Render for WorkspaceWindow {
                 if workspace.dragging.take().is_some() {
                     workspace.schedule_checkpoint(cx);
                 }
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Middle,
+            cx.listener(|workspace, _, _, _| {
+                workspace.middle_press = None;
             }),
         )
         .child(
