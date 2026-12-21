@@ -15,6 +15,7 @@ pub mod drill;
 pub mod fsio;
 pub mod guard;
 mod installed;
+pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
 pub mod publication;

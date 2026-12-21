@@ -230,6 +230,8 @@ pub struct DocumentDirectory {
     retained: BTreeSet<u64>,
     leases: Leases,
     protected: Option<Protected>,
+    /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
+    kept_originals: Vec<(PathBuf, PathBuf)>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -262,7 +264,13 @@ impl DocumentDirectory {
             byte_revision: 0,
             retained: BTreeSet::new(),
             leases: Leases::default(),
+            kept_originals: Vec::new(),
         }
+    }
+
+    /// Takes any `(destination, kept_path)` pairs created while settling interrupted publishes (ED-24).
+    pub fn take_kept_originals(&mut self) -> Vec<(PathBuf, PathBuf)> {
+        std::mem::take(&mut self.kept_originals)
     }
 
     pub fn create(
@@ -1379,15 +1387,31 @@ impl DocumentDirectory {
                 };
             publication::settle(record, baseline, expected).ok()
         };
-        let left: Vec<PendingPublish> = unsettled
-            .iter()
-            .filter(|record| settle(record, record.baseline.as_deref(), false).is_none())
-            .cloned()
-            .collect();
+        let mut kept_originals = Vec::new();
+        let mut left = Vec::new();
+        for record in &unsettled {
+            match settle(record, record.baseline.as_deref(), false) {
+                Some(settled) => {
+                    for kept in settled.kept_originals {
+                        kept_originals.push((PathBuf::from(&record.destination), kept));
+                    }
+                }
+                None => left.push(record.clone()),
+            }
+        }
         let settled = pending
             .as_ref()
             .map(|pending| settle(pending, manifest.baseline.as_deref(), true));
-        let found = settled.clone().flatten().flatten();
+        if let (Some(pending), Some(Some(settled))) = (&pending, &settled) {
+            for kept in &settled.kept_originals {
+                kept_originals.push((PathBuf::from(&pending.destination), kept.clone()));
+            }
+        }
+        self.kept_originals.extend(kept_originals);
+        let found = settled
+            .as_ref()
+            .and_then(|s| s.as_ref())
+            .and_then(|s| s.witness.clone());
         let direct =
             pending.is_some() && witness::same(found.as_deref(), pending_witness.as_deref());
         let verified = !direct

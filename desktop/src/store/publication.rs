@@ -189,18 +189,27 @@ fn holds_only_staged(temp: &Path, staged: Option<&str>) -> bool {
     }
 }
 
+/// Result of settling an interrupted publish (`settleInterruptedPublish`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settled {
+    pub witness: Option<String>,
+    pub kept_originals: Vec<PathBuf>,
+}
+
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
-/// destination's witness afterwards. `expected` verifies the pending revision's bytes where a rename renumbers
-/// files. Errors while the destination cannot be read, so the record stays for later.
+/// destination's witness afterwards, along with any kept-original files moved beside it (ED-24).
+/// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
+/// destination cannot be read, so the record stays for later.
 pub fn settle(
     record: &PendingPublish,
     baseline: Option<&str>,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
-) -> io::Result<Option<String>> {
+) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
     replace::recover(destination)?;
     let published = record.witness.as_deref();
+    let mut kept_originals = Vec::new();
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
         let ours = temp.parent() == destination.parent()
             && temp
@@ -220,7 +229,7 @@ pub fn settle(
                         fsio::remove(temp)?;
                     }
                     Err(_) => {
-                        keep_original_beside(temp, destination)?;
+                        kept_originals.push(keep_original_beside(temp, destination)?);
                     }
                 }
             }
@@ -237,11 +246,17 @@ pub fn settle(
         }
     }
     let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    settle_displaced(destination, baseline, installed, None)?;
+    if let Some(kept) = settle_displaced(destination, baseline, installed, None)? {
+        kept_originals.push(kept);
+    }
     let last = witness::path_fact(destination)?;
-    Ok(match renumbered_content {
+    let witness = match renumbered_content {
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
+    };
+    Ok(Settled {
+        witness,
+        kept_originals,
     })
 }
 
