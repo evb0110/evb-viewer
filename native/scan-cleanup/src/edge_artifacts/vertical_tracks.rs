@@ -12,7 +12,7 @@
 
 use crate::domain::source_geometry::{
     encode_ribbon, quantize_left, quantize_right, quantize_row, rasterize_ribbons,
-    ribbon_columns_at, Knot, OwnershipRibbon, MAX_OWNERSHIP_RIBBONS, MAX_RIBBON_KNOTS,
+    ribbon_columns_at, Knot, OwnershipRibbon, MAX_RIBBON_KNOTS,
 };
 use scan_primitives::{
     morphology::{close, reconstruct_binary},
@@ -65,6 +65,11 @@ const MIN_RIBBON_PIECE_MM: f64 = 1.0;
 const DEFAULT_X_HEIGHT_MM: f64 = 2.0;
 /// The shortest piece of a dash chain, absolutely and in x-heights.
 const MIN_DASH_MM: f64 = 4.0;
+/// Physical x-heights of type in which the outer zones trust the declared
+/// resolution.
+const ZONE_X_HEIGHT_MM: (f64, f64) = (0.7, 5.0);
+/// Track ribbons kept beside the outer zones; together they fit the record.
+const MAX_TRACK_RIBBONS: usize = 4;
 const DASH_X_HEIGHTS: f64 = 2.5;
 
 /// Paper luminance from the 90th percentile of fixed tiles, interpolated
@@ -638,14 +643,84 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             }
         }
     }
+    // An outer acquisition zone owns its side whole, so a track ribbon inside
+    // it adds nothing and the zones always keep their places under the cap.
+    let zones = outer_zones(search, &scale, &components, color_model.as_ref(), &ribbons);
+    let inside = |zone: &[Knot], knots: &[Knot]| {
+        let (first, last) = (zone[0], zone[zone.len() - 1]);
+        knots.iter().all(|knot| {
+            knot.left >= first.left
+                && knot.right <= first.right
+                && knot.y >= first.y
+                && knot.y <= last.y
+        })
+    };
+    ribbons.retain(|(_, knots)| !zones.iter().any(|zone| inside(zone, knots)));
     ribbons.sort_by(|a, b| b.0.total_cmp(&a.0));
-    ribbons.truncate(MAX_OWNERSHIP_RIBBONS);
-    let mut ribbons: Vec<Vec<Knot>> = ribbons.into_iter().map(|(_, knots)| knots).collect();
+    ribbons.truncate(MAX_TRACK_RIBBONS);
+    let mut ribbons: Vec<Vec<Knot>> = zones
+        .into_iter()
+        .chain(ribbons.into_iter().map(|(_, knots)| knots))
+        .collect();
     ribbons.sort_by_key(|knots| (knots[0].y, knots[0].left));
     VerticalOwnership {
         ribbons,
         track_support,
     }
+}
+
+/// The outer acquisition zone of each side as one ribbon: the outer sides of
+/// the leaves first, then head and tail, where the side zones and binding
+/// tracks cross.
+fn outer_zones(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    components: &ComponentMap,
+    color_model: Option<&PaperColorModel>,
+    tracks: &[(f64, Vec<Knot>)],
+) -> Vec<Vec<Knot>> {
+    use outer_zone::{outer_zone, Side};
+    // The zone measures physical structures in millimetres. A page whose own
+    // type measures an implausible x-height has a wrong declared resolution,
+    // and then no millimetre on it can be trusted.
+    if search.x_height_px.is_some_and(|x_height| {
+        !(ZONE_X_HEIGHT_MM.0..=ZONE_X_HEIGHT_MM.1).contains(&(x_height / scale.px_per_mm))
+    }) {
+        return Vec::new();
+    }
+    let width = search.raw.width();
+    let (left, right) = sheet_horizontal_bounds(search.raw);
+    let (top, bottom) = sheet_vertical_bounds(search.raw);
+    if right <= left || bottom <= top {
+        return Vec::new();
+    }
+    let sheet = (left, right, top, bottom);
+    let unauthored = vec![false; components.components().len() + 1];
+    let fit = |(x0, x1, y0, y1): (usize, usize, usize, usize)| {
+        let rows = [(y0, x0, x1), (y1 - 1, x0, x1)];
+        fit_knots(search, color_model, components, &unauthored, &rows).ok()
+    };
+    let sides: Vec<(usize, usize, usize, usize)> = [Side::Left, Side::Right]
+        .into_iter()
+        .zip(search.outer_sides)
+        .filter(|&(_, outer)| outer)
+        .filter_map(|(side, _)| outer_zone(search, scale, components, sheet, side, &[]))
+        .collect();
+    let column = |value: u16| (f64::from(value) / f64::from(u16::MAX) * width as f64) as usize;
+    let mut crossing: Vec<(usize, usize)> = sides.iter().map(|zone| (zone.0, zone.1)).collect();
+    crossing.extend(tracks.iter().map(|(_, knots)| {
+        let low = knots.iter().map(|knot| knot.left).min().unwrap_or(0);
+        let high = knots.iter().map(|knot| knot.right).max().unwrap_or(0);
+        (column(low), column(high) + 1)
+    }));
+    let ends = [Side::Top, Side::Bottom]
+        .into_iter()
+        .filter_map(|side| outer_zone(search, scale, components, sheet, side, &crossing));
+    sides
+        .into_iter()
+        .chain(ends.collect::<Vec<_>>())
+        .filter_map(fit)
+        .collect()
 }
 
 fn corridors(search: &TrackSearch<'_>, scale: &Scale) -> Vec<(usize, usize, TrackKind)> {
@@ -2377,6 +2452,9 @@ fn fit_knots(
     }
     Ok(knots)
 }
+
+#[path = "outer_zone.rs"]
+mod outer_zone;
 
 #[cfg(test)]
 #[path = "vertical_tracks_tests.rs"]
