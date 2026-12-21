@@ -4064,6 +4064,9 @@ impl Viewer {
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
+        if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
+            items.push(print_warning);
+        }
         items
     }
 

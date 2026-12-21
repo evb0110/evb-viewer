@@ -2102,4 +2102,42 @@ mod tests {
         cx.update(|window, cx| field.update(cx, |field, cx| field.undo(&Undo, window, cx)));
         assert_eq!(text(&field, cx), "ab");
     }
+
+    #[gpui::test]
+    fn inline_search_clear_preserves_bare_style_and_horizontal_scroll(cx: &mut TestAppContext) {
+        let (field, cx) = cx
+            .add_window_view(|_, cx| Field::inline_search("first query", "Search".to_owned(), cx));
+        let before = cx.update(|_, cx| {
+            let f = field.read(cx);
+            (f.bare, f.font_size, f.line_height)
+        });
+        assert!(before.0, "inline_search must start bare");
+
+        // R12.2: clearing an inline search field must preserve its bare/inline
+        // style so the next long query keeps scrolling horizontally inside the
+        // wrapper frame instead of reverting to boxed 20px mode.
+        cx.update(|_, cx| field.update(cx, |f, cx| f.clear_text(cx)));
+        let after = cx.update(|_, cx| {
+            let f = field.read(cx);
+            (f.bare, f.font_size, f.line_height, f.text().to_owned())
+        });
+        assert_eq!(after.0, before.0, "clear_text must preserve bare mode");
+        assert_eq!(after.1, before.1, "clear_text must preserve font_size");
+        assert_eq!(after.2, before.2, "clear_text must preserve line_height");
+        assert!(after.3.is_empty());
+
+        let long_query = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let scroll_x = cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, long_query, window, cx);
+                let layout = f.layout(window);
+                let narrow = Bounds::new(point(px(0.), px(0.)), size(px(120.), px(20.)));
+                f.horizontal_scroll(&layout, narrow)
+            })
+        });
+        assert!(
+            scroll_x > 0.0,
+            "a long query typed after clear_text must still scroll horizontally (got {scroll_x})"
+        );
+    }
 }

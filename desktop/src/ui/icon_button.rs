@@ -462,4 +462,21 @@ mod tests {
         });
         assert_eq!(clicks.get(), 0);
     }
+
+    #[test]
+    fn migrated_surfaces_route_icon_only_controls_through_ui_icon_button() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for rel in [
+            "workspace/window.rs",
+            "viewport/bookmarks.rs",
+            "viewport/thumbnails.rs",
+            "assistant/panel.rs",
+        ] {
+            let source = std::fs::read_to_string(root.join(rel)).unwrap();
+            assert!(
+                source.contains("IconButton::"),
+                "{rel} must use ui::IconButton for icon-only controls"
+            );
+        }
+    }
 }
