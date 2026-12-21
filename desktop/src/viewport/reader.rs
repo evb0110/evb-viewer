@@ -43,7 +43,17 @@ pub(super) const INERT_PID: u32 = u32::MAX;
 impl Readers {
     /// A revision the source and destination windows can join without starting the engine.
     #[cfg(test)]
-    pub(crate) fn inert_pdf(&self, path: std::path::PathBuf, pages: Vec<PageBox>) -> super::Opened {
+    pub(crate) fn inert_pdf(&self, path: std::path::PathBuf, page: PageBox) -> super::Opened {
+        self.inert_pdf_pages(path, vec![page])
+    }
+
+    /// `inert_pdf` with these pages.
+    #[cfg(test)]
+    pub(crate) fn inert_pdf_pages(
+        &self,
+        path: std::path::PathBuf,
+        pages: Vec<PageBox>,
+    ) -> super::Opened {
         let grant = Grant::acquire(path.clone()).unwrap();
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut reader = Reader::inert(grant, pages);

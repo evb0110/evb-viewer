@@ -1802,7 +1802,7 @@ pub(super) mod tests {
         let opened = cx.update(|cx| {
             cx.global::<session::Session>()
                 .readers
-                .inert_pdf(path.clone(), vec![PAGE; 4])
+                .inert_pdf_pages(path.clone(), vec![PAGE; 4])
         });
         let revision = crate::engine::file_revision(&path).unwrap();
         let grant = opened.grant().clone();
