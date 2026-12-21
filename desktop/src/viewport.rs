@@ -2941,7 +2941,8 @@ impl Render for Viewer {
                     )
                 },
             )
-            .children(style_strip);
+            .children(style_strip)
+            .children(self.note_window(cx));
         div()
             .id("viewer")
             .when(!reading, |view| {

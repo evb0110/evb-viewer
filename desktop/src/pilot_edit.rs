@@ -336,6 +336,10 @@ impl NoteDraft {
         self.base.kind == Kind::TextMarkup
     }
 
+    pub(crate) fn marker(&self) -> Option<geometry::Rect> {
+        kinds::bounds(&self.base)
+    }
+
     pub fn page(&self) -> usize {
         self.base.page_index as usize + 1
     }
