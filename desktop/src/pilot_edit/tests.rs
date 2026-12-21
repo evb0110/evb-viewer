@@ -395,7 +395,24 @@ fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
 }
 
 #[test]
-fn drafts_wait_for_the_read_of_the_bytes() {
+fn annotation_import_keeps_a_new_stroke_over_an_identical_saved_stroke() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let id = edits
+        .ink(0, &[vec![[0.1, 0.2], [0.2, 0.3]]], "#123456", 2., 1.)
+        .unwrap();
+    let mut saved = edits.get(&id).unwrap().clone();
+    saved.identity.id = "saved".into();
+    saved.identity.pdf_ref = Some("22 0 R".into());
+    saved.persisted_revision = 0;
+    edits.import(vec![saved], "rev-1").unwrap();
+    assert_eq!(edits.live().count(), 2);
+    assert!(edits.undo());
+    assert_eq!(edits.live().next().unwrap().identity.id, "saved");
+    assert!(!edits.dirty());
+}
+
+#[test]
+fn fresh_markup_keeps_the_same_checkpoint_across_the_first_read() {
     let root = store::testing::scratch("drafts-wait");
     let source = root.join("source.pdf");
     std::fs::write(&source, b"%PDF-1.7\n% source\n%%EOF\n").unwrap();
@@ -410,15 +427,14 @@ fn drafts_wait_for_the_read_of_the_bytes() {
     edits
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
-    assert!(
-        edits.directory_id().is_none(),
-        "no checkpoint before the read"
-    );
+    let directory = edits
+        .directory_id()
+        .expect("a new edit is recoverable immediately");
     edits.import(Vec::new(), "1").unwrap();
     edits
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
-    assert!(edits.directory_id().is_some());
+    assert_eq!(edits.directory_id(), Some(directory));
     edits.retire(true).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

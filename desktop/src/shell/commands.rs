@@ -217,6 +217,8 @@ pub struct Focus {
     pub document: Option<u64>,
     pub pdf: bool,
     pub editable: bool,
+    /// A new annotation may be made while the original PDF is being read.
+    pub can_annotate: bool,
     pub has_selection: bool,
     pub has_path: bool,
     /// An annotation is selected in the document (M17).
@@ -571,6 +573,7 @@ impl Action {
         use Command::*;
         let open = focus.document.is_some();
         let editing = focus.editable && !focus.composing;
+        let annotating = (focus.editable || focus.can_annotate) && !focus.composing;
         let selected = match self {
             Reader(Fullscreen) => focus.fullscreen,
             Reader(ContinuousScroll) => focus.continuous,
@@ -616,14 +619,16 @@ impl Action {
             | RotateLeft
             | RotateRight => (open, !focus.composing),
             Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
-            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => (focus.pdf, editing),
-            DeleteAnnotation => (focus.pdf, editing && focus.annotation),
+            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
+                (focus.pdf, annotating)
+            }
+            DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
             Copy => (open, !focus.composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),
             SelectAll => (focus.pdf, !focus.composing),
             Find => (open, !focus.composing),
-            Reader(Undo) => (focus.pdf, editing && focus.undo),
-            Reader(Redo) => (focus.pdf, editing && focus.redo),
+            Reader(Undo) => (focus.pdf, annotating && focus.undo),
+            Reader(Redo) => (focus.pdf, annotating && focus.redo),
             // An unsaved output can be published even when the reader's first open failed.
             Reader(SaveAs) if !open && focus.dirty => (true, !focus.saving),
             // C4 second review: Save As is enabled for a clean PDF as well as a dirty one.

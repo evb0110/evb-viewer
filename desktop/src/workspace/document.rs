@@ -10,6 +10,7 @@ use super::session;
 use crate::{
     application::grant::Grant,
     engine::Error,
+    jobs::Stop,
     pilot_edit::{AnnotationInventory, NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
     store::{fsio, lease::ReadLease},
 };
@@ -62,8 +63,8 @@ pub struct SharedDocument {
     drafts: Drafts,
     persist: bool,
     /// The read of the bytes' annotations is running.
-    importing: bool,
-    /// Total page count of the opened bytes, used to bound background annotation import (ED-36).
+    importing: Option<Stop>,
+    /// Page count already available when the reader opens the PDF.
     total_pages: usize,
     /// Completeness of the background annotation inventory once settled (ED-36).
     inventory: Option<AnnotationInventory>,
@@ -138,7 +139,7 @@ impl SharedDocument {
             notes: NoteDrafts::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
-            importing: false,
+            importing: None,
             total_pages: 0,
             inventory: None,
             ocr: Default::default(),
@@ -157,9 +158,14 @@ impl SharedDocument {
         self.failed_save.is_some()
     }
 
-    /// Sets the document's page count so bounded background annotation import can cap page scans (ED-36).
+    /// The catalog and inventory use the page count the reader opened.
     pub fn set_total_pages(&mut self, pages: usize) {
         self.total_pages = pages;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_inventory(&mut self, inventory: AnnotationInventory) {
+        self.inventory = Some(inventory);
     }
 
     /// Completeness of the background annotation inventory, once settled (ED-36).
@@ -167,28 +173,55 @@ impl SharedDocument {
         self.inventory.as_ref()
     }
 
-    /// Reads the annotations of the bytes the views show into the history, once, on a worker. Edits and
-    /// draft writes wait until it succeeds; after a failed read the document stays read-only, and the
-    /// drafts a crash left stay as they are.
+    pub fn importing_annotations(&self) -> bool {
+        self.importing.is_some()
+    }
+
+    pub fn cancel_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(stop) = self.importing.take() {
+            stop.stop();
+            self.inventory = Some(AnnotationInventory::interrupted(
+                self.total_pages,
+                crate::pilot_edit::InventoryOmission::Cancelled,
+            ));
+            self.settle_flushes();
+            cx.notify();
+        }
+    }
+
+    /// One whole-document read, shared by the linked views. Apply it to the
+    /// live history so creations and undo during the read remain in it.
     pub fn import(&mut self, cx: &mut Context<Self>) {
-        if self.importing || self.edits.as_ref().is_none_or(PilotEdit::ready) {
+        if self.importing.is_some() || self.edits.as_ref().is_none_or(PilotEdit::ready) {
             return;
         }
-        self.importing = true;
+        let stop = Stop::default();
+        self.importing = Some(stop.clone());
+        self.inventory = None;
         let path = self.view_path();
+        let lease = self.lease();
         let generation = self.generation;
         let total_pages = self.total_pages;
+        let owner = self.key;
+        let worker = stop.clone();
         let task = cx.background_executor().spawn(async move {
-            // Labels, bookmarks and the opening page come with the annotations (M18); an
-            // unreadable catalog leaves them unreadable, never written.
-            let metadata = PilotEdit::read_metadata(&path).unwrap_or_default();
-            PilotEdit::read_annotations_bounded(&path, total_pages)
-                .map(|(entities, inventory)| (entities, inventory, metadata))
+            let _lease = lease;
+            crate::pilot_edit::kinds::read_inventory(
+                &path,
+                total_pages,
+                owner,
+                &worker,
+                crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+            )
         });
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let read = task.await;
+            if stop.stopped() {
+                return;
+            }
             let _ = this.update(cx, |document, cx| {
-                document.importing = false;
+                document.importing = None;
                 // A Save changed the bytes meanwhile: read the new ones.
                 if document.generation != generation {
                     document.import(cx);
@@ -198,40 +231,29 @@ impl SharedDocument {
                 let Some(edits) = document.edits.as_mut() else {
                     return;
                 };
-                let (entities, inventory, metadata) = match read {
-                    Ok(read) => read,
+                let result = read.and_then(|(entities, inventory, metadata)| {
+                    let count = entities.len();
+                    edits.import(entities, &revision)?;
+                    edits.set_untitled(cx.global::<crate::shell::settings::Settings>()
+                        .active.strings.text("bookmarks.untitled"));
+                    edits.import_metadata(metadata);
+                    Ok((count, inventory))
+                });
+                let (count, inventory) = match result {
+                    Ok(applied) => applied,
                     Err(error) => {
-                        document.inventory = Some(AnnotationInventory::document_parse_failure(
-                            document.total_pages,
+                        document.inventory = Some(AnnotationInventory::interrupted(
+                            document.total_pages, crate::pilot_edit::InventoryOmission::DocumentParseFailure,
                         ));
                         session::log(
                             serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
                             cx,
                         );
+                        document.settle_flushes();
                         cx.notify();
                         return;
                     }
                 };
-                let count = entities.len();
-                let untitled = cx
-                    .global::<crate::shell::settings::Settings>()
-                    .active
-                    .strings
-                    .text("bookmarks.untitled")
-                    .to_owned();
-                edits.set_untitled(&untitled);
-                edits.import_metadata(metadata);
-                if let Err(error) = edits.import(entities, &revision) {
-                    document.inventory = Some(AnnotationInventory::document_parse_failure(
-                        document.total_pages,
-                    ));
-                    session::log(
-                        serde_json::json!({"event": "annotations-refused", "code": error.code}),
-                        cx,
-                    );
-                    cx.notify();
-                    return;
-                }
                 let inv_json = inventory.to_json();
                 document.inventory = Some(inventory);
                 session::log(
@@ -318,6 +340,7 @@ impl SharedDocument {
     pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
+            self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
             self.flush_scan_preferences_sync(cx);
@@ -346,6 +369,7 @@ impl SharedDocument {
     /// Retires explicitly discarded unsaved edits right before an irrevocable
     /// update restart so the reopened tab comes back clean from disk.
     pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
+        self.cancel_import(cx);
         self.ocr.cancel();
         self.scan.stop_all();
         self.drafts.reset();
@@ -457,7 +481,23 @@ impl SharedDocument {
         if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
             return;
         }
-        let written = self.drafts.failure.is_none();
+        // The old crash checkpoint stays intact until its working baseline
+        // arrives. Never acknowledge a newer composition as already stored.
+        let deferred = self.persist
+            && self.edits.as_ref().is_some_and(|edits| {
+                edits.recovering_drafts()
+                    && self
+                        .drafts
+                        .stored
+                        .as_ref()
+                        .is_none_or(|(generation, notes)| {
+                            *generation != edits.generation() || *notes != self.notes
+                        })
+            });
+        if deferred && self.importing.is_some() {
+            return;
+        }
+        let written = !deferred && self.drafts.failure.is_none();
         for flush in self.drafts.flushes.drain(..) {
             let _ = flush.send(written);
         }
@@ -474,7 +514,7 @@ impl SharedDocument {
         };
         // A save writes a frozen revision. Only its settlement knows the
         // working revision the next set of drafts belongs to.
-        if !self.persist || self.saving || self.paging {
+        if !self.persist || self.saving || self.paging || edits.recovering_drafts() {
             return;
         }
         // Even a return to the previous text needs a follow-up when an
@@ -550,6 +590,14 @@ impl SharedDocument {
             return Some(Err(Error::new(
                 "unprotected",
                 "Saving removes this PDF's password protection.",
+            )));
+        }
+        if self.importing.is_some()
+            || (self.inventory.is_some() && self.edits.as_ref().is_some_and(|edits| !edits.ready()))
+        {
+            return Some(Err(Error::new(
+                "busy",
+                "Finish reading the annotations before saving.",
             )));
         }
         if self.ocr.applying() || self.correcting || self.paging {

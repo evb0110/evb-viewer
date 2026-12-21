@@ -1000,9 +1000,14 @@ impl AnnotationStore {
                         let mut buckets: HashMap<String, BTreeSet<String>> = HashMap::new();
                         for id in &scoped {
                             let current = &self.entities[id];
+                            // A shape drawn while opening belongs to its own
+                            // command, even if the PDF has the same geometry.
+                            let new_stroke =
+                                !self.read_whole_document && self.retained.contains_key(id);
+                            let rebind_shape = current.kind == Kind::Shape && !new_stroke;
                             if current.deleted
                                 || indices.contains_key(id)
-                                || !(current.persisted_revision >= 0 || current.kind == Kind::Shape)
+                                || (current.persisted_revision < 0 && !rebind_shape)
                             {
                                 continue;
                             }

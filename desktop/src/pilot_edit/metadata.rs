@@ -11,8 +11,15 @@ use std::{path::Path, sync::Arc};
 /// The engine's catalog read of the `total`-page PDF at `path`; runs the engine, so call it on a worker.
 pub(super) fn read(path: &Path, total: u32) -> Result<Metadata, Error> {
     let scratch = Scratch::create()?;
-    let job = json!({"kind": "pdf-operation", "options": {"operation": "readCatalog"}});
-    let report = engine::run(&[path], &scratch, job)?.report;
+    let report = engine::run(&[path], &scratch, catalog_job())?.report;
+    from_report(&report, total)
+}
+
+pub(super) fn catalog_job() -> Value {
+    json!({"kind": "pdf-operation", "options": {"operation": "readCatalog"}})
+}
+
+pub(super) fn from_report(report: &Value, total: u32) -> Result<Metadata, Error> {
     match &report["data"] {
         Value::Object(_) => Ok(Metadata::from_catalog(&report["data"], total)),
         _ => Err(Error::new("protocol", "Malformed catalog read")),
@@ -20,12 +27,6 @@ pub(super) fn read(path: &Path, total: u32) -> Result<Metadata, Error> {
 }
 
 impl PilotEdit {
-    /// Reads the metadata of the bytes at `path`; runs the engine, so call it on a worker.
-    pub fn read_metadata(path: &Path) -> Result<Metadata, Error> {
-        let total = engine::read_page_sizes(path)?.page_count;
-        read(path, total)
-    }
-
     /// Takes the metadata read of the bytes the views show, beside `import` of their annotations.
     pub fn import_metadata(&mut self, read: Metadata) {
         self.history.read_metadata(read, self.unpublished);

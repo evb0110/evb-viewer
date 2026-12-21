@@ -385,6 +385,13 @@ impl Viewer {
             .is_some_and(PilotEdit::editable)
     }
 
+    pub(super) fn can_annotate(&self) -> bool {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .is_some_and(PilotEdit::can_annotate)
+    }
+
     pub(super) fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {
         let document = self.document.as_ref()?;
         Some((document, document.edits.clone()?))
@@ -608,7 +615,7 @@ impl Viewer {
 
     /// Arms `tool` for the next press on a page, or disarms it when it is armed.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if self.editor.blocked() || !self.editable() {
+        if self.editor.blocked() || !self.can_annotate() {
             return;
         }
         self.hand = false;

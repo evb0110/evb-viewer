@@ -116,6 +116,65 @@ fn electron_capture_replays_into_one_highlight_and_an_uncommitted_field() {
 }
 
 #[test]
+fn annotation_import_checkpoints_new_ink_without_overwriting_recovery() {
+    let root = scratch("pending-read");
+    let source = root.join("book.pdf");
+    fs::write(&source, b"%PDF-1.7\n% fixture\n%%EOF\n").unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    let permit = Arc::new(());
+    let stroke = edits
+        .ink(0, &[vec![[0.1, 0.1], [0.3, 0.3]]], "#123456", 2., 1.)
+        .unwrap();
+    edits
+        .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
+        .unwrap();
+    let id = edits
+        .directory_id()
+        .expect("ink is durable during the first read");
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let original = directory.state().drafts.unwrap();
+    let (mut edits, notes) =
+        PilotEdit::recover(source, &store, directory, "tab", |_| Some(page(0))).unwrap();
+    assert!(edits.get(&stroke).is_some());
+    let second = edits
+        .ink(0, &[vec![[0.7, 0.4], [0.9, 0.6]]], "#abcdef", 3., 1.)
+        .unwrap();
+    edits
+        .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    assert_eq!(
+        edits
+            .document
+            .directory
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .state()
+            .drafts,
+        Some(original)
+    );
+    edits.import(Vec::new(), &revision).unwrap();
+    assert!(edits.get(&stroke).is_some());
+    assert!(edits.get(&second).is_some());
+    edits
+        .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    let source = edits.source();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (reopened, _) =
+        PilotEdit::recover(source, &store, directory, "tab", |_| Some(page(0))).unwrap();
+    assert!(reopened.get(&stroke).is_some());
+    assert!(reopened.get(&second).is_some());
+    drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn first_write_names_the_new_directory_and_reopens_linked_compositions_once() {
     let root = scratch("new-drafts");
     let source = root.join("book.pdf");

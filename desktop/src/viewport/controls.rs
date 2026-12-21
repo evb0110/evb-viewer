@@ -480,6 +480,7 @@ impl Viewer {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
+            can_annotate: self.can_annotate(),
             has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),

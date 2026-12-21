@@ -160,7 +160,7 @@ fn failed(op: &PageOp, error: impl std::fmt::Display) -> Error {
 impl PilotEdit {
     /// Whether an edit may start now: the bytes' annotations are read and no page operation runs.
     pub fn editable(&self) -> bool {
-        self.imported && !self.paging
+        self.ready() && !self.paging
     }
 
     /// Holds every edit while a page operation runs: the read of its result replaces the live state.
@@ -183,7 +183,7 @@ impl PilotEdit {
         revision: &str,
         pages: Arc<[PageBox]>,
     ) -> Result<PageTicket, Error> {
-        if !self.imported {
+        if !self.ready() {
             return Err(failed(
                 &op,
                 "The document's annotations are still being read",

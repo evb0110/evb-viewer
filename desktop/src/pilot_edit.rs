@@ -41,9 +41,7 @@ pub(crate) mod kinds;
 mod ocr;
 pub mod optimize;
 mod original_labels;
-pub use kinds::{
-    AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_SCAN_PAGES,
-};
+pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
@@ -175,6 +173,15 @@ impl Slot {
     }
 }
 
+/// A fresh open can checkpoint new annotations immediately. A recovered
+/// draft needs its original working baseline before we can replace it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Baseline {
+    Fresh,
+    Recovering,
+    Ready,
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -192,8 +199,7 @@ pub struct PilotEdit {
     shaped: HashMap<String, String>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
-    /// The bytes' annotations are in the history; editing waits for them.
-    imported: bool,
+    baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
     /// A page operation runs: editing waits for its result (M18).
@@ -464,7 +470,7 @@ impl PilotEdit {
             appearances: HashMap::new(),
             shaped: HashMap::new(),
             generation: 0,
-            imported: false,
+            baseline: Baseline::Fresh,
             bytes: 0,
             paging: false,
             moved: None,
@@ -484,23 +490,19 @@ impl PilotEdit {
         kinds::read(path)
     }
 
-    /// Reads annotations on a background worker with ED-36 page and record bounds so large
-    /// documents finish promptly and report incomplete inventory when capped.
-    pub fn read_annotations_bounded(
-        path: &Path,
-        total_pages: usize,
-    ) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
-        kinds::read_bounded(
-            path,
-            total_pages,
-            MAX_ANNOTATION_SCAN_PAGES,
-            MAX_ANNOTATION_RECORDS,
-        )
+    /// Publishing and page operations require the inventory of the original bytes.
+    pub fn ready(&self) -> bool {
+        self.baseline == Baseline::Ready
     }
 
-    /// Whether the bytes' annotations have been read into the history, so editing can start.
-    pub fn ready(&self) -> bool {
-        self.imported
+    pub fn recovering_drafts(&self) -> bool {
+        self.baseline == Baseline::Recovering
+    }
+
+    /// New annotations have their own identities and can join the history
+    /// before the first read. A page operation replaces the current pages.
+    pub fn can_annotate(&self) -> bool {
+        !self.paging
     }
 
     /// Takes the read of the bytes at byte revision `revision`: their annotations become the saved baseline
@@ -511,7 +513,7 @@ impl PilotEdit {
         self.history
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
-        self.imported = true;
+        self.baseline = Baseline::Ready;
         self.generation += 1;
         Ok(())
     }
@@ -529,6 +531,7 @@ impl PilotEdit {
         edits.unpublished = directory.snapshot().needs_publication();
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.state().drafts {
+            edits.baseline = Baseline::Recovering;
             let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
                 && drafts["annotationRecovery"]["payload"]["native"] == 1
             {
@@ -1332,7 +1335,7 @@ impl PilotEdit {
         // cannot put consumed edits back or recreate a discarded directory.
         // Before the bytes' read, a recovered change has no working baseline to
         // name its fields against: the drafts on disk stay until then.
-        if permit.strong_count() == 0 || !self.imported {
+        if permit.strong_count() == 0 || self.recovering_drafts() {
             return Ok(());
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
