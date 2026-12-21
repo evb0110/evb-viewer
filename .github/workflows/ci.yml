@@ -121,6 +121,9 @@ jobs:
       rust_proved_shards: ${{ steps.classify.outputs.rust_proved_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
       desktop_crates: ${{ steps.classify.outputs.desktop_crates }}
+      desktop_scope: ${{ steps.classify.outputs.desktop_scope }}
+      desktop_matrix: ${{ steps.classify.outputs.desktop_matrix }}
+      desktop_windows_exe: ${{ steps.classify.outputs.desktop_windows_exe }}
       reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
       reused_baseline_attempt: ${{ steps.classify.outputs.reused_baseline_attempt }}
       reused_baseline_wasm_attempt: ${{ steps.classify.outputs.reused_baseline_wasm_attempt }}
@@ -232,6 +235,8 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          PR_BODY: ${{ github.event_name == 'pull_request' && github.event.pull_request.body || '' }}
+          PR_LABELS_JSON: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
@@ -1063,26 +1068,21 @@ jobs:
 
   # The native desktop client, EVB Viewer Next (desktop/, docs/gpui-migration.md).
   # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
-  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. Debug checks and
-  # unit tests run across all 3 desktop OSes here while the Windows release exe
-  # builds in parallel in desktop_native_windows_exe; full thin-LTO release
-  # builds for all 5 targets run nightly in ci-nightly.yml and in release.yml.
+  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. Platform-neutral
+  # PRs run full Linux fmt/clippy/tests plus a fast cached Windows cargo check
+  # (no link/exe); platform-sensitive PRs, [all-desktop-os] PRs, and every main
+  # push run all 3 desktop OSes plus desktop_native_windows_exe. Full thin-LTO
+  # release builds for all 5 targets run nightly in ci-nightly.yml and release.yml.
   desktop_native:
-    name: Desktop Native (${{ matrix.target }})
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    name: ${{ matrix.label }}
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && fromJSON(needs.changed_areas.outputs.desktop_matrix)[0] != null }}
     needs: changed_areas
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: macos-15
-            target: aarch64-apple-darwin
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
+        include: ${{ fromJSON(needs.changed_areas.outputs.desktop_matrix) }}
     defaults:
       run:
         shell: bash
@@ -1185,16 +1185,31 @@ jobs:
           workspaces: desktop -> target
           shared-key: desktop-native-debug-v2-${{ matrix.target }}
           cache-all-crates: 'true'
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.mode == 'full' }}
 
       - name: Resolve locked dependencies offline
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
+      - name: Cross-platform compile check
+        if: ${{ matrix.mode == 'check' }}
+        env:
+          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
+        run: |
+          pkg_args=()
+          while IFS= read -r crate; do
+            [ -n "$crate" ] && pkg_args+=(-p "$crate")
+          done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
+          if ((${#pkg_args[@]} == 0)); then
+            pkg_args=(--workspace)
+          fi
+          cargo check --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets
+
       - name: Formatting
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ runner.os == 'Linux' && matrix.mode == 'full' }}
         run: cargo fmt --check
 
       - name: Clippy
+        if: ${{ matrix.mode == 'full' }}
         env:
           DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
         run: |
@@ -1208,6 +1223,7 @@ jobs:
           cargo clippy --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets -- -D warnings
 
       - name: Tests
+        if: ${{ matrix.mode == 'full' }}
         env:
           DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
         run: |
@@ -1221,15 +1237,17 @@ jobs:
           cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
 
       - name: D09 dependency tree report
-        if: ${{ matrix.target != 'x86_64-pc-windows-msvc' }}
+        if: ${{ matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc' }}
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
 
-  # Runs in parallel with desktop_native so Windows D25 behaviour runs on
-  # bgk-win11 keep the CI-built exe artifact without putting a serial release
-  # compile on top of clippy and unit tests.
+  # Runs in parallel with desktop_native on main, platform-sensitive PRs, and
+  # neutral PRs carrying the `windows-exe` / `all-desktop-os` label or
+  # `[windows-exe]` / `[all-desktop-os]` body marker so Windows D25 behaviour
+  # checks on bgk-win11 keep the CI-built exe artifact without putting a serial
+  # release compile on top of clippy and unit tests.
   desktop_native_windows_exe:
     name: Desktop Native Windows Exe
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.desktop_windows_exe == 'true' }}
     needs: changed_areas
     runs-on: windows-2022
     timeout-minutes: 30
@@ -2376,6 +2394,7 @@ jobs:
           LANES_JSON: ${{ needs.changed_areas.outputs.lanes }}
           BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
           RUST_SHARDS_JSON: ${{ needs.rust.result == 'success' && needs.changed_areas.outputs.rust_shards || '[]' }}
+          DESKTOP_SCOPE: ${{ needs.changed_areas.outputs.desktop_scope }}
           REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
           REUSED_WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt }}
           NEEDS_JSON: ${{ toJSON(needs) }}
@@ -2392,7 +2411,10 @@ jobs:
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {
               passed.add("browser_integration");
             }
-            if (needs.desktop_native?.result === "success" && needs.desktop_native_windows_exe?.result !== "success") {
+            if (
+              needs.desktop_native?.result === "success" &&
+              (process.env.DESKTOP_SCOPE !== "full" || needs.desktop_native_windows_exe?.result !== "success")
+            ) {
               passed.delete("desktop_native");
             }
             if (process.env.REUSED_BASELINE === "true") {

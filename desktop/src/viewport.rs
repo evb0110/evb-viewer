@@ -76,7 +76,7 @@ use std::{
 
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
 /// and 2, so the page area starts on the device grid.
-const TOOLBAR: f32 = 40.0;
+const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
 /// Continuous pixel-wheel and pinch gestures wait this long after the last
 /// update before requesting tiles at the new scale (coalesces 60-120 Hz
 /// gesture streams without delaying discrete wheel steps).
@@ -382,6 +382,9 @@ impl Opened {
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
         let path = grant.path.clone();
+        if grant.is_empty() && !djvu::is_djvu(&path) {
+            return Err(Error::new("empty-pdf", "PDF is empty"));
+        }
         // Pin the session to the length and modification time at open.
         // The engine fences its open handle on the same pair.
         let revision = engine::file_revision(&path)?;
@@ -425,7 +428,8 @@ impl Opened {
                     }
                     None => {
                         drop(session);
-                        let sizes = engine::read_page_sizes(&path)?;
+                        let sizes = engine::read_page_sizes(&path)
+                            .map_err(|error| application::pdf_open_error(&path, error))?;
                         let pages = page_boxes_from_sizes(&sizes);
                         let session = Session::open(path.clone(), revision.clone())?;
                         (None, pages, false, true, session)
@@ -852,8 +856,16 @@ impl Viewer {
                 if self.prepare_open(&error, cx) {
                     return;
                 }
-                self.record(json!({"event": "open-failed", "error": error.to_string()}));
-                self.status = Status::Failed(error.to_string());
+                if self.retained_output() {
+                    // G08: the original failure surface owns Save As and the held document.
+                    self.record(json!({"event": "open-failed", "error": error.to_string()}));
+                    self.status = Status::Failed(error.to_string());
+                } else {
+                    let key =
+                        application::open_error_key(&error.code, self.options.file.as_deref());
+                    self.status = Status::Empty;
+                    self.open_error(key, self.options.file.clone(), cx);
+                }
                 self.open_failed(cx);
                 cx.notify();
                 return;
@@ -3000,6 +3012,7 @@ impl Render for Viewer {
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
         let toolbar = self.header(window, cx);
+        let status_bar = self.status_bar(window, cx);
         let status = self.notice(cx);
         let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
@@ -3316,6 +3329,7 @@ impl Render for Viewer {
                     .child(area)
                     .children(review),
             })
+            .child(status_bar)
             .children(hint)
             .children(modal)
     }

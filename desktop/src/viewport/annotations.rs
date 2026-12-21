@@ -553,7 +553,7 @@ impl Viewer {
         }
         // The figure being dragged out, in its tool's style.
         if let Some(sketch) = &self.editor.sketch
-            && let serde_json::Value::Object(fields) = self.sketch_fields(sketch)
+            && let serde_json::Value::Object(fields) = self.sketch_fields(sketch, cx)
         {
             let preview = Entity {
                 kind: Kind::Shape,
@@ -579,9 +579,13 @@ impl Viewer {
             )
         {
             let placed = Placed { placement, page };
-            let (ink, _) = self.tool_style(crate::shell::commands::Action::Draw);
-            let opacity = self.setting(super::styles::Setting::InkOpacity);
-            let width = self.setting(super::styles::Setting::InkThickness) as f32 * placed.scale();
+            let (ink, opacity) = self.tool_style(crate::shell::commands::Action::Draw, cx);
+            let width = cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .annotation_styles
+                .ink_thickness as f32
+                * placed.scale();
             if let Some(ink) = color(Some(&Value::String(ink.into())), opacity as f32) {
                 let bounds = placement.bounds;
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {

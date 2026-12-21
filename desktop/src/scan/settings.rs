@@ -183,6 +183,104 @@ pub struct Split {
     pub rotation_degrees: u16,
 }
 
+/// One vertex of a manual zone polygon (`NormalizedZonePoint`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZonePoint {
+    pub x_normalized: f64,
+    pub y_normalized: f64,
+}
+
+/// A normalized polygon drawn on the turned page (`NormalizedZonePolygon`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZonePolygon {
+    pub points: Vec<ZonePoint>,
+    pub rotation_degrees: u16,
+}
+
+impl ZonePolygon {
+    pub fn rectangle(x: f64, y: f64, w: f64, h: f64, rotation_degrees: u16) -> Self {
+        let x0 = x.clamp(0.0, 1.0);
+        let y0 = y.clamp(0.0, 1.0);
+        let x1 = (x + w).clamp(0.0, 1.0);
+        let y1 = (y + h).clamp(0.0, 1.0);
+        Self {
+            points: vec![
+                ZonePoint {
+                    x_normalized: x0,
+                    y_normalized: y0,
+                },
+                ZonePoint {
+                    x_normalized: x1,
+                    y_normalized: y0,
+                },
+                ZonePoint {
+                    x_normalized: x1,
+                    y_normalized: y1,
+                },
+                ZonePoint {
+                    x_normalized: x0,
+                    y_normalized: y1,
+                },
+            ],
+            rotation_degrees: rotation_degrees % 360,
+        }
+    }
+
+    /// Axis-aligned bounding box `(x, y, w, h)` in normalized coordinates.
+    pub fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let first = self.points.first()?;
+        let (mut min_x, mut max_x) = (first.x_normalized, first.x_normalized);
+        let (mut min_y, mut max_y) = (first.y_normalized, first.y_normalized);
+        for pt in &self.points[1..] {
+            min_x = min_x.min(pt.x_normalized);
+            max_x = max_x.max(pt.x_normalized);
+            min_y = min_y.min(pt.y_normalized);
+            max_y = max_y.max(pt.y_normalized);
+        }
+        Some((
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        ))
+    }
+}
+
+choice!(
+    /// ScanTailor's three-pass picture mask layer ordering (`PictureZoneLayer`).
+    PictureZoneLayer {
+        Painter2 = "painter2",
+        Eraser1 = "eraser1",
+        Eraser3 = "eraser3",
+    }
+);
+
+/// A picture-preservation or eraser zone (`PictureZone`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureZone {
+    pub polygon: ZonePolygon,
+    pub layer: PictureZoneLayer,
+}
+
+/// Per-page manual picture and background-fill zones (`ManualZones`, PR-S08).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualZones {
+    #[serde(default)]
+    pub picture: Vec<PictureZone>,
+    #[serde(default)]
+    pub fill: Vec<ZonePolygon>,
+}
+
+impl ManualZones {
+    pub fn is_empty(&self) -> bool {
+        self.picture.is_empty() && self.fill.is_empty()
+    }
+}
+
 /// Per-half values (`manualContentBoxes`, `placementOverrides`): absent halves are omitted.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PerHalf<T> {
@@ -227,7 +325,7 @@ impl<T> PerHalf<T> {
 }
 
 /// One page's own choices (`IScanCleanupPageOverride` as `createScanCleanupPageOverride` normalizes it:
-/// empty collections omitted). Picture and fill zones are not offered yet.
+/// empty collections omitted).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageOverride {
@@ -241,6 +339,8 @@ pub struct PageOverride {
     pub output_mode_override: Option<OutputMode>,
     #[serde(default, skip_serializing_if = "PerHalf::is_empty")]
     pub manual_content_boxes: PerHalf<Rect>,
+    #[serde(default, skip_serializing_if = "ManualZones::is_empty")]
+    pub manual_zones: ManualZones,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margins_mm: Option<Margins>,
     #[serde(default, skip_serializing_if = "PerHalf::is_empty")]
@@ -258,6 +358,7 @@ impl Default for PageOverride {
             manual_skew_degrees: None,
             output_mode_override: None,
             manual_content_boxes: PerHalf::default(),
+            manual_zones: ManualZones::default(),
             margins_mm: None,
             placement_overrides: PerHalf::default(),
         }
@@ -270,7 +371,7 @@ impl PageOverride {
     }
 
     /// Turns the page; geometry measured on the old turn no longer applies and is dropped, as the
-    /// codecs refuse a box or a cut whose rotation differs from the page's.
+    /// codecs refuse a box, cut, or zone whose rotation differs from the page's.
     pub fn rotate_to(&mut self, degrees: u16) {
         let degrees = degrees % 360;
         if degrees == self.rotation_degrees {
@@ -280,6 +381,7 @@ impl PageOverride {
         self.manual_split = None;
         self.manual_skew_degrees = None;
         self.manual_content_boxes = PerHalf::default();
+        self.manual_zones = ManualZones::default();
     }
 
     fn detection_signature(&self) -> Value {
@@ -288,7 +390,7 @@ impl PageOverride {
             "rotationDegrees": self.rotation_degrees,
             "manualSplit": self.manual_split,
             "manualSkewDegrees": self.manual_skew_degrees,
-            "manualZones": {"picture": [], "fill": []},
+            "manualZones": self.manual_zones,
         })
     }
 
@@ -708,5 +810,42 @@ mod tests {
         assert_eq!(every_other.page(3).rotation_degrees, 0);
         assert_eq!(every_other.page(4).rotation_degrees, 180);
         assert_eq!(every_other.page(6).rotation_degrees, 180);
+    }
+
+    #[test]
+    fn manual_zones_serialize_wire_format_invalidate_detection_and_drop_on_rotation() {
+        let mut options = Options::default();
+        let default_sig = options.detection_signature();
+        let zone = PictureZone {
+            polygon: ZonePolygon::rectangle(0.2, 0.3, 0.4, 0.25, 0),
+            layer: PictureZoneLayer::Painter2,
+        };
+        let fill_zone = ZonePolygon::rectangle(0.05, 0.05, 0.1, 0.1, 0);
+        options.edit_page(2, |page| {
+            page.manual_zones.picture.push(zone.clone());
+            page.manual_zones.fill.push(fill_zone.clone());
+        });
+        assert_ne!(options.detection_signature(), default_sig);
+
+        let serialized = options.engine_settings();
+        assert_eq!(
+            serialized["pageOverrides"]["2"]["manualZones"]["picture"][0]["layer"],
+            "painter2"
+        );
+        assert_eq!(
+            serialized["pageOverrides"]["2"]["manualZones"]["picture"][0]["polygon"]["points"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            serialized["pageOverrides"]["2"]["manualZones"]["fill"][0]["rotationDegrees"],
+            0
+        );
+
+        let mut page = options.page(2);
+        page.rotate_to(90);
+        assert!(page.manual_zones.is_empty());
     }
 }

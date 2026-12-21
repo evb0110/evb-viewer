@@ -1,0 +1,501 @@
+//! Stable-parity reader status bar (`PdfStatusBar.vue`, `usePageStatusBar.ts`,
+//! `AppUpdateStatusItem.vue`): file reveal & path on the left; file size, zoom,
+//! save state (saving -> failed -> dirty -> clean) with failed-save retry, and
+//! app version / update pill on the right (C5, W44).
+use super::{Action, Command, Origin, Settings, Status, Viewer};
+use crate::{
+    application::update,
+    shell::{
+        catalog::Strings,
+        commands, icons, reveal,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::tokens,
+};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, MouseButton, Render, Role, SharedString, Window, div,
+    prelude::*, px, svg,
+};
+
+struct StatusTip(String, Theme);
+
+impl Render for StatusTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(self.1.border)
+            .bg(self.1.overlay)
+            .text_color(self.1.text)
+            .text_sm()
+            .child(self.0.clone())
+    }
+}
+
+/// Stable's status-bar save indicator state (`TSaveDotState`), evaluated in
+/// exact precedence order: `Saving` > `Failed` > `Dirty` > `Clean` > `Idle`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveDotState {
+    Idle,
+    Saving,
+    Failed,
+    Dirty,
+    Clean,
+}
+
+/// Resolves the save indicator state in Stable's precedence order (`usePageStatusBar.ts`):
+/// a failed save outranks the dirty flag so an unwritten document stays visible
+/// and clickable for retry even if the dirty flag cleared.
+pub(crate) fn resolve_save_dot_state(
+    has_pdf: bool,
+    visual_pending: bool,
+    saving: bool,
+    save_failed: bool,
+    dirty: bool,
+) -> SaveDotState {
+    if !has_pdf || visual_pending {
+        return SaveDotState::Idle;
+    }
+    if saving {
+        return SaveDotState::Saving;
+    }
+    if save_failed {
+        return SaveDotState::Failed;
+    }
+    if dirty {
+        return SaveDotState::Dirty;
+    }
+    SaveDotState::Clean
+}
+
+/// Whether clicking the status bar's save indicator should trigger Save / retry.
+pub(crate) fn save_dot_actionable(
+    state: SaveDotState,
+    editable: bool,
+    saving: bool,
+    busy: bool,
+) -> bool {
+    matches!(state, SaveDotState::Failed | SaveDotState::Dirty) && editable && !saving && !busy
+}
+
+/// Formats a byte count using Stable's `formatBytes` rules (`app/utils/formatters.ts`).
+pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
+    const UNITS: [&str; 4] = [
+        "common.unitKilobyte",
+        "common.unitMegabyte",
+        "common.unitGigabyte",
+        "common.unitTerabyte",
+    ];
+    if bytes < 1024 {
+        return format!("{bytes} {}", strings.text("common.unitByte"));
+    }
+    let mut value = bytes as f64;
+    let mut unit_index = 0usize;
+    loop {
+        value /= 1024.0;
+        if value < 1024.0 || unit_index + 1 >= UNITS.len() {
+            break;
+        }
+        unit_index += 1;
+    }
+    let decimals = if value >= 10.0 { 1 } else { 2 };
+    format!("{value:.decimals$} {}", strings.text(UNITS[unit_index]))
+}
+
+fn revision_file_bytes(revision: &str) -> Option<u64> {
+    revision.split('-').next()?.parse::<u64>().ok()
+}
+
+fn divider(theme: Theme, scale: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(tokens::STATUSBAR_DIVIDER_WIDTH))
+        .h(px(12. * scale))
+        .bg(theme.border)
+}
+
+fn icon_svg(name: &str, size: f32, color: gpui::Hsla) -> Option<gpui::Svg> {
+    icons::svg(name).map(|data| svg().data(data).size(px(size)).text_color(color))
+}
+
+impl Viewer {
+    fn document_file_bytes(&self, cx: &App) -> Option<u64> {
+        if let Some(doc) = &self.document
+            && let Some(bytes) = revision_file_bytes(&doc.revision)
+        {
+            return Some(bytes);
+        }
+        let path = self.file(cx)?;
+        std::fs::metadata(path).ok().map(|meta| meta.len())
+    }
+
+    /// Renders Stable's 1.9 rem status bar at the bottom of the reader pane.
+    pub(in crate::viewport) fn status_bar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = self.focus_state(window, cx);
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let strings = active.strings.clone();
+
+        let has_document = self.document.is_some();
+        let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
+
+        let file_path = self.file(cx);
+        let can_show_in_folder = file_path.as_deref().is_some_and(|p| p.is_absolute());
+        let display_path = file_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let title = self.title(cx);
+                if title.is_empty() {
+                    strings.text("status.noFileOpen").to_owned()
+                } else {
+                    title
+                }
+            });
+
+        let show_in_folder_label = strings.text("status.showInFolder").to_owned();
+        let folder_icon_size = 13.5 * scale;
+        let mut folder_btn = div()
+            .id("status-show-in-folder")
+            .role(Role::Button)
+            .aria_label(SharedString::from(show_in_folder_label.clone()))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(tokens::STATUSBAR_ACTION_SIZE * scale))
+            .rounded(px(tokens::RADIUS_SM))
+            .text_color(if can_show_in_folder {
+                theme.muted
+            } else {
+                theme.muted.opacity(0.45)
+            })
+            .children(icon_svg(
+                "ph:folder-open",
+                folder_icon_size,
+                if can_show_in_folder {
+                    theme.muted
+                } else {
+                    theme.muted.opacity(0.45)
+                },
+            ));
+        if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
+            folder_btn = folder_btn
+                .keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    let _ = reveal::reveal_in_folder(&path, cx);
+                });
+        } else {
+            folder_btn =
+                folder_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+        }
+        let folder_tip = show_in_folder_label;
+        let folder_btn = folder_btn
+            .tooltip(move |_, cx| cx.new(|_| StatusTip(folder_tip.clone(), theme)).into());
+
+        let path_tip = display_path.clone();
+        let path_label = div()
+            .id("status-file-path")
+            .flex_initial()
+            .min_w_0()
+            .max_w(px(512. * scale))
+            .truncate()
+            .text_ellipsis_middle()
+            .child(format!("\u{2068}{display_path}\u{2069}"))
+            .tooltip(move |_, cx| cx.new(|_| StatusTip(path_tip.clone(), theme)).into());
+
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(tokens::STATUSBAR_FILE_GAP * scale))
+            .child(folder_btn)
+            .child(path_label);
+
+        let mut metrics = div().flex_none().flex().items_center().gap(px(10. * scale));
+
+        let mut has_metric = false;
+        if has_document && !visual_pending {
+            let size_text = match self.document_file_bytes(cx) {
+                Some(bytes) => strings
+                    .text("status.fileSizeValue")
+                    .replace("{size}", &format_bytes(bytes, &strings)),
+                None => strings.text("status.fileSizeUnknown").to_owned(),
+            };
+            metrics = metrics.child(
+                div()
+                    .id("status-file-size")
+                    .whitespace_nowrap()
+                    .child(size_text),
+            );
+            has_metric = true;
+
+            let zoom_pct = (self.scale(self.viewport) * 100.0).round() as i64;
+            let zoom_text = strings
+                .text("status.zoomValue")
+                .replace("{zoom}", &zoom_pct.to_string());
+            metrics = metrics.child(divider(theme, scale)).child(
+                div()
+                    .id("status-zoom")
+                    .min_w(px(74. * scale))
+                    .whitespace_nowrap()
+                    .child(zoom_text),
+            );
+        }
+
+        let save_state = resolve_save_dot_state(
+            focus.pdf,
+            visual_pending,
+            focus.saving,
+            focus.save_failed,
+            focus.dirty,
+        );
+        if save_state != SaveDotState::Idle {
+            if has_metric {
+                metrics = metrics.child(divider(theme, scale));
+            }
+            let actionable = save_dot_actionable(
+                save_state,
+                focus.editable && !focus.composing,
+                focus.saving,
+                focus.busy,
+            );
+            let (icon_name, label_key, tooltip_key, tint) = match save_state {
+                SaveDotState::Saving => (
+                    "ph:circle-notch",
+                    "status.savingChanges",
+                    "status.savingChanges",
+                    theme.primary,
+                ),
+                SaveDotState::Failed => (
+                    "ph:warning-circle",
+                    "status.saveFailed",
+                    "status.saveFailed",
+                    theme.error,
+                ),
+                SaveDotState::Dirty => (
+                    "ph:floppy-disk",
+                    "status.saveChanges",
+                    "status.unsavedChanges",
+                    theme.text,
+                ),
+                SaveDotState::Clean => {
+                    ("ph:check", "status.saved", "status.allSaved", theme.success)
+                }
+                SaveDotState::Idle => unreachable!(),
+            };
+            let label = strings.text(label_key).to_owned();
+            let tooltip = strings.text(tooltip_key).to_owned();
+            let target = focus.document;
+            let mut save_btn = div()
+                .id("status-save-state")
+                .role(Role::Button)
+                .aria_label(SharedString::from(label.clone()))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4. * scale))
+                .h(px(tokens::STATUSBAR_ACTION_SIZE * scale))
+                .px(px(6. * scale))
+                .rounded(px(tokens::RADIUS_SM))
+                .text_color(tint)
+                .children(icon_svg(icon_name, 13.5 * scale, tint))
+                .child(div().whitespace_nowrap().child(label));
+            if actionable {
+                save_btn = save_btn
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.dispatch(
+                            Action::Reader(Command::Save),
+                            Origin::Toolbar,
+                            target,
+                            window,
+                            cx,
+                        );
+                    }));
+            } else {
+                save_btn =
+                    save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+            }
+            metrics =
+                metrics
+                    .child(save_btn.tooltip(move |_, cx| {
+                        cx.new(|_| StatusTip(tooltip.clone(), theme)).into()
+                    }));
+            has_metric = true;
+        }
+
+        // Update version pill (`AppUpdateStatusItem.vue`)
+        let update_supported = update::supported(cx);
+        let update_notice = update::notice(cx);
+        if update_supported || update_notice.is_some() {
+            if has_metric {
+                metrics = metrics.child(divider(theme, scale));
+            }
+            let version_label = format!("v{}", evb_updater::APP_VERSION);
+            let check_tip = strings.text("settings.checkForUpdates").to_owned();
+            let (pill_label, pill_tip, pill_icon, pill_tint) =
+                if let Some((message, error, _percent)) = update_notice {
+                    (
+                        message.clone(),
+                        message,
+                        if error {
+                            "ph:warning-circle"
+                        } else {
+                            "ph:arrows-clockwise"
+                        },
+                        if error { theme.error } else { theme.primary },
+                    )
+                } else {
+                    (version_label, check_tip, "ph:arrows-clockwise", theme.muted)
+                };
+            let mut pill = div()
+                .id("status-update")
+                .role(Role::Button)
+                .aria_label(SharedString::from(pill_tip.clone()))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4. * scale))
+                .h(px(tokens::STATUSBAR_ACTION_SIZE * scale))
+                .px(px(6. * scale))
+                .rounded(px(tokens::RADIUS_SM))
+                .text_color(pill_tint)
+                .child(div().whitespace_nowrap().child(pill_label))
+                .children(icon_svg(pill_icon, 12.5 * scale, pill_tint));
+            if update_supported {
+                pill = pill
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(|_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
+                    });
+            }
+            metrics = metrics.child(
+                pill.tooltip(move |_, cx| cx.new(|_| StatusTip(pill_tip.clone(), theme)).into()),
+            );
+        }
+
+        div()
+            .id("status-bar")
+            .role(Role::Status)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(tokens::STATUSBAR_GAP * scale))
+            .h(px((tokens::STATUSBAR_HEIGHT * scale).round()))
+            .px(px(12. * scale))
+            .bg(theme.chrome)
+            .border_t_1()
+            .border_color(theme.border)
+            .text_color(theme.muted)
+            .text_size(px(tokens::STATUSBAR_FONT_SIZE * scale))
+            .child(left)
+            .child(metrics)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_dot_precedence_matches_stable_saving_failed_dirty_clean() {
+        // No PDF or visual pending -> Idle regardless of flags.
+        assert_eq!(
+            resolve_save_dot_state(false, false, true, true, true),
+            SaveDotState::Idle
+        );
+        assert_eq!(
+            resolve_save_dot_state(true, true, true, true, true),
+            SaveDotState::Idle
+        );
+        // Saving outranks Failed and Dirty.
+        assert_eq!(
+            resolve_save_dot_state(true, false, true, true, true),
+            SaveDotState::Saving
+        );
+        // Failed outranks Dirty AND stays visible even when dirty is false (C5 second review).
+        assert_eq!(
+            resolve_save_dot_state(true, false, false, true, true),
+            SaveDotState::Failed
+        );
+        assert_eq!(
+            resolve_save_dot_state(true, false, false, true, false),
+            SaveDotState::Failed
+        );
+        // Dirty when not saving and not failed.
+        assert_eq!(
+            resolve_save_dot_state(true, false, false, false, true),
+            SaveDotState::Dirty
+        );
+        // Clean otherwise.
+        assert_eq!(
+            resolve_save_dot_state(true, false, false, false, false),
+            SaveDotState::Clean
+        );
+    }
+
+    #[test]
+    fn failed_save_dot_stays_clickable_for_retry() {
+        assert!(save_dot_actionable(
+            SaveDotState::Failed,
+            true,
+            false,
+            false
+        ));
+        assert!(save_dot_actionable(SaveDotState::Dirty, true, false, false));
+        assert!(!save_dot_actionable(
+            SaveDotState::Clean,
+            true,
+            false,
+            false
+        ));
+        assert!(!save_dot_actionable(
+            SaveDotState::Saving,
+            true,
+            true,
+            false
+        ));
+        assert!(!save_dot_actionable(
+            SaveDotState::Failed,
+            true,
+            false,
+            true
+        ));
+        assert!(!save_dot_actionable(
+            SaveDotState::Failed,
+            false,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn format_bytes_matches_stables_units_and_precision() {
+        let strings = Strings::default();
+        assert_eq!(format_bytes(512, &strings), "512 B");
+        assert_eq!(format_bytes(1536, &strings), "1.50 KB");
+        assert_eq!(format_bytes(12 * 1024, &strings), "12.0 KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024, &strings), "2.00 MB");
+    }
+}

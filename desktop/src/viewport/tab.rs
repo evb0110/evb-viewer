@@ -229,14 +229,17 @@ pub enum TabEvent {
 
 impl EventEmitter<TabEvent> for Viewer {}
 
-/// The sidebar's tabs (`TDocumentSidebarTab`): the page list with its search, or the annotations.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The sidebar's tabs (`TDocumentSidebarTab`): pages, annotations, bookmarks,
+/// and search in its own tab (C6, Handoff 12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Panel {
     #[default]
     Pages,
     Annotations,
     /// The document's outline (M18).
     Bookmarks,
+    /// Dedicated document search pane (C6, Handoff 12).
+    Search,
 }
 
 pub(super) struct Sidebar {
@@ -1155,17 +1158,30 @@ impl Viewer {
         let sidebar = self.tab.sidebar.as_mut().unwrap();
         sidebar.open = !sidebar.open;
         if sidebar.open {
-            let text = sidebar.text.clone();
-            let query = sidebar
-                .query
-                .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
-                .clone();
-            window.focus(&query.focus_handle(cx), cx);
+            match sidebar.panel {
+                Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
+                Panel::Annotations => {
+                    let notes = sidebar
+                        .notes_query
+                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
+                        .clone();
+                    window.focus(&notes.focus_handle(cx), cx);
+                }
+                Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
+                Panel::Search => {
+                    let text = sidebar.text.clone();
+                    let query = sidebar
+                        .query
+                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                        .clone();
+                    window.focus(&query.focus_handle(cx), cx);
+                }
+            }
         } else {
             window.focus(&self.focus, cx);
         }
-        let line = json!({"event": "sidebar", "open": sidebar.open, "query": sidebar.text,
-            "selected": sidebar.selected, "page": page});
+        let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
+            "query": sidebar.text, "selected": sidebar.selected, "page": page});
         self.record(line);
         cx.notify();
     }
@@ -1202,7 +1218,7 @@ impl Viewer {
             .tab
             .sidebar
             .as_mut()
-            .filter(|s| s.panel == Panel::Pages)
+            .filter(|s| s.panel == Panel::Search)
         else {
             return;
         };
@@ -1214,12 +1230,25 @@ impl Viewer {
         let _ = window;
     }
 
-    /// Opens the sidebar on its query, selected for typing over (Ctrl+F).
+    /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
             self.toggle_sidebar(window, cx);
         }
-        if let Some(query) = self.tab.sidebar.as_ref().and_then(|s| s.query.clone()) {
+        if self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.panel != Panel::Search)
+        {
+            self.show_sidebar_panel(Panel::Search, window, cx);
+        }
+        if let Some(sidebar) = self.tab.sidebar.as_mut() {
+            let text = sidebar.text.clone();
+            let query = sidebar
+                .query
+                .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
+                .clone();
             window.focus(&query.focus_handle(cx), cx);
             query.update(cx, |field, cx| field.select_everything(window, cx));
         }
@@ -1249,20 +1278,11 @@ impl Viewer {
             .query
             .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
             .clone();
-        let searched = sidebar
-            .found
-            .as_ref()
-            .is_some_and(|found| !found.query_text().is_empty());
         let tabs = self.sidebar_tabs(panel, cx);
-        // Without a query the page list is the thumbnail rail (M15).
-        let pages = (panel == Panel::Pages).then(|| {
-            let body = if text.trim().is_empty() && !searched {
-                self.rail_element(cx)
-            } else {
-                self.rail.hide();
-                self.results_element(cx)
-            };
-            (query, body)
+        let pages = (panel == Panel::Pages).then(|| self.rail_element(cx));
+        let search = (panel == Panel::Search).then(|| {
+            self.rail.hide();
+            (query, self.results_element(cx))
         });
         let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
@@ -1300,7 +1320,8 @@ impl Viewer {
                     viewer.cancel_search(window, cx)
                 }))
                 .child(tabs)
-                .when_some(pages, |d, (query, body)| {
+                .when_some(pages, |d, body| d.children(body))
+                .when_some(search, |d, (query, body)| {
                     d.child(
                         div()
                             .text_sm()

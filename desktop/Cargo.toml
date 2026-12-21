@@ -13,7 +13,7 @@ resolver = "3"
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # GPUI #760: release old AppKit menu actions on replacement. See the vendor README.
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
-# Unmodified 0.3.0 source shared by the caption and pointer handlers.
+# GPUI #4598: caption button hit-testing before the top resize band. See the vendor README.
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 
 [package]
@@ -64,7 +64,7 @@ libc = "0.2.191"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Refresh the running application's Dock tile from its own signed bundle.
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 # Keychain items for D15 provider secrets; the versions GPUI already links.

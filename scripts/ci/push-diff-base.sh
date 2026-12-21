@@ -241,10 +241,24 @@ merged_tree_passed() {
         fi
         if [ "$run_event" = "pull_request" ] && [ -n "$run_id" ] && [ -n "$run_attempt" ]; then
             reserve_api_call || return 1
+            # A platform-neutral desktop PR runs Linux full + Windows check only.
+            # Require all 3 full OS jobs plus Desktop Native Windows Exe before
+            # accepting a desktop PR as proving main's full desktop_native gate.
+            # shellcheck disable=SC2016
             matched_jobs="$(EXPECTED_JOB="$expected_job" gh api --method GET \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs" \
                 -f per_page=100 \
-                --jq '[.jobs[] | select(.conclusion == "success" and (.name == env.EXPECTED_JOB or .name == "gates_ok")) | .name] | unique | length' 2>/dev/null)" || continue
+                --jq '
+                    ([.jobs[] | select(.conclusion == "success") | .name] | unique) as $ok |
+                    if (($ok | index(env.EXPECTED_JOB)) != null and ($ok | index("gates_ok")) != null) then
+                        if ($ok | index("Desktop Native (x86_64-unknown-linux-gnu)")) != null then
+                            if (($ok | index("Desktop Native (aarch64-apple-darwin)")) != null
+                                and ($ok | index("Desktop Native (x86_64-pc-windows-msvc)")) != null
+                                and ($ok | index("Desktop Native Windows Exe")) != null)
+                            then 2 else 1 end
+                        else 2 end
+                    else 0 end
+                ' 2>/dev/null)" || continue
             if [ "$matched_jobs" = 2 ]; then
                 if [ "$fast_forward_tree" -eq 1 ]; then
                     if [ -n "$target_proof_file" ]; then

@@ -27,6 +27,8 @@ pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
     /// The outcome line and whether it warns.
     outcome: Option<(String, bool)>,
+    /// Output file to reveal in the file manager after a completed export (W44).
+    reveal: Option<PathBuf>,
     _task: Option<Task<()>>,
 }
 
@@ -138,11 +140,13 @@ impl Viewer {
                     }
                 };
                 viewer.export.running = Some((Running::Docx(stop.clone()), 0, pages));
+                viewer.export.reveal = None;
                 viewer.record(serde_json::json!({"event": "docx-started", "pages": pages}));
                 Some((path, cx.global::<Settings>().active.strings.clone()))
             }) else {
                 return;
             };
+            let reveal_target = path.clone();
             let name = path
                 .file_name()
                 .unwrap_or_default()
@@ -219,6 +223,8 @@ impl Viewer {
                     Err(message) => ("failed", Some((message, true))),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
+                viewer.export.reveal =
+                    matches!(event, "saved" | "partial").then_some(reveal_target);
                 viewer.export.outcome = outcome;
                 cx.notify();
             });
@@ -283,6 +289,8 @@ impl Viewer {
             strings.text("common.dismiss")
         }
         .to_owned();
+        let reveal_path = (!running).then(|| self.export.reveal.clone()).flatten();
+        let reveal_label = strings.text("status.showInFolder").to_owned();
         Some(
             div()
                 .flex()
@@ -295,6 +303,24 @@ impl Viewer {
                 .text_sm()
                 .text_color(if warn { theme.warning } else { theme.muted })
                 .child(message.flex_1().min_w_0().whitespace_normal())
+                .when_some(reveal_path, |line, path| {
+                    line.child(
+                        div()
+                            .id("export-reveal-in-folder")
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .aria_label(SharedString::from(reveal_label.clone()))
+                            .cursor_pointer()
+                            .text_color(theme.primary)
+                            .child(reveal_label)
+                            .on_click(move |_: &ClickEvent, _, cx| {
+                                let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                            }),
+                    )
+                })
                 .when(
                     !matches!(self.export.running, Some((Running::SystemPrint, ..))),
                     |line| {
@@ -315,6 +341,7 @@ impl Viewer {
                                         viewer.cancel_export(cx);
                                     } else {
                                         viewer.export.outcome = None;
+                                        viewer.export.reveal = None;
                                         cx.notify();
                                     }
                                 })),
@@ -537,8 +564,9 @@ impl Viewer {
                     }
                 }
                 let strings = &cx.global::<Settings>().active.strings;
-                let (outcome, notice) = match result {
+                let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved { paths, omitted } => {
+                        let first = paths.first().cloned();
                         let title = strings.text(match format {
                             output::Format::MultipageTiff => "export.successTiff",
                             output::Format::Pdf => "localPdf.savedUnnamed",
@@ -562,12 +590,13 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("djvu.sourceTextOmitted"));
                         }
-                        ("saved", Some((summary, omitted)))
+                        ("saved", Some((summary, omitted)), first)
                     }
-                    output::Outcome::Warning(message) => ("failed", Some((message, true))),
-                    output::Outcome::Cancelled => ("cancelled", None),
+                    output::Outcome::Warning(message) => ("failed", Some((message, true)), None),
+                    output::Outcome::Cancelled => ("cancelled", None, None),
                 };
                 viewer.export.outcome = notice;
+                viewer.export.reveal = reveal;
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
                 cx.notify();
             });

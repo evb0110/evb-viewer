@@ -6,6 +6,7 @@ mod dock;
 pub mod grant;
 mod instance;
 pub(crate) mod shutdown;
+pub(crate) mod startup;
 pub(crate) mod update;
 pub(crate) use instance::Instance;
 
@@ -288,11 +289,55 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     if !supported(&path) {
         return Err(Error::new("file-type", "Unsupported document type"));
     }
+    let grant = Grant::acquire(path)?;
     // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
-    if crate::pilot_edit::combine::is_image(&path) {
+    if crate::pilot_edit::combine::is_image(&grant.path) {
         return Err(Error::new("image", "An image opens as a new PDF"));
     }
-    Grant::acquire(path)
+    Ok(grant)
+}
+
+/// The file name and Retry travel with the key. Never translate engine prose.
+pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
+    match code {
+        "not-found" => "errors.file.openNotFound",
+        "permission-denied" => "errors.file.openPermissionDenied",
+        "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
+        "revision" | "stale-revision" => "errors.file.changedWhileOpening",
+        "empty-pdf" => "errors.file.emptyPdf",
+        "no-pages" => "errors.file.noPages",
+        "not-djvu-html" => "errors.file.notDjvuHtml",
+        "not-djvu-pdf" => "errors.file.notDjvuPdf",
+        "not-djvu-zip" => "errors.file.notDjvuZip",
+        "not-djvu-empty" => "errors.file.notDjvuEmpty",
+        "not-djvu" => "errors.file.notDjvu",
+        "component" => "errors.file.djvuComponentsRequired",
+        "djvu-raster-limit" => "errors.file.djvuRasterLimit",
+        "native-failure" | "invalid-request" | "djvu" if path.is_some_and(crate::djvu::is_djvu) => {
+            "errors.file.invalidDjvu"
+        }
+        "native-failure" | "invalid-request" | "validation" | "corrupt-xref" => {
+            "errors.file.invalid"
+        }
+        _ => "errors.file.open",
+    }
+}
+
+/// A PDF without a first page fails the geometry request just like a broken
+/// page tree. Only the structure job distinguishes those two refusals.
+pub(crate) fn pdf_open_error(path: &Path, error: Error) -> Error {
+    if error.code == "invalid-request"
+        && let Ok(scratch) = crate::engine::Scratch::create()
+        && let Err(reason) = crate::engine::run(
+            &[path],
+            &scratch,
+            serde_json::json!({"kind":"pdf-structure","options":{"kind":"page-count"}}),
+        )
+        && reason.code == "no-pages"
+    {
+        return reason;
+    }
+    error
 }
 
 fn pump(cx: &mut App) {
@@ -359,7 +404,9 @@ fn pump(cx: &mut App) {
                     session::open_prepared(path, cx)
                 }
                 Err(error) if error.code == "image" => session::open_image(path, cx),
-                Err(_) => session::show_error("errors.file.open", Some(path), cx),
+                Err(error) => {
+                    session::show_error(open_error_key(&error.code, Some(&path)), Some(path), cx)
+                }
             });
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().presenting = false;
@@ -383,7 +430,7 @@ pub fn run(
     window_size: (f32, f32),
     mut paths: Vec<PathBuf>,
     reader_teardown: Option<u32>,
-) -> std::io::Result<()> {
+) -> Result<(), startup::Failure> {
     let (mut tx, mut rx) = mpsc::channel(16);
     // The M07 pilot is a measurement child too: it never claims the user's profile.
     let diagnostic = options.pilot
@@ -403,13 +450,15 @@ pub fn run(
         owner = Some(instance);
     }
     let settings = Settings::load(profile.as_deref());
+    let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
         profile.as_deref(),
         owner
             .as_ref()
             .is_some_and(|owner| owner.installed_profile().is_some()),
-    )?;
-    let store = crate::store::Store::for_session(owner, settings.error)?;
+    )
+    .map_err(failure)?;
+    let store = crate::store::Store::for_session(owner, settings.error).map_err(failure)?;
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => return Ok(()),
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
@@ -527,6 +576,25 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_image_is_refused_before_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = probe(dir.path().join("missing.png")).err().unwrap();
+        assert_eq!(error.code, "not-found");
+    }
+
+    #[test]
+    fn an_empty_pdf_is_refused_before_starting_a_reader_or_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.pdf");
+        std::fs::write(&path, []).unwrap();
+        let error = Opened::open(path, None, Default::default(), None)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "empty-pdf");
+        assert!(!crate::pilot_edit::opens_prepared(&error.code));
+    }
 
     #[test]
     fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {

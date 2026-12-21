@@ -82,20 +82,59 @@ impl Frame {
     }
 
     /// The space the title row keeps at its start and end for the system's
-    /// controls, the window menu button and the free drag space.
-    pub fn reserve(self, window: &Window) -> (Pixels, Pixels) {
+    /// controls, the window menu button, any Windows/Linux in-window menu bar
+    /// (`menu_bar_width`), and the free drag space.
+    pub fn reserve(self, window: &Window, menu_bar_width: Pixels) -> (Pixels, Pixels) {
         if !self.drawn(window) {
             return (px(0.), px(0.));
         }
-        if cfg!(target_os = "macos") {
-            (px(TRAFFIC_LIGHT_SPACE), px(DRAG_SPACE))
-        } else {
-            (
-                px(ROW),
-                px(caption_buttons(window) as f32 * CAPTION_BUTTON + DRAG_SPACE),
-            )
+        reserve_for_platform(
+            cfg!(target_os = "macos"),
+            caption_buttons(window),
+            menu_bar_width,
+        )
+    }
+}
+
+fn reserve_for_platform(macos: bool, buttons: usize, menu_bar_width: Pixels) -> (Pixels, Pixels) {
+    if macos {
+        (px(TRAFFIC_LIGHT_SPACE), px(DRAG_SPACE))
+    } else {
+        (
+            px(ROW),
+            px(buttons as f32 * CAPTION_BUTTON + DRAG_SPACE) + menu_bar_width.max(px(0.)),
+        )
+    }
+}
+
+/// An in-window menu bar (C4, Track E) mounted in the drawn title row on
+/// Windows and Linux immediately before the caption buttons. Its `width` is
+/// added to `Frame::reserve`'s end space so top-pane tabs and the free drag
+/// handle stop before the bar.
+pub struct MenuBarSlot {
+    pub element: AnyElement,
+    pub width: Pixels,
+}
+
+impl MenuBarSlot {
+    /// Constructs a slot entry for Track E's C4 Windows/Linux menu bar.
+    #[allow(dead_code)]
+    pub fn new(width: Pixels, element: impl IntoElement) -> Self {
+        Self {
+            element: element.into_any_element(),
+            width: width.max(px(0.)),
         }
     }
+}
+
+/// Builds the Windows/Linux in-window menu bar for the drawn title row.
+/// Returns `None` until Track E wires the C4 menu bar here, and always `None`
+/// on macOS (which uses the system menu bar).
+pub fn menu_bar_slot(_theme: Theme, _window: &mut Window, _cx: &mut App) -> Option<MenuBarSlot> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    None
 }
 
 /// The caption buttons a drawn Windows or Linux row shows.
@@ -352,6 +391,30 @@ mod tests {
         );
         assert_eq!(drawn.window_decorations, Some(WindowDecorations::Client));
         assert!(drawn.app_owns_titlebar_drag);
+    }
+
+    #[test]
+    fn menu_bar_slot_width_joins_the_non_macos_end_reserve() {
+        let base_end = px(3. * CAPTION_BUTTON + DRAG_SPACE);
+        assert_eq!(reserve_for_platform(false, 3, px(0.)), (px(ROW), base_end));
+        assert_eq!(
+            reserve_for_platform(false, 3, px(240.)),
+            (px(ROW), base_end + px(240.))
+        );
+        // Negative widths never shrink the caption-button reserve.
+        assert_eq!(
+            reserve_for_platform(false, 3, px(-20.)),
+            (px(ROW), base_end)
+        );
+        // macOS keeps the system menu bar, so the slot width never changes its reserve.
+        assert_eq!(
+            reserve_for_platform(true, 0, px(240.)),
+            (px(TRAFFIC_LIGHT_SPACE), px(DRAG_SPACE))
+        );
+        let slot = MenuBarSlot::new(px(-10.), div());
+        assert_eq!(slot.width, px(0.));
+        let slot = MenuBarSlot::new(px(180.), div());
+        assert_eq!(slot.width, px(180.));
     }
 
     #[test]
