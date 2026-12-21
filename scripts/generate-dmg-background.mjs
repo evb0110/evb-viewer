@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Generates resources/dmg-background.png and resources/dmg-background@2x.png.
+// Generate the 1x and 2x installer backgrounds in resources/ by default,
+// or in desktop/assets/next/ with --next.
 //
 // Geometry contract with electron-builder.yml (dmg section): when dmg.background
 // is set, dmg-builder derives the Finder window size from the 1x image pixel
@@ -12,8 +13,11 @@ import { createRequire } from 'node:module';
 import { readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { values } = parseArgs({ options: { next: { type: 'boolean' } } });
+const output = path.join(repoRoot, values.next ? 'desktop/assets/next' : 'resources');
 
 function resolveCanvasModule() {
     const require = createRequire(import.meta.url);
@@ -58,7 +62,7 @@ function drawBackground(scale) {
     ctx.font = '600 26px "Helvetica Neue", "SF Pro Display", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('EVB Viewer', WIDTH / 2, 62);
+    ctx.fillText(values.next ? 'EVB Viewer Next' : 'EVB Viewer', WIDTH / 2, 62);
 
     const shaftStart = APP_ICON_X + ICON_HALF + 26;
     const headTip = APPLICATIONS_X - ICON_HALF - 24;
@@ -85,6 +89,6 @@ function drawBackground(scale) {
     return canvas.toBuffer('image/png');
 }
 
-writeFileSync(path.join(repoRoot, 'resources', 'dmg-background.png'), drawBackground(1));
-writeFileSync(path.join(repoRoot, 'resources', 'dmg-background@2x.png'), drawBackground(2));
-console.log('Wrote resources/dmg-background.png (600x450) and resources/dmg-background@2x.png (1200x900)');
+writeFileSync(path.join(output, 'dmg-background.png'), drawBackground(1));
+writeFileSync(path.join(output, 'dmg-background@2x.png'), drawBackground(2));
+console.log(`Wrote 600x450 and 1200x900 DMG backgrounds in ${output}`);

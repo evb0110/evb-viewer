@@ -5,9 +5,11 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadImage } from '@napi-rs/canvas';
 import { parse } from 'yaml';
 import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
-import { macBundleInfo, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
+import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 import { linuxFloor, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
@@ -81,6 +83,19 @@ test('Next releases keep a separate install, updater and profile on every target
     assert.equal(info.CFBundleDocumentTypes, undefined);
     assert.equal(info.UTImportedTypeDeclarations, undefined);
     assert.equal(info.LSUIElement, undefined);
+});
+
+test('Next uses the Stable Finder layout with its own artwork at both display scales', async () => {
+    const artwork = fileURLToPath(new URL('../assets/next/', import.meta.url));
+    const dmg = macDmgOptions(shipping, artwork);
+    assert.deepEqual(dmg.contents, shipping.dmg.contents);
+    assert.equal(dmg.iconSize, shipping.dmg.iconSize);
+    assert.equal(dmg.writeUpdateInfo, false);
+    assert.equal(dmg.background, path.join(artwork, 'dmg-background.png'));
+    for (const scale of [1, 2]) {
+        const image = await loadImage(scale === 1 ? dmg.background : dmg.background.replace(/\.png$/u, '@2x.png'));
+        assert.deepEqual([image.width, image.height], [600 * scale, 450 * scale]);
+    }
 });
 
 test('both Electron ShipIt resource paths resolve to one launch helper', { skip: process.platform === 'win32' }, (t) => {

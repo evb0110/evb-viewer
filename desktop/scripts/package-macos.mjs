@@ -33,6 +33,13 @@ export function stageLegacyLauncher(app, source, version, plist) {
     return bundle;
 }
 
+export function macDmgOptions(shipping, artwork) {
+    // Finder takes its window size from the background. Keep Stable's layout
+    // together without inheriting its volume icon or updater settings.
+    const { format, contents, iconSize } = shipping.dmg;
+    return { format, contents, iconSize, background: path.join(artwork, 'dmg-background.png'), writeUpdateInfo: false };
+}
+
 export function macBundleInfo(plan, shipping) {
     return {
         CFBundleDisplayName: plan.productName,
