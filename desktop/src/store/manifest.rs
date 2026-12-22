@@ -9,6 +9,8 @@ use serde_json::{Map, Value};
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
 const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
+const OPENED_CONTENT: &str = "evbOpenedContent";
+const OPENED_PAGES: &str = "evbOpenedPages";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -216,6 +218,23 @@ impl Manifest {
             && revision.foreign.is_none()
             && revision.witness.is_some()
             && witness::same(revision.witness.as_deref(), self.baseline.as_deref())
+    }
+
+    /// Describes the opened version for a directory that could not keep a copy of it: its content, and a
+    /// fingerprint of its pages.
+    pub(super) fn describe_opened(&mut self, content: &str, pages: Option<&str>) {
+        self.extra.insert(OPENED_CONTENT.into(), content.into());
+        if let Some(pages) = pages {
+            self.extra.insert(OPENED_PAGES.into(), pages.into());
+        }
+    }
+
+    pub fn opened_content(&self) -> Option<&str> {
+        self.extra.get(OPENED_CONTENT)?.as_str()
+    }
+
+    pub fn opened_pages(&self) -> Option<&str> {
+        self.extra.get(OPENED_PAGES)?.as_str()
     }
 
     /// Record why the working copy was made before its first revision can be recovered.

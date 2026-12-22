@@ -2362,6 +2362,7 @@ export default {
             passwordPromptLabel: 'Password',
             passwordPromptOpen: 'Open',
             passwordPromptIncorrect: 'That password is incorrect. Try again.',
+            passwordPromptTooLong: 'The password exceeds the {limit}-byte limit.',
             unsupportedEncryption: 'This PDF uses an encryption method that EVB Viewer cannot open.',
             djvuRasterLimit: 'This DjVu page is too large to display at full resolution.',
             djvuComponentsRequired:
@@ -2523,6 +2524,10 @@ export default {
             workingCopyLostTitle: 'Unsaved changes not found',
             workingCopyLostDescription:
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
+            changedWhileClosedDescription:
+                '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
+            changesDoNotFitDescription:
+                '{fileName} changed while the app was closed, and your unsaved changes do not fit its pages, so they are not shown. They are kept. To get them back, put the earlier version of the file in its place and restart the app.',
         },
         settings: {
             load: 'Failed to load settings',
@@ -2728,5 +2733,15 @@ export default {
         assistantServerEmbeddedSubtitle: 'For built-in assistant',
         assistantServerListening: 'Listening on port {port}',
         assistantServerHandling: 'Active ({count} requests)',
+    },
+    stableImport: {
+        title: 'Copied from EVB Viewer',
+        description: 'Imported {items}.',
+        openSettings: 'Open Settings',
+        partSettings: 'settings',
+        partRecentFiles: 'recent files',
+        partScanCleanup: 'scan cleanup',
+        partAssistantProviders: 'assistant accounts',
+        partOcrModels: 'OCR models',
     },
 } as const;

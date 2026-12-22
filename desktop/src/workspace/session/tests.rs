@@ -85,7 +85,7 @@ fn an_oversized_batch_after_last_window_close_reopens_once_with_the_notice(
 
 fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        let paths = (0..69)
+        let paths = (0..261)
             .map(|i| PathBuf::from(format!("synthetic-{i}.pdf")))
             .chain([PathBuf::from("synthetic-0.pdf")])
             .collect();
@@ -98,8 +98,8 @@ fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
             .global::<Settings>()
             .active
             .strings
-            .count("errors.file.openLimit", 69)
-            .replace("{limit}", "64");
+            .count("errors.file.openLimit", 261)
+            .replace("{limit}", "256");
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 1);
         let window = windows[0].read(cx).unwrap();
@@ -5293,6 +5293,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "contents": "Read only text",
             "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
@@ -5626,4 +5627,152 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     assert!(cx.read(can_restart));
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let stable = dir.path().join("EVB Viewer");
+    let next = dir.path().join("EVB Viewer Next");
+    let docs = dir.path().join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::create_dir_all(stable.join("tessdata")).unwrap();
+    let pdf = docs.join("guide.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(
+        stable.join("settings.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 2,
+            "theme": "dark",
+            "authorName": "Grace Hopper"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        stable.join("recentFiles.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 1,
+            "files": [{
+                "originalPath": pdf.to_string_lossy(),
+                "backend": "electron",
+                "fileName": "guide.pdf",
+                "timestamp": 1_700_000_000_000i64,
+                "fileSize": 9
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // First start: sync copies settings + recentFiles and sees tessdata/ -> ocr_pending = true.
+    let first_outcome = crate::stable_import::run_sync(&stable, &next);
+    assert_eq!(
+        first_outcome.copied,
+        vec![
+            crate::stable_import::Part::Settings,
+            crate::stable_import::Part::RecentFiles,
+        ]
+    );
+    assert!(first_outcome.ocr_pending);
+
+    let next_for_session = next.clone();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(next_for_session);
+        set_stable_import(first_outcome, cx);
+        options
+    });
+    let start_options = options.clone();
+    cx.spawn(async move |mut cx| start(start_options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    // Exactly one import toast, naming only what was actually copied (no OCR models copied).
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let open_action = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let ids = host.ids();
+        assert_eq!(
+            ids.iter()
+                .filter(|id| id.as_ref() == "stable-import-notice")
+                .count(),
+            1,
+            "must show exactly one import toast"
+        );
+        let item = host
+            .item_for_test("stable-import-notice")
+            .expect("import toast present");
+        assert_eq!(item.title.as_ref(), "Copied from EVB Viewer");
+        assert_eq!(
+            item.description.as_deref(),
+            Some("Imported settings, recent files.")
+        );
+        assert_eq!(item.actions.len(), 1);
+        assert_eq!(item.actions[0].label.as_ref(), "Open Settings");
+        item.actions[0].on_click.clone()
+    });
+
+    // Clicking "Open Settings" dismisses the toast and opens the Settings page.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            open_action(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        assert!(
+            !workspace.toasts().read(cx).contains("stable-import-notice"),
+            "Open Settings action must dismiss the import toast"
+        );
+        let has_settings = workspace
+            .agent_tabs()
+            .1
+            .iter()
+            .any(|(_, _, _, viewer)| viewer.read(cx).is_settings_page());
+        assert!(has_settings, "Open Settings action must open Settings page");
+    });
+
+    // Second start copies nothing and produces no toast.
+    let second_outcome = crate::stable_import::run_sync(&stable, &next);
+    assert!(second_outcome.copied.is_empty());
+    assert!(!second_outcome.ocr_pending);
+    cx.update(|cx| {
+        set_stable_import(second_outcome, cx);
+    });
+    cx.spawn(async move |mut cx| {
+        finish_stable_import(&mut cx);
+    })
+    .detach();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(
+            !toasts.read(cx).contains("stable-import-notice"),
+            "second start must not show any import toast"
+        );
+    });
+}
+
+#[gpui::test]
+fn stable_import_empty_summary_shows_no_toast(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        set_stable_import(crate::stable_import::SyncOutcome::default(), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let handle = workspaces(cx)[0];
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(!toasts.read(cx).contains("stable-import-notice"));
+    });
 }

@@ -15,7 +15,7 @@ pub struct MenuContext {
     pub is_mac: bool,
     pub has_window: bool,
     pub focus: Focus,
-    pub text_field_focused: bool,
+    pub text_edit: Option<field::EditState>,
     pub scan_undo: bool,
     pub scan_redo: bool,
     pub updates_supported: bool,
@@ -151,11 +151,19 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
 
     // Edit menu (`electron/menu.ts::getEditMenu`). Undo/Redo stay enabled while
     // a text field is focused or scan cleanup has history, and act on the field
-    // first before bubbling to the document.
+    // first before bubbling to the document. Cut/Copy/Paste follow Stable's
+    // `ToolbarAppMenu.vue::textEditState` rules.
+    let text_field_focused = ctx.text_edit.is_some();
     let undo_enabled =
-        ctx.text_field_focused || ctx.scan_undo || enabled(Action::Reader(Command::Undo));
+        text_field_focused || ctx.scan_undo || enabled(Action::Reader(Command::Undo));
     let redo_enabled =
-        ctx.text_field_focused || ctx.scan_redo || enabled(Action::Reader(Command::Redo));
+        text_field_focused || ctx.scan_redo || enabled(Action::Reader(Command::Redo));
+    let can_cut = ctx.text_edit.is_some_and(|e| e.can_cut);
+    let can_copy = match ctx.text_edit {
+        Some(edit) => edit.can_copy,
+        None => enabled(Action::Copy),
+    };
+    let can_paste = ctx.text_edit.is_some_and(|e| e.can_paste);
     menus.push(
         Menu::new(label("menu.edit")).items([
             MenuItem::os_action(label("menu.undo"), field::Undo, OsAction::Undo)
@@ -163,9 +171,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             MenuItem::os_action(label("menu.redo"), field::Redo, OsAction::Redo)
                 .disabled(!redo_enabled),
             MenuItem::separator(),
-            MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut),
-            MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy),
-            MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste),
+            MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut).disabled(!can_cut),
+            MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy)
+                .disabled(!can_copy),
+            MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste)
+                .disabled(!can_paste),
             MenuItem::os_action(
                 label("menu.selectAll"),
                 field::SelectAll,
@@ -280,13 +290,13 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         .disabled(!enabled(Action::Reader(Command::PageNavigation))),
         MenuItem::separator(),
         MenuItem::action(label(Command::DragMode.descriptor().1), commands::DragMode)
-            .checked(open && focus.hand)
+            .checked(open && Action::Reader(Command::DragMode).state(focus).selected)
             .disabled(!enabled(Action::Reader(Command::DragMode))),
         MenuItem::action(
             label(Command::TextSelect.descriptor().1),
             commands::TextSelect,
         )
-        .checked(open && !focus.hand)
+        .checked(open && Action::Reader(Command::TextSelect).state(focus).selected)
         .disabled(!enabled(Action::Reader(Command::TextSelect))),
     ]);
     if focus.pdf {
@@ -524,7 +534,7 @@ mod tests {
                 assistant_enabled: true,
                 ..Focus::default()
             },
-            text_field_focused: false,
+            text_edit: None,
             scan_undo: false,
             scan_redo: false,
             updates_supported: true,
@@ -644,7 +654,11 @@ mod tests {
 
         // Focused text field enables Edit > Undo and Redo even when document is clean.
         let field_focused = MenuContext {
-            text_field_focused: true,
+            text_edit: Some(field::EditState {
+                can_cut: false,
+                can_copy: false,
+                can_paste: true,
+            }),
             ..pdf_context(true)
         };
         let field_menus = build(field_focused, &strings);
@@ -791,5 +805,139 @@ mod tests {
         assert!(!disabled_for(3, 3, Action::RotatePagesCounterclockwise));
         assert!(!disabled_for(3, 3, Action::ExtractPages));
         assert!(disabled_for(3, 3, Action::DeletePages));
+    }
+
+    #[test]
+    fn view_menu_does_not_tick_text_select_or_hand_while_draw_or_zoom_area_is_active() {
+        let strings = Strings::default();
+        let checked_in_view = |focus: Focus, target: Action| -> bool {
+            let mut ctx = pdf_context(false);
+            ctx.focus = focus;
+            let menus = build(ctx, &strings);
+            let view = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("menu.view"))
+                .expect("View menu present");
+            view.items
+                .iter()
+                .find_map(|item| match item {
+                    MenuItem::Action {
+                        action, checked, ..
+                    } if Action::from_gpui_action(action.as_ref()) == Some(target) => {
+                        Some(*checked)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {target:?} in View menu"))
+        };
+
+        let base = pdf_context(false).focus;
+        assert!(checked_in_view(base, Action::Reader(Command::TextSelect)));
+        assert!(!checked_in_view(base, Action::Reader(Command::DragMode)));
+
+        let drawing = Focus {
+            tool: Some(Action::Draw),
+            ..base
+        };
+        assert!(!checked_in_view(
+            drawing,
+            Action::Reader(Command::TextSelect)
+        ));
+        assert!(!checked_in_view(drawing, Action::Reader(Command::DragMode)));
+
+        let hand_drawing = Focus {
+            hand: true,
+            tool: Some(Action::Draw),
+            ..base
+        };
+        assert!(!checked_in_view(
+            hand_drawing,
+            Action::Reader(Command::TextSelect)
+        ));
+        assert!(!checked_in_view(
+            hand_drawing,
+            Action::Reader(Command::DragMode)
+        ));
+
+        let zooming = Focus {
+            zoom_area: true,
+            ..base
+        };
+        assert!(!checked_in_view(
+            zooming,
+            Action::Reader(Command::TextSelect)
+        ));
+        assert!(!checked_in_view(zooming, Action::Reader(Command::DragMode)));
+    }
+
+    #[test]
+    fn edit_menu_disables_cut_copy_paste_when_nothing_is_selected_or_editable() {
+        let strings = Strings::default();
+        let edit_disabled = |ctx: MenuContext| -> (bool, bool, bool) {
+            let menus = build(ctx, &strings);
+            let edit = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("menu.edit"))
+                .expect("Edit menu present");
+            let state = |want: OsAction| -> bool {
+                edit.items
+                    .iter()
+                    .find_map(|item| match item {
+                        MenuItem::Action {
+                            os_action,
+                            disabled,
+                            ..
+                        } if *os_action == Some(want) => Some(*disabled),
+                        _ => None,
+                    })
+                    .expect("missing OS action in Edit menu")
+            };
+            (
+                state(OsAction::Cut),
+                state(OsAction::Copy),
+                state(OsAction::Paste),
+            )
+        };
+
+        // PDF focused, nothing selected: Cut, Copy, Paste all disabled.
+        assert_eq!(edit_disabled(pdf_context(false)), (true, true, true));
+
+        // PDF focused with text selection: Copy enabled; Cut and Paste stay disabled.
+        let mut with_pdf_selection = pdf_context(false);
+        with_pdf_selection.focus.has_selection = true;
+        assert_eq!(edit_disabled(with_pdf_selection), (true, false, true));
+
+        // Editable text field with no selection: Paste enabled; Cut and Copy disabled.
+        let field_empty = MenuContext {
+            text_edit: Some(field::EditState {
+                can_cut: false,
+                can_copy: false,
+                can_paste: true,
+            }),
+            ..pdf_context(false)
+        };
+        assert_eq!(edit_disabled(field_empty), (true, true, false));
+
+        // Editable text field with selection: Cut, Copy, Paste all enabled.
+        let field_selected = MenuContext {
+            text_edit: Some(field::EditState {
+                can_cut: true,
+                can_copy: true,
+                can_paste: true,
+            }),
+            ..pdf_context(false)
+        };
+        assert_eq!(edit_disabled(field_selected), (false, false, false));
+
+        // Read-only text field with selection: Copy enabled; Cut and Paste disabled.
+        let field_readonly = MenuContext {
+            text_edit: Some(field::EditState {
+                can_cut: false,
+                can_copy: true,
+                can_paste: false,
+            }),
+            ..pdf_context(false)
+        };
+        assert_eq!(edit_disabled(field_readonly), (true, false, true));
     }
 }

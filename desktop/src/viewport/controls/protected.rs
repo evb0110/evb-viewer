@@ -6,7 +6,7 @@
 //! neither the log nor the agent snapshot ever sees it.
 use super::{Dialog, Panel, Status, Viewer};
 use crate::{
-    pilot_edit::{PilotEdit, Secret, Unlock, opens_prepared},
+    pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
     shell::{settings::Settings, theme::Theme},
     viewport::{Error, TabEvent},
     workspace::{
@@ -32,6 +32,8 @@ pub(in crate::viewport) struct PasswordDialog {
     secret: Secret,
     /// The last password was not accepted.
     incorrect: bool,
+    /// The last typed or pasted input exceeded `MAX_PASSWORD_BYTES`.
+    too_long: bool,
     /// The engine is trying the password: the dialog takes no input meanwhile.
     checking: bool,
 }
@@ -178,6 +180,7 @@ impl Viewer {
                         path,
                         secret: Secret::default(),
                         incorrect: false,
+                        too_long: false,
                         checking: false,
                     };
                     self.show_panel(Panel::Password(dialog), window, cx);
@@ -302,13 +305,17 @@ impl Viewer {
         else {
             return Vec::new();
         };
-        vec![
+        let mut rows = vec![
             format!("field:{}", dialog.secret.chars()),
             "cancel".into(),
             "open".into(),
             format!("incorrect:{}", dialog.incorrect),
             format!("checking:{}", dialog.checking),
-        ]
+        ];
+        if dialog.too_long {
+            rows.push("too-long:true".into());
+        }
+        rows
     }
 
     pub(super) fn password_row(
@@ -345,6 +352,7 @@ impl Viewer {
             OPEN if !dialog.secret.is_empty() => {
                 dialog.checking = true;
                 dialog.incorrect = false;
+                dialog.too_long = false;
                 let secret = dialog.secret.take();
                 let path = dialog.path.clone();
                 self.status = Status::Opening;
@@ -353,6 +361,17 @@ impl Viewer {
             _ => {}
         }
         cx.notify();
+    }
+
+    pub(crate) fn password_can_paste(&self) -> bool {
+        matches!(
+            &self.controls.dialog,
+            Some(Dialog {
+                panel: Panel::Password(dialog),
+                selected: FIELD,
+                ..
+            }) if !dialog.checking
+        )
     }
 
     pub(super) fn password_paste(&mut self, cx: &mut Context<Self>) -> bool {
@@ -368,7 +387,7 @@ impl Viewer {
             return false;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            dialog.secret.push(text.trim_end_matches(['\r', '\n']));
+            dialog.too_long = !dialog.secret.push(text.trim_end_matches(['\r', '\n']));
             dialog.incorrect = false;
             cx.notify();
         }
@@ -413,10 +432,11 @@ impl Viewer {
             "backspace" if row == FIELD => {
                 dialog.secret.pop();
                 dialog.incorrect = false;
+                dialog.too_long = false;
             }
             "v" if row == FIELD && (m.platform || m.control) && !m.alt => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    dialog.secret.push(text.trim_end_matches(['\r', '\n']));
+                    dialog.too_long = !dialog.secret.push(text.trim_end_matches(['\r', '\n']));
                     dialog.incorrect = false;
                 }
             }
@@ -425,7 +445,7 @@ impl Viewer {
                     && !typed.is_empty()
                     && !typed.chars().any(char::is_control)
                 {
-                    dialog.secret.push(typed);
+                    dialog.too_long = !dialog.secret.push(typed);
                     dialog.incorrect = false;
                 }
             }
@@ -555,9 +575,16 @@ impl Viewer {
                         (text(cx, "common.cancel"), "Esc".into()),
                         (text(cx, "errors.file.passwordPromptOpen"), String::new()),
                     ],
-                    password
-                        .incorrect
-                        .then(|| text(cx, "errors.file.passwordPromptIncorrect")),
+                    if password.too_long {
+                        Some(
+                            text(cx, "errors.file.passwordPromptTooLong")
+                                .replace("{limit}", &MAX_PASSWORD_BYTES.to_string()),
+                        )
+                    } else {
+                        password
+                            .incorrect
+                            .then(|| text(cx, "errors.file.passwordPromptIncorrect"))
+                    },
                 )
             }
             Panel::Unprotected(notice) => (
@@ -759,6 +786,7 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
                 path: path.clone(),
                 secret: Secret::default(),
                 incorrect: false,
+                too_long: false,
                 checking: true,
             }),
             window,
@@ -791,6 +819,7 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
                 path: path.clone(),
                 secret: Secret::default(),
                 incorrect: false,
+                too_long: false,
                 checking: true,
             }),
             window,
@@ -849,6 +878,7 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
                 path: path.clone(),
                 secret: Secret::default(),
                 incorrect: false,
+                too_long: false,
                 checking: false,
             }),
             window,
@@ -920,6 +950,7 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
                 path: path.clone(),
                 secret: Secret::default(),
                 incorrect: false,
+                too_long: false,
                 checking: false,
             }),
             window,
@@ -949,6 +980,48 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
                 "open",
                 "incorrect:false",
                 "checking:true"
+            ]
+        );
+    });
+
+    // 3. Pasting up to 4,095 bytes succeeds; exceeding 4,095 bytes gives visible feedback.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.dismiss(window, cx);
+        viewer.clear_error(cx);
+        viewer.show_panel(
+            Panel::Password(PasswordDialog {
+                path: path.clone(),
+                secret: Secret::default(),
+                incorrect: false,
+                too_long: false,
+                checking: false,
+            }),
+            window,
+            cx,
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".repeat(2_000)));
+        assert!(viewer.password_paste(cx));
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:2000",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:false"
+            ]
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("q".repeat(2_096)));
+        assert!(viewer.password_paste(cx));
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:2000",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:false",
+                "too-long:true"
             ]
         );
     });

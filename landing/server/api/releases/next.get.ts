@@ -70,7 +70,12 @@ export default defineEventHandler(async (event): Promise<INextReleaseResponse> =
             outcome: 'temporarily-unavailable',
             statusCode: getReleaseFetchStatusCode(error) ?? undefined,
         });
-        throw unavailable();
+        // Answer 502 on upstream fetch outages so the desktop updater treats the
+        // failure as retryable and keeps any staged download (503 means paused/empty).
+        throw createError({
+            statusCode: 502,
+            statusMessage: 'Unable to fetch the EVB Viewer Next release catalog',
+        });
     }
 
     const selected = selectNextRelease(catalogResult.catalog, withdrawnTags);

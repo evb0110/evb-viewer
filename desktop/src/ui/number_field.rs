@@ -779,6 +779,11 @@ impl RenderOnce for NumberFieldElement {
             let focus_after_click = field_focus.clone();
             let hover_fg = theme.strong;
             let hover_bg = theme.hover;
+            let icon_color = if btn_disabled {
+                theme.dimmed
+            } else {
+                theme.text
+            };
             div()
                 .id((self.id.clone(), suffix))
                 .debug_selector(|| format!("{}-{suffix}", self.id))
@@ -794,11 +799,7 @@ impl RenderOnce for NumberFieldElement {
                 .justify_center()
                 .size(s(step_btn_size))
                 .rounded(s(CONTROL_RADIUS - 1.0))
-                .text_color(if btn_disabled {
-                    theme.dimmed
-                } else {
-                    theme.text
-                })
+                .text_color(icon_color)
                 .when(btn_disabled, |el| el.opacity(OPACITY_DISABLED))
                 .when(!btn_disabled, |el| {
                     el.cursor_pointer()
@@ -844,7 +845,13 @@ impl RenderOnce for NumberFieldElement {
                     window.focus(&focus_after_click, cx);
                     click_entity.update(cx, |this, cx| this.step_by(delta, window, cx));
                 })
-                .child(svg().path(icon).size(s(step_icon_size)).flex_none())
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(s(step_icon_size))
+                        .flex_none()
+                        .text_color(icon_color),
+                )
         };
 
         let mut frame = div()
@@ -985,15 +992,26 @@ impl RenderOnce for NumberFieldElement {
             ));
         }
 
+        let area_id = format!("{}-input-area", self.id);
         let input_area = div()
+            .debug_selector(move || area_id.clone())
             .relative()
             .flex()
             .flex_1()
             .min_w_0()
+            .h_full()
             .items_center()
             .when(self.steppers, |el| el.justify_center())
             .overflow_hidden()
-            .child(div().flex_1().min_w_0().child(field))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(field),
+            )
             .when(is_empty && self.placeholder.is_some(), |el| {
                 el.child(
                     div()

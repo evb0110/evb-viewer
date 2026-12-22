@@ -2450,6 +2450,7 @@ export default {
             passwordPromptLabel: 'Пароль',
             passwordPromptOpen: 'Открыть',
             passwordPromptIncorrect: 'Неверный пароль. Попробуйте ещё раз.',
+            passwordPromptTooLong: 'Пароль превышает ограничение в {limit} байт.',
             unsupportedEncryption: 'Этот PDF использует шифрование, которое EVB Viewer не может открыть.',
             djvuRasterLimit: 'Страница DjVu слишком велика для показа в полном разрешении.',
             djvuComponentsRequired:
@@ -2618,6 +2619,10 @@ export default {
             workingCopyLostTitle: 'Несохранённые изменения не найдены',
             workingCopyLostDescription:
                 'Несохранённые изменения в {fileName} хранятся в рабочей копии, которой нет на этом компьютере или которую не удалось прочитать, поэтому документ открыт в последней сохранённой версии. Они сохраняются до запуска, при котором рабочая копия найдётся.',
+            changedWhileClosedDescription:
+                'Файл {fileName} изменился, пока приложение было закрыто. Ваши несохранённые изменения показаны в новой версии. Проверьте, что они на своих местах, и выберите «Сохранить как».',
+            changesDoNotFitDescription:
+                'Файл {fileName} изменился, пока приложение было закрыто, и ваши несохранённые изменения не подходят к его страницам, поэтому они не показаны. Они сохранены. Чтобы вернуть их, положите прежнюю версию файла на место и перезапустите приложение.',
         },
         settings: {
             load: 'Не удалось загрузить настройки',
@@ -2826,5 +2831,15 @@ export default {
         assistantServerEmbeddedSubtitle: 'Для встроенного ассистента',
         assistantServerListening: 'Ожидание на порту {port}',
         assistantServerHandling: 'Активен (запросов: {count})',
+    },
+    stableImport: {
+        title: 'Скопировано из EVB Viewer',
+        description: 'Перенесено: {items}.',
+        openSettings: 'Открыть настройки',
+        partSettings: 'настройки',
+        partRecentFiles: 'недавние файлы',
+        partScanCleanup: 'очистка сканов',
+        partAssistantProviders: 'учётные записи ассистента',
+        partOcrModels: 'модели OCR',
     },
 };

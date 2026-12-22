@@ -2417,6 +2417,7 @@ export default {
             passwordPromptLabel: 'Passwort',
             passwordPromptOpen: 'Öffnen',
             passwordPromptIncorrect: 'Das Passwort ist falsch. Versuchen Sie es erneut.',
+            passwordPromptTooLong: 'Das Passwort überschreitet das Limit von {limit} Bytes.',
             unsupportedEncryption: 'Dieses PDF verwendet eine Verschlüsselung, die EVB Viewer nicht öffnen kann.',
             djvuRasterLimit: 'Diese DjVu-Seite ist zu groß für die Anzeige in voller Auflösung.',
             djvuComponentsRequired:
@@ -2595,6 +2596,10 @@ export default {
             workingCopyLostTitle: 'Ungespeicherte Änderungen nicht gefunden',
             workingCopyLostDescription:
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Diese Änderungen bleiben für einen späteren Start erhalten, der die Arbeitskopie findet.',
+            changedWhileClosedDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            changesDoNotFitDescription:
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',
@@ -2802,5 +2807,15 @@ export default {
         assistantServerEmbeddedSubtitle: 'Für integrierten Assistenten',
         assistantServerListening: 'Wartet auf Port {port}',
         assistantServerHandling: 'Aktiv ({count} Anfragen)',
+    },
+    stableImport: {
+        title: 'Aus EVB Viewer kopiert',
+        description: 'Übernommen: {items}.',
+        openSettings: 'Einstellungen öffnen',
+        partSettings: 'Einstellungen',
+        partRecentFiles: 'Zuletzt verwendete Dateien',
+        partScanCleanup: 'Scanbereinigung',
+        partAssistantProviders: 'Assistentenkonten',
+        partOcrModels: 'OCR-Modelle',
     },
 };

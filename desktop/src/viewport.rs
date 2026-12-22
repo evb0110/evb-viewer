@@ -460,7 +460,7 @@ impl Opened {
                         Ok((component, fact))
                     })
                     .collect::<Result<_, Error>>()?;
-                view.outline = Arc::new(opened.outline);
+                view.outline = opened.outline.map(Arc::new);
                 (Some(view), pages, Arc::from([]), None, opened.session)
             } else {
                 // Single owner for opening geometry: read exact page sizes,

@@ -82,7 +82,7 @@ final class Viewer {
     }
   }
 
-  func capture(_ name: String) async throws -> CGImage {
+  func captureImage(_ name: String) async throws -> CGImage {
     let window = try await window()
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let config = SCStreamConfiguration()
@@ -94,12 +94,23 @@ final class Viewer {
     config.ignoreShadowsSingleWindow = true
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
-    guard child.isRunning, image.width == config.width, image.height == config.height,
-      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
-    else {
+    guard child.isRunning, image.width == config.width, image.height == config.height else {
       throw Failure("capture \(name)")
     }
+    return image
+  }
+
+  func saveImage(_ image: CGImage, as name: String) throws {
+    guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    else {
+      throw Failure("encode \(name)")
+    }
     try png.write(to: output.appendingPathComponent(name + ".png"), options: .withoutOverwriting)
+  }
+
+  func capture(_ name: String) async throws -> CGImage {
+    let image = try await captureImage(name)
+    try saveImage(image, as: name)
     return image
   }
 

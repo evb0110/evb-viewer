@@ -2402,6 +2402,7 @@ export default {
             passwordPromptLabel: 'Palavra-passe',
             passwordPromptOpen: 'Abrir',
             passwordPromptIncorrect: 'A palavra-passe está incorreta. Tente novamente.',
+            passwordPromptTooLong: 'A palavra-passe excede o limite de {limit} bytes.',
             unsupportedEncryption: 'Este PDF usa uma encriptação que o EVB Viewer não consegue abrir.',
             djvuRasterLimit: 'Esta página DjVu é demasiado grande para ser apresentada em resolução total.',
             djvuComponentsRequired:
@@ -2571,6 +2572,10 @@ export default {
             workingCopyLostTitle: 'Alterações não guardadas não encontradas',
             workingCopyLostDescription:
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas para um arranque posterior que encontre a cópia de trabalho.',
+            changedWhileClosedDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use Guardar como.',
+            changesDoNotFitDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada e as suas alterações não guardadas não correspondem às páginas, por isso não são mostradas. São mantidas. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
         settings: {
             load: 'Não foi possível carregar as definições',
@@ -2778,5 +2783,15 @@ export default {
         assistantServerEmbeddedSubtitle: 'Para assistente integrado',
         assistantServerListening: 'A escutar na porta {port}',
         assistantServerHandling: 'Ativo ({count} pedidos)',
+    },
+    stableImport: {
+        title: 'Copiado do EVB Viewer',
+        description: 'Importado: {items}.',
+        openSettings: 'Abrir definições',
+        partSettings: 'definições',
+        partRecentFiles: 'ficheiros recentes',
+        partScanCleanup: 'limpeza de digitalizações',
+        partAssistantProviders: 'contas do assistente',
+        partOcrModels: 'modelos OCR',
     },
 };
