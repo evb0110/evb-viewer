@@ -2956,7 +2956,7 @@ mod tests {
                 && let Some(first) = instances.first_mut()
             {
                 first.binary_path = Some(PathBuf::from(
-                    "/home/evb/.cache/fleet-preland/cargo-pool/evb-viewer/pool-3/wt/.devkit/stable-assistant-ref/codex-stub.mjs",
+                    "/home/example/.local/share/assistant-providers/openai/codex/versions/2026-12-22/linux-x64/release/bin/codex-cli.mjs",
                 ));
             }
         });
