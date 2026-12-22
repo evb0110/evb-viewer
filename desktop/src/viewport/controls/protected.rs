@@ -355,6 +355,17 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(crate) fn password_can_paste(&self) -> bool {
+        matches!(
+            &self.controls.dialog,
+            Some(Dialog {
+                panel: Panel::Password(dialog),
+                selected: FIELD,
+                ..
+            }) if !dialog.checking
+        )
+    }
+
     pub(super) fn password_paste(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(Dialog {
             panel: Panel::Password(dialog),

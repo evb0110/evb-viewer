@@ -185,6 +185,36 @@ enum DragMode {
     Line(Range<usize>),
 }
 
+/// Edit-menu availability of the currently focused [`Field`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditState {
+    pub can_cut: bool,
+    pub can_copy: bool,
+    pub can_paste: bool,
+}
+
+#[derive(Default)]
+struct ActiveField(Option<gpui::WeakEntity<Field>>);
+
+impl gpui::Global for ActiveField {}
+
+/// Returns the Edit-menu state of the focused [`Field`], or `None` if focus is
+/// not inside a text field.
+pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
+    let entity = cx.try_global::<ActiveField>()?.0.as_ref()?.upgrade()?;
+    let field = entity.read(cx);
+    if !field.focus_handle.is_focused(window) {
+        return None;
+    }
+    let writable = !field.read_only && field.mode != Mode::Pending;
+    let has_selection = !field.selection().is_empty();
+    Some(EditState {
+        can_cut: writable && has_selection,
+        can_copy: has_selection,
+        can_paste: writable,
+    })
+}
+
 /// A multiline editor. The parent handles CommitNote and CancelNote actions
 /// and owns the PDF transaction. Only the synthetic probe logs field text.
 pub struct Field {
@@ -1493,14 +1523,18 @@ impl Render for Field {
             Mode::Composer => ("assistant-input", "assistant.documentPlaceholder", CONTEXT),
         };
         let label = if let Some(own) = &self.label {
-            own.as_str()
+            own.clone()
         } else if matches!(
             self.mode,
             Mode::Page | Mode::Zoom | Mode::Search | Mode::Composer
         ) {
-            cx.global::<Settings>().active.strings.text(label)
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text(label)
+                .to_owned()
         } else {
-            label
+            label.to_owned()
         };
         let access = window
             .is_a11y_active()
@@ -1510,6 +1544,9 @@ impl Render for Field {
             self.ink = colors.text;
         }
         let focused = self.focus_handle.is_focused(window);
+        if focused {
+            cx.set_global(ActiveField(Some(cx.entity().downgrade())));
+        }
         div()
             .id(id)
             .role(
@@ -1522,7 +1559,7 @@ impl Render for Field {
                     Role::MultilineTextInput
                 },
             )
-            .aria_label(SharedString::from(label.to_owned()))
+            .aria_label(SharedString::from(label))
             .aria_value(SharedString::from(self.text.clone()))
             .key_context(context)
             .track_focus(&self.focus_handle)

@@ -287,7 +287,7 @@ impl Render for DraggedTab {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct MenuSnapshot {
     pub focus: commands::Focus,
-    pub text_field_focused: bool,
+    pub text_edit: Option<field::EditState>,
     pub scan_undo: bool,
     pub scan_redo: bool,
 }
@@ -1329,20 +1329,27 @@ impl WorkspaceWindow {
             .active_viewer()
             .map(|viewer| viewer.read(cx).menu_focus(window, cx))
             .unwrap_or_default();
-        // `is_action_available` reads the rendered dispatch tree, which is empty
-        // during a window's first render before GPUI finishes painting it.
-        let text_field_focused = if self.frame_rendered {
-            window.is_action_available(&field::Cut, cx)
+        let password_can_paste = self
+            .active_viewer()
+            .is_some_and(|viewer| viewer.read(cx).password_can_paste());
+        let text_edit = if self.frame_rendered {
+            field::focused_edit_state(window, cx).or_else(|| {
+                password_can_paste.then_some(field::EditState {
+                    can_cut: false,
+                    can_copy: false,
+                    can_paste: true,
+                })
+            })
         } else {
             let entity = cx.entity();
             window.on_next_frame(move |_, cx| {
                 entity.update(cx, |workspace, _| workspace.frame_rendered = true);
             });
-            false
+            None
         };
         let next = MenuSnapshot {
             focus,
-            text_field_focused,
+            text_edit,
             scan_undo,
             scan_redo,
         };
