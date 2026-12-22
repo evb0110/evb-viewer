@@ -124,6 +124,18 @@ pub struct Codex {
     cwd: String,
 }
 
+/// `--enable` turns a feature on outside the `-c` overrides that keep the
+/// shell, apps and similar features off (`refuseCodexEnableFlags`).
+fn refuse_reserved(args: &[String]) -> Result<(), String> {
+    if args
+        .iter()
+        .any(|arg| arg == "--enable" || arg.starts_with("--enable="))
+    {
+        return Err("Unsupported Codex launch argument --enable.".into());
+    }
+    Ok(())
+}
+
 fn launch(
     start: &Start,
     extra: Vec<String>,
@@ -162,6 +174,7 @@ fn initialize(rpc: &Rpc) -> Result<Value, String> {
 }
 
 pub fn start(start: Start, events: Events) -> Result<Codex, String> {
+    refuse_reserved(&start.launch.launch_args)?;
     let url = start.mcp_url.clone();
     let (incoming, mut received) = mpsc::channel();
     let mut rpc = launch(&start, isolation_args(&url, &[], &[]), incoming)?;
@@ -398,6 +411,7 @@ impl Drop for Codex {
 /// `model/list` through a bare `app-server`, as Electron's probe reads it:
 /// no isolation overrides are needed because no conversation starts.
 pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::Model>, String> {
+    refuse_reserved(&launch.launch_args)?;
     let (incoming, _received) = mpsc::channel();
     let mut args: Vec<std::ffi::OsString> = vec!["app-server".into()];
     args.extend(launch.launch_args.iter().map(Into::into));

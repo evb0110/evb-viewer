@@ -145,6 +145,11 @@ impl Viewer {
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
         let mut area = area
             .on_any_mouse_down(cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                // A page of the start shell covers the canvas. A press on one of
+                // its fields leaves the keyboard there.
+                if viewer.is_settings_page() || viewer.is_combine_page() {
+                    return;
+                }
                 let sample = evb_pointer::current();
                 let source = sample.source;
                 if viewer.editor.eraser.is_some()

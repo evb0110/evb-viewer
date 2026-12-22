@@ -290,6 +290,37 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Forgets every field of a deleted or reset instance. A credential the
+    /// service does not delete keeps its tombstone, so none is reachable.
+    pub fn forget(&self, instance: &str) -> Result<(), Failure> {
+        let mut file = self.load().map_err(|e| Failure::Failed(e.to_string()))?;
+        if !file.entries.iter().any(|e| e.instance == instance) {
+            return Ok(());
+        }
+        for entry in file.entries.iter_mut().filter(|e| e.instance == instance) {
+            entry.state = State::Revoked;
+        }
+        self.save(&file)
+            .map_err(|e| Failure::Failed(e.to_string()))?;
+        let mut refused = None;
+        file.entries.retain(|entry| {
+            if entry.instance != instance || entry.generation == 0 {
+                return entry.instance != instance;
+            }
+            let account = self.account(instance, &entry.field, entry.generation);
+            match self.credentials.delete(&self.service, &account) {
+                Ok(()) => false,
+                Err(failure) => {
+                    refused = Some(failure);
+                    true
+                }
+            }
+        });
+        self.save(&file)
+            .map_err(|e| Failure::Failed(e.to_string()))?;
+        refused.map_or(Ok(()), Err)
+    }
 }
 
 #[cfg(test)]

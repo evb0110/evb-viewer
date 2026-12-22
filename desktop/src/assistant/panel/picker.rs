@@ -170,10 +170,13 @@ fn score_model_search(item: &PickerItem, tokens: &[&str], joined: &str) -> Optio
         return Some(-1000);
     }
     let driver = item.instance.driver.id().to_owned();
-    let instance_label = normalize_query(&item.instance.display_name);
+    let instance_label = normalize_query(&item.instance.label());
     let combined = normalize_query(&format!(
         "{} {} {} {}",
-        item.model.label, item.model.id, driver, item.instance.display_name
+        item.model.label,
+        item.model.id,
+        driver,
+        item.instance.label()
     ));
     let fields = [
         name.as_str(),
@@ -722,17 +725,14 @@ pub(super) fn render_picker_control(
             if is_checking {
                 Some(String::new())
             } else {
-                snapshot
-                    .selected_instance
-                    .as_ref()
-                    .map(|inst| inst.display_name.clone())
+                snapshot.selected_instance.as_ref().map(|inst| inst.label())
             }
         })
         .unwrap_or_else(|| text(cx, "assistant.selectInstance"));
 
     let mut detail_parts = Vec::new();
     if let Some(ref inst) = snapshot.selected_instance {
-        detail_parts.push(inst.display_name.clone());
+        detail_parts.push(inst.label());
     } else {
         detail_parts.push(text(cx, "assistant.selectInstance"));
     }
@@ -799,7 +799,13 @@ pub(super) fn render_picker_control(
 
     if let Some(ref inst) = snapshot.selected_instance {
         let badge = instance_badge(inst, &all_instances);
-        trigger = trigger.child(render_provider_icon(inst.driver, &badge, 16.0, theme));
+        trigger = trigger.child(render_provider_icon(
+            inst.driver,
+            &badge,
+            inst.accent_color.as_deref(),
+            16.0,
+            theme,
+        ));
     }
     if !model_label.is_empty() {
         trigger = trigger.child(
@@ -869,7 +875,7 @@ pub(super) fn render_picker_control(
 
 fn provider_rail_tooltip(instance: &Instance, has_models: bool, cx: &App) -> String {
     if has_models {
-        return instance.display_name.clone();
+        return instance.label();
     }
     let catalog = cx.global::<Assistant>().catalogs.get(&instance.id);
     let (state_key, detail) = match catalog {
@@ -880,8 +886,8 @@ fn provider_rail_tooltip(instance: &Instance, has_models: bool, cx: &App) -> Str
     };
     let state = text(cx, state_key);
     match detail {
-        Some(msg) if !msg.is_empty() => format!("{}: {state}. {msg}", instance.display_name),
-        _ => format!("{}: {state}", instance.display_name),
+        Some(msg) if !msg.is_empty() => format!("{}: {state}. {msg}", instance.label()),
+        _ => format!("{}: {state}", instance.label()),
     }
 }
 
@@ -1073,7 +1079,13 @@ fn render_picker_content(
                             .items_center()
                             .justify_center()
                             .rounded(px(tokens::RADIUS_MD))
-                            .child(render_provider_icon(inst.driver, &badge, 18.0, theme))
+                            .child(render_provider_icon(
+                                inst.driver,
+                                &badge,
+                                inst.accent_color.as_deref(),
+                                18.0,
+                                theme,
+                            ))
                             .app_tooltip(SharedString::from(tooltip), ""),
                     )
                     .when(is_selected, |el| {
@@ -1328,7 +1340,8 @@ fn render_picker_content(
                         .role(A11y::ListBoxOption)
                         .aria_label(SharedString::from(format!(
                             "{}, {}",
-                            item.model.label, item.instance.display_name
+                            item.model.label,
+                            item.instance.label()
                         )))
                         .aria_selected(is_active)
                         .flex_none()
@@ -1358,6 +1371,7 @@ fn render_picker_content(
                         .child(render_provider_icon(
                             item.instance.driver,
                             &item.badge,
+                            item.instance.accent_color.as_deref(),
                             14.0,
                             theme,
                         ))

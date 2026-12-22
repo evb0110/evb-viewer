@@ -422,6 +422,39 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
     }
 }
 
+/// Changing an instance cancels its turn and ends its process, and the next
+/// message starts a new one; deleting it takes the conversation along.
+#[test]
+fn a_changed_instance_stops_its_turn_and_a_deleted_one_its_conversation() {
+    for driver in [Driver::Codex, Driver::Claude, Driver::Pi] {
+        let mut rig = rig("slow");
+        let key = rig.key(driver.id(), "tab-a");
+        let instance = instance(driver.id(), driver);
+        let send = |rig: &mut Rig| {
+            let guard = rig.guard("tab-a");
+            rig.chats
+                .send(&key, &instance, 1, guard, say("long", None))
+                .unwrap();
+            let before = rig.chats.get(&key).unwrap().messages.len();
+            rig.pump(|c| c.get(&key).is_some_and(|c| c.messages.len() > before));
+            rig.chats.get(&key).unwrap().process_id().unwrap()
+        };
+        let first = send(&mut rig);
+        rig.chats.retire_instance("another", true);
+        assert!(alive(first) && rig.chats.get(&key).unwrap().busy());
+        rig.chats.retire_instance(driver.id(), false);
+        assert!(!rig.chats.get(&key).unwrap().busy());
+        assert_eq!(rig.last(&key), "Interrupted", "{driver:?}");
+        assert!(gone(first));
+        let second = send(&mut rig);
+        assert_ne!(first, second);
+        rig.chats.retire_instance(driver.id(), true);
+        assert!(rig.chats.get(&key).is_none());
+        assert!(gone(second));
+        rig.chats.shutdown();
+    }
+}
+
 #[test]
 fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
     let mut rig = rig("");

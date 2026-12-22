@@ -24,6 +24,7 @@ pub fn instance(id: &str, driver: Driver) -> Instance {
         id: id.into(),
         driver,
         display_name: format!("{} ({id})", driver.label()),
+        accent_color: None,
         enabled: true,
         binary_path: Some(fake_provider()),
         home_path: None,
@@ -34,6 +35,7 @@ pub fn instance(id: &str, driver: Driver) -> Instance {
         environment: Vec::new(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        customized: true,
     }
 }
 
