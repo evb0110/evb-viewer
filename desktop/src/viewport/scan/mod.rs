@@ -983,14 +983,12 @@ impl Viewer {
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
         let warning_color: gpui::Hsla = rgba(palette.warning).into();
 
-        let (can_undo, can_redo, detecting, running, queued, ended, ran) = self
+        let (detecting, running, queued, ended, ran) = self
             .shared()
             .map(|shared| {
                 let doc = shared.read(cx);
                 let rev = &doc.scan;
                 (
-                    rev.can_undo(),
-                    rev.can_redo(),
                     rev.detecting.as_ref().map(|d| (d.done, d.total)),
                     rev.run.as_ref().map(|r| (r.done, r.total)),
                     rev.has_queued_run(),
@@ -998,21 +996,22 @@ impl Viewer {
                     rev.ran.clone(),
                 )
             })
-            .unwrap_or((false, false, None, None, false, None, None));
+            .unwrap_or((None, None, false, None, None));
 
         let is_running = running.is_some() || queued;
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
 
-        // Left zone: Back button + Undo/Redo icons + Workspace title.
-        let undo_entity = entity.clone();
-        let redo_entity = entity.clone();
+        // Left zone: Back button + serif display title (matches Stable's
+        // `ScanCleanupToolbar.vue`; Undo/Redo remain on keyboard and Edit menu).
         let left_zone = div()
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .gap(s(tokens::SPACE_SM))
+            .gap(s(tokens::SPACE_5XL))
+            .overflow_hidden()
             .child(
                 div()
                     .id("scan-back")
@@ -1020,11 +1019,12 @@ impl Viewer {
                     .role(Role::Button)
                     .aria_label(SharedString::from(back_label.clone()))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
                     .px(s(tokens::SPACE_3XL))
-                    .rounded(s(tokens::CONTROL_RADIUS))
+                    .rounded(s(tokens::TOOLBAR_BUTTON_RADIUS))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .text_size(s(tokens::TEXT_SIZE_BODY_SM))
@@ -1047,46 +1047,14 @@ impl Viewer {
                     )
                     .child(back_label),
             )
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(s(16.))
-                    .bg(theme.border)
-                    .mx(s(tokens::SPACE_3XS)),
-            )
-            .child(
-                ui::IconButton::new(
-                    "scan-undo",
-                    "ph:arrow-counter-clockwise",
-                    SharedString::from(strings.text("toolbar.undo").to_owned()),
-                )
-                .size(s(tokens::CONTROL_HEIGHT_SM))
-                .icon_size(s(tokens::CONTROL_ICON_SM))
-                .disabled(!can_undo || is_running)
-                .on_click(move |_, _, cx| {
-                    undo_entity.update(cx, |viewer, cx| viewer.scan_step(false, cx));
-                }),
-            )
-            .child(
-                ui::IconButton::new(
-                    "scan-redo",
-                    "ph:arrow-clockwise",
-                    SharedString::from(strings.text("toolbar.redo").to_owned()),
-                )
-                .size(s(tokens::CONTROL_HEIGHT_SM))
-                .icon_size(s(tokens::CONTROL_ICON_SM))
-                .disabled(!can_redo || is_running)
-                .on_click(move |_, _, cx| {
-                    redo_entity.update(cx, |viewer, cx| viewer.scan_step(true, cx));
-                }),
-            )
             .when(!self.scan.narrow, |el| {
                 el.child(
                     div()
-                        .ml(s(tokens::SPACE_SM))
-                        .text_size(s(tokens::TEXT_SIZE_BODY))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.strong)
+                        .min_w_0()
+                        .font_family(crate::ui::display_font(cx))
+                        .text_size(s(tokens::TEXT_SIZE_TITLE_LG))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .text_color(theme.text)
                         .whitespace_nowrap()
                         .truncate()
                         .child(title_text),
@@ -1428,9 +1396,14 @@ impl Viewer {
         };
 
         // Right zone: Primary "Clean up" button or outline "Cancel cleanup" button.
-        let right_zone = if is_running {
-            let cancel_label = strings.text("scanCleanup.cancel").to_owned();
-            div().flex().flex_none().items_center().child(
+        let right_zone = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .justify_end()
+            .child(if is_running {
+                let cancel_label = strings.text("scanCleanup.cancel").to_owned();
                 div()
                     .id("scan-stoprun")
                     .debug_selector(|| "scan-stoprun".into())
@@ -1438,8 +1411,10 @@ impl Viewer {
                     .aria_label(SharedString::from(cancel_label.clone()))
                     .flex()
                     .items_center()
+                    .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
+                    .min_w(s(144.0))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1457,19 +1432,10 @@ impl Viewer {
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.scan_apply(Act::StopRun, 0, window, cx);
                     }))
-                    .child(
-                        svg()
-                            .path("ph:x")
-                            .size(s(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    )
-                    .child(cancel_label),
-            )
-        } else {
-            let run_label = strings.text("scanCleanup.cleanUp").to_owned();
-            let primary_hover = theme.primary.opacity(0.90);
-            div().flex().flex_none().items_center().child(
+                    .child(cancel_label)
+            } else {
+                let run_label = strings.text("scanCleanup.cleanUp").to_owned();
+                let primary_hover = theme.primary.opacity(0.90);
                 div()
                     .id("scan-run-button")
                     .debug_selector(|| "scan-cleanup".into())
@@ -1477,8 +1443,10 @@ impl Viewer {
                     .aria_label(SharedString::from(run_label.clone()))
                     .flex()
                     .items_center()
+                    .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
+                    .min_w(s(144.0))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1503,9 +1471,8 @@ impl Viewer {
                             .flex_none()
                             .text_color(primary_fg),
                     )
-                    .child(run_label),
-            )
-        };
+                    .child(run_label)
+            });
 
         div()
             .id("scan-toolbar")
@@ -1517,9 +1484,9 @@ impl Viewer {
             .flex_none()
             .items_center()
             .justify_between()
-            .gap(s(tokens::SPACE_3XL))
-            .h(s(44.0))
-            .px(s(tokens::SPACE_9XL))
+            .gap(s(tokens::SPACE_7XL))
+            .h(px((crate::viewport::TOOLBAR * scale).round()))
+            .px(s(tokens::SPACE_7XL))
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
