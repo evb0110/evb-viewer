@@ -1155,7 +1155,7 @@ impl Viewer {
             )
         });
         let preview_init_task = if matches!(source, Source::Pdf(_))
-            && pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
+            && !pages.is_empty()
             && self.ledger.policy().read_ahead
             && crate::jobs::host_tier() != crate::jobs::HostTier::Low
             && self.options.script.is_empty()
@@ -1189,7 +1189,8 @@ impl Viewer {
                     doc.preview_cached_jpegs = opened.jpegs;
                     doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
                     if viewer.rested {
-                        viewer.schedule_preview_warm(crate::preview_cache::IDLE_DELAY, cx);
+                        viewer
+                            .schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
                     }
                 });
             }))
@@ -3166,9 +3167,15 @@ impl Viewer {
         };
         matches!(doc.source, Source::Pdf(_))
             && doc.changed_pages.is_empty()
-            && doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
             && doc.preview_cache.is_some()
-            && doc.preview_cached_pages.len() < doc.pages.len()
+            && (crate::preview_cache::next_missing_sidebar_page(
+                self.page,
+                doc.pages.len(),
+                &doc.preview_cached_pages,
+            )
+            .is_some()
+                || (doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
+                    && doc.preview_cached_pages.len() < doc.pages.len()))
     }
 
     fn can_warm_preview_cache(&self) -> bool {
@@ -3206,14 +3213,32 @@ impl Viewer {
             self.schedule_preview_warm(Duration::from_millis(250), cx);
             return;
         }
-        if let Some(remaining) =
-            crate::preview_cache::IDLE_DELAY.checked_sub(self.last_input.elapsed())
+        let anchor = self.page;
+        let (sidebar_page, full_book_eligible) =
+            match self.document.as_ref().filter(|d| d.id == doc_id) {
+                Some(doc) => (
+                    crate::preview_cache::next_missing_sidebar_page(
+                        anchor,
+                        doc.pages.len(),
+                        &doc.preview_cached_pages,
+                    ),
+                    doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM,
+                ),
+                None => return,
+            };
+        let required_delay = if sidebar_page.is_some() {
+            crate::preview_cache::SIDEBAR_PREWARM_DELAY
+        } else if full_book_eligible {
+            crate::preview_cache::IDLE_DELAY
+        } else {
+            return;
+        };
+        if let Some(remaining) = required_delay.checked_sub(self.last_input.elapsed())
             && !remaining.is_zero()
         {
             self.schedule_preview_warm(remaining, cx);
             return;
         }
-        let anchor = self.page;
         let Some(document) = self.document.as_mut().filter(|d| d.id == doc_id) else {
             return;
         };
@@ -3233,11 +3258,17 @@ impl Viewer {
         let Source::Pdf(slice) = &document.source else {
             return;
         };
-        let Some(page) = crate::preview_cache::next_missing_page(
-            anchor,
-            document.pages.len(),
-            &document.preview_cached_pages,
-        ) else {
+        let Some(page) = sidebar_page.or_else(|| {
+            full_book_eligible
+                .then(|| {
+                    crate::preview_cache::next_missing_page(
+                        anchor,
+                        document.pages.len(),
+                        &document.preview_cached_pages,
+                    )
+                })
+                .flatten()
+        }) else {
             return;
         };
         let Some(page_box) = document.pages.get(page as usize - 1) else {
@@ -3585,7 +3616,7 @@ impl Viewer {
         self.rested = true;
         crate::application::update::page_ready(cx);
         if self.can_schedule_preview_warm() {
-            self.schedule_preview_warm(crate::preview_cache::IDLE_DELAY, cx);
+            self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }
         let Some(document) = &self.document else {
             return;
