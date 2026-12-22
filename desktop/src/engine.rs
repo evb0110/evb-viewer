@@ -31,6 +31,9 @@ pub struct PageSize {
     pub height_points: f64,
     pub rotation: i64,
     pub user_unit: f64,
+    /// True when the page dictionary carries a non-empty `/VP` measurement viewport.
+    #[serde(default)]
+    pub has_viewport: bool,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -157,6 +160,52 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
     Ok(Outcome {
         output: outcome.output,
         report: outcome.report,
+    })
+}
+
+/// Runs one durable job through `evb-engine run`, reporting progress and killing
+/// the engine promptly when `cancelled` becomes `true`.
+pub fn run_cancellable(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<Outcome, Error> {
+    use std::sync::atomic::Ordering;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(Error::new("cancelled", "Cancelled"));
+    }
+    let (sender, events) = mpsc::channel();
+    let process = RunProcess::spawn(&engine_path()?, inputs, &scratch.0, &job, move |event| {
+        let _ = sender.send(event);
+    })?;
+    let result = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            let _ = process.kill();
+            return Err(Error::new("cancelled", "Cancelled"));
+        }
+        match events.recv_timeout(Duration::from_millis(40)) {
+            Ok(RunEvent::Progress { completed, total }) => {
+                on_progress(completed, total);
+            }
+            Ok(RunEvent::Finished(result)) => break result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err(Error::new("exited", "the engine ended without a reply"));
+            }
+        }
+    };
+    // A `run` engine exits after its result. Letting it, rather than closing
+    // the job under it, also lets the Windows launcher exit cleanly.
+    match &result {
+        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
+        Err(_) => process.kill()?,
+    }
+    let result = result?;
+    Ok(Outcome {
+        output: result.output.map(|name| scratch.0.join(name)),
+        report: result.report,
     })
 }
 

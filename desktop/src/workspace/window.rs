@@ -4270,6 +4270,7 @@ impl Render for WorkspaceWindow {
             commands::RotatePagesClockwise => Action::RotatePagesClockwise,
             commands::RotatePagesCounterclockwise => Action::RotatePagesCounterclockwise,
             commands::Crop => Action::Reader(Command::Crop),
+            commands::EqualizePageSizes => Action::EqualizePageSizes,
             commands::NumberPages => Action::NumberPages,
             commands::ExtractPages => Action::ExtractPages,
             commands::DeletePages => Action::DeletePages,

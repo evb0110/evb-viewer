@@ -234,7 +234,7 @@ impl Viewer {
         false
     }
 
-    fn pdf_pages(&self) -> Option<Arc<[PageBox]>> {
+    pub(super) fn pdf_pages(&self) -> Option<Arc<[PageBox]>> {
         let document = self.document.as_ref()?;
         matches!(document.source, Source::Pdf(_)).then(|| document.pages.as_slice().into())
     }
@@ -274,11 +274,11 @@ impl Viewer {
                 }
                 match result {
                     // The selection follows its pages when this view reads the new bytes.
-                    Ok(Paged::Done) => {
+                    Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
-                    Ok(Paged::Unchanged) => {
+                    Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
                         viewer.editor.feedback_key("");
                         viewer.record(
                             json!({"event": "page-operation-unchanged", "operation": name}),
@@ -292,7 +292,12 @@ impl Viewer {
         .detach();
     }
 
-    fn page_op_failed(&mut self, name: &'static str, error: &Error, cx: &mut Context<Self>) {
+    pub(super) fn page_op_failed(
+        &mut self,
+        name: &'static str,
+        error: &Error,
+        cx: &mut Context<Self>,
+    ) {
         let key = match error.code.as_str() {
             // A refusal names its catalog key.
             "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
@@ -309,6 +314,7 @@ impl Viewer {
                 "insert" => "errors.pageOps.insertFile",
                 "crop" => "errors.pageOps.crop",
                 "removeCrop" => "errors.pageOps.removeCrop",
+                "equalizeSizes" => "errors.pageOps.equalizeSizes",
                 _ => "errors.pageOps.extract",
             }),
         };
@@ -472,11 +478,11 @@ impl Viewer {
                     return;
                 }
                 match result {
-                    Ok(Paged::Done) => {
+                    Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
-                    Ok(Paged::Unchanged) => {
+                    Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
                         viewer.editor.feedback_key("");
                         viewer.record(
                             json!({"event": "page-operation-unchanged", "operation": name}),

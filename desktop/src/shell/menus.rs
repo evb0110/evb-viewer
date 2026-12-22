@@ -198,6 +198,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                 ),
                 MenuItem::action(label("toolbar.crop"), commands::Crop)
                     .disabled(!enabled(Action::Reader(Command::Crop))),
+                MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
+                    .disabled(!enabled(Action::EqualizePageSizes)),
                 MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
                     .disabled(!enabled(Action::NumberPages)),
                 MenuItem::separator(),

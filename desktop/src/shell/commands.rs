@@ -85,6 +85,7 @@ actions!(
         RotatePagesClockwise,
         RotatePagesCounterclockwise,
         Crop,
+        EqualizePageSizes,
         NumberPages,
         ExtractPages,
         DeletePages,
@@ -177,6 +178,8 @@ pub enum Action {
     /// Moves the selected pages one place up or down (the page list's keyboard move).
     MovePagesUp,
     MovePagesDown,
+    /// Normalizes page sizes via vector transform only (D49, Next only).
+    EqualizePageSizes,
     /// Printed page labels for the selection, a range or every page (M18).
     NumberPages,
     /// Makes the current page the one the document opens on, or the default again (M18).
@@ -389,6 +392,11 @@ impl Action {
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
             Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", "ph:arrow-up"),
             Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", "ph:arrow-down"),
+            Self::EqualizePageSizes => (
+                "equalize-page-sizes",
+                "menu.equalizePageSizes",
+                "ph:arrows-out-line-horizontal",
+            ),
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", "ph:book-open"),
             Self::ResetOpeningPage => (
@@ -685,6 +693,7 @@ impl Action {
             ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop)
+            | EqualizePageSizes
             | RotatePagesClockwise
             | RotatePagesCounterclockwise
             | DeletePages
@@ -825,6 +834,7 @@ impl Action {
             Self::ConvertDjvu => Box::new(ConvertDjvu),
             Self::InsertPagesBefore => Box::new(InsertPagesBefore),
             Self::InsertPagesAfter => Box::new(InsertPagesAfter),
+            Self::EqualizePageSizes => Box::new(EqualizePageSizes),
             Self::NumberPages => Box::new(NumberPages),
             Self::SetOpeningPage => Box::new(SetOpeningPage),
             Self::ResetOpeningPage => Box::new(ResetOpeningPage),
@@ -996,6 +1006,8 @@ impl Action {
             Some(Self::InsertPagesBefore)
         } else if any.is::<InsertPagesAfter>() {
             Some(Self::InsertPagesAfter)
+        } else if any.is::<EqualizePageSizes>() {
+            Some(Self::EqualizePageSizes)
         } else if any.is::<NumberPages>() {
             Some(Self::NumberPages)
         } else if any.is::<SetOpeningPage>() {

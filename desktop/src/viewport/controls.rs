@@ -31,6 +31,7 @@ use std::path::PathBuf;
 
 mod combine;
 mod crop;
+mod equalize;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -124,6 +125,8 @@ enum Panel {
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// D49 (Next only): Make Pages the Same Size.
+    Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
@@ -191,6 +194,8 @@ pub(super) struct Controls {
     settings_page: Option<settings_page::SettingsPage>,
     /// Combine Files to PDF rendered as a page inside this tab.
     combine_page: Option<combine::CombinePage>,
+    /// Completion toast state for D49 Make Pages the Same Size.
+    equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     /// Persistent focus handle for the status-bar update control so keyboard
@@ -220,6 +225,7 @@ impl Controls {
             closing: None,
             settings_page: None,
             combine_page: None,
+            equalize_notice: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
@@ -248,6 +254,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
@@ -1024,6 +1031,7 @@ impl Viewer {
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 // Closing the dialog stops its run: nothing it made opens.
                 Panel::Optimize(dialog) => dialog.stop(),
+                Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
             cx.notify();
@@ -1343,6 +1351,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
@@ -1823,6 +1832,10 @@ impl Viewer {
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
+            EqualizePageSizes => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.equalize_open(targets, window, cx);
+            }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
@@ -1946,6 +1959,7 @@ impl Viewer {
                 }
             }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Equalize(_) => return self.equalize_row(index, delta, window, cx),
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2018,6 +2032,7 @@ impl Viewer {
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
+                Panel::Equalize(_) => return self.equalize_key(event, window, cx),
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,

@@ -1172,3 +1172,79 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     assert_eq!(undone["fontSize"].as_f64(), Some(14.));
     assert_eq!(undone["color"], "#111827");
 }
+
+/// D49: Make Pages the Same Size commits one undoable edit whose Undo restores
+/// original page sizes and Redo reapplies them, saving cleanly to disk.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn equalize_sizes_is_one_undoable_page_operation_with_save() {
+    use super::EqualizePage;
+
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("equalize-undo.pdf");
+    // Build a 2-page PDF: page 1 is 300x200, page 2 is 2400x1600 (8x same shape).
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".into(),
+        "<< /Length 47 >>\nstream\nBT /F1 18 Tf 30 100 Td (Page number 1) Tj ET\nendstream".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2400 1600] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".into(),
+        "<< /Length 50 >>\nstream\nBT /F1 144 Tf 240 800 Td (Page number 2) Tj ET\nendstream".into(),
+    ];
+    write_pdf(&source, objects);
+
+    let store = Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap())).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    let mut check = Check {
+        original: fs::read(&source).unwrap(),
+        source,
+        revision,
+        edits,
+    };
+
+    let page2_width = |pdf: &Path| engine::read_page_sizes(pdf).unwrap().pages[1].width_points;
+    assert!((page2_width(&current(&check)) - 2400.0).abs() < 1e-2);
+
+    let outcome = run(
+        &mut check,
+        PageOp::EqualizeSizes {
+            pages: vec![1],
+            instructions: vec![EqualizePage {
+                page_index: 1,
+                target_width: 300.0,
+                target_height: 200.0,
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        super::Paged::Equalized {
+            changed: true,
+            outcome: super::EqualizeOutcome {
+                resized: 1,
+                skipped: 1,
+                skipped_pattern: 0,
+            },
+        }
+    );
+    assert!((page2_width(&current(&check)) - 300.0).abs() < 1e-2);
+
+    // Undo restores the original 2400x1600 page 2.
+    assert!(check.edits.undo());
+    assert!((page2_width(&current(&check)) - 2400.0).abs() < 1e-2);
+
+    // Redo reapplies 300x200 and Save writes it to the source file.
+    assert!(check.edits.redo());
+    assert!((page2_width(&current(&check)) - 300.0).abs() < 1e-2);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    assert!((page2_width(&check.source) - 300.0).abs() < 1e-2);
+}
