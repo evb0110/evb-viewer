@@ -1472,17 +1472,7 @@ impl Viewer {
                 }
             })
             .child(bar)
-            .children(self.edit_header(focus, cx))
             .into_any_element()
-    }
-
-    pub(in crate::viewport) fn edit_control(
-        &self,
-        action: Action,
-        focus: Focus,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.control(action, focus, cx)
     }
 
     /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
@@ -1841,10 +1831,14 @@ impl Viewer {
         cx: &App,
     ) -> Option<ToastItem> {
         let (notice_key, raw_message) = self.editor.feedback_state();
-        if matches!(
-            notice_key,
-            Some("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving")
-        ) || (notice_key.is_none() && raw_message.is_empty())
+        let sticky_draft = self.editor.composing_sticky_note();
+        if notice_key == Some("annotations.placeHint")
+            || (sticky_draft
+                && matches!(
+                    notice_key,
+                    Some("noteWindow.writeNote" | "noteWindow.saving")
+                ))
+            || (notice_key.is_none() && raw_message.is_empty())
         {
             return None;
         }
@@ -1856,23 +1850,30 @@ impl Viewer {
             return None;
         }
         let id = format!("viewer-editor-{tab_id}");
-        if notice_key == Some("pageOps.operationInProgress") {
+        if matches!(
+            notice_key,
+            Some("pageOps.operationInProgress" | "noteWindow.saving")
+        ) {
             return Some(
                 ToastItem::new(id, ToastTone::Info, title)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false),
             );
         }
-        let kept_original = notice_key.is_none() && raw_message.contains("was kept");
-        let (tone, lifetime) = if kept_original {
-            (ToastTone::Warning, ToastLifetime::Persistent)
+        let mut item = if notice_key == Some("noteWindow.writeNote") {
+            ToastItem::new(id, ToastTone::Info, title)
         } else {
-            (ToastTone::Error, ToastLifetime::Failure)
+            let kept_original = notice_key.is_none() && raw_message.contains("was kept");
+            let (tone, lifetime) = if kept_original {
+                (ToastTone::Warning, ToastLifetime::Persistent)
+            } else {
+                (ToastTone::Error, ToastLifetime::Failure)
+            };
+            ToastItem::new(id, tone, title.clone())
+                .lifetime(lifetime)
+                .details(title.clone())
+                .copy_text(title)
         };
-        let mut item = ToastItem::new(id, tone, title.clone())
-            .lifetime(lifetime)
-            .details(title.clone())
-            .copy_text(title);
         if let Some(key) = notice_key
             && matches!(
                 key,

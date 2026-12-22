@@ -218,11 +218,10 @@ fn mixed_label_angles_turn_as_one_command(cx: &mut gpui::TestAppContext) {
         let (_,mut edits) = viewer.edit_snapshot().unwrap();
         edits.import(rows.into(),"rev-1").unwrap();
         viewer.commit_edits(edits,cx);
-        viewer.editor.show();
         viewer.editor.selected=vec!["first".into(),"second".into()];
         cx.notify();
     }));
-    cx.run_until_parked();
+    open_annotations_panel(&view, cx);
     for (name, angles) in [
         ("style-turn-right", [90, 180]),
         ("style-turn-left", [270, 0]),
@@ -995,6 +994,48 @@ fn a_refused_draft_keeps_its_text_and_shows_the_error_without_a_strip(
 }
 
 #[gpui::test]
+fn empty_inline_label_submit_keeps_focus_and_shows_write_note_notice(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("inline-label-empty-submit", cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("   ");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.composing(), "draft must remain open");
+        assert!(
+            viewer.focus_handle(cx).is_focused(window),
+            "inline draft field must keep focus after empty submit"
+        );
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("noteWindow.writeNote");
+        let toasts = viewer.collect_toasts("tab-1", &view, cx);
+        assert!(
+            toasts.iter().any(|item| item.title.as_ref() == expected),
+            "expected writeNote toast for empty inline submit, got {:?}",
+            toasts.iter().map(|t| t.title.as_ref()).collect::<Vec<_>>()
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1059,6 +1100,22 @@ fn a_drag_hides_the_saved_square_until_escape_then_selection_clears(cx: &mut gpu
     let _ = fs::remove_dir_all(dir);
 }
 
+fn open_annotations_panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    cx.simulate_resize(gpui::size(px(1024.), px(700.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            if !viewer.annotations_panel_open() {
+                if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                    viewer.toggle_sidebar(window, cx);
+                }
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Annotations, window, cx);
+            }
+        });
+    });
+    cx.run_until_parked();
+}
+
 fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
     let button = cx
         .read(|cx| {
@@ -1077,6 +1134,7 @@ fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
 fn custom_paint_keeps_valid_tool_colours_and_cancels_invalid_edits(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("shape-colours", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| view.update(cx, |v, cx| v.arm(Tool::Shape(Figure::Rectangle), cx)));
     cx.run_until_parked();
     for (id, input) in [
@@ -1111,13 +1169,7 @@ fn changing_an_existing_fill_and_numeric_style_does_not_change_tool_defaults(
 ) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("selected-colours", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.editor.show();
-            cx.notify();
-        })
-    });
-    cx.run_until_parked();
+    open_annotations_panel(&view, cx);
     let p = saved_square(&view, cx);
     cx.simulate_click(p, Modifiers::none());
     cx.run_until_parked();
@@ -1151,6 +1203,7 @@ fn the_draw_slider_previews_until_release_and_keeps_one_percent_steps(
 ) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("ink-slider", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| view.update(cx, |v, cx| v.arm(Tool::Draw, cx)));
     cx.run_until_parked();
     let track = cx
@@ -1215,6 +1268,7 @@ fn new_ink_inherits_the_default_colour_and_its_own_saved_style(cx: &mut gpui::Te
 fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("keep-styles", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| {
         cx.set_global(Settings::load(Some(&dir)));
         view.update(cx, |viewer, cx| {
@@ -1231,11 +1285,11 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
         })
     });
     cx.run_until_parked();
-    for id in [
-        "style-fill-#22c55e",
-        "style-width-more",
-        "style-opacity-less",
-    ] {
+    style_button(&view, cx, "style-fill-custom");
+    cx.simulate_input("#22c55e");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    for id in ["style-width-more", "style-opacity-less"] {
         style_button(&view, cx, id);
     }
     clean(&view, cx);
@@ -1264,6 +1318,7 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
 #[gpui::test]
 fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("draw-presets", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
     cx.run_until_parked();
     for (id, width, opacity) in [

@@ -632,9 +632,9 @@ pub struct Viewer {
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
     buttons: Vec<(&'static str, Bounds<Pixels>)>,
-    /// The edit bar's controls, logged with the toolbar's (M17).
+    /// On-page image controls and note window bounds, logged with the toolbar's (M17).
     edit_buttons: Vec<(&'static str, Bounds<Pixels>)>,
-    /// The floating style controls' bounds, for the diagnostic log.
+    /// Annotations panel inspector control bounds, for the diagnostic log.
     style_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The annotations panel's rows by annotation, for the diagnostic log.
     note_bounds: std::collections::BTreeMap<String, (Bounds<Pixels>, usize)>,
@@ -3937,11 +3937,6 @@ impl Render for Viewer {
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
-        let style_strip = if self.editor.image.is_none() {
-            self.style_strip(window, cx)
-        } else {
-            None
-        };
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
@@ -4186,7 +4181,6 @@ impl Render for Viewer {
                     )
                 },
             )
-            .children(style_strip)
             .children(self.image_controls(cx))
             .children(self.note_window(cx));
         div()

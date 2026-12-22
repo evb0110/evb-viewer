@@ -1522,13 +1522,7 @@ impl Viewer {
                 Some(strings.count("export.pageCount", total))
             }
             Panel::Annotations => None,
-            Panel::Bookmarks => self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .and_then(|edits| edits.metadata().bookmarks.as_ref())
-                .filter(|items| !items.is_empty())
-                .map(|items| items.len().to_string()),
+            Panel::Bookmarks => None,
             Panel::Search => None,
         }
     }
@@ -2454,10 +2448,6 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             left.update(cx, |view, cx| {
                 view.focus_note(note.id(), window, cx);
-                assert!(
-                    !view.editor.tools_shown(),
-                    "first click moved the sidebar under the pointer"
-                );
                 assert!(view.edit_selected(window, cx));
                 assert_eq!(view.note_draft(cx).unwrap().text, note.text);
                 assert!(view.editor.draft_focus(cx).unwrap().is_focused(window));
