@@ -1042,19 +1042,8 @@ impl Viewer {
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const SCAN_OCR_MENU: &[Action] = &[
-            Reader(Ocr),
-            Reader(ToggleTextReview),
-            Reader(ScanCleanup),
-            Reader(Crop),
-            NumberPages,
-            Reader(OptimizePdfForInteraction),
-            RepairAndSave,
-            Reader(ExportDocx),
-            ExportImages,
-            ExportTiff,
-            ConvertDjvu,
-        ];
+        const SCAN_OCR_MENU: &[Action] =
+            &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
         let focus = self.focus_state(window, cx);
         let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
@@ -1248,7 +1237,7 @@ impl Viewer {
                             .when(focus.pdf, |cluster| {
                                 cluster.child(self.icon_control(
                                     Reader(QuickNote),
-                                    Some("ph:note"),
+                                    None,
                                     false,
                                     focus,
                                     cx,
@@ -1281,17 +1270,19 @@ impl Viewer {
                                     cx,
                                 ))
                             })
-                            .child(self.task_menu_trigger(
-                                TaskTrigger {
-                                    id: "toolbar-scan-ocr",
-                                    label_key: "toolbar.scanAndOcr",
-                                    icon: None,
-                                    actions: SCAN_OCR_MENU,
-                                },
-                                focus.scan || focus.review,
-                                !focus.composing,
-                                cx,
-                            )),
+                            .when(focus.pdf, |cluster| {
+                                cluster.child(self.task_menu_trigger(
+                                    TaskTrigger {
+                                        id: "toolbar-scan-ocr",
+                                        label_key: "toolbar.scanAndOcr",
+                                        icon: None,
+                                        actions: SCAN_OCR_MENU,
+                                    },
+                                    focus.scan || focus.review,
+                                    !focus.composing,
+                                    cx,
+                                ))
+                            }),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -1930,9 +1921,22 @@ impl Viewer {
                                 .role(Role::Button)
                                 .keyboard_control(theme)
                                 .aria_label(clear.clone())
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
                                 .text_sm()
-                                .text_color(theme.primary)
+                                .text_color(theme.text)
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(theme.hover))
+                                .child(
+                                    svg()
+                                        .path("ph:trash")
+                                        .size(px(14. * scale))
+                                        .text_color(theme.muted),
+                                )
                                 .child(clear)
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.dispatch(
