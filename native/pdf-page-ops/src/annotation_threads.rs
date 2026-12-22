@@ -63,8 +63,9 @@ pub(crate) fn thread_owner<'a>(
 /// A note sits on the output that holds its marker centre, as an overlay note
 /// does, so a thread is placed as a unit by the centre of its owner. A page box
 /// wider than its crop can reach a note the facing output owns by its source
-/// clip; that note is the facing output's alone. An owner without a readable
-/// rectangle is kept rather than dropped.
+/// clip; that note is the facing output's alone. Non-note owners are kept on
+/// every output their geometry touches (so one crossing a cut stays on both).
+/// An owner without a readable positive-area rectangle is kept rather than dropped.
 pub(crate) fn keep_split_annotation(
     source: &Document,
     output: &crate::split_output::SplitOutputPage,
@@ -81,16 +82,14 @@ pub(crate) fn keep_split_annotation(
         .and_then(|object| object.as_name().ok());
     let note_owner = matches!(subtype, Some(b"Text" | b"Popup"))
         || is_free_text_note_marker(source, owner, source_view, source_rotation);
-    Ok(!note_owner
-        || read_pdf_rect_from_dict(source, owner).is_none_or(|rect| {
+    let matrix = crate::split_output::split_annotation_matrix(output.transform);
+    if note_owner {
+        return Ok(read_pdf_rect_from_dict(source, owner).is_none_or(|rect| {
             let holds_centre = |area: PdfRect, rect: PdfRect| {
                 let (x, y) = ((rect.x1 + rect.x2) / 2.0, (rect.y1 + rect.y2) / 2.0);
                 x >= area.x1 && x < area.x2 && y >= area.y1 && y < area.y2
             };
-            let placed = PdfMatrix::from_values(crate::split_output::split_annotation_matrix(
-                output.transform,
-            ))
-            .bounds(rect);
+            let placed = PdfMatrix::from_values(matrix).bounds(rect);
             let facing_owns = output.facing_clip.is_some_and(|clip| {
                 holds_centre(clip, rect)
                     && !(output.source_output_index == 0
@@ -99,7 +98,18 @@ pub(crate) fn keep_split_annotation(
                             .is_some_and(|own| holds_centre(own, rect)))
             });
             holds_centre(output.crop, placed) && !facing_owns
-        }))
+        }));
+    }
+    Ok(annotation_bounds(source, owner).is_none_or(|rect| {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return true;
+        }
+        let placed = PdfMatrix::from_values(matrix).bounds(rect);
+        let meets_clip = output.source_clip.is_none_or(|clip| {
+            annotation_meets_view(source, owner, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], rect, clip)
+        });
+        meets_clip && annotation_meets_view(source, owner, matrix, placed, output.crop)
+    }))
 }
 
 /// Allocate from all retained page lists before rebinding any thread link.
@@ -362,5 +372,111 @@ mod tests {
         assert_eq!(left_annots.len(), 3 + expected_left_threads * 3);
         // Right holds: 3 * expected_right_threads
         assert_eq!(right_annots.len(), expected_right_threads * 3);
+    }
+
+    #[test]
+    fn split_keeps_non_note_annotations_only_on_halves_they_touch_and_crossing_on_both() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.new_object_id();
+
+        let left_square = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Square",
+            "Rect" => vec![22.into(), 40.into(), 47.into(), 80.into()],
+            "Contents" => Object::string_literal("left note"),
+            "P" => page_id,
+        });
+        let left_reply = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => vec![180.into(), 40.into(), 195.into(), 55.into()],
+            "Contents" => Object::string_literal("reply to left"),
+            "IRT" => left_square,
+            "P" => page_id,
+        });
+        let right_square = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Square",
+            "Rect" => vec![170.into(), 40.into(), 195.into(), 80.into()],
+            "Contents" => Object::string_literal("right note"),
+            "P" => page_id,
+        });
+        let crossing_square = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Square",
+            "Rect" => vec![100.into(), 100.into(), 140.into(), 130.into()],
+            "Contents" => Object::string_literal("crossing note"),
+            "P" => page_id,
+        });
+
+        doc.objects.insert(
+            page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 240.into(), 160.into()],
+                "Annots" => vec![
+                    left_square.into(),
+                    left_reply.into(),
+                    right_square.into(),
+                    crossing_square.into(),
+                ],
+            }),
+        );
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut input = Vec::new();
+        doc.save_to(&mut input).unwrap();
+
+        let read_contents = |bytes: &[u8], page_num: u32| -> Vec<String> {
+            let out = Document::load_mem(bytes).unwrap();
+            let pid = out.get_pages()[&page_num];
+            let annots = page_annotation_array(&out, out.get_dictionary(pid).unwrap()).unwrap();
+            annots
+                .into_iter()
+                .map(|entry| {
+                    let dict = out.resolved(&entry).unwrap().as_dict().unwrap();
+                    pdf_string_to_text(out.resolved(dict.get(b"Contents").unwrap()).unwrap())
+                        .unwrap()
+                })
+                .collect()
+        };
+
+        // 1. Plain split at x=120 without contentTransform.
+        let plain_split = br#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":120,"height":160}},{"cropRect":{"x":120,"y":0,"width":120,"height":160}}]}]}"#;
+        let out = crate::split_pages::split_pages_bytes(&input, plain_split).unwrap();
+        assert_eq!(
+            read_contents(&out.data, 1),
+            vec!["left note", "reply to left", "crossing note"]
+        );
+        assert_eq!(
+            read_contents(&out.data, 2),
+            vec!["right note", "crossing note"]
+        );
+
+        // 2. Padded-canvas split with sourceClipRect wider output box: sourceClipRect still excludes the other half.
+        let clipped_split = br#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":220,"height":180},"sourceClipRect":{"x":0,"y":0,"width":120,"height":160},"contentTransform":{"scale":1,"translateX":10,"translateY":10}},{"cropRect":{"x":0,"y":0,"width":220,"height":180},"sourceClipRect":{"x":120,"y":0,"width":120,"height":160},"contentTransform":{"scale":1,"translateX":-110,"translateY":10}}]}]}"#;
+        let out_clipped = crate::split_pages::split_pages_bytes(&input, clipped_split).unwrap();
+        assert_eq!(
+            read_contents(&out_clipped.data, 1),
+            vec!["left note", "reply to left", "crossing note"]
+        );
+        assert_eq!(
+            read_contents(&out_clipped.data, 2),
+            vec!["right note", "crossing note"]
+        );
     }
 }

@@ -708,7 +708,22 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         return Err("Invalid scan page selection".into());
     }
     let total = numbers.len() as u32;
-    host.progress(0, total)?;
+    let lossless = options.settings["preserveOriginalQuality"] == true && options.preview.is_none();
+    let included_total = if options.preview.is_some() {
+        total
+    } else {
+        numbers
+            .iter()
+            .filter(|&&n| override_for(&options.settings, n as usize)["excluded"] != true)
+            .count() as u32
+    };
+    if options.preview.is_some() {
+        host.progress(0, total)?;
+    } else if lossless {
+        host.progress_detail(0, total, Some("analyzing"), None)?;
+    } else {
+        host.progress_detail(0, included_total, Some("converting"), None)?;
+    }
     let sheets = inspect(&mut source)?;
     let review = options.review.as_ref().unwrap_or(&V::Null);
     let anchor_summary = if crate::anchors::uses_ink_alignment(&options.settings) {
@@ -754,16 +769,18 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     Some(fallback),
                 );
             }
-            if options.preview.is_none()
-                && total == count
-                && options.settings["outputMode"] == "auto"
-                && !s.complete
-                && options.settings["preserveOriginalQuality"] != true
-            {
-                return Err(format!("Page {n} has incomplete source raster inventory").into());
-            }
         }
         let page = s.page(index, &options.settings, &record, false)?;
+        if keep
+            && !page.options.excluded
+            && options.preview.is_none()
+            && total == count
+            && options.settings["outputMode"] == "auto"
+            && !s.complete
+            && options.settings["preserveOriginalQuality"] != true
+        {
+            return Err(format!("Page {n} has incomplete source raster inventory").into());
+        }
         canvas_acc.add(&page, &record);
         if keep {
             records[index] = record;
@@ -867,12 +884,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let mut per_page_stream_sizes = vec![];
     let mut warnings = crate::warnings::Warnings::default();
     let mut done = 0;
+    let mut analyzed = 0u32;
     let mut pool = job::PagePool::default();
     for window in pages.chunks(WINDOW) {
-        let lossless =
-            options.settings["preserveOriginalQuality"] == true && options.preview.is_none();
         let plans = if lossless {
-            job::analyze(
+            let plans = job::analyze(
                 host,
                 window,
                 canvas,
@@ -886,8 +902,15 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         ANALYSIS,
                     )
                 },
-                |c| Ok(host.progress(done + c as u32, total)?),
-            )?
+                |c| {
+                    Ok(host.progress_detail(analyzed + c as u32, total, Some("analyzing"), None)?)
+                },
+            )?;
+            analyzed += window.len() as u32;
+            if done == 0 {
+                host.progress_detail(0, included_total, Some("converting"), None)?;
+            }
+            plans
         } else {
             vec![]
         };
@@ -957,8 +980,15 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 leaves.push(leaf.clone());
                 mappings.push(json!({"sourcePage":p.index+1,"half":leaf["half"],"excluded":false,"blank":false,"outputOrdinal":leaves.len(),"rotationDegrees":leaf["rotationDegrees"]}));
             }
-            done += 1;
-            host.progress(done, total)?;
+            if !excluded {
+                done += 1;
+                host.progress_detail(
+                    done,
+                    included_total,
+                    Some("converting"),
+                    Some(p.index as u32 + 1),
+                )?;
+            }
             Ok(())
         };
         if lossless || options.preview.is_some() {
@@ -1142,7 +1172,6 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     if ScanSource::open(&pdf)?.page_count() != summary.output_pages {
         return Err("Scan PDF page count mismatch".into());
     }
-    host.progress(done, total)?;
     let mut file = host.create("output")?;
     file.write_all(&pdf)?;
     file.flush()?;

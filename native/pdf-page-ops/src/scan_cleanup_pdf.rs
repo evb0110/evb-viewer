@@ -98,6 +98,8 @@ struct RasterInventory {
     complete: bool,
     /// First reason `complete` became `false`, when incomplete.
     incomplete_reason: Option<&'static str>,
+    /// True when the page paints visible vector text outside every painted image.
+    has_visible_text_outside_images: bool,
 }
 
 impl RasterInventory {
@@ -107,6 +109,7 @@ impl RasterInventory {
             color_space_scopes: Vec::new(),
             complete: true,
             incomplete_reason: None,
+            has_visible_text_outside_images: false,
         }
     }
 
@@ -823,6 +826,8 @@ enum ActiveExtGStateSmask<'a> {
 #[derive(Clone, Copy)]
 struct GraphicsState<'a> {
     matrix: Matrix,
+    text_rendering_mode: i64,
+    text_leading: f64,
     active_extgstate_smask: Option<ActiveExtGStateSmask<'a>>,
 }
 
@@ -837,6 +842,8 @@ struct InventoryWalk<'a, 'r, R, L> {
     next_smask_activation_id: u64,
     realized_smask_activations: HashSet<u64>,
     in_soft_mask_group_depth: usize,
+    in_annotation_appearance: bool,
+    visible_text_origins: Vec<(f64, f64)>,
     inventory: RasterInventory,
 }
 
@@ -901,9 +908,13 @@ where
         let document = self.document;
         let base_state = GraphicsState {
             matrix: base,
+            text_rendering_mode: 0,
+            text_leading: 0.0,
             active_extgstate_smask: None,
         };
         let mut state = base_state;
+        let mut text_matrix = Matrix::IDENTITY;
+        let mut text_line_matrix = Matrix::IDENTITY;
         let mut stack = Vec::new();
         // Each open marked-content sequence, true where its layer is hidden.
         let mut hidden = Vec::<bool>::new();
@@ -1147,10 +1158,93 @@ where
                         _ => self.inventory.mark_incomplete("unknown xobject subtype"),
                     }
                 }
-                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" | "Tj" | "TJ"
-                | "'" | "\"" => {
+                "BT" => {
+                    text_matrix = Matrix::IDENTITY;
+                    text_line_matrix = Matrix::IDENTITY;
+                }
+                "Tm" => {
+                    if let Some(values) = read_matrix_values(&operation.operands, None) {
+                        text_matrix = values;
+                        text_line_matrix = values;
+                    }
+                }
+                "Td" | "TD" if operation.operands.len() == 2 => {
+                    if let (Some(tx), Some(ty)) = (
+                        object_number(&operation.operands[0]),
+                        object_number(&operation.operands[1]),
+                    ) {
+                        if tx.is_finite() && ty.is_finite() {
+                            if operation.operator == "TD" {
+                                state.text_leading = -ty;
+                            }
+                            let shift = Matrix {
+                                a: 1.0,
+                                b: 0.0,
+                                c: 0.0,
+                                d: 1.0,
+                                e: tx,
+                                f: ty,
+                            };
+                            text_line_matrix = shift.concat_onto(text_line_matrix);
+                            text_matrix = text_line_matrix;
+                        }
+                    }
+                }
+                "TL" if operation.operands.len() == 1 => {
+                    if let Some(leading) =
+                        object_number(&operation.operands[0]).filter(|v| v.is_finite())
+                    {
+                        state.text_leading = leading;
+                    }
+                }
+                "T*" => {
+                    let shift = Matrix {
+                        a: 1.0,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        e: 0.0,
+                        f: -state.text_leading,
+                    };
+                    text_line_matrix = shift.concat_onto(text_line_matrix);
+                    text_matrix = text_line_matrix;
+                }
+                "Tr" if operation.operands.len() == 1 => {
+                    if let Ok(mode) = operation.operands[0].as_i64() {
+                        state.text_rendering_mode = mode;
+                    }
+                }
+                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" => {
                     if let Some(active) = state.active_extgstate_smask {
                         self.realize_extgstate_smask(active, scope)?;
+                    }
+                }
+                "Tj" | "TJ" | "'" | "\"" => {
+                    if matches!(operation.operator.as_str(), "'" | "\"") {
+                        let shift = Matrix {
+                            a: 1.0,
+                            b: 0.0,
+                            c: 0.0,
+                            d: 1.0,
+                            e: 0.0,
+                            f: -state.text_leading,
+                        };
+                        text_line_matrix = shift.concat_onto(text_line_matrix);
+                        text_matrix = text_line_matrix;
+                    }
+                    if let Some(active) = state.active_extgstate_smask {
+                        self.realize_extgstate_smask(active, scope)?;
+                    }
+                    if !self.in_annotation_appearance
+                        && self.in_soft_mask_group_depth == 0
+                        && !matches!(state.text_rendering_mode, 3 | 7)
+                        && text_op_has_glyphs(&operation.operator, &operation.operands)
+                        && self.visible_text_origins.len() < 1024
+                    {
+                        let (x, y) = state.matrix.transform(text_matrix.e, text_matrix.f);
+                        if x.is_finite() && y.is_finite() {
+                            self.visible_text_origins.push((x, y));
+                        }
                     }
                 }
                 _ => {}
@@ -1410,6 +1504,8 @@ fn page_raster_inventory_read<'d>(
         next_smask_activation_id: 0,
         realized_smask_activations: HashSet::new(),
         in_soft_mask_group_depth: 0,
+        in_annotation_appearance: false,
+        visible_text_origins: Vec::new(),
         inventory: RasterInventory::new(),
     };
     match crate::page_content_read_with_limit(
@@ -1431,10 +1527,64 @@ fn page_raster_inventory_read<'d>(
         }
         Err(_) => walk.inventory.mark_incomplete("unreadable page content"),
     }
+    if !walk.visible_text_origins.is_empty() {
+        let image_rects: Vec<crate::PdfRect> = walk
+            .inventory
+            .uses
+            .iter()
+            .filter(|u| u.kind == "image" && !u.in_soft_mask_group)
+            .filter_map(|u| placement_bounds(u.placement))
+            .collect();
+        walk.inventory.has_visible_text_outside_images =
+            walk.visible_text_origins.iter().any(|&(x, y)| {
+                !image_rects
+                    .iter()
+                    .any(|r| x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2)
+            });
+    }
     if let Ok(page) = document.get_dictionary(page_id) {
+        walk.in_annotation_appearance = true;
         walk.walk_annotations(page, &scope)?;
+        walk.in_annotation_appearance = false;
     }
     Ok(walk.inventory)
+}
+
+fn text_op_has_glyphs(operator: &str, operands: &[Object]) -> bool {
+    let string_has_bytes =
+        |obj: &Object| matches!(obj, Object::String(bytes, _) if !bytes.is_empty());
+    match operator {
+        "Tj" | "'" => operands.last().is_some_and(string_has_bytes),
+        "\"" => operands.get(2).is_some_and(string_has_bytes),
+        "TJ" => operands
+            .first()
+            .and_then(|obj| obj.as_array().ok())
+            .is_some_and(|items| items.iter().any(string_has_bytes)),
+        _ => false,
+    }
+}
+
+fn placement_bounds([a, b, c, d, e, f]: [f64; 6]) -> Option<crate::PdfRect> {
+    let corners = [
+        (e, f),
+        (a + e, b + f),
+        (c + e, d + f),
+        (a + c + e, b + d + f),
+    ];
+    if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    let x1 = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let x2 = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y1 = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let y2 = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (x2 > x1 && y2 > y1).then_some(crate::PdfRect { x1, y1, x2, y2 })
 }
 
 #[cfg(test)]
@@ -1472,6 +1622,8 @@ struct InspectedPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     raster_inventory_incomplete_reason: Option<&'static str>,
     has_annotations: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    has_visible_text_outside_images: bool,
 }
 
 #[derive(Serialize)]
@@ -1527,6 +1679,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: page_has_annotations(&document, page_id),
+            has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
     let mut pages = Vec::new();
@@ -1599,6 +1752,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: page_has_annotations(document, page_id),
+            has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }
     encode_inspected_pages(&InspectedPages { page_count, pages })

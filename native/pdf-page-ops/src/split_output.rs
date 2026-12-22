@@ -296,16 +296,15 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             }
         }
     }
-    let unread: HashSet<ObjectId> = source
-        .stream_ids()
-        .into_iter()
-        .filter(|id| {
-            matches!(
-                source_doc.objects.get(id),
-                Some(Object::Stream(stream)) if stream.content.is_empty()
-            )
-        })
-        .collect();
+    let mut unread = HashSet::new();
+    for id in source.stream_ids() {
+        if let Some(Object::Stream(stream)) = source_doc.objects.get_mut(&id) {
+            if stream.content.is_empty() {
+                stream.start_position = Some(0);
+                unread.insert(id);
+            }
+        }
+    }
     let mut target = Document::with_version(source_doc.version.clone());
     target.max_id = source_doc.max_id;
     target.trailer = source_doc.trailer.clone();
