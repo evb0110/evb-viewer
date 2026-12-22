@@ -456,10 +456,7 @@ impl Viewer {
         };
         let dx = (last[0] - first[0]).abs() * user_unit;
         let dy = (last[1] - first[1]).abs() * user_unit;
-        if matches!(
-            normalize_crop_rotation(i32::from(page_box.rotation)),
-            90 | 270
-        ) {
+        if (page_box.rotation + self.rotation) % 180 == 90 {
             Some((dy, dx))
         } else {
             Some((dx, dy))
@@ -735,6 +732,30 @@ mod tests {
         for band in &bands {
             assert!(band.intersect(&inner).is_empty());
         }
+    }
+
+    #[gpui::test]
+    fn the_drag_readout_is_as_wide_as_the_drag_on_a_turned_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-turned", cx);
+        for (page, turned) in [(0, 0), (0, 90), (90, 0), (90, 90), (180, 90)] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.pages[0].rotation = page;
+                    doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                    viewer.rotation = turned;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                let origin = viewer.document.as_ref().unwrap().text.placement(1);
+                let origin = origin.unwrap().bounds.origin + point(px(16.), px(16.));
+                let area = Bounds::new(origin, size(px(80.), px(40.)));
+                let (width, height) = viewer.crop_selection_dimensions(1, area).unwrap();
+                assert!((width / height - 2.0).abs() < 0.01, "{page} {turned}");
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
