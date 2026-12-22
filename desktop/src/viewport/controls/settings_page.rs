@@ -1795,9 +1795,10 @@ impl Viewer {
             ));
         }
 
-        // 8. About (Next does not depend on or report to Sentry; W13 is deferred)
+        // 8. About (Next does not depend on or report to Sentry; W13 is deferred).
+        // Omit `settings.aboutDescription` because its text refers to the Sentry
+        // acknowledgement, which Next does not include.
         let about_title = t("settings.aboutTitle");
-        let about_desc = t("settings.aboutDescription");
         let nightly_label = t("updates.nightly");
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
@@ -1814,7 +1815,6 @@ impl Viewer {
         };
         let mut about_haystacks = vec![
             about_title.as_str(),
-            &about_desc,
             evb_updater::APP_VERSION,
             &legal_title,
             &license_label,
@@ -1883,13 +1883,6 @@ impl Viewer {
                         .flex_col()
                         .gap(px(tokens::SPACE_SM * scale))
                         .child(version_row)
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(about_desc),
-                        )
                         .child(heading(legal_title))
                         .child(
                             div().flex().child(
@@ -2488,7 +2481,6 @@ mod tests {
             "settings.checkForUpdates",
             "updates.nightly",
             "settings.aboutTitle",
-            "settings.aboutDescription",
             "settings.shortcuts",
             "settings.shortcutsDescription",
             "about.legalHeading",
