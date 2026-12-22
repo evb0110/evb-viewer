@@ -145,7 +145,7 @@ export const READER_COMMAND_DESCRIPTORS = Object.freeze({
     'page-navigation': {
         id: 'page-navigation',
         category: 'navigation',
-        labelKey: 'annotations.page',
+        labelKey: 'menu.goToPage',
         icon: 'ph:caret-right',
     },
     print: {

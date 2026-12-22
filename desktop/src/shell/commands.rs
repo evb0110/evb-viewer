@@ -350,18 +350,14 @@ impl Action {
                 "menu.pasteImageFromClipboard",
                 "ph:clipboard-text",
             ),
-            Self::Close => ("close", "common.close", "ph:x"),
-            Self::CloseWindow => ("close-window", "common.close", "ph:x"),
+            Self::Close => ("close", "menu.closeTab", "ph:x"),
+            Self::CloseWindow => ("close-window", "menu.closeWindow", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", "ph:trash"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", "ph:selection-all"),
-            Self::Find => (
-                "search",
-                "documentSourceSidebar.searchPlaceholder",
-                "ph:magnifying-glass",
-            ),
+            Self::Find => ("search", "menu.find", "ph:magnifying-glass"),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
             Self::RotatePagesClockwise => {
@@ -387,8 +383,8 @@ impl Action {
                 "ph:file-plus",
             ),
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
-            Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", "ph:arrow-up"),
-            Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", "ph:arrow-down"),
+            Self::MovePagesUp => ("move-pages-up", "pageOps.movePagesUp", "ph:arrow-up"),
+            Self::MovePagesDown => ("move-pages-down", "pageOps.movePagesDown", "ph:arrow-down"),
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", "ph:book-open"),
             Self::ResetOpeningPage => (
@@ -399,8 +395,8 @@ impl Action {
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
-            Self::NextTab => ("next-tab", "menu.newTab", "ph:arrow-right"),
-            Self::PreviousTab => ("previous-tab", "menu.newTab", "ph:arrow-left"),
+            Self::NextTab => ("next-tab", "menu.nextTab", "ph:arrow-right"),
+            Self::PreviousTab => ("previous-tab", "menu.previousTab", "ph:arrow-left"),
             Self::NewPaneRight => (
                 "new-pane-right",
                 "menu.newPaneRight",
@@ -1042,17 +1038,22 @@ impl Action {
 
 /// Settings' shortcut reference, read from the live keymap so it cannot drift
 /// from what the keys do: each command's label key and its primary keys, in
-/// binding order.
+/// binding order, deduplicated by command rather than by label.
 pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
     let mac = cfg!(target_os = "macos");
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
+    let mut seen: Vec<std::any::TypeId> = Vec::new();
     let mut rows: Vec<(&'static str, Vec<String>)> = Vec::new();
     for binding in keymap.bindings() {
         if binding.meta() != Some(APP_BINDINGS_META) {
             continue;
         }
         let action = binding.action().as_any();
+        let command_id = action.type_id();
+        if seen.contains(&command_id) {
+            continue;
+        }
         // The text-aware Edit actions are named for what they do in a field.
         let label = if action.is::<field::Cut>() {
             "menu.cut"
@@ -1062,17 +1063,21 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "menu.paste"
         } else if action.is::<field::SelectAll>() {
             "menu.selectAll"
+        } else if action.is::<field::NextMatch>() {
+            "search.nextMatch"
+        } else if action.is::<field::PreviousMatch>() {
+            "search.previousMatch"
+        } else if action.is::<Minimize>() {
+            "menu.minimizeWindow"
         } else if let Some(command) = Action::from_gpui_action(binding.action()) {
             command.descriptor().1
         } else {
             continue;
         };
-        if rows.iter().any(|(known, _)| *known == label) {
-            continue;
-        }
         let Some(stroke) = binding.keystrokes().first() else {
             continue;
         };
+        seen.push(command_id);
         let modifiers = stroke.modifiers();
         let mut keys: Vec<String> = [
             (modifiers.control, if mac { "⌃" } else { "Ctrl" }),
@@ -1690,5 +1695,270 @@ mod tests {
                 "Hand must not look selected while Zoom to Area is active (hand={hand})"
             );
         }
+    }
+
+    fn all_actions() -> Vec<Action> {
+        use Action::*;
+        let mut actions: Vec<Action> = Command::ALL.iter().copied().map(Reader).collect();
+        let others = [
+            PreviousPage,
+            NextPage,
+            ZoomOut,
+            RotateLeft,
+            RotateRight,
+            ViewModeSingle,
+            ViewModeFacing,
+            ViewModeFacingFirstSingle,
+            EqualizePageWidths,
+            Highlight,
+            Underline,
+            StrikeOut,
+            Squiggly,
+            TextBox,
+            Draw,
+            Rectangle,
+            Circle,
+            Line,
+            Arrow,
+            Image,
+            PasteImage,
+            DeleteAnnotation,
+            Close,
+            CloseWindow,
+            Menu,
+            ClearRecent,
+            Copy,
+            CopyPath,
+            SelectAll,
+            Find,
+            Edit,
+            ZoomToArea,
+            RotatePagesClockwise,
+            RotatePagesCounterclockwise,
+            DeletePages,
+            ExtractPages,
+            ExportImages,
+            ExportTiff,
+            ConvertDjvu,
+            InsertPagesBefore,
+            InsertPagesAfter,
+            MovePagesUp,
+            MovePagesDown,
+            NumberPages,
+            SetOpeningPage,
+            ResetOpeningPage,
+            RepairAndSave,
+            CombineFiles,
+            NewTab,
+            NextTab,
+            PreviousTab,
+            NewPaneRight,
+            NewPaneDown,
+            SplitRight,
+            SplitDown,
+            MoveTabToNewWindow,
+            MergeWindows,
+            ToggleAssistant,
+            MaximizePane,
+            PenTabletMode,
+            NewWhiteboard,
+            Quit,
+        ];
+        // Compile-time exhaustiveness guard: adding a new Action variant requires listing it above.
+        for &action in &others {
+            match action {
+                Reader(_)
+                | PreviousPage
+                | NextPage
+                | ZoomOut
+                | RotateLeft
+                | RotateRight
+                | ViewModeSingle
+                | ViewModeFacing
+                | ViewModeFacingFirstSingle
+                | EqualizePageWidths
+                | Highlight
+                | Underline
+                | StrikeOut
+                | Squiggly
+                | TextBox
+                | Draw
+                | Rectangle
+                | Circle
+                | Line
+                | Arrow
+                | Image
+                | PasteImage
+                | DeleteAnnotation
+                | Close
+                | CloseWindow
+                | Menu
+                | ClearRecent
+                | Copy
+                | CopyPath
+                | SelectAll
+                | Find
+                | Edit
+                | ZoomToArea
+                | RotatePagesClockwise
+                | RotatePagesCounterclockwise
+                | DeletePages
+                | ExtractPages
+                | ExportImages
+                | ExportTiff
+                | ConvertDjvu
+                | InsertPagesBefore
+                | InsertPagesAfter
+                | MovePagesUp
+                | MovePagesDown
+                | NumberPages
+                | SetOpeningPage
+                | ResetOpeningPage
+                | RepairAndSave
+                | CombineFiles
+                | NewTab
+                | NextTab
+                | PreviousTab
+                | NewPaneRight
+                | NewPaneDown
+                | SplitRight
+                | SplitDown
+                | MoveTabToNewWindow
+                | MergeWindows
+                | ToggleAssistant
+                | MaximizePane
+                | PenTabletMode
+                | NewWhiteboard
+                | Quit => {}
+            }
+        }
+        actions.extend(others);
+        actions
+    }
+
+    #[test]
+    fn no_two_commands_share_a_label_key_or_localized_text() {
+        use std::collections::HashMap;
+        let actions = all_actions();
+        let mut by_key: HashMap<&'static str, Action> = HashMap::new();
+        for &action in &actions {
+            let (_, key, _) = action.descriptor();
+            if let Some(previous) = by_key.insert(key, action) {
+                panic!("commands {previous:?} and {action:?} share label key {key:?}");
+            }
+        }
+        assert_eq!(Action::Find.descriptor().1, "menu.find");
+        assert_eq!(
+            Action::Reader(Command::PageNavigation).descriptor().1,
+            "menu.goToPage"
+        );
+        assert_eq!(Action::Close.descriptor().1, "menu.closeTab");
+        assert_eq!(Action::CloseWindow.descriptor().1, "menu.closeWindow");
+        assert_eq!(Action::NextTab.descriptor().1, "menu.nextTab");
+        assert_eq!(Action::PreviousTab.descriptor().1, "menu.previousTab");
+        assert_eq!(Action::MovePagesUp.descriptor().1, "pageOps.movePagesUp");
+        assert_eq!(
+            Action::MovePagesDown.descriptor().1,
+            "pageOps.movePagesDown"
+        );
+
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = crate::shell::catalog::Strings::new(index);
+            let mut by_text: HashMap<&str, Action> = HashMap::new();
+            for &action in &actions {
+                let (_, key, _) = action.descriptor();
+                let label = strings.text(key);
+                assert!(
+                    label != key && !label.trim().is_empty(),
+                    "{code} missing translation for {action:?} ({key})"
+                );
+                if let Some(previous) = by_text.insert(label, action) {
+                    panic!(
+                        "{code}: commands {previous:?} and {action:?} share localized label {label:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn shortcut_reference_lists_every_bound_shortcut_once_by_command(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::any::TypeId;
+        use std::collections::HashSet;
+
+        cx.update(|cx| {
+            crate::field::install(cx);
+            bind_keys(cx);
+            let rows = shortcut_reference(cx);
+
+            // Count distinct bound app commands (excluding macOS OS hide items and NoAction).
+            let mut expected_commands: HashSet<TypeId> = HashSet::new();
+            for binding in cx.key_bindings().borrow().bindings() {
+                if binding.meta() != Some(APP_BINDINGS_META) {
+                    continue;
+                }
+                let action = binding.action().as_any();
+                if action.is::<Hide>() || action.is::<HideOthers>() || action.is::<gpui::NoAction>()
+                {
+                    continue;
+                }
+                expected_commands.insert(action.type_id());
+            }
+
+            assert_eq!(
+                rows.len(),
+                expected_commands.len(),
+                "shortcut_reference must list every distinct bound command once"
+            );
+
+            let find_keys = |key: &str| {
+                rows.iter()
+                    .find(|(label, _)| *label == key)
+                    .map(|(_, keys)| keys.join("+"))
+            };
+            let primary = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            let ctrl = if cfg!(target_os = "macos") {
+                "⌃"
+            } else {
+                "Ctrl"
+            };
+            let tab = if cfg!(target_os = "macos") {
+                "⇥"
+            } else {
+                "Tab"
+            };
+            let shift = if cfg!(target_os = "macos") {
+                "⇧"
+            } else {
+                "Shift"
+            };
+
+            assert_eq!(find_keys("menu.newTab"), Some(format!("{primary}+T")));
+            assert_eq!(find_keys("menu.nextTab"), Some(format!("{ctrl}+{tab}")));
+            assert_eq!(
+                find_keys("menu.previousTab"),
+                Some(format!("{ctrl}+{shift}+{tab}"))
+            );
+            assert_eq!(find_keys("menu.closeTab"), Some(format!("{primary}+W")));
+            assert_eq!(find_keys("menu.find"), Some(format!("{primary}+F")));
+            assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
+            assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
+            assert_eq!(
+                find_keys("search.previousMatch"),
+                Some(format!("{shift}+F3"))
+            );
+            if !cfg!(target_os = "macos") {
+                assert_eq!(
+                    find_keys("menu.closeWindow"),
+                    Some(format!("{primary}+{shift}+W"))
+                );
+            }
+        });
     }
 }
