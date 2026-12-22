@@ -1637,16 +1637,15 @@ impl Viewer {
                 format!("{message}  \u{2068}{file}\u{2069}")
             };
             let details = path.as_ref().map(|p| p.display().to_string());
-            let copy = match &details {
-                Some(path_text) => format!("{title}\n{path_text}"),
-                None => title.clone(),
-            };
-            let mut item =
-                ToastItem::new(format!("viewer-error-{tab_id}"), ToastTone::Error, title)
-                    .lifetime(ToastLifetime::Failure)
-                    .copy_text(copy);
+            let mut item = ToastItem::new(
+                format!("viewer-error-{tab_id}"),
+                ToastTone::Error,
+                title.clone(),
+            )
+            .lifetime(ToastLifetime::Failure);
             if let Some(details) = details {
-                item = item.details(details);
+                let copy = format!("{title}\n{details}");
+                item = item.details(details).copy_text(copy);
             }
             if let Some(path) = retry {
                 let retry_viewer = weak.clone();
@@ -1673,22 +1672,28 @@ impl Viewer {
         if let Status::Failed(error) = &self.status {
             let title = text(cx, "errors.file.open");
             let reason = error.to_string();
-            let details = match &self.options.file {
-                Some(path) => format!("{}\n{reason}", path.display()),
-                None => reason.clone(),
-            };
-            let copy = format!("{title}\n{details}");
+            let details = self
+                .options
+                .file
+                .as_ref()
+                .map(|path| format!("{}\n{reason}", path.display()));
             let keep_unsaved =
                 self.controls.error.is_none() && self.retained_output() && self.unsaved(cx);
-            let mut item = ToastItem::new(format!("viewer-open-{tab_id}"), ToastTone::Error, title)
-                .description(reason)
-                .details(details)
-                .copy_text(copy)
-                .lifetime(if keep_unsaved {
-                    ToastLifetime::Persistent
-                } else {
-                    ToastLifetime::Failure
-                });
+            let mut item = ToastItem::new(
+                format!("viewer-open-{tab_id}"),
+                ToastTone::Error,
+                title.clone(),
+            )
+            .description(reason)
+            .lifetime(if keep_unsaved {
+                ToastLifetime::Persistent
+            } else {
+                ToastLifetime::Failure
+            });
+            if let Some(details) = details {
+                let copy = format!("{title}\n{details}");
+                item = item.details(details).copy_text(copy);
+            }
             if keep_unsaved {
                 let action = Action::Reader(Command::SaveAs);
                 let label = text(cx, action.descriptor().1);
@@ -1745,14 +1750,11 @@ impl Viewer {
                 text(cx, "common.pageRenderFailed"),
             );
             let detail = problem.detail.clone();
-            let copy = format!("{title}\n{detail}");
             let retry_viewer = weak.clone();
             let dismiss_viewer = weak.clone();
             items.push(
                 ToastItem::new(format!("viewer-render-{tab_id}"), ToastTone::Error, title)
-                    .description(detail.clone())
-                    .details(detail)
-                    .copy_text(copy)
+                    .description(detail)
                     .lifetime(ToastLifetime::Failure)
                     .action(
                         ToastAction::new("retry-render", text(cx, "common.retry"), move |_, cx| {
@@ -1800,9 +1802,8 @@ impl Viewer {
                 ToastItem::new(
                     format!("viewer-unavailable-{tab_id}"),
                     ToastTone::Error,
-                    title.clone(),
+                    title,
                 )
-                .copy_text(title)
                 .lifetime(ToastLifetime::Failure),
             );
         }
@@ -1871,10 +1872,7 @@ impl Viewer {
             } else {
                 (ToastTone::Error, ToastLifetime::Failure)
             };
-            ToastItem::new(id, tone, title.clone())
-                .lifetime(lifetime)
-                .details(title.clone())
-                .copy_text(title)
+            ToastItem::new(id, tone, title).lifetime(lifetime)
         };
         if let Some(key) = notice_key
             && matches!(
@@ -4051,6 +4049,201 @@ mod tests {
         cx.update(|_, cx| {
             Settings::set_preference(PreferenceEdit::Locale(language("en")), cx);
             Settings::set_preference(PreferenceEdit::UiScale(2), cx);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn mark_selection_distinguishes_two_page_vs_empty_and_hides_redundant_toast_details(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::{
+            Inventory,
+            layer::{PageData, Placement},
+        };
+
+        let make_text = |items: serde_json::Value| {
+            Inventory::from_data(serde_json::json!({
+                "kind": "text",
+                "content": {
+                    "items": items,
+                    "styles": { "f1": { "ascent": 0.8, "descent": -0.2 } }
+                }
+            }))
+            .unwrap()
+        };
+        let placement_for = |number: usize, view: [f64; 4]| Placement {
+            number,
+            bounds: gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(200.), px(300.))),
+            matrix: [1., 0., 0., -1., 0., 300.],
+            view,
+        };
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("markup-errors", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                // 1. Real two-page selection -> selectionSpansPages, no redundant details/copy_text.
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let p0 = doc.pages[0];
+                    doc.pages.push(p0);
+                    doc.text.place(
+                        [
+                            placement_for(1, p0.view_box),
+                            placement_for(2, p0.view_box),
+                        ]
+                        .into_iter(),
+                    );
+                    assert!(doc.text.request(1, 1).is_some());
+                    assert_eq!(
+                        doc.text.receive(
+                            1,
+                            1,
+                            Some(PageData::Text(make_text(serde_json::json!([{
+                                "str": "Page one",
+                                "dir": "ltr",
+                                "transform": [12., 0., 0., 12., 20., 150.],
+                                "width": 60.,
+                                "height": 12.,
+                                "fontName": "f1",
+                                "hasEOL": false
+                            }])))),
+                        ),
+                        Some(1)
+                    );
+                    assert!(doc.text.request(2, 1).is_some());
+                    assert_eq!(
+                        doc.text.receive(
+                            2,
+                            2,
+                            Some(PageData::Text(make_text(serde_json::json!([{
+                                "str": "Page two",
+                                "dir": "ltr",
+                                "transform": [12., 0., 0., 12., 20., 150.],
+                                "width": 60.,
+                                "height": 12.,
+                                "fontName": "f1",
+                                "hasEOL": false
+                            }])))),
+                        ),
+                        Some(2)
+                    );
+                    assert!(doc.text.select_all());
+                    assert_eq!(doc.text.selected().len(), 2);
+                }
+                assert!(viewer.mark_selection(Action::Underline, cx).is_none());
+                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+                let span_toast = toasts
+                    .iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
+                    .expect("two-page selection error toast");
+                assert_eq!(
+                    span_toast.title.as_ref(),
+                    text(cx, "errors.annotation.selectionSpansPages")
+                );
+                assert!(
+                    span_toast.details.is_none(),
+                    "Technical details must be hidden when it only repeats the title"
+                );
+                assert!(
+                    span_toast.copy_text.is_none(),
+                    "Copy details must be hidden when it only repeats the title"
+                );
+
+                // 2. Single-page selection whose only glyph sits fully outside the crop box ->
+                //    separate errors.annotation.create message (NOT selectionSpansPages) and no
+                //    redundant Technical details / Copy details.
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let p0 = doc.pages[0];
+                    doc.text = crate::viewport::Layer::default();
+                    doc.text
+                        .place(std::iter::once(placement_for(1, p0.view_box)));
+                    assert!(doc.text.request(1, 1).is_some());
+                    assert_eq!(
+                        doc.text.receive(
+                            1,
+                            1,
+                            Some(PageData::Text(make_text(serde_json::json!([{
+                                "str": "Outside",
+                                "dir": "ltr",
+                                "transform": [12., 0., 0., 12., 900., 900.],
+                                "width": 60.,
+                                "height": 12.,
+                                "fontName": "f1",
+                                "hasEOL": false
+                            }])))),
+                        ),
+                        Some(1)
+                    );
+                    assert!(doc.text.select_all());
+                    assert_eq!(doc.text.selected().len(), 1);
+                }
+                assert!(viewer.mark_selection(Action::Underline, cx).is_none());
+                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+                let empty_toast = toasts
+                    .iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
+                    .expect("unusable selection error toast");
+                assert_eq!(
+                    empty_toast.title.as_ref(),
+                    text(cx, "errors.annotation.create")
+                );
+                assert!(empty_toast.details.is_none());
+                assert!(empty_toast.copy_text.is_none());
+
+                // 3. Single-page tilted (2°) + mirrored RTL OCR selection -> succeeds for Underline
+                //    with no error toast.
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let p0 = doc.pages[0];
+                    doc.text = crate::viewport::Layer::default();
+                    doc.text
+                        .place(std::iter::once(placement_for(1, p0.view_box)));
+                    assert!(doc.text.request(1, 1).is_some());
+                    let rad = 2.0_f64.to_radians();
+                    let (cos, sin) = (rad.cos(), rad.sin());
+                    assert_eq!(
+                        doc.text.receive(
+                            1,
+                            1,
+                            Some(PageData::Text(make_text(serde_json::json!([
+                                {
+                                    "str": "Tilted OCR",
+                                    "dir": "ltr",
+                                    "transform": [12. * cos, 12. * sin, -12. * sin, 12. * cos, 20., 140.],
+                                    "width": 70.,
+                                    "height": 12.,
+                                    "fontName": "f1",
+                                    "hasEOL": false
+                                },
+                                {
+                                    "str": "ܫܠܳܡܳܐ",
+                                    "dir": "rtl",
+                                    "transform": [-12., 0., 0., 12., 160., 120.],
+                                    "width": 50.,
+                                    "height": 12.,
+                                    "fontName": "f1",
+                                    "hasEOL": false
+                                }
+                            ])))),
+                        ),
+                        Some(1)
+                    );
+                    assert!(doc.text.select_all());
+                }
+                assert!(
+                    viewer.mark_selection(Action::Underline, cx).is_some(),
+                    "tilted + RTL OCR selection on one page must create Underline"
+                );
+                assert!(
+                    viewer
+                        .notice_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .all(|t| t.id.as_ref() != "viewer-editor-tab-1"),
+                    "successful markup must clear error toast"
+                );
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }

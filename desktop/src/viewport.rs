@@ -4183,18 +4183,6 @@ impl Render for Viewer {
             )
             .children(opening)
             .children(self.scrollbar_page_bubble(theme, cx))
-            .when(
-                reading && self.focus.is_focused(window) && window.last_input_was_keyboard(),
-                |view| {
-                    view.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .border_2()
-                            .border_color(theme.primary),
-                    )
-                },
-            )
             .children(self.image_controls(cx))
             .children(self.note_window(cx));
         div()
@@ -4385,6 +4373,29 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn undo_shortcut_keeps_reader_focus_without_framing_the_pages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("reader-frame", cx);
+        let area = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+        cx.simulate_click(area.center(), gpui::Modifiers::none());
+        cx.simulate_keystrokes("secondary-z");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).focus.is_focused(window));
+            assert!(window.last_input_was_keyboard());
+            let pages = area.scale(window.scale_factor());
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            // GPUI paints a square border as solid strips clipped to the edges.
+            assert!(
+                !window.painted_quads().iter().any(|quad| {
+                    quad.bounds == pages && quad.background == gpui::solid_background(theme.primary)
+                }),
+                "the shortcut painted a border around the reading area"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn engine_rgba_becomes_gpui_bgra_and_a_swapped_control_differs() {

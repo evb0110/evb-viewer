@@ -322,7 +322,7 @@ impl Viewer {
         let title = text(cx, "combinePdf.title");
         let desc = notice.message.clone();
         let weak = viewer.downgrade();
-        let mut item = ToastItem::new(
+        let item = ToastItem::new(
             format!("viewer-combine-{tab_id}-{seq}"),
             if notice.is_failure {
                 ToastTone::Error
@@ -331,7 +331,7 @@ impl Viewer {
             },
             title,
         )
-        .description(desc.clone())
+        .description(desc)
         .lifetime(if notice.is_failure {
             ToastLifetime::Failure
         } else {
@@ -347,9 +347,6 @@ impl Viewer {
                 }
             });
         });
-        if notice.is_failure {
-            item = item.details(desc.clone()).copy_text(desc);
-        }
         Some(item)
     }
 

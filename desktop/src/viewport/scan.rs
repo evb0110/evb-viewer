@@ -392,8 +392,11 @@ struct Shown {
     region: Area,
     /// The box the engine measured or was given, relative to the page.
     content: Option<Area>,
-    /// Where the cleaned raster sits on the output canvas (`0..1`), for detail tile alignment (PR-S12).
+    /// Where the cleaned raster sits on the output canvas (`0..1`, `x`/`y` may be negative when
+    /// intrinsic overflow extends past the canvas edge), for detail tile alignment (PR-S12).
     canvas_content: Area,
+    /// `(left, right)` fractions of `canvas_content.w` excluded by spine fold clipping.
+    fold_clip: (f64, f64),
 }
 
 /// What a preview was rendered from: a newer key replaces it, an older never does.
@@ -1128,28 +1131,15 @@ impl Rendered {
                 let half = output.half();
                 let (region, content) = placed(&output.metadata, rotation)?;
                 let mode = serde_json::from_value(output.metadata["outputMode"].clone()).ok()?;
-                let canvas_w = output.metadata["canvasWidthPx"]
-                    .as_f64()
-                    .filter(|v| *v >= 1.0)
-                    .unwrap_or_else(|| f64::from(output.image.width().max(1)));
-                let canvas_h = output.metadata["canvasHeightPx"]
-                    .as_f64()
-                    .filter(|v| *v >= 1.0)
-                    .unwrap_or_else(|| f64::from(output.image.height().max(1)));
-                let off_x = output.metadata["placementOffsetXPx"]
-                    .as_f64()
-                    .unwrap_or(0.0);
-                let off_y = output.metadata["placementOffsetYPx"]
-                    .as_f64()
-                    .unwrap_or(0.0);
-                let content_w = f64::from(output.image.width().max(1));
-                let content_h = f64::from(output.image.height().max(1));
+                let placement = output.placement();
+                let (cx, cy, cw, ch) = placement.normalized_content_rect();
                 let canvas_content = Area {
-                    x: off_x / canvas_w,
-                    y: off_y / canvas_h,
-                    w: content_w / canvas_w,
-                    h: content_h / canvas_h,
+                    x: cx,
+                    y: cy,
+                    w: cw,
+                    h: ch,
                 };
+                let fold_clip = placement.fold_clip_fractions();
                 Some(Shown {
                     half,
                     image: image_of(output.composed(), 0),
@@ -1157,6 +1147,7 @@ impl Rendered {
                     region,
                     content,
                     canvas_content,
+                    fold_clip,
                 })
             })
             .collect();
@@ -4837,6 +4828,14 @@ impl Viewer {
                         .to_owned(),
                 );
             }
+            let shared_canvas_sizes: Vec<(f32, f32)> = shown
+                .outputs
+                .iter()
+                .map(|output| {
+                    let s = output.image.size(0);
+                    (s.width.0 as f32, s.height.0 as f32)
+                })
+                .collect();
             for (index, output) in shown.outputs.iter().enumerate() {
                 let half = output.half;
                 let image = output.image.clone();
@@ -4853,10 +4852,8 @@ impl Viewer {
                         &[("half", half_label)],
                     ),
                 );
-                let (w, h) = {
-                    let s = image.size(0);
-                    (s.width.0 as f32, s.height.0 as f32)
-                };
+                let (w, h) = shared_canvas_sizes[index];
+                let all_canvas_sizes = shared_canvas_sizes.clone();
                 let is_active = self.scan.active_placement == Some(half)
                     || self
                         .scan
@@ -4877,6 +4874,7 @@ impl Viewer {
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
                 let canvas_content = output.canvas_content;
+                let fold_clip = output.fold_clip;
                 let detail_tile = self
                     .scan
                     .detail_shown
@@ -4898,7 +4896,11 @@ impl Viewer {
                         .child(
                             canvas(
                                 move |bounds, _, cx| {
-                                    let fitted = zoomed_bounds(fit(bounds, w, h), zoom, pan);
+                                    let fitted = zoomed_bounds(
+                                        fit_with_shared_scale(bounds, w, h, &all_canvas_sizes),
+                                        zoom,
+                                        pan,
+                                    );
                                     entity_out.update(cx, |viewer, _| {
                                         viewer.scan_output_painted(half, fitted)
                                     });
@@ -4914,38 +4916,32 @@ impl Viewer {
                                         0,
                                         false,
                                     );
-                                    // PR-S12: paint sharper detail tile over the retained base.
+                                    // PR-S12: paint sharper detail tile over the retained base,
+                                    // aligned to matched-canvas content bounds and fold-clipped.
                                     if let Some((region, tile_image)) = detail_tile.clone() {
-                                        let (ox, oy) = (
-                                            f32::from(fitted.origin.x),
-                                            f32::from(fitted.origin.y),
+                                        let (tile_bounds, clip_bounds) = detail_tile_geometry(
+                                            fitted,
+                                            canvas_content,
+                                            fold_clip,
+                                            region,
                                         );
-                                        let (fw, fh) = (
-                                            f32::from(fitted.size.width),
-                                            f32::from(fitted.size.height),
-                                        );
-                                        let cx0 = ox + canvas_content.x as f32 * fw;
-                                        let cy0 = oy + canvas_content.y as f32 * fh;
-                                        let cw = canvas_content.w as f32 * fw;
-                                        let ch = canvas_content.h as f32 * fh;
-                                        let tile_bounds = Bounds::new(
-                                            point(
-                                                px(cx0 + region.x as f32 * cw),
-                                                px(cy0 + region.y as f32 * ch),
-                                            ),
-                                            size(
-                                                px(region.w as f32 * cw),
-                                                px(region.h as f32 * ch),
-                                            ),
-                                        );
-                                        let _ = window.paint_image(
-                                            tile_bounds,
-                                            tile_bounds,
-                                            Default::default(),
-                                            tile_image,
-                                            0,
-                                            false,
-                                        );
+                                        let mask =
+                                            clip_bounds.intersect(&window.content_mask().bounds);
+                                        if mask.size.width > px(0.0) && mask.size.height > px(0.0) {
+                                            window.with_content_mask(
+                                                Some(gpui::ContentMask { bounds: mask }),
+                                                |window| {
+                                                    let _ = window.paint_image(
+                                                        tile_bounds,
+                                                        tile_bounds,
+                                                        Default::default(),
+                                                        tile_image,
+                                                        0,
+                                                        false,
+                                                    );
+                                                },
+                                            );
+                                        }
                                     }
                                     if is_active {
                                         let (ox, oy) = (
@@ -5321,9 +5317,6 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        if warning {
-            item = item.details(line.clone()).copy_text(line);
-        }
         let weak = shared.downgrade();
         item = item.on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |document, cx| {
@@ -5517,6 +5510,69 @@ fn fit(bounds: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
         ),
         size(px(w), px(h)),
     )
+}
+
+/// Fits `width` × `height` inside `slot` using the single scale that fits every canvas in
+/// `all_canvases` into an equal-sized slot (`resolvePreviewOutputFitSizes`), so spread halves
+/// keep their true relative proportions and align vertically.
+fn fit_with_shared_scale(
+    slot: Bounds<Pixels>,
+    width: f32,
+    height: f32,
+    all_canvases: &[(f32, f32)],
+) -> Bounds<Pixels> {
+    let (bw, bh) = (f32::from(slot.size.width), f32::from(slot.size.height));
+    if width <= 0.0 || height <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+        return Bounds::new(slot.origin, size(px(0.), px(0.)));
+    }
+    let scale = all_canvases
+        .iter()
+        .filter(|&&(cw, ch)| cw > 0.0 && ch > 0.0)
+        .map(|&(cw, ch)| (bw / cw).min(bh / ch))
+        .fold(f32::INFINITY, f32::min);
+    let scale = if scale.is_finite() {
+        scale
+    } else {
+        (bw / width).min(bh / height)
+    };
+    let (w, h) = (width * scale, height * scale);
+    Bounds::new(
+        point(
+            slot.origin.x + px((bw - w) / 2.0),
+            slot.origin.y + px((bh - h) / 2.0),
+        ),
+        size(px(w), px(h)),
+    )
+}
+
+/// Computes the screen bounds and canvas+fold clip mask for a high-DPI detail tile over `fitted`.
+fn detail_tile_geometry(
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    fold_clip: (f64, f64),
+    region: Area,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    let cx0 = ox + canvas_content.x as f32 * fw;
+    let cy0 = oy + canvas_content.y as f32 * fh;
+    let cw = canvas_content.w as f32 * fw;
+    let ch = canvas_content.h as f32 * fh;
+    let tile_bounds = Bounds::new(
+        point(
+            px(cx0 + region.x as f32 * cw),
+            px(cy0 + region.y as f32 * ch),
+        ),
+        size(px(region.w as f32 * cw), px(region.h as f32 * ch)),
+    );
+    let clip_l = cx0 + fold_clip.0 as f32 * cw;
+    let clip_r = cx0 + (1.0 - fold_clip.1 as f32) * cw;
+    let fold_bounds = Bounds::new(
+        point(px(clip_l), fitted.origin.y),
+        size(px((clip_r - clip_l).max(0.0)), fitted.size.height),
+    );
+    let clip_bounds = fitted.intersect(&fold_bounds);
+    (tile_bounds, clip_bounds)
 }
 
 #[cfg(test)]
@@ -5957,5 +6013,98 @@ mod tests {
                 h: 0.5
             })
         );
+    }
+
+    #[test]
+    fn fit_with_shared_scale_aligns_spread_halves_to_one_scale() {
+        let slot_left = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(800.)));
+        let slot_right = Bounds::new(point(px(408.), px(0.)), size(px(400.), px(800.)));
+        let canvases = [(900.0_f32, 1500.0_f32), (1000.0_f32, 1500.0_f32)];
+        let left = fit_with_shared_scale(slot_left, canvases[0].0, canvases[0].1, &canvases);
+        let right = fit_with_shared_scale(slot_right, canvases[1].0, canvases[1].1, &canvases);
+        // Shared scale is min(400/900, 800/1500, 400/1000, 800/1500) = 0.4,
+        // so both equal-height halves render at 600px tall and align vertically.
+        assert!((f32::from(left.size.height) - 600.0).abs() < 0.01);
+        assert!((f32::from(right.size.height) - 600.0).abs() < 0.01);
+        assert!((f32::from(left.origin.y) - f32::from(right.origin.y)).abs() < 0.01);
+        assert!((f32::from(left.size.width) - 360.0).abs() < 0.01);
+        assert!((f32::from(right.size.width) - 400.0).abs() < 0.01);
+
+        // Unequal canvas heights preserve their true ratio instead of stretching the shorter half.
+        let unequal = [(800.0_f32, 1200.0_f32), (800.0_f32, 1500.0_f32)];
+        let a = fit_with_shared_scale(slot_left, unequal[0].0, unequal[0].1, &unequal);
+        let b = fit_with_shared_scale(slot_right, unequal[1].0, unequal[1].1, &unequal);
+        let ratio = f32::from(a.size.height) / f32::from(b.size.height);
+        assert!((ratio - 0.8).abs() < 0.001, "ratio={ratio}");
+    }
+
+    #[test]
+    fn detail_tile_geometry_aligns_to_matched_canvas_and_clips_to_fold() {
+        let metadata = json!({
+            "half": "right",
+            "outputMode": "bw",
+            "inputWidthPx": 1600,
+            "inputHeightPx": 1000,
+            "sourceRegion": {"xPx": 800, "yPx": 0, "widthPx": 800, "heightPx": 1000},
+            "outputWidthPx": 800,
+            "outputHeightPx": 1000,
+            "intrinsicRasterWidthPx": 800,
+            "intrinsicRasterHeightPx": 1000,
+            "canvasWidthPx": 600,
+            "canvasHeightPx": 800,
+            "matchedCanvasContentWidthPx": 500,
+            "matchedCanvasContentHeightPx": 700,
+            "placementOffsetXPx": 50,
+            "placementOffsetYPx": 40,
+            "matchedCanvasIntrinsicOverflowLeftPx": 20,
+            "matchedCanvasIntrinsicOverflowTopPx": 10,
+            "foldClipLeftPx": 25,
+            "foldClipRightPx": 50,
+        });
+        let raw = image::RgbaImage::from_pixel(1600, 1000, image::Rgba([255, 255, 255, 255]));
+        let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
+        let rendered = Rendered::from_parts(
+            Key {
+                page: 1,
+                settings: String::new(),
+                records: 0,
+                generation: 0,
+            },
+            &raw,
+            &json!({"rotationDegrees": 0}),
+            vec![job::PreviewOutput {
+                metadata,
+                image: out_img,
+            }],
+            true,
+        );
+        let shown = &rendered.outputs[0];
+        // Left = 50 - 20 = 30 on 600 canvas (0.05); top = 40 - 10 = 30 on 800 canvas (0.0375).
+        assert!((shown.canvas_content.x - 30.0 / 600.0).abs() < 1e-6);
+        assert!((shown.canvas_content.y - 30.0 / 800.0).abs() < 1e-6);
+        assert!((shown.canvas_content.w - 500.0 / 600.0).abs() < 1e-6);
+        assert!((shown.canvas_content.h - 700.0 / 800.0).abs() < 1e-6);
+        assert!((shown.fold_clip.0 - 25.0 / 500.0).abs() < 1e-6);
+        assert!((shown.fold_clip.1 - 50.0 / 500.0).abs() < 1e-6);
+
+        let fitted = Bounds::new(point(px(100.), px(50.)), size(px(600.), px(800.)));
+        let region = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        let (tile, clip) =
+            detail_tile_geometry(fitted, shown.canvas_content, shown.fold_clip, region);
+        // Placed tile sits at (100 + 30, 50 + 30) with size (500, 700).
+        assert!((f32::from(tile.origin.x) - 130.0).abs() < 0.01);
+        assert!((f32::from(tile.origin.y) - 80.0).abs() < 0.01);
+        assert!((f32::from(tile.size.width) - 500.0).abs() < 0.01);
+        assert!((f32::from(tile.size.height) - 700.0).abs() < 0.01);
+        // Fold clip trims 25px on left (130+25=155) and 50px on right (130+500-50=580 -> width 425).
+        assert!((f32::from(clip.origin.x) - 155.0).abs() < 0.01);
+        assert!((f32::from(clip.size.width) - 425.0).abs() < 0.01);
+        assert!((f32::from(clip.origin.y) - 50.0).abs() < 0.01);
+        assert!((f32::from(clip.size.height) - 800.0).abs() < 0.01);
     }
 }
