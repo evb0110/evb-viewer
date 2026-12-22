@@ -259,6 +259,9 @@ pub struct Counts {
     pub partial_visible_tile_frames: u64,
 }
 
+/// Prior raster identity selected as a stand-in group (`(revision, appearance, rotation, scale, raster)`).
+type StandInGroup<'a> = (&'a str, u64, u16, u64, (u32, u32));
+
 #[derive(Debug)]
 pub struct Tiles<I> {
     entries: HashMap<TileKey, Entry<I>>,
@@ -692,8 +695,7 @@ impl<I> Tiles<I> {
         // R05.1: protect only the single winning stand-in group per wanted
         // raster (the exact group `stand_ins` displays), so superseded
         // intermediate zoom rasters shed immediately under budget pressure.
-        let mut active_stand_in_groups: Vec<(u64, u32, (&str, u64, u16, u64, (u32, u32)))> =
-            Vec::new();
+        let mut active_stand_in_groups: Vec<(u64, u32, StandInGroup<'_>)> = Vec::new();
         let mut seen_probes: Vec<&TileKey> = Vec::new();
         for wanted in target_plan {
             if seen_probes.iter().any(|probe| probe.same_raster(wanted)) {
@@ -1322,13 +1324,9 @@ impl<I> Tiles<I> {
     /// frame, then matching revision/rotation/appearance, then largest raster
     /// area). Shared by [`Self::stand_ins`] and [`Self::shed_to_target`] so
     /// eviction protects only the group actually displayed (R05.1).
-    fn best_stand_in_group<'a>(
-        &'a self,
-        page: &TileKey,
-    ) -> Option<(&'a str, u64, u16, u64, (u32, u32))> {
-        type Group<'a> = (&'a str, u64, u16, u64, (u32, u32));
+    fn best_stand_in_group<'a>(&'a self, page: &TileKey) -> Option<StandInGroup<'a>> {
         type Rank = (u64, bool, bool, bool, u64);
-        let mut best_group: Option<(Group<'a>, Rank)> = None;
+        let mut best_group: Option<(StandInGroup<'a>, Rank)> = None;
         for (key, entry) in &self.entries {
             if entry.thumbnail
                 || !matches!(
@@ -1341,7 +1339,7 @@ impl<I> Tiles<I> {
             {
                 continue;
             }
-            let group: Group<'a> = (
+            let group: StandInGroup<'a> = (
                 key.revision.as_ref(),
                 key.appearance,
                 key.rotation,
