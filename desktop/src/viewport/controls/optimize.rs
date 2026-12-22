@@ -13,9 +13,12 @@ use super::{Dialog, Panel, Viewer};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
-    pilot_edit::optimize::{
-        self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized, PRESETS,
-        QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
+    pilot_edit::{
+        PilotEdit,
+        optimize::{
+            self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized,
+            PRESETS, QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
+        },
     },
     shell::{
         catalog::Strings,
@@ -36,7 +39,11 @@ use gpui::{
     div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const DEFAULT_CUSTOM_DPI: u32 = 300;
 const INSPECTOR_LABEL_WIDTH: f32 = 196.0;
@@ -96,10 +103,35 @@ enum State {
     Choosing,
     /// Unsaved edits are being saved; the run starts when Save publishes.
     Saving,
-    Running(Stop, u32, u32),
+    Running(Run),
     Ready(Arc<Candidate>, u64),
     /// Why a run made no copy (or saved after document edited meanwhile).
     Notice(&'static str, String, Option<&'static str>),
+}
+
+struct Run {
+    stop: Stop,
+    done: u32,
+    total: u32,
+    stage_started: Instant,
+}
+
+impl Run {
+    fn new(stop: Stop) -> Self {
+        Self {
+            stop,
+            done: 0,
+            total: 0,
+            stage_started: Instant::now(),
+        }
+    }
+
+    fn percent(&self) -> i64 {
+        (u64::from(self.done) * 100)
+            .checked_div(u64::from(self.total))
+            .unwrap_or(0)
+            .min(99) as i64
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +157,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     /// `None` while the document is being inspected; `Some(None)` when inspection failed.
     inspection: Option<Option<Inspection>>,
     state: State,
+    _run: Option<gpui::Task<()>>,
+    edit_generation: Option<u64>,
     /// Localized reduction each named preset reached in this session (`presetResults`).
     results: [Option<String>; 5],
     /// Open sample page preview (`None` when collapsed).
@@ -168,6 +202,12 @@ fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let mut rgba = rgba;
     super::super::rgba_to_bgra(&mut rgba);
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
+}
+
+impl Drop for OptimizeDialog {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl OptimizeDialog {
@@ -247,6 +287,8 @@ impl OptimizeDialog {
             pdfa: None,
             inspection: None,
             state: State::Choosing,
+            _run: None,
+            edit_generation: None,
             results: Default::default(),
             preview: None,
             is_saving: false,
@@ -258,9 +300,31 @@ impl OptimizeDialog {
         }
     }
 
-    pub(super) fn stop(&self) {
-        if let State::Running(stop, ..) = &self.state {
-            stop.stop();
+    pub(super) fn running(&self) -> bool {
+        matches!(self.state, State::Running(..))
+    }
+
+    fn current(
+        &self,
+        generation: u64,
+        shared: &crate::workspace::document::SharedDocument,
+    ) -> bool {
+        shared.generation == generation
+            && !shared.dirty()
+            && self.edit_generation == shared.edits.as_ref().map(PilotEdit::generation)
+    }
+
+    fn changed_notice(cx: &App) -> State {
+        State::Notice(
+            "optimizePdf.notice.documentChangedTitle",
+            text(cx, "optimizePdf.notice.documentChanged"),
+            None,
+        )
+    }
+
+    fn stop(&self) {
+        if let State::Running(run) = &self.state {
+            run.stop.stop();
         }
     }
 
@@ -480,7 +544,12 @@ fn step(row: &str, values: &mut Values, delta: i32, coarse: bool) {
 
 impl Viewer {
     fn optimize_dialog(&mut self) -> Option<(&mut usize, &mut OptimizeDialog)> {
-        match &mut self.controls.dialog {
+        let visible = self
+            .controls
+            .dialog
+            .as_mut()
+            .filter(|dialog| matches!(dialog.panel, Panel::Optimize(_)));
+        match visible.or(self.controls.hidden_optimize.as_mut()) {
             Some(Dialog {
                 panel: Panel::Optimize(dialog),
                 selected,
@@ -503,6 +572,18 @@ impl Viewer {
 
     /// Opening the dialog inspects the document on a worker.
     pub(super) fn optimize_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.controls.dialog, Some(Dialog { panel: Panel::Optimize(dialog), .. }) if dialog.running())
+        {
+            return;
+        }
+        if let Some(Dialog {
+            panel: Panel::Optimize(dialog),
+            ..
+        }) = self.controls.hidden_optimize.take()
+        {
+            self.show_panel(Panel::Optimize(dialog), window, cx);
+            return;
+        }
         let dialog = OptimizeDialog::new(window, cx);
         self.show_panel(Panel::Optimize(Box::new(dialog)), window, cx);
         let Some(shared) = self.shared().cloned() else {
@@ -940,16 +1021,8 @@ impl Viewer {
 
         match key {
             "escape" if !m.modified() => {
-                match state_kind {
-                    2 => {
-                        if let Some((_, dialog)) = self.optimize_dialog() {
-                            dialog.stop();
-                        }
-                        cx.notify();
-                    }
-                    1 => {}
-                    _ if is_saving => {}
-                    _ => self.dismiss(window, cx),
+                if state_kind != 1 && !is_saving {
+                    self.dismiss(window, cx);
                 }
                 true
             }
@@ -1014,9 +1087,15 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (input, generation, owner) = {
+        let (input, generation, owner, lease, edit_generation) = {
             let shared = shared.read(cx);
-            (shared.view_path(), shared.generation, shared.key)
+            (
+                shared.view_path(),
+                shared.generation,
+                shared.key,
+                shared.lease(),
+                shared.edits.as_ref().map(PilotEdit::generation),
+            )
         };
         let Some((selected, dialog)) = self.optimize_dialog() else {
             return;
@@ -1027,7 +1106,8 @@ impl Viewer {
         let choice = dialog.choice();
         let remove_pdfa = dialog.pdfa.as_ref().is_some_and(|(_, accepted)| *accepted);
         let stop = Stop::default();
-        dialog.state = State::Running(stop.clone(), 0, 0);
+        dialog.state = State::Running(Run::new(stop.clone()));
+        dialog.edit_generation = edit_generation;
         dialog.preview = None;
         dialog.save_error = None;
         *selected = 0;
@@ -1041,7 +1121,9 @@ impl Viewer {
         );
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let run_choice = choice.clone();
+        let run_stop = stop.clone();
         std::thread::spawn(move || {
+            let _lease = lease;
             let progress = tx.clone();
             let result = jobs::app()
                 .map_err(|error| Some(Error::from(error)))
@@ -1052,7 +1134,7 @@ impl Viewer {
                         &input,
                         &run_choice,
                         remove_pdfa,
-                        &stop,
+                        &run_stop,
                         &mut |d, t| {
                             let _ = progress.unbounded_send(Ok((d, t)));
                         },
@@ -1060,27 +1142,64 @@ impl Viewer {
                 });
             let _ = tx.unbounded_send(Err(Box::new(result)));
         });
-        cx.spawn(async move |this, cx| {
-            use futures::StreamExt;
-            while let Some(event) = rx.next().await {
-                let finished = event.is_err();
-                let _ = this.update(cx, |viewer, cx| match event {
-                    Ok((done, total)) => {
-                        if let Some((_, dialog)) = viewer.optimize_dialog()
-                            && let State::Running(_, d, t) = &mut dialog.state
-                        {
-                            (*d, *t) = (done, total);
-                            cx.notify();
-                        }
+        let run = cx.spawn(async move |this, cx| {
+            use futures::{FutureExt, StreamExt};
+            let clock = cx.background_executor().clone();
+            let mut tick = clock.timer(Duration::from_secs(1)).fuse();
+            loop {
+                futures::select! {
+                    () = tick => {
+                        let _ = this.update(cx, |viewer, cx| {
+                            if viewer.controls.hidden_optimize.is_none() {
+                                cx.notify();
+                            }
+                        });
+                        tick = clock.timer(Duration::from_secs(1)).fuse();
                     }
-                    Err(result) => viewer.optimize_ran(*result, choice.clone(), generation, cx),
-                });
-                if finished {
-                    return;
+                    event = rx.next() => match event {
+                        Some(Ok((done, total))) => {
+                            let _ = this.update(cx, |viewer, cx| {
+                                if let Some((_, dialog)) = viewer.optimize_dialog()
+                                    && let State::Running(run) = &mut dialog.state
+                                {
+                                    if (run.total == 0) != (total == 0) {
+                                        run.stage_started = Instant::now();
+                                    }
+                                    (run.done, run.total) = (done, total);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                        Some(Err(result)) => {
+                            let _ = this.update(cx, |viewer, cx| {
+                                let result = if stop.stopped() { Err(None) } else { *result };
+                                viewer.optimize_ran(result, choice, generation, cx);
+                            });
+                            break;
+                        }
+                        None => break,
+                    }
                 }
             }
-        })
-        .detach();
+        });
+        if let Some((_, dialog)) = self.optimize_dialog() {
+            dialog._run = Some(run);
+        }
+    }
+
+    pub(in crate::viewport) fn invalidate_optimize(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let shared = shared.read(cx);
+        if let Some((_, dialog)) = self.optimize_dialog()
+            && !dialog.is_saving
+            && let State::Ready(_, made) = dialog.state
+            && !dialog.current(made, shared)
+        {
+            dialog.state = OptimizeDialog::changed_notice(cx);
+            dialog.preview = None;
+        }
     }
 
     fn optimize_ran(
@@ -1091,10 +1210,18 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
+        let shared = self.shared().cloned();
         let Some((selected, dialog)) = self.optimize_dialog() else {
             return;
         };
         *selected = 0;
+        if result.is_ok()
+            && shared.is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
+        {
+            dialog.state = OptimizeDialog::changed_notice(cx);
+            cx.notify();
+            return;
+        }
         let notice = |outcome: &Optimized, dialog: &OptimizeDialog| {
             let (key, suggestion) = optimize::declined(outcome, &choice, dialog.inspected());
             let mut message = strings.text(key).to_owned();
@@ -1194,6 +1321,7 @@ impl Viewer {
                 json!({"event": "optimize-failed", "code": error.code}),
             ),
         };
+        let retain = matches!(state, State::Ready(..) | State::Notice(..));
         dialog.state = state;
         dialog.save_error = None;
         if let Some(pages) = auto_preview {
@@ -1212,8 +1340,87 @@ impl Viewer {
         } else {
             dialog.preview = None;
         }
+        if !retain {
+            self.controls.hidden_optimize = None;
+        }
         self.record(event);
         cx.notify();
+    }
+
+    pub(in crate::viewport) fn optimize_toast(
+        &self,
+        tab: &str,
+        viewer: &Entity<Self>,
+        cx: &App,
+    ) -> Option<ui::ToastItem> {
+        use ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
+        let Dialog {
+            panel: Panel::Optimize(dialog),
+            ..
+        } = self.controls.hidden_optimize.as_ref()?
+        else {
+            return None;
+        };
+        let (tone, detail, running, cancel) = match &dialog.state {
+            State::Running(run) => (
+                ToastTone::Info,
+                if run.stop.stopped() {
+                    text(cx, "optimizePdf.cancelling")
+                } else {
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .format_percent(run.percent())
+                },
+                true,
+                !run.stop.stopped(),
+            ),
+            State::Ready(..) => (
+                ToastTone::Success,
+                text(cx, "optimizePdf.ready.title"),
+                false,
+                false,
+            ),
+            State::Notice(title, ..) => (ToastTone::Warning, text(cx, title), false, false),
+            State::Choosing | State::Saving => return None,
+        };
+        let target = viewer.downgrade();
+        let mut item = ToastItem::new(
+            format!("optimize-{tab}"),
+            tone,
+            text(cx, "optimizePdf.title"),
+        )
+        .description(detail)
+        .lifetime(ToastLifetime::Persistent)
+        .dismissible(false)
+        .action(ToastAction::new(
+            "optimize-details",
+            text(cx, "activity.details"),
+            move |window, cx| {
+                let _ = target.update(cx, |viewer, cx| {
+                    if viewer.controls.dialog.is_none() {
+                        viewer.optimize_open(window, cx);
+                    }
+                });
+            },
+        ));
+        item.spinning = running;
+        if cancel {
+            let target = viewer.downgrade();
+            item = item.action(ToastAction::new(
+                "optimize-cancel",
+                text(cx, "common.cancel"),
+                move |_, cx| {
+                    let _ = target.update(cx, |viewer, cx| {
+                        if let Some((_, dialog)) = viewer.optimize_dialog() {
+                            dialog.stop();
+                            cx.notify();
+                        }
+                    });
+                },
+            ));
+        }
+        Some(item)
     }
 
     /// Renders the compared page of the source and of the copy on a worker.
@@ -1279,7 +1486,6 @@ impl Viewer {
             let shared = shared.read(cx);
             (shared.destination(), shared.generation, shared.dirty())
         };
-        let changed = text(cx, "optimizePdf.notice.documentChanged");
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
@@ -1288,7 +1494,7 @@ impl Viewer {
         }
         // The copy belongs to the bytes it was made from (`isOptimizedPdfCandidateCurrent`).
         if !matches!(&dialog.state, State::Ready(_, made) if *made == generation) || dirty {
-            dialog.state = State::Notice("optimizePdf.notice.documentChangedTitle", changed, None);
+            dialog.state = OptimizeDialog::changed_notice(cx);
             dialog.save_error = None;
             self.record(json!({"event": "optimize-stale"}));
             cx.notify();
@@ -1330,7 +1536,6 @@ impl Viewer {
             let shared = shared.read(cx);
             (shared.destination(), shared.generation, shared.dirty())
         });
-        let changed = text(cx, "optimizePdf.notice.documentChanged");
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
@@ -1347,7 +1552,7 @@ impl Viewer {
         if !is_current {
             dialog.is_saving = false;
             dialog.save_error = None;
-            dialog.state = State::Notice("optimizePdf.notice.documentChangedTitle", changed, None);
+            dialog.state = OptimizeDialog::changed_notice(cx);
             self.record(json!({"event": "optimize-stale"}));
             cx.notify();
             return;
@@ -1700,37 +1905,31 @@ impl Viewer {
 
             // Running / Saving progress section
             match &dialog.state {
-                State::Running(stop, done, total) => {
-                    let stopping = stop.stopped();
-                    let (phase_label, pct, fraction) = if stopping {
-                        let p = if *total > 0 {
-                            (u64::from(*done) * 100 / u64::from(*total)).min(99) as i64
-                        } else {
-                            0
-                        };
-                        (
-                            strings.text("optimizePdf.cancelling").to_owned(),
-                            p,
-                            (*total > 0).then_some(p as f32 / 100.0),
-                        )
-                    } else if *total > 0 {
-                        let p = (u64::from(*done) * 100 / u64::from(*total)).min(99) as i64;
-                        (
-                            strings.text("optimizePdf.progress.optimizing").to_owned(),
-                            p,
-                            Some(p as f32 / 100.0),
-                        )
+                State::Running(run) => {
+                    let stopping = run.stop.stopped();
+                    let pct = run.percent();
+                    let phase = if stopping {
+                        "optimizePdf.cancelling"
+                    } else if run.total > 0 {
+                        "optimizePdf.progress.optimizing"
                     } else {
-                        (
-                            strings.text("optimizePdf.progress.preparing").to_owned(),
-                            0,
-                            None,
-                        )
+                        "optimizePdf.progress.preparing"
                     };
+                    let elapsed = run.stage_started.elapsed().as_secs();
+                    let label = div()
+                        .flex()
+                        .items_center()
+                        .gap(s(tokens::SPACE_3XL))
+                        .child(strings.text(phase).to_owned())
+                        .child(div().font(font(tokens::FONT_MONO[0])).child(format!(
+                            "{:02}:{:02}",
+                            elapsed / 60,
+                            elapsed % 60
+                        )));
                     body = body.child(render_progress_section(
-                        phase_label,
+                        label,
                         strings.format_percent(pct),
-                        fraction,
+                        (run.total > 0).then_some(pct as f32 / 100.0),
                         strings.text("optimizePdf.title").to_owned(),
                         theme,
                         scale,
@@ -1756,10 +1955,17 @@ impl Viewer {
                         )
                         .disabled(stopping),
                     );
+                    let hide = entity.clone();
+                    footer_buttons.push(DialogButton::secondary(
+                        strings.text("common.hide").to_owned(),
+                        move |window, cx| {
+                            hide.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                        },
+                    ));
                 }
                 State::Saving => {
                     body = body.child(render_progress_section(
-                        strings.text("optimizePdf.dirtyNote").to_owned(),
+                        div().child(strings.text("optimizePdf.dirtyNote").to_owned()),
                         strings.format_percent(0),
                         None,
                         strings.text("optimizePdf.title").to_owned(),
@@ -3295,7 +3501,7 @@ fn inspector_row(
 }
 
 fn render_progress_section(
-    status_label: String,
+    status_label: impl IntoElement,
     percent_label: String,
     fraction: Option<f32>,
     bar_label: String,
@@ -3366,6 +3572,84 @@ mod tests {
             },
             changed_pages: (1..=pages).collect(),
         })
+    }
+
+    #[gpui::test]
+    fn hidden_optimize_can_return_finish_cancel_and_close(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-hide", cx);
+        let (source, generation) = cx.read(|cx| {
+            let shared = view.read(cx).shared().unwrap().read(cx);
+            (shared.destination(), shared.generation)
+        });
+        let original = std::fs::read(&source).unwrap();
+        let copy = dir.join("candidate.pdf");
+        std::fs::copy(&source, &copy).unwrap();
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let edit_generation = viewer
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .edits
+                    .as_ref()
+                    .map(PilotEdit::generation);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.edit_generation = edit_generation;
+                dialog.state = State::Running(Run {
+                    done: 1,
+                    total: 2,
+                    ..Run::new(stop.clone())
+                });
+                viewer.dismiss(window, cx);
+            });
+            let toast = view.read(cx).optimize_toast("tab", &view, cx).unwrap();
+            assert_eq!(toast.description.as_deref(), Some("50%"));
+            assert_eq!(toast.actions.len(), 2);
+            assert!(!stop.stopped());
+            (toast.actions[0].on_click)(window, cx);
+            assert!(view.read(cx).controls.dialog.is_some());
+
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.optimize_toast("tab", &view, cx).is_none());
+                viewer.dismiss(window, cx);
+                let candidate = test_candidate(copy, Choice::Preset(0), 1);
+                viewer.optimize_ran(
+                    Ok(Optimized::Ready(Arc::try_unwrap(candidate).ok().unwrap())),
+                    Choice::Preset(0),
+                    generation,
+                    cx,
+                );
+            });
+            let ready = view.read(cx).optimize_toast("tab", &view, cx).unwrap();
+            assert!(matches!(ready.tone, ui::ToastTone::Success));
+            assert_eq!(ready.actions.len(), 1);
+            (ready.actions[0].on_click)(window, cx);
+
+            let stop = Stop::default();
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+                viewer.dismiss(window, cx);
+            });
+            let toast = view.read(cx).optimize_toast("tab", &view, cx).unwrap();
+            (toast.actions[1].on_click)(window, cx);
+            assert!(stop.stopped());
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_ran(Err(None), Choice::Preset(0), generation, cx);
+                assert!(viewer.optimize_toast("tab", &view, cx).is_none());
+
+                viewer.optimize_open(window, cx);
+                let stop = Stop::default();
+                viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+                viewer.dismiss(window, cx);
+                viewer.close_confirmed(cx);
+                assert!(stop.stopped());
+                assert!(viewer.optimize_toast("tab", &view, cx).is_none());
+                assert_eq!(std::fs::read(&source).unwrap(), original);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

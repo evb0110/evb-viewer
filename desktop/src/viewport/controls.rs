@@ -193,6 +193,7 @@ pub(super) enum FocusReturn {
 
 pub(super) struct Controls {
     dialog: Option<Dialog>,
+    hidden_optimize: Option<Dialog>,
     /// Container focus handle for `#reader-toolbar` (not a tab stop) so plain
     /// PageDown/PageUp/Home/End turn pages whenever any toolbar button has focus.
     pub(super) toolbar_focus: FocusHandle,
@@ -251,6 +252,7 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
+            hidden_optimize: None,
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
@@ -1337,6 +1339,18 @@ impl Viewer {
         }
     }
 
+    pub(super) fn close_optimize(&mut self) {
+        self.controls.hidden_optimize = None;
+        if self
+            .controls
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::Optimize(_)))
+        {
+            self.controls.dialog = None;
+        }
+    }
+
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
             window.focus(&dialog.previous, cx);
@@ -1354,8 +1368,9 @@ impl Viewer {
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
-                // Closing the dialog stops its run: nothing it made opens.
-                Panel::Optimize(dialog) => dialog.stop(),
+                Panel::Optimize(ref optimize) if optimize.running() => {
+                    self.controls.hidden_optimize = Some(dialog);
+                }
                 Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
