@@ -268,6 +268,10 @@ pub struct Tiles<I> {
     rail_in_flight: VecDeque<(TileKey, u64, Instant)>,
     /// Consecutive thumbnail render failures per key (capped at `THUMBNAIL_MAX_ATTEMPTS`, SB-T4).
     rail_failures: HashMap<TileKey, u8>,
+    /// Permanent reader refusals survive scrolling out of view. One key covers
+    /// the whole raster, including rectangles that have never been requested.
+    refusals: HashMap<u32, Vec<TileKey>>,
+    replan: bool,
     /// Retired tiles waiting for a frame painted without them.
     draining: Vec<(Option<I>, Lease, u64)>,
     /// The wanted visible keys in priority order (viewport tiles, then visible rail thumbnails).
@@ -290,6 +294,8 @@ impl<I> Default for Tiles<I> {
             in_flight: VecDeque::new(),
             rail_in_flight: VecDeque::new(),
             rail_failures: HashMap::new(),
+            refusals: HashMap::new(),
+            replan: false,
             draining: Vec::new(),
             plan: Vec::new(),
             rail_plan: Vec::new(),
@@ -332,12 +338,23 @@ impl<I> Tiles<I> {
     /// viewport read-ahead (`ahead`, provisional and bounded by combined headroom).
     pub fn plan_with_rail(
         &mut self,
-        wanted: Vec<TileKey>,
-        rail_visible: Vec<TileKey>,
-        rail_overscan: Vec<TileKey>,
-        ahead: Vec<TileKey>,
+        mut wanted: Vec<TileKey>,
+        mut rail_visible: Vec<TileKey>,
+        mut rail_overscan: Vec<TileKey>,
+        mut ahead: Vec<TileKey>,
         ledger: &mut Ledger,
     ) {
+        self.replan = false;
+        if !self.refusals.is_empty() {
+            for keys in [
+                &mut wanted,
+                &mut rail_visible,
+                &mut rail_overscan,
+                &mut ahead,
+            ] {
+                keys.retain(|key| !self.refused(key));
+            }
+        }
         for entry in self.entries.values_mut() {
             entry.wanted = false;
             entry.ahead = false;
@@ -887,18 +904,48 @@ impl<I> Tiles<I> {
         expired
     }
 
-    /// Clears thumbnail failure counts for one specific page so an explicit row
-    /// Retry does not reset unrelated failed pages (SB-T4, R07.6).
+    pub fn refused(&self, key: &TileKey) -> bool {
+        self.refusals
+            .get(&key.page)
+            .is_some_and(|keys| keys.iter().any(|old| old.same_raster(key)))
+    }
+
+    pub fn refuse(&mut self, key: TileKey) {
+        if !self.refused(&key) {
+            self.refusals.entry(key.page).or_default().push(key);
+            self.replan = true;
+        }
+    }
+
+    /// Refusal and Retry change demand even when the viewport has not moved.
+    pub fn needs_plan(&self) -> bool {
+        self.replan
+    }
+
+    /// Explicit Retry affects only this page, including its rail preview.
+    pub fn retry_page(&mut self, page: u32) {
+        self.refusals.remove(&page);
+        self.replan = true;
+    }
+
     pub fn retry_failed_thumbnail(&mut self, page: u32) {
+        self.retry_page(page);
         self.rail_failures.retain(|key, _| key.page != page);
     }
 
-    /// Whether `key` has reached the consecutive thumbnail failure limit (3 attempts, SB-T4).
+    /// A permanent refusal is final on the first answer. Other failures keep
+    /// the consecutive thumbnail failure limit (3 attempts, SB-T4).
     pub fn thumbnail_failed(&self, key: &TileKey) -> bool {
-        self.rail_failures
-            .get(key)
-            .copied()
-            .is_some_and(|count| count >= THUMBNAIL_MAX_ATTEMPTS)
+        self.refused(key)
+            || self
+                .rail_failures
+                .get(key)
+                .copied()
+                .is_some_and(|count| count >= THUMBNAIL_MAX_ATTEMPTS)
+    }
+
+    pub fn still_wanted(&self, key: &TileKey) -> bool {
+        self.entries.get(key).is_some_and(|entry| entry.wanted)
     }
 
     /// The view process replies in send order. A tile reply carries no
@@ -1639,6 +1686,8 @@ impl<I> Tiles<I> {
         self.plan.clear();
         self.rail_plan.clear();
         self.rail_failures.clear();
+        self.refusals.clear();
+        self.replan = false;
         self.ahead.clear();
     }
 
@@ -2782,6 +2831,45 @@ mod tests {
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn refusal_matches_the_raster_not_the_rectangle_and_survives_rail_scrolling() {
+        let mut tiles = Tiles::<u32>::default();
+        let mut ledger = ledger();
+        let thumb = key(1, 2, 0.4, 0);
+        let other = key(1, 3, 0.4, 0);
+        tiles.refuse(thumb.clone());
+        tiles.refuse(other.clone());
+        assert!(tiles.refused(&key(1, 2, 0.4, 512)));
+        assert!(!tiles.refused(&TileKey {
+            appearance: 1,
+            ..thumb.clone()
+        }));
+        assert!(!tiles.refused(&TileKey {
+            revision: "r2".into(),
+            ..thumb.clone()
+        }));
+        assert!(!tiles.refused(&key(1, 2, 0.8, 0)));
+        let rail = |tiles: &mut Tiles<u32>, ledger: &mut Ledger| {
+            tiles.plan_with_rail(
+                vec![],
+                vec![thumb.clone(), other.clone()],
+                vec![],
+                vec![],
+                ledger,
+            );
+        };
+        rail(&mut tiles, &mut ledger);
+        assert_eq!(tiles.next_rail_request(11, &ledger), None);
+        assert!(tiles.at_rest() && ledger.is_empty());
+        tiles.plan(Vec::new(), &mut ledger);
+        rail(&mut tiles, &mut ledger);
+        assert!(tiles.thumbnail_failed(&thumb));
+        tiles.retry_failed_thumbnail(2);
+        rail(&mut tiles, &mut ledger);
+        assert_eq!(tiles.next_rail_request(12, &ledger), Some(thumb));
+        assert!(tiles.thumbnail_failed(&other));
     }
 
     /// SB-T4 + §7 Second review: a larger committed thumbnail bucket satisfies a
