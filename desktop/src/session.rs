@@ -77,6 +77,25 @@ impl Session {
         Ok(session)
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_replies(replies_in: Vec<Result<Reply, Error>>) -> Self {
+        let (sender, replies) = mpsc::channel();
+        for reply in replies_in {
+            let _ = sender.send((1, reply));
+        }
+        Self {
+            path: "unused.pdf".into(),
+            revision: String::new(),
+            components: Vec::new(),
+            process: None,
+            epoch: 1,
+            generation: 0,
+            appearances: Vec::new(),
+            sender,
+            replies,
+        }
+    }
+
     fn start(&mut self) -> Result<(), Error> {
         self.epoch += 1;
         let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
