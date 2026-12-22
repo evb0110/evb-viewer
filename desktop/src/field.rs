@@ -1440,24 +1440,31 @@ impl Field {
             return 0.0;
         }
         let visible = f32::from(bounds.size.width).max(1.0);
-        let line_w = layout
+        let (left, right, rtl) = layout
             .lines
             .first()
-            .and_then(|line| line.clusters.last().map(|c| c.right))
-            .unwrap_or(0.0);
+            .and_then(|line| {
+                Some((
+                    line.clusters.first()?.left,
+                    line.clusters.last()?.right,
+                    line.rtl,
+                ))
+            })
+            .unwrap_or((0.0, 0.0, false));
+        let line_w = right - left;
         if line_w <= visible - 2.0 {
-            return match self.align {
-                TextAlign::Left => 0.0,
-                TextAlign::Center => -((visible - line_w) / 2.0).max(0.0),
-                TextAlign::Right => -(visible - line_w - 2.0).max(0.0),
+            return if rtl {
+                right - (visible - 2.0)
+            } else {
+                match self.align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => -((visible - line_w) / 2.0).max(0.0),
+                    TextAlign::Right => -(visible - line_w - 2.0).max(0.0),
+                }
             };
         }
         let caret_x = layout.caret(self.head, self.affinity).1;
-        if caret_x > visible - 4.0 {
-            caret_x - (visible - 4.0)
-        } else {
-            0.0
-        }
+        (caret_x - (visible - 4.0)).max(left)
     }
 
     fn word_range(&self, offset: usize, affinity: Affinity) -> Range<usize> {
@@ -3008,6 +3015,38 @@ mod tests {
             scroll_x > 0.0,
             "a long query typed after clear_text must still scroll horizontally (got {scroll_x})"
         );
+    }
+
+    #[gpui::test]
+    fn inline_search_shows_rtl_text_and_keeps_ltr_scroll_offsets(cx: &mut TestAppContext) {
+        let long_query = "Long search query".repeat(8);
+        for (query, rtl) in [
+            ("שלום", true),
+            ("Word", false),
+            (long_query.as_str(), false),
+        ] {
+            let (field, cx) =
+                cx.add_window_view(|_, cx| Field::inline_search(query, "Search".to_owned(), cx));
+            cx.update(|window, cx| {
+                field.update(cx, |field, _| {
+                    field.head = query.len();
+                    let layout = field.layout(window);
+                    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(120.), px(20.)));
+                    let right = layout.lines[0].clusters.last().unwrap().right;
+                    let scroll = field.horizontal_scroll(&layout, bounds);
+                    if rtl {
+                        assert_eq!(right - scroll, 118.0);
+                    } else if right <= 118.0 {
+                        assert_eq!(scroll, 0.0);
+                    } else {
+                        assert_eq!(
+                            scroll,
+                            (layout.caret(field.head, field.affinity).1 - 116.0).max(0.0)
+                        );
+                    }
+                });
+            });
+        }
     }
 
     #[gpui::test]

@@ -5,13 +5,10 @@
 //! directly into one output `String` so a 2,000-page "Select All -> Copy"
 //! never holds all pages' inventories or text twice in memory.
 use super::{Inventory, text_query};
-use crate::{engine::Reply, session::Session};
+use crate::{application::grant::Grant, engine::Reply, session::Session};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 /// Maximum number of pages requested per portion during multi-page Copy.
 pub(crate) const COPY_PORTION_PAGES: usize = 64;
@@ -305,12 +302,13 @@ fn read_one_page_text(
 /// Streams a PDF selection in bounded portions through one persistent engine
 /// session, reopening if a page breaks the stream.
 pub(crate) fn copy_pdf_file(
-    path: PathBuf,
+    grant: Grant,
     revision: String,
     request: &CopyRequest,
     collapse: bool,
 ) -> Result<CopyOutcome, String> {
-    let mut session = Some(open_copy_session(&path, &revision)?);
+    grant.recheck().map_err(|error| error.message)?;
+    let mut session = Some(open_copy_session(&grant.path, &revision)?);
     let mut generation = 1u64;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
         for &page in chunk {
@@ -334,7 +332,7 @@ pub(crate) fn copy_pdf_file(
                 Ok(text) => emit(page, Ok(text)),
                 Err(PageReadError::Page(error)) => emit(page, Err(error)),
                 Err(PageReadError::Transport(error)) => {
-                    if let Ok(reopened) = open_copy_session(&path, &revision)
+                    if let Ok(reopened) = open_copy_session(&grant.path, &revision)
                         && let Some(old) = session.replace(reopened)
                     {
                         let _ = old.close();
@@ -347,5 +345,6 @@ pub(crate) fn copy_pdf_file(
     if let Some(active) = session.take() {
         let _ = active.close();
     }
+    grant.recheck().map_err(|error| error.message)?;
     Ok(outcome)
 }

@@ -675,7 +675,7 @@ impl Viewer {
     }
 
     pub(super) fn keep_every_tool(&self, cx: &gpui::App) -> bool {
-        self.is_whiteboard() || cx.global::<Settings>().active.pen_tablet_mode
+        self.is_whiteboard(cx) || cx.global::<Settings>().active.pen_tablet_mode
     }
 
     pub(super) fn keep_tool_active(&self, tool: Tool, cx: &gpui::App) -> bool {
@@ -1299,20 +1299,19 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Other);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
-        let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let choice = destination
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.shared() != Some(&shared)
-                    || viewer.document.as_ref().map(|doc| doc.id) != id
-                {
-                    return;
-                }
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
+                if viewer.shared() != Some(&shared) {
+                    viewer.settle_close(false, cx);
+                    cx.notify();
+                    return;
+                }
                 match choice {
                     Ok(Some(path)) => match path_fact(&path) {
                         Ok(fact) => viewer.publish(FailedSave::SaveAs { path, fact }, cx),

@@ -1112,7 +1112,7 @@ impl Viewer {
             document.project(edits);
         }
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
-        if self.is_whiteboard() && self.editor.tool.is_none() {
+        if self.is_whiteboard(cx) && self.editor.tool.is_none() {
             self.hand = false;
             self.editor.tool = Some(super::editor::Tool::Draw);
             self.record(json!({"event": "whiteboard-draw-armed"}));
@@ -1151,7 +1151,7 @@ impl Viewer {
                     }
                 }
             }
-        } else if self.is_whiteboard() {
+        } else if self.is_whiteboard(cx) {
             // Match Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`):
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
@@ -1309,10 +1309,12 @@ impl Viewer {
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
         }
-        // A search answered for the old pages; it runs again on the new ones (row 4 of 3.6).
-        let rerun = (!matches!(moved, Ok(None)))
-            .then(|| self.found().map(|found| found.rerun()))
-            .flatten();
+        let rerun = self
+            .found()
+            .filter(|found| {
+                !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
+            })
+            .map(|found| found.rerun());
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
@@ -3986,6 +3988,45 @@ pub(super) mod tests {
             b.update(cx, draw);
             assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 1);
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn reopening_unchanged_pages_restores_running_and_finished_searches(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "save-with-search");
+        let (view, dir) = cx.read(|cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.dir.clone())
+        });
+        let query = crate::search::Query {
+            text: "R[oa]w".into(),
+            match_case: true,
+            whole_word: true,
+            use_regex: true,
+        };
+        for (running, cancelled, error) in [
+            (false, false, None),
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some("Search failed".to_owned())),
+        ] {
+            view.update_in(cx, |viewer, _, cx| {
+                viewer.tab.sidebar = Some(Sidebar::new(false, query.text.clone(), 0, cx));
+                viewer.search_from(query.clone(), None, cx);
+                let found = viewer.found_mut().unwrap();
+                found.searching = running;
+                found.cancelled = cancelled;
+                found.error = error.clone();
+                viewer.reopen(dir.join("pages.pdf"), 0, Ok(None), cx);
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.reopening());
+                let expected = (!cancelled && error.is_none()).then_some(&query);
+                assert_eq!(viewer.found().map(|found| &found.query), expected);
+            });
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
