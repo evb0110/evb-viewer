@@ -597,29 +597,68 @@ pub fn show_about(cx: &mut App) {
     });
 }
 
+fn target_window(
+    target: Option<&crate::application::OpenTarget>,
+    cx: &App,
+) -> (Option<WorkspaceHandle>, Option<String>) {
+    if let Some(target) = target
+        && workspaces(cx).contains(&target.window)
+    {
+        return (Some(target.window), Some(target.pane.clone()));
+    }
+    (front(cx), None)
+}
+
 /// A duplicate normally focuses its document. Reopening from a dirty split
 /// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, new_tab: bool, cx: &mut App) {
-    let target = front(cx);
-    let from_disk = target.is_some_and(|handle| {
+    present_in(opened, new_tab, None, cx);
+}
+
+pub(crate) fn present_in(
+    opened: Opened,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let (handle, target_pane) = target_window(target.as_ref(), cx);
+    let from_disk = handle.is_some_and(|handle| {
         handle
             .read(cx)
             .is_ok_and(|workspace| workspace.dirty_split(opened.grant(), cx))
     });
-    for handle in workspaces(cx) {
+    if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
         let shown = handle
             .update(cx, |workspace, window, cx| {
-                workspace.reveal(opened.grant(), from_disk, window, cx)
+                workspace.reveal_in_pane(pane, opened.grant(), from_disk, window, cx)
             })
             .unwrap_or(false);
         if shown {
             return;
         }
+    } else {
+        for handle in workspaces(cx) {
+            let shown = handle
+                .update(cx, |workspace, window, cx| {
+                    workspace.reveal(opened.grant(), from_disk, window, cx)
+                })
+                .unwrap_or(false);
+            if shown {
+                return;
+            }
+        }
     }
-    match target {
+    match handle {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.open_document(opened, from_disk, new_tab, window, cx);
+                workspace.open_document(
+                    opened,
+                    from_disk,
+                    new_tab,
+                    target_pane.as_deref(),
+                    window,
+                    cx,
+                );
                 window.activate_window();
             });
         }
@@ -634,20 +673,32 @@ pub fn present(opened: Opened, new_tab: bool, cx: &mut App) {
 /// A protected or damaged PDF the queue could not open as it is (M18): its open tab comes to the front,
 /// else a view opens it through its working copy.
 pub fn open_prepared(path: PathBuf, new_tab: bool, cx: &mut App) {
-    for handle in workspaces(cx) {
-        let shown = handle
-            .update(cx, |workspace, window, cx| {
-                workspace.reveal_prepared(&path, window, cx)
-            })
-            .unwrap_or(false);
-        if shown {
-            return;
+    open_prepared_in(path, new_tab, None, cx);
+}
+
+pub(crate) fn open_prepared_in(
+    path: PathBuf,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let (handle, target_pane) = target_window(target.as_ref(), cx);
+    if target_pane.is_none() {
+        for handle in workspaces(cx) {
+            let shown = handle
+                .update(cx, |workspace, window, cx| {
+                    workspace.reveal_prepared(&path, window, cx)
+                })
+                .unwrap_or(false);
+            if shown {
+                return;
+            }
         }
     }
-    match front(cx) {
+    match handle {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.open_prepared(path, new_tab, window, cx);
+                workspace.open_prepared(path, new_tab, target_pane.as_deref(), window, cx);
                 window.activate_window();
             });
         }
@@ -665,8 +716,16 @@ pub fn open_prepared(path: PathBuf, new_tab: bool, cx: &mut App) {
 /// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
 /// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
 pub fn open_image(path: PathBuf, cx: &mut App) {
+    open_image_in(path, None, cx);
+}
+
+pub(crate) fn open_image_in(
+    path: PathBuf,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
     let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error("errors.file.open", Some(path), cx);
+        show_error_in("errors.file.open", Some(path), target, cx);
         return;
     };
     let image = path.clone();
@@ -685,24 +744,29 @@ pub fn open_image(path: PathBuf, cx: &mut App) {
                     cx,
                 );
                 let document = super::document::recovered(name, edits, Default::default(), cx);
-                open_shared(document, cx);
+                open_shared_in(document, target, cx);
             }
             Err(error) => {
                 log(json!({"event": "open-failed", "error": error.code}), cx);
                 let key = crate::application::open_error_key(&error.code, Some(&path));
-                with_front_window(cx, move |cx| show_error(key, Some(path), cx));
+                with_front_window(cx, move |cx| show_error_in(key, Some(path), target, cx));
             }
         });
     })
     .detach();
 }
 
-/// A document the application made opens in a new tab of the window in front, else in a new window.
-fn open_shared(document: Entity<SharedDocument>, cx: &mut App) {
-    match front(cx) {
+/// A document the application made opens in a new tab of the target pane (or front window), else in a new window.
+fn open_shared_in(
+    document: Entity<SharedDocument>,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let (handle, target_pane) = target_window(target.as_ref(), cx);
+    match handle {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.open_shared(document, window, cx);
+                workspace.open_shared(document, target_pane.as_deref(), window, cx);
                 window.activate_window();
             });
         }
@@ -718,8 +782,20 @@ fn open_shared(document: Entity<SharedDocument>, cx: &mut App) {
 }
 
 pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
-    if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| workspace.open_error(key, path, cx));
+    show_error_in(key, path, None, cx);
+}
+
+pub(crate) fn show_error_in(
+    key: &'static str,
+    path: Option<PathBuf>,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
+    let (handle, target_pane) = target_window(target.as_ref(), cx);
+    if let Some(handle) = handle {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.open_error(key, path, target_pane.as_deref(), cx)
+        });
     }
 }
 

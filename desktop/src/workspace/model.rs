@@ -295,13 +295,17 @@ impl Model {
         true
     }
 
+    pub fn can_split_pane(&self, target: &str) -> bool {
+        self.panes.len() < MAX_PANES && self.layout.can_split(target)
+    }
+
     pub fn can_split(&self) -> bool {
-        self.panes.len() < MAX_PANES
+        self.can_split_pane(&self.active_pane)
     }
 
     /// A new empty pane on the `direction` side of `target` (`splitPane`); the caller fills it.
     pub fn split_pane(&mut self, target: &str, direction: Direction) -> Option<String> {
-        if !self.can_split() || self.pane(target).is_none() {
+        if !self.can_split_pane(target) || self.pane(target).is_none() {
             return None;
         }
         let pane = new_id("pane");
@@ -451,5 +455,33 @@ mod tests {
         assert_eq!(restored.active_tab().map(String::as_str), Some("a"));
         assert_eq!(restored.active_pane, left);
         assert!(Model::restore(None, Vec::new(), None).is_none());
+    }
+
+    #[test]
+    fn split_pane_refuses_splits_beyond_max_depth_so_layouts_stay_valid() {
+        let mut model = Model::new();
+        let root = model.active_pane.clone();
+        let mut deepest = root.clone();
+        let mut shallow = None;
+        for step in 0..super::super::layout::MAX_DEPTH {
+            let next = model
+                .split_pane(&deepest, Direction::Right)
+                .expect("split within MAX_DEPTH succeeds");
+            if step == 0 {
+                shallow = Some(deepest.clone());
+            }
+            deepest = next;
+        }
+        assert!(model.layout.valid());
+        assert!(model.panes.len() < MAX_PANES);
+        assert!(!model.can_split_pane(&deepest));
+        assert!(model.split_pane(&deepest, Direction::Right).is_none());
+        assert!(model.layout.valid());
+
+        // A shallower sibling pane in the same layout can still split.
+        let shallow = shallow.unwrap();
+        assert!(model.can_split_pane(&shallow));
+        assert!(model.split_pane(&shallow, Direction::Down).is_some());
+        assert!(model.layout.valid());
     }
 }

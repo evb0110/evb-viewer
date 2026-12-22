@@ -98,6 +98,13 @@ fn distinct(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Explicit window and pane destination for a queued file open (e.g. Split -> Open File).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenTarget {
+    pub(crate) window: crate::workspace::window::WorkspaceHandle,
+    pub(crate) pane: String,
+}
+
 struct Request<G, T> {
     id: u64,
     path: PathBuf,
@@ -105,6 +112,8 @@ struct Request<G, T> {
     skippable: bool,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
+    /// Explicit destination window and pane when initiated from a pane action.
+    target: Option<OpenTarget>,
     grant: Option<G>,
     result: Option<T>,
 }
@@ -137,7 +146,16 @@ impl<G, T> Queue<G, T> {
         self.items.front()?.path.file_name()
     }
 
+    #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
+        self.enqueue_with(paths, None)
+    }
+
+    fn enqueue_with(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target: Option<OpenTarget>,
+    ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
         paths.retain(|path| !self.items.iter().any(|p| p.path == *path));
         let attempted = self.items.len() + paths.len();
@@ -152,6 +170,7 @@ impl<G, T> Queue<G, T> {
                 started: false,
                 skippable: false,
                 new_tab: false,
+                target: target.clone(),
                 grant: None,
                 result: None,
             });
@@ -192,15 +211,15 @@ impl<G, T> Queue<G, T> {
         jobs
     }
 
-    /// The next result to present: its path, the result and whether it takes a new tab.
-    fn ready(&mut self) -> Option<(PathBuf, T, bool)> {
+    /// The next result to present: its path, the result, whether it takes a new tab, and its target pane.
+    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>)> {
         let index = self
             .items
             .iter()
             .position(|r| !r.skippable || r.result.is_some())?;
         let result = self.items[index].result.take()?;
         let request = self.items.remove(index)?;
-        Some((request.path, result, request.new_tab))
+        Some((request.path, result, request.new_tab, request.target))
     }
 
     fn expire(&mut self, through: u64) {
@@ -299,6 +318,19 @@ pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
+    submit_with(paths, None, cx);
+}
+
+/// Submits files to open inside a specific window and pane, preserving the destination even if
+/// focus moves while files are probed or opened asynchronously.
+pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+    submit_with(paths, Some(target), cx);
+}
+
+fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, cx: &mut App) {
     if paths.is_empty() {
         session::reopen(cx);
         return;
@@ -306,7 +338,11 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::interrupt_install(cx);
-    let last = match cx.global_mut::<Workspace>().queue.enqueue(paths) {
+    let last = match cx
+        .global_mut::<Workspace>()
+        .queue
+        .enqueue_with(paths, target)
+    {
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, cx));
@@ -452,19 +488,22 @@ fn pump(cx: &mut App) {
         }
         return;
     }
-    if let Some((path, result, new_tab)) = workspace.queue.ready() {
+    if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
         workspace.presenting = true;
         cx.spawn(async move |cx| {
             cx.update(|cx| match result {
-                Ok(opened) => session::present(opened, new_tab, cx),
+                Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
                 Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared(path, new_tab, cx)
+                    session::open_prepared_in(path, new_tab, target, cx)
                 }
-                Err(error) if error.code == "image" => session::open_image(path, cx),
-                Err(error) => {
-                    session::show_error(open_error_key(&error.code, Some(&path)), Some(path), cx)
-                }
+                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
+                Err(error) => session::show_error_in(
+                    open_error_key(&error.code, Some(&path)),
+                    Some(path),
+                    target,
+                    cx,
+                ),
             });
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().presenting = false;
@@ -608,7 +647,7 @@ pub fn run(
             let initial = if wait {
                 let _ = first.await;
                 cx.update(|cx| cx.global_mut::<Workspace>().queue.ready())
-                    .map(|(path, result, _)| {
+                    .map(|(path, result, _, _)| {
                         options.file = Some(path);
                         result
                     })
@@ -690,7 +729,7 @@ mod tests {
         queue.complete(last, "fifth");
         assert!(queue.ready().is_none());
         queue.expire(last);
-        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth", false)));
+        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth", false, None)));
         assert!(queue.ready().is_none());
     }
 
@@ -784,7 +823,10 @@ mod tests {
         assert!(queue.ready().is_none());
         assert_eq!(queue.start().len(), 1);
         queue.complete(next[0].0, 2);
-        assert_eq!(queue.ready().unwrap(), (PathBuf::from("new.pdf"), 2, false));
+        assert_eq!(
+            queue.ready().unwrap(),
+            (PathBuf::from("new.pdf"), 2, false, None)
+        );
     }
 
     #[test]
