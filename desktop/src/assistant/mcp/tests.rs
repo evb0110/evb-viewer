@@ -802,6 +802,47 @@ fn a_text_markup_is_placed_over_the_quads_of_its_match() {
 }
 
 #[test]
+fn text_markup_uses_the_tab_it_read_even_if_the_active_tab_changes() {
+    for close in [false, true] {
+        let fake = Fake::new(vec![
+            tab("tab-a", "a.pdf", "r1"),
+            tab("tab-b", "b.pdf", "r2"),
+        ]);
+        let corpus: Value =
+            serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+        *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+        *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| {
+            view.active_tab = Some("tab-b".into());
+            if close {
+                view.tabs.remove(0);
+            }
+        }));
+        let cx = Context {
+            identity: &identity(),
+            caller: Caller::External,
+            workspace: &fake,
+            cancel: &Cancel::default(),
+        };
+        let result = tool(
+            &cx,
+            "evb_run_action",
+            json!({"id": "annotation.mark_text", "input": {"text": "ffi", "page": 2, "markup": "underline"}}),
+        );
+        let applied = fake.applied.lock().unwrap();
+        if close {
+            assert_eq!(
+                result["structuredContent"]["message"],
+                "Tab tab-a is not open."
+            );
+            assert!(applied.is_empty());
+        } else {
+            assert_eq!(applied.len(), 1);
+            assert_eq!(applied[0].tab(), Some("tab-a"));
+        }
+    }
+}
+
+#[test]
 fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     fake.page_texts
