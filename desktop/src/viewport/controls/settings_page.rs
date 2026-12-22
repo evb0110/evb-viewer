@@ -125,8 +125,9 @@ pub(super) struct StartLayout {
 /// (`@container (max-width: 880px)` in CSS px, inclusive and independent of UI scale)
 /// and `settings-panel-shared.css` (`34rem` = `544px`).
 pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
-    let side_rail = viewport_width > START_RAIL_COLLAPSE_WIDTH;
-    let padding = 2.0 * (START_PANE_PADDING.1 * scale + start_shell_padding(viewport_width, scale));
+    let pane_padding = 2.0 * START_PANE_PADDING.1 * scale;
+    let side_rail = viewport_width - pane_padding > START_RAIL_COLLAPSE_WIDTH;
+    let padding = pane_padding + 2.0 * start_shell_padding(viewport_width, scale);
     let rail_overhead = if side_rail {
         padding + (START_RAIL_WIDTH + tokens::SPACE_16XL) * scale
     } else {
@@ -2250,13 +2251,17 @@ mod tests {
         assert!(mac.side_rail);
         assert!(mac.two_column_rows);
 
-        // R18.2: Stable's `@container (max-width: 880px)` is inclusive and in CSS px,
-        // independent of UI scale.
+        // The 880 px breakpoint is inclusive and measured inside the pane padding.
         assert!(!start_layout(800.0, 0.90).side_rail);
-        assert!(!start_layout(880.0, 1.0).side_rail);
+        let narrow = start_layout(900.0, 1.0);
+        assert!(!narrow.side_rail);
+        assert!(narrow.two_column_rows);
+        assert!(!start_layout(912.0, 1.0).side_rail);
+        assert!(start_layout(913.0, 1.0).side_rail);
+        assert!(start_layout(1280.0, 1.0).side_rail);
         assert!(start_layout(1024.0, 1.25).side_rail);
 
-        // 800px window (<= 880px): rail collapses to top row, main stays wide enough for 2 cols.
+        // At 800 px the top row leaves room for two settings columns.
         let medium = start_layout(800.0, 1.0);
         assert!(!medium.side_rail);
         assert!(medium.two_column_rows);
