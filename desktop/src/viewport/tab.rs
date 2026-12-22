@@ -2034,15 +2034,7 @@ impl Viewer {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .px_2()
-                                    .pb_2()
-                                    .children(rail),
-                            )
+                            .child(div().flex().flex_col().flex_1().pb_2().children(rail))
                             .children(footer),
                     )
                 })

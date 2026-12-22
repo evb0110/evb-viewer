@@ -88,6 +88,8 @@ pub(super) enum Choice {
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
     Bookmark(BookmarkIdentity, BookmarkChoice),
+    SelectAllPages,
+    InvertPageSelection,
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -392,6 +394,8 @@ impl Choice {
             Self::Row(_) => "row",
             Self::Canvas(choice) => choice.name(),
             Self::Bookmark(_, choice) => choice.name(),
+            Self::SelectAllPages => "select-all-pages",
+            Self::InvertPageSelection => "invert-page-selection",
         }
     }
 }
@@ -1248,6 +1252,19 @@ impl Viewer {
                     window.focus(&previous, cx);
                 }
                 window.dispatch_action(action.0, cx);
+            }
+            Choice::SelectAllPages | Choice::InvertPageSelection => {
+                if let Some(sidebar) = &self.tab.sidebar {
+                    window.focus(&sidebar.focuses.rail, cx);
+                }
+                let count = self.pages().len();
+                if choice == Choice::SelectAllPages {
+                    self.rail.selection.select_all(count);
+                } else {
+                    self.rail.selection.invert(count);
+                }
+                self.rested = false;
+                cx.notify();
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {

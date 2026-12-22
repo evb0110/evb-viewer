@@ -2428,7 +2428,7 @@ impl Viewer {
                     "bookmark-top-level",
                     "bookmarks.topLevelOnly",
                     "ph:rows",
-                    !shown.is_empty(),
+                    true,
                 )
                 .selected(display == DisplayMode::TopLevelOnly)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -2440,7 +2440,7 @@ impl Viewer {
                     "bookmark-expand-all",
                     "bookmarks.expandAll",
                     "ph:tree-view",
-                    !shown.is_empty(),
+                    true,
                 )
                 .selected(display == DisplayMode::ExpandAll)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -2452,7 +2452,7 @@ impl Viewer {
                     "bookmark-expand-current",
                     "bookmarks.expandCurrentPath",
                     "ph:crosshair-simple",
-                    !shown.is_empty(),
+                    true,
                 )
                 .selected(display == DisplayMode::ExpandCurrentPath)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -2470,6 +2470,7 @@ impl Viewer {
             .gap_x_6()
             .gap_y_1()
             .px_1()
+            .pt(px(13.0 * scale))
             .pb_2()
             .border_b_1()
             .border_color(theme.border)
@@ -2587,10 +2588,24 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_2()
+                .px(px(12.0 * scale))
+                .py(px(24.0 * scale))
                 .text_sm()
-                .text_color(theme.muted)
-                .child(strings.text("bookmarks.noBookmarks").to_owned());
+                .text_color(theme.text)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(
+                            gpui::svg()
+                                .path("ph:book-open")
+                                .size(px(16.0 * scale))
+                                .text_color(theme.muted),
+                        )
+                        .child(strings.text("bookmarks.noBookmarks").to_owned()),
+                );
             if editable && self.bookmark_edit_mode() {
                 empty = empty.child(
                     text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(

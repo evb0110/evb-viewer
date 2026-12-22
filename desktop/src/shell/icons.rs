@@ -81,6 +81,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:export" => include_bytes!("../../assets/phosphor/export.svg"),
         "ph:eye" => include_bytes!("../../assets/phosphor/eye.svg"),
         "ph:file-plus" => include_bytes!("../../assets/phosphor/file-plus.svg"),
+        "ph:file-arrow-down" => include_bytes!("../../assets/phosphor/file-arrow-down.svg"),
         "ph:file-text" => include_bytes!("../../assets/phosphor/file-text.svg"),
         "ph:gauge" => include_bytes!("../../assets/phosphor/gauge.svg"),
         "ph:images" => include_bytes!("../../assets/phosphor/images.svg"),
