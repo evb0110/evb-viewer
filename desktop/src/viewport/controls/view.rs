@@ -3999,7 +3999,7 @@ mod tests {
             assert_eq!(offer.lifetime, ToastLifetime::Persistent);
             assert_eq!(offer.actions.len(), 1);
             assert_eq!(offer.actions[0].id.as_ref(), "download-update");
-            assert!(offer.actions[0].primary);
+            assert!(offer.actions[0].is_primary());
             assert!(Viewer::update_toast(true, cx).is_none());
 
             // Opening Panel::Updates retires the offer toast so closing it does not revive it.
@@ -4039,7 +4039,7 @@ mod tests {
             assert_eq!(ready.lifetime, ToastLifetime::Default);
             assert_eq!(ready.actions.len(), 1);
             assert_eq!(ready.actions[0].id.as_ref(), "install-update");
-            assert!(ready.actions[0].primary);
+            assert!(ready.actions[0].is_primary());
             (ready.actions[0].on_click)(window, cx);
             assert_eq!(
                 test_support::performed(cx),
@@ -4122,7 +4122,7 @@ mod tests {
             assert_eq!(dl_err.tone, ToastTone::Error);
             assert_eq!(dl_err.actions.len(), 1);
             assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
-            assert!(!dl_err.actions[0].primary);
+            assert!(!dl_err.actions[0].is_primary());
 
             // 7. Settings Updates section renders cleanly across states with inline controls.
             viewer.open_settings_page(window, cx);
@@ -4176,7 +4176,7 @@ mod tests {
                 let primaries: Vec<&str> = toast
                     .actions
                     .iter()
-                    .filter(|a| a.primary)
+                    .filter(|a| a.is_primary())
                     .map(|a| a.id.as_ref())
                     .collect();
                 assert_eq!(

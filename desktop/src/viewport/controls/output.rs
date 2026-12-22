@@ -143,6 +143,8 @@ pub(super) struct OutputDialog {
     djvu_estimates_stop: Option<Stop>,
     _range_change: gpui::Subscription,
     _range_focus: gpui::Subscription,
+    _range_blur: gpui::Subscription,
+    range_touched: bool,
 }
 
 impl Drop for OutputDialog {
@@ -243,9 +245,9 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
 
 impl OutputDialog {
     fn rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if matches!(self.target, Target::Print(_)) {
-            rows.push(Row::Close);
+        let mut rows = vec![Row::Close];
+        if self.target == Target::File(Format::Pdf) {
+            rows.extend([Row::Conversion, Row::AdvancedRaster]);
         }
         rows.extend([Row::All, Row::Current]);
         if !self.selection.is_empty() {
@@ -253,9 +255,7 @@ impl OutputDialog {
         }
         rows.push(Row::Range);
         match self.target {
-            Target::File(Format::Pdf) => {
-                rows.extend([Row::Conversion, Row::AdvancedRaster, Row::Bookmarks]);
-            }
+            Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
@@ -589,6 +589,17 @@ impl Viewer {
                 viewer.choose_row(Row::Range, 1, window, cx);
             }
         });
+        let range_blur = cx.on_blur(&field.focus_handle(cx), window, |viewer, _, cx| {
+            if let Some(Dialog {
+                panel: Panel::Output(d),
+                ..
+            }) = &mut viewer.controls.dialog
+                && matches!(d.target, Target::Print(_))
+            {
+                d.range_touched = true;
+                cx.notify();
+            }
+        });
         let range_change = cx.observe(&field, |_, _, cx| cx.notify());
         let scope = if matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
             Row::All
@@ -673,6 +684,8 @@ impl Viewer {
             djvu_estimates_stop: None,
             _range_change: range_change,
             _range_focus: range_focus,
+            _range_blur: range_blur,
+            range_touched: false,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
@@ -1113,6 +1126,7 @@ impl Viewer {
                     }
                     let Some(pages) = chosen_pages else {
                         if d.scope == Row::Range {
+                            d.range_touched = true;
                             window.focus(&d.field.focus_handle(cx), cx);
                         }
                         cx.notify();
@@ -1217,7 +1231,7 @@ impl Viewer {
             djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
         let djvu_ready = !djvu || (!d.djvu_info_loading && d.djvu_info.is_some());
         let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
-        let show_range_error = d.range_has_syntax_error(cx);
+        let show_range_error = (!print || d.range_touched) && d.range_has_syntax_error(cx);
 
         let scale = settings.active.scale();
         let pad = |value: f32| px(value * scale);
@@ -1413,15 +1427,7 @@ impl Viewer {
             .copied()
             .filter(|row| matches!(row, Row::All | Row::Current | Row::Selected | Row::Range))
             .collect();
-        let cursor = if print {
-            active_row.and_then(|active| scope_rows.iter().position(|row| *row == active))
-        } else {
-            (dialog.selected != 0)
-                .then(|| {
-                    active_row.and_then(|active| scope_rows.iter().position(|row| *row == active))
-                })
-                .flatten()
-        };
+        let cursor = active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
         let mut scope = ui::RadioGroup::new(
             "output-scope-group",
             s.text(if print {
@@ -1444,8 +1450,7 @@ impl Viewer {
             ));
         }
 
-        // The field stays under the last radio. A validation error replaces
-        // the summary so choosing a range never moves what follows.
+        // Print and raster export keep the range field in place as scopes change.
         let range = div()
             .debug_selector(|| "scope-range".into())
             .flex_none()
@@ -1503,20 +1508,22 @@ impl Viewer {
             .text_color(color)
             .whitespace_normal()
             .child(summary);
-        body = body.gap(pad(tokens::SPACE_12XL)).child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(pad(tokens::SPACE_3XL))
-                .when(djvu, |el| {
-                    el.pt(pad(tokens::SPACE_12XL))
-                        .border_t_1()
-                        .border_color(theme.border)
-                })
-                .child(scope)
-                .child(range),
-        );
+        let scope = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(pad(tokens::SPACE_3XL))
+            .when(djvu, |el| {
+                el.pt(pad(tokens::SPACE_12XL))
+                    .border_t_1()
+                    .border_color(theme.border)
+            })
+            .child(scope)
+            .when(!djvu || d.scope == Row::Range, |el| el.child(range));
+        let mut scope = Some(scope);
+        if !djvu {
+            body = body.children(scope.take());
+        }
         let mut summary = Some(summary);
         if let Target::Print(options) = d.target {
             body = body
@@ -1531,9 +1538,6 @@ impl Viewer {
                         .whitespace_normal()
                         .child(s.text("print.systemDialogHint").to_owned()),
                 );
-        } else if djvu && show_range_error {
-            // DjVu conversion has no summary line, only the range error.
-            body = body.children(summary.take());
         }
 
         // DjVu Convert dialog: shared RadioCardGroup (table variant), Disclosure for
@@ -1731,7 +1735,11 @@ impl Viewer {
                             });
                         }),
                 );
-            body = body.child(presets).child(bm_row);
+            body = body
+                .child(presets)
+                .children(scope.take())
+                .when(show_range_error, |el| el.children(summary.take()))
+                .child(bm_row);
         }
 
         // Format picker for raster image export (`ui::Select`) + live export summary for DOCX / Images / TIFF.
@@ -1819,7 +1827,7 @@ impl Viewer {
             .width(target_width)
             .keyboard(false)
             .selected(footer_selected)
-            .close_ring(!print || active_row == Some(Row::Close))
+            .close_ring(active_row == Some(Row::Close))
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
                 dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             })
@@ -1906,7 +1914,15 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("9");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
+        assert!(cx.debug_bounds("output-error").is_none());
+        assert!(cx.debug_bounds("print-summary").is_some());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("output-error").is_some(),
+            "invalid submission"
+        );
+
         assert_eq!(cx.debug_bounds("print-layout-option-0"), Some(choices));
         cx.simulate_keystrokes("backspace");
         cx.simulate_input("1");
@@ -2115,7 +2131,15 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("9");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
+        assert!(cx.debug_bounds("output-error").is_none());
+        assert!(cx.debug_bounds("print-summary").is_some());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("output-error").is_some(),
+            "invalid submission"
+        );
+
         assert_eq!(cx.debug_bounds("scope-range"), Some(field));
         assert_eq!(cx.debug_bounds("dialog-button-0"), Some(cancel));
         // Submit stays clickable and keeps the dialog with its error.
@@ -2357,7 +2381,7 @@ mod tests {
         }
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("djvu-convert-lazy", cx);
-        cx.simulate_resize(size(px(1024.), px(1200.)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
 
@@ -2399,10 +2423,17 @@ mod tests {
             "bookmarks row height must not change when metadata resolves"
         );
 
-        // Clicking Track H's Disclosure trigger lazily runs the background estimator once.
         let adv_trigger = cx
             .debug_bounds("djvu-advanced-toggle-trigger")
             .expect("Disclosure trigger for Advanced raster");
+        let full_quality = cx.debug_bounds("djvu-compact-presets-2").unwrap();
+        let body = cx.debug_bounds("dialog-body").unwrap();
+        assert!(body.contains(&full_quality.bottom_right()));
+        assert!(body.contains(&adv_trigger.bottom_right()));
+        assert!(cx.debug_bounds("scope-range").is_none());
+        cx.simulate_resize(size(px(1024.), px(1200.)));
+        cx.run_until_parked();
+        let adv_trigger = cx.debug_bounds("djvu-advanced-toggle-trigger").unwrap();
         cx.simulate_click(adv_trigger.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(est_calls.load(Ordering::SeqCst), 1);

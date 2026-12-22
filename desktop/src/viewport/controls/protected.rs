@@ -28,6 +28,7 @@ const CANCEL: usize = 1;
 const OPEN: usize = 2;
 const DONT_SHOW: usize = 0;
 const CONTINUE: usize = 2;
+const CLOSE: usize = 3;
 
 pub(in crate::viewport) struct PasswordDialog {
     path: PathBuf,
@@ -541,9 +542,7 @@ impl Viewer {
             dont_show: false,
         };
         self.show_panel(Panel::Unprotected(dialog), window, cx);
-        if let Some(dialog) = &mut self.controls.dialog {
-            dialog.selected = CONTINUE;
-        }
+        self.controls.dialog.as_mut().unwrap().selected = CLOSE;
     }
 
     fn run_save(&mut self, saving: Saving, cx: &mut Context<Self>) {
@@ -566,6 +565,7 @@ impl Viewer {
             format!("dont-show:{}", dialog.dont_show),
             "cancel".into(),
             "continue".into(),
+            "close".into(),
         ]
     }
 
@@ -736,7 +736,7 @@ impl Viewer {
                         div().mt(pad(tokens::SPACE_SM)).child(
                             ui::text_field(&password.field, "password-input", "", cx)
                                 .disabled(password.checking)
-                                .invalid(password.incorrect || too_long),
+                                .invalid(too_long),
                         ),
                     )
                     .child(status_line),
@@ -825,9 +825,14 @@ impl Viewer {
             }
         };
         ui::Dialog::new(&dialog.focus, title)
-            .close_ring(true)
+            .close_ring(dialog.selected == CLOSE)
+            .autofocus_close()
             .keyboard(false)
-            .selected(dialog.selected.checked_sub(1))
+            .selected(match dialog.selected {
+                CANCEL => Some(0),
+                CONTINUE => Some(1),
+                _ => None,
+            })
             .on_dismiss(text(cx, "common.close"), dismiss)
             .child(
                 div()
@@ -1164,7 +1169,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
             cx,
         );
         if let Some(dialog) = &mut viewer.controls.dialog {
-            dialog.selected = CONTINUE;
+            dialog.selected = CLOSE;
         }
     });
     cx.run_until_parked();
@@ -1176,7 +1181,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         .expect("unencrypted save dialog must render ui::Checkbox");
     assert_eq!(
         cx.update(|_, cx| view.read(cx).unprotected_rows()),
-        vec!["dont-show:false", "cancel", "continue"]
+        vec!["dont-show:false", "cancel", "continue", "close"]
     );
 
     // Clicking the checkbox toggles dont_show without closing the dialog.
@@ -1185,7 +1190,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_some()));
     assert_eq!(
         cx.update(|_, cx| view.read(cx).unprotected_rows()),
-        vec!["dont-show:true", "cancel", "continue"]
+        vec!["dont-show:true", "cancel", "continue", "close"]
     );
 
     // Dismissing on Cancel leaves the setting unsuppressed.
@@ -1198,6 +1203,22 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice()),
         "Cancel must not suppress future unencrypted-save notices"
     );
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.show_panel(
+            Panel::Unprotected(UnprotectedDialog {
+                saving: Saving::Save,
+                dont_show: false,
+            }),
+            window,
+            cx,
+        );
+        viewer.controls.dialog.as_mut().unwrap().selected = CLOSE;
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_none()));
 
     std::fs::remove_dir_all(dir).unwrap();
 }
