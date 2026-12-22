@@ -1188,7 +1188,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
             .readers
             .inert_pdf_pages(path, vec![page; 4]);
         let seeds = window::seeds(&stored, &BTreeMap::new(), &BTreeMap::new(), cx);
-        window::open_restored(options, "window".into(), stored, seeds, cx);
+        let _mapped = window::open_restored(options, "window".into(), stored, seeds, cx);
         reader
     });
     cx.run_until_parked();
