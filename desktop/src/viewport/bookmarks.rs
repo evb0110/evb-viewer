@@ -1576,17 +1576,6 @@ impl Viewer {
             let mut actions = div().ml_auto().flex().items_center().gap_1();
             if edit_mode {
                 actions = actions
-                    .child(
-                        icon_button(
-                            "bookmark-rename",
-                            "bookmarks.editBookmark",
-                            "ph:pencil-simple",
-                            editable && has_selection,
-                        )
-                        .on_click(cx.listener(
-                            |viewer, _: &ClickEvent, window, cx| viewer.start_rename(window, cx),
-                        )),
-                    )
                     // The slot stays while nothing is selected, so selecting never
                     // moves the toolbar.
                     .child(
