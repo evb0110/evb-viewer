@@ -1340,6 +1340,9 @@ export default {
         banner: 'Dit bestand is op schijf gewijzigd.',
         bannerDirty: 'Dit bestand is op schijf gewijzigd. Opnieuw laden verwijdert uw niet-opgeslagen wijzigingen.',
         reload: 'Opnieuw laden',
+        confirmTitle: 'Bestand opnieuw laden?',
+        discardAndReload: 'Verwerpen en opnieuw laden',
+        reloadFailed: 'Het bestand kon niet opnieuw worden geladen. Uw huidige document blijft geopend.',
     },
     common: {
         loading: 'Laden...',

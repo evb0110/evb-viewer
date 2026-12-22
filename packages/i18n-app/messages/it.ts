@@ -1339,6 +1339,9 @@ export default {
         banner: 'Questo file è cambiato su disco.',
         bannerDirty: 'Questo file è cambiato su disco. Ricaricarlo scarterà le modifiche non salvate.',
         reload: 'Ricarica',
+        confirmTitle: 'Ricaricare il file?',
+        discardAndReload: 'Scarta e ricarica',
+        reloadFailed: 'Impossibile ricaricare il file. Il documento corrente rimane aperto.',
     },
     common: {
         loading: 'Caricamento...',

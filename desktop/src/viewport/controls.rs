@@ -120,6 +120,8 @@ enum Panel {
         scope: Scope,
         changes: Changes,
     },
+    /// External disk change with unsaved edits: Save As..., Discard and Reload, Cancel (Cancel focused).
+    ConfirmReload,
     /// A12 (M20): OCR of the document.
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
@@ -252,6 +254,7 @@ impl Controls {
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
+            Panel::ConfirmReload => "confirm-reload",
             _ => "other",
         })
     }
@@ -651,6 +654,10 @@ impl Viewer {
         self.save_guarded(protected::Saving::Save, window, cx);
     }
 
+    pub(super) fn confirm_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(Panel::ConfirmReload, window, cx);
+    }
+
     pub(super) fn confirm_print(
         &mut self,
         prepared: crate::output::Prepared,
@@ -966,11 +973,16 @@ impl Viewer {
             Panel::Ocr(dialog) => dialog.focus(cx).unwrap_or_else(|| modal.clone()),
             _ => modal.clone(),
         };
+        let selected = if matches!(panel, Panel::ConfirmReload) {
+            2
+        } else {
+            0
+        };
         self.controls.dialog = Some(Dialog {
             panel,
             focus: modal,
             previous,
-            selected: 0,
+            selected,
             scroll: gpui::ScrollHandle::new(),
             deferred: None,
         });
@@ -1349,6 +1361,7 @@ impl Viewer {
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
+            Panel::ConfirmReload => ("confirm-reload", Vec::new()),
             _ => ("other", Vec::new()),
         };
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
@@ -1902,7 +1915,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn activate_row(
+    pub(super) fn activate_row(
         &mut self,
         index: usize,
         delta: isize,
@@ -1950,6 +1963,30 @@ impl Viewer {
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
             Panel::MoreTools(_) => return self.more_tools_activate_row(index, window, cx),
+            Panel::ConfirmReload => {
+                if index == 0 {
+                    // Save As...: save edited version elsewhere and leave the changed disk file alone.
+                    if let Some(dialog) = self.controls.dialog.take() {
+                        window.focus(&dialog.previous, cx);
+                    }
+                    let target = self.document.as_ref().map(|doc| doc.id);
+                    self.dispatch(
+                        Action::Reader(Command::SaveAs),
+                        Origin::Toolbar,
+                        target,
+                        window,
+                        cx,
+                    );
+                } else if index == 1 {
+                    // Discard and Reload: validate new file on worker first, discard only on success.
+                    if let Some(dialog) = self.controls.dialog.take() {
+                        window.focus(&dialog.previous, cx);
+                    }
+                    self.begin_disk_reload(window, cx);
+                } else {
+                    self.dismiss(window, cx);
+                }
+            }
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -2016,7 +2053,7 @@ impl Viewer {
                 Panel::Updates => update::Command::ALL.len() + 1,
                 Panel::ClearRecent => 2,
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
-                Panel::ConfirmClose { .. } => 3,
+                Panel::ConfirmClose { .. } | Panel::ConfirmReload => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),

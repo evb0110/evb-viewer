@@ -1347,6 +1347,9 @@ export default {
         banner: 'Diese Datei wurde auf der Festplatte geändert.',
         bannerDirty: 'Diese Datei wurde auf der Festplatte geändert. Beim Neuladen gehen ungespeicherte Änderungen verloren.',
         reload: 'Neu laden',
+        confirmTitle: 'Datei neu laden?',
+        discardAndReload: 'Verwerfen und neu laden',
+        reloadFailed: 'Die Datei konnte nicht neu geladen werden. Das aktuelle Dokument bleibt geöffnet.',
     },
     common: {
         loading: 'Wird geladen...',

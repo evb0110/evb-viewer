@@ -1343,6 +1343,9 @@ export default {
         banner: 'Ce fichier a été modifié sur le disque.',
         bannerDirty: 'Ce fichier a été modifié sur le disque. Le rechargement annulera vos modifications non enregistrées.',
         reload: 'Recharger',
+        confirmTitle: 'Recharger le fichier ?',
+        discardAndReload: 'Ignorer et recharger',
+        reloadFailed: 'Impossible de recharger le fichier. Votre document actuel reste ouvert.',
     },
     common: {
         loading: 'Chargement...',

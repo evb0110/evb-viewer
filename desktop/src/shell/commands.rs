@@ -583,7 +583,8 @@ impl Action {
         matches!(
             self,
             Reader(
-                Save | QuickNote
+                Save | SaveAs
+                    | QuickNote
                     | PageNavigation
                     | DragMode
                     | TextSelect

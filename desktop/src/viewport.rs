@@ -361,6 +361,10 @@ impl Opened {
         &self.grant
     }
 
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
     pub(crate) fn open(
         path: PathBuf,
         edits: Option<PathBuf>,

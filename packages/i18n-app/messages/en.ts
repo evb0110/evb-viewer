@@ -1326,6 +1326,9 @@ export default {
         banner: 'This file changed on disk.',
         bannerDirty: 'This file changed on disk. Reloading will discard your unsaved changes.',
         reload: 'Reload',
+        confirmTitle: 'Reload file?',
+        discardAndReload: 'Discard and Reload',
+        reloadFailed: 'Could not reload the file. Your current document is still open.',
     },
     common: {
         loading: 'Loading...',

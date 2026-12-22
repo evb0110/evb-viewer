@@ -12,7 +12,7 @@ use crate::{
     },
     shell::{
         catalog::Command,
-        commands::{Action, Origin},
+        commands::Action,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
@@ -563,11 +563,12 @@ impl Viewer {
     /// Reload banner shown above an open document when its file changed on disk.
     pub(super) fn disk_reload_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shared = self.shared()?.clone();
-        let (pending, dirty) = {
+        let (pending, dirty, reloading) = {
             let doc = shared.read(cx);
             (
                 doc.external_change_pending(),
-                self.unsaved(cx) || doc.unsaved(),
+                self.unsaved(cx) || doc.unsaved() || self.editor.has_local_unsaved(),
+                doc.reloading,
             )
         };
         if !pending {
@@ -591,9 +592,7 @@ impl Viewer {
             })
             .to_owned();
         let reload_label = active.strings.text("fileChanged.reload").to_owned();
-        let save_as_label = active.strings.text("menu.saveAs").to_owned();
         let dismiss_label = active.strings.text("common.dismiss").to_owned();
-        let reload_shared = shared.clone();
         let dismiss_shared = shared;
         Some(
             div()
@@ -634,38 +633,6 @@ impl Viewer {
                         .flex_none()
                         .items_center()
                         .gap_1p5()
-                        .when(dirty, |actions| {
-                            actions.child(
-                                div()
-                                    .id("disk-reload-save-as")
-                                    .role(Role::Button)
-                                    .keyboard_control(theme)
-                                    .flex_none()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .px_2p5()
-                                    .py_1()
-                                    .bg(theme.chrome)
-                                    .text_color(theme.text)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(theme.hover))
-                                    .aria_label(SharedString::from(save_as_label.clone()))
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                        viewer.dispatch(
-                                            Action::Reader(Command::SaveAs),
-                                            Origin::Toolbar,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(save_as_label),
-                            )
-                        })
                         .child(
                             div()
                                 .id("disk-reload-action")
@@ -677,19 +644,27 @@ impl Viewer {
                                 .py_1()
                                 .bg(if dirty { theme.error } else { theme.primary })
                                 .text_color(primary_fg)
-                                .cursor_pointer()
+                                .when(reloading, |el| el.opacity(0.6))
+                                .when(!reloading, |el| el.cursor_pointer())
                                 .aria_label(SharedString::from(reload_label.clone()))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    if viewer.editor.composing() {
-                                        viewer.editor = super::editor::Editor::default();
-                                        viewer.sync_note(cx);
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                                    if reloading {
+                                        return;
                                     }
-                                    reload_shared.update(cx, |doc, cx| {
-                                        doc.reload_from_disk(cx);
-                                    });
+                                    let has_unsaved = viewer.unsaved(cx)
+                                        || viewer.editor.has_local_unsaved()
+                                        || viewer
+                                            .shared()
+                                            .is_some_and(|shared| shared.read(cx).unsaved());
+                                    if has_unsaved {
+                                        // Never discard edits on a single banner click: confirm first.
+                                        viewer.confirm_reload(window, cx);
+                                    } else {
+                                        viewer.begin_disk_reload(window, cx);
+                                    }
                                 }))
                                 .child(reload_label),
                         )
@@ -1313,51 +1288,78 @@ mod tests {
     }
 
     #[gpui::test]
-    fn disk_reload_banner_detects_dismisses_reappears_and_reloads_clean_and_dirty_docs(
+    fn disk_reload_banner_validates_before_discarding_confirms_dirty_and_ignores_identical_touch(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dir, view, cx) = editable_tab("disk-reload-banner", cx);
+        use crate::{
+            layout::PageBox,
+            pilot_edit::{NoteDraft, PilotEdit},
+            store::Store,
+            workspace::{document::SharedDocument, session},
+        };
+
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let (dir, view, cx) = editable_tab("disk-reload-review", cx);
+        let store = Store::open(&dir.join("store")).unwrap();
         let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
         let path = cx.read(|cx| shared.read(cx).destination());
+        let original_bytes = fs::read(&path).unwrap();
+        // Attach the test view to the shared document so its initial content hash seeds,
+        // matching real `Viewer::bind_owner`.
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.attach(cx));
+        });
+        cx.run_until_parked();
 
-        // Initially clean with no external change: banner is absent.
-        cx.update(|window, cx| {
-            assert!(!shared.read(cx).external_change_pending());
-            window.refresh();
-            let _ = window.draw(cx);
-            if let Some(tree) = window.debug_a11y_tree_json() {
-                assert!(!tree.contains("This file changed on disk."));
-            }
+        // Point #4: `touch` / atomic-rename with IDENTICAL content changes mtime/inode
+        // without changing content -> must update disk_stamp quietly with NO banner.
+        let initial_stamp = cx.read(|cx| shared.read(cx).disk_stamp().cloned().unwrap());
+        let same_tmp = dir.join("same-content.tmp");
+        fs::write(&same_tmp, &original_bytes).unwrap();
+        fs::rename(&same_tmp, &path).unwrap();
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(
+                !doc.external_change_pending(),
+                "identical-content touch/rename must not show a false-alarm reload banner"
+            );
+            #[cfg(unix)]
+            assert_ne!(
+                doc.disk_stamp(),
+                Some(&initial_stamp),
+                "identical-content touch/rename should quietly refresh disk_stamp"
+            );
         });
 
-        // Truncated 0-byte file (mid-write) must NOT surface the banner or reload.
+        // Truncated 0-byte file (mid-write) must NOT surface the banner or swap.
         fs::write(&path, b"").unwrap();
         cx.update(|_, cx| {
             shared.update(cx, |doc, cx| doc.check_disk_change(cx));
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
+        cx.read(|cx| {
             assert!(
                 !shared.read(cx).external_change_pending(),
                 "0-byte truncated file must wait for writer to finish"
             );
-            assert!(
-                !shared.update(cx, |doc, cx| doc.reload_from_disk(cx)),
-                "reload_from_disk must refuse a 0-byte truncated file"
-            );
         });
 
-        // External write on disk -> first probe arms stability check, second matching probe surfaces banner.
+        // External write on disk -> stability probe surfaces clean banner.
         fs::write(&path, b"%PDF-1.4\n% external update 1\n").unwrap();
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            // Confirming stability with a follow-up probe surfaces the banner.
-            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
-        });
-        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
         cx.update(|window, cx| {
             assert!(shared.read(cx).external_change_pending());
             window.refresh();
@@ -1370,21 +1372,20 @@ mod tests {
             }
         });
 
-        // Deleting the file on disk hides the dead Reload button and keeps the document open.
+        // Deleting the file hides any dead Reload button and keeps the document open.
         fs::remove_file(&path).unwrap();
         cx.update(|_, cx| {
             shared.update(cx, |doc, cx| doc.check_disk_change(cx));
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
+        cx.read(|cx| {
             assert!(
                 !shared.read(cx).external_change_pending(),
                 "deleted file must not show a broken Reload banner"
             );
-            assert!(!shared.update(cx, |doc, cx| doc.reload_from_disk(cx)));
         });
 
-        // Atomic rename (temp file -> target, as editors save) surfaces the banner again once stable.
+        // Atomic rename (temp file -> target, as editors save) surfaces banner once stable.
         let tmp = dir.join("sample.pdf.tmp");
         fs::write(&tmp, b"%PDF-1.4\n% atomic rename update\n").unwrap();
         fs::rename(&tmp, &path).unwrap();
@@ -1396,7 +1397,7 @@ mod tests {
         }
         cx.read(|cx| assert!(shared.read(cx).external_change_pending()));
 
-        // Dismiss hides the banner for this stamp, and re-checking the same stamp keeps it hidden.
+        // Dismiss hides the banner for this stamp, and re-checking keeps it hidden.
         cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
                 doc.dismiss_external_change(cx);
@@ -1406,50 +1407,155 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| assert!(!shared.read(cx).external_change_pending()));
 
-        // A second external write with a new stamp re-shows the banner once stable.
-        fs::write(&path, b"%PDF-1.4\n% external update 2 with extra bytes\n").unwrap();
+        // Clean reload via validated worker path succeeds when replacement opens cleanly.
+        fs::write(&path, b"%PDF-1.4\n% clean reload replacement\n").unwrap();
+        let _keep_clean_reader = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf(path.clone(), page)
+        });
         for _ in 0..2 {
             cx.update(|_, cx| {
                 shared.update(cx, |doc, cx| doc.check_disk_change(cx));
             });
             cx.run_until_parked();
         }
-        cx.read(|cx| assert!(shared.read(cx).external_change_pending()));
-
-        // Reloading updates disk_stamp, clears the banner, and bumps SharedDocument::generation.
-        let gen_before = cx.read(|cx| shared.read(cx).generation);
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                assert!(doc.reload_from_disk(cx));
-            });
+        let gen_before_clean = cx.read(|cx| shared.read(cx).generation);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.begin_disk_reload(window, cx));
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let doc = shared.read(cx);
             assert!(!doc.external_change_pending());
-            assert_eq!(doc.generation, gen_before + 1);
-            assert!(doc.reloaded_since(gen_before));
+            assert_eq!(doc.generation, gen_before_clean + 1);
+            assert!(doc.reloaded_since(gen_before_clean));
         });
 
-        // Dirty document (including half-typed note drafts): banner warns and offers Save As.
+        // Point #1 + #2: Dirty document with backed recovery directory + half-typed note draft.
+        let recovery_docs = dir.join("store").join("documents");
         cx.update(|_, cx| {
+            let rev = crate::engine::file_revision(&path).unwrap();
+            let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+            edits.import(vec![], &rev).unwrap();
+            let mut next = edits.metadata().clone();
+            next.opening = Some(crate::history::metadata::Opening(Some(0)));
+            assert!(edits.set_metadata(next).unwrap());
+            let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "half-typed note that must survive failed reload".into();
+            // Persist the recovery directory into `store` so we can verify it survives
+            // failed reloads and is retired only when a confirmed reload swaps.
+            let permit = std::sync::Arc::new(());
+            let mut persisted_notes = std::collections::BTreeMap::new();
+            persisted_notes.insert("tab-1".to_owned(), note.clone());
+            edits
+                .store_drafts(&rev, &persisted_notes, &std::sync::Arc::downgrade(&permit))
+                .unwrap();
             shared.update(cx, |doc, cx| {
-                let mut edits = doc.edits.clone().expect("edits");
-                if !edits.ready() {
-                    edits.import(vec![], "rev-2").unwrap();
-                }
-                let mut next = edits.metadata().clone();
-                next.opening = Some(crate::history::metadata::Opening(Some(0)));
-                assert!(edits.set_metadata(next).unwrap());
                 doc.set_edits("tab-1", edits, cx);
+                doc.set_note("tab-1", Some(note), cx);
                 assert!(doc.dirty());
+                assert!(doc.unsaved());
             });
         });
-        fs::write(
-            &path,
-            b"%PDF-1.4\n% external update 3 while dirty with even more bytes\n",
-        )
-        .unwrap();
+        cx.run_until_parked();
+        let store_dirs_before: Vec<_> = fs::read_dir(&recovery_docs)
+            .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(
+            !store_dirs_before.is_empty(),
+            "dirty edits and note draft must create a recovery directory in the store"
+        );
+
+        // Damaged non-empty replacement: banner shows, ConfirmReload defaults to Cancel (row 2).
+        // Test all three choices: Cancel, Save As..., and Discard and Reload (which fails on
+        // Opened::open WITHOUT losing edits, note, recovery directory, or banner).
+        let damaged_bytes = b"NOT A VALID PDF AT ALL -- CORRUPT BYTES";
+        fs::write(&path, damaged_bytes).unwrap();
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
+        let gen_before_fail = cx.read(|cx| shared.read(cx).generation);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.confirm_reload(window, cx));
+            let dlg = view.read(cx).dialog_json(cx);
+            assert_eq!(dlg["panel"], "confirm-reload");
+            assert_eq!(
+                dlg["selected"], 2,
+                "Cancel button (index 2) must be focused by default"
+            );
+            window.refresh();
+            let _ = window.draw(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                assert!(tree.contains("Save As"));
+                assert!(tree.contains("Discard and Reload"));
+                assert!(tree.contains("Cancel"));
+            }
+            // Choice 1: Cancel (index 2) closes dialog without discarding.
+            view.update(cx, |viewer, cx| viewer.activate_row(2, 1, window, cx));
+            assert!(view.read(cx).controls.dialog_kind().is_none());
+            assert!(shared.read(cx).dirty());
+            assert!(shared.read(cx).external_change_pending());
+
+            // Choice 2: Save As... (index 0) prompts for a new path and leaves changed file alone.
+            view.update(cx, |viewer, cx| viewer.confirm_reload(window, cx));
+            view.update(cx, |viewer, cx| viewer.activate_row(0, 1, window, cx));
+        });
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "Save As... from ConfirmReload must open the new-path save picker"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            damaged_bytes,
+            "Save As... from ConfirmReload must leave the changed disk file alone"
+        );
+        cx.update(|window, cx| {
+            // Choice 3: Discard and Reload (index 1) validates on worker first and fails cleanly.
+            view.update(cx, |viewer, cx| viewer.confirm_reload(window, cx));
+            view.update(cx, |viewer, cx| viewer.activate_row(1, 1, window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(
+                doc.dirty(),
+                "failed reload on damaged file must keep unsaved edits"
+            );
+            assert!(
+                !doc.notes_snapshot().is_empty(),
+                "failed reload on damaged file must keep half-typed note draft"
+            );
+            assert!(
+                doc.external_change_pending(),
+                "failed reload must keep the reload banner visible"
+            );
+            assert_eq!(
+                doc.generation, gen_before_fail,
+                "failed reload must not bump generation"
+            );
+            assert!(
+                store_dirs_before.iter().all(|p| p.exists()),
+                "failed reload must not retire the recovery directory"
+            );
+            let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+            let toast_titles: Vec<&str> = toasts.iter().map(|t| t.title.as_ref()).collect();
+            assert!(
+                toasts.iter().any(|t| {
+                    t.title.contains("Could not reload the file.")
+                        || t.description
+                            .as_deref()
+                            .is_some_and(|d| d.contains("Could not reload the file."))
+                }),
+                "failed reload must show the localized reload error toast: {toast_titles:?}"
+            );
+        });
+
+        // Truncated non-empty PDF replacement: edits, note, recovery dir, and banner all survive.
+        fs::write(&path, b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog").unwrap();
         for _ in 0..2 {
             cx.update(|_, cx| {
                 shared.update(cx, |doc, cx| doc.check_disk_change(cx));
@@ -1457,27 +1563,149 @@ mod tests {
             cx.run_until_parked();
         }
         cx.update(|window, cx| {
-            assert!(shared.read(cx).external_change_pending());
-            window.refresh();
-            let _ = window.draw(cx);
-            if let Some(tree) = window.debug_a11y_tree_json() {
-                assert!(tree.contains("Reloading will discard your unsaved changes."));
-                assert!(tree.contains("Save As"));
-            }
+            view.update(cx, |viewer, cx| viewer.begin_disk_reload(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(doc.dirty(), "truncated PDF reload must preserve edits");
+            assert!(
+                !doc.notes_snapshot().is_empty(),
+                "truncated PDF reload must preserve half-typed note"
+            );
+            assert!(doc.external_change_pending());
+            assert!(store_dirs_before.iter().all(|p| p.exists()));
         });
 
-        // Confirming reload on a dirty doc clears dirty state and banner cleanly.
-        cx.update(|_, cx| {
+        // Point #3: New edits arriving WHILE Reload is opening on the worker abort the swap
+        // and re-open the confirmation dialog without losing the new edits.
+        fs::write(&path, b"%PDF-1.4\n% valid replacement while editing\n").unwrap();
+        let _keep_dirty_reader = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf(path.clone(), page)
+        });
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.begin_disk_reload(window, cx));
+            // Simulate a new edit arriving before the background open task completes.
             shared.update(cx, |doc, cx| {
-                assert!(doc.reload_from_disk(cx));
+                let mut note = NoteDraft::sticky(0, page, [40., 160.], "#ffd400").unwrap();
+                note.text = "typed while reload was opening".into();
+                doc.set_note("tab-1", Some(note), cx);
             });
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let doc = shared.read(cx);
-            assert!(!doc.dirty());
-            assert!(!doc.external_change_pending());
+            assert!(
+                doc.dirty(),
+                "edit made during open must abort swap and keep edits"
+            );
+            assert_eq!(doc.generation, gen_before_fail);
+            assert_eq!(
+                view.read(cx).dialog_json(cx)["panel"],
+                "confirm-reload",
+                "edit made during open must re-prompt the confirm dialog"
+            );
         });
+
+        // Now confirm Discard and Reload cleanly without concurrent edits -> swaps cleanly.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.activate_row(1, 1, window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.dirty());
+            assert!(doc.notes_snapshot().is_empty());
+            assert!(!doc.external_change_pending());
+            assert_eq!(doc.generation, gen_before_fail + 1);
+            assert!(
+                store_dirs_before.iter().all(|p| !p.exists()),
+                "confirmed Discard and Reload must retire the old recovery directory after swap"
+            );
+        });
+
+        // Keep SharedDocument unused warning away if needed.
+        let _ = std::any::type_name::<SharedDocument>();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_after_dismiss_still_conflicts_and_never_overwrites_external_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            layout::PageBox, pilot_edit::PilotEdit, store::Store,
+            workspace::document::SharedDocument,
+        };
+
+        let dir = crate::store::testing::scratch("save-after-dismiss-conflict");
+        crate::viewport::tab::tests::install(cx, None, None);
+        let path = dir.join("doc.pdf");
+        let initial = b"%PDF-1.4\n% initial file\n";
+        fs::write(&path, initial).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let mut next = edits.metadata().clone();
+        next.opening = Some(crate::history::metadata::Opening(Some(0)));
+        assert!(edits.set_metadata(next).unwrap());
+
+        let shared = cx.update(|cx| {
+            cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx))
+        });
+
+        // Another program modifies the file on disk.
+        let external = b"%PDF-1.4\n% written externally by another program\n";
+        fs::write(&path, external).unwrap();
+        for _ in 0..2 {
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
+        cx.read(|cx| assert!(shared.read(cx).external_change_pending()));
+
+        // Reader dismisses the reload banner.
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| doc.dismiss_external_change(cx));
+        });
+        cx.read(|cx| assert!(!shared.read(cx).external_change_pending()));
+
+        // Attempting to Save after Dismiss must still detect the conflict and NEVER overwrite.
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let ticket = cx
+            .update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.begin_save(None, &revision, std::sync::Arc::from([page]), false, cx)
+                })
+            })
+            .expect("save admitted")
+            .expect("save ticket");
+        let done = ticket.run();
+        let outcome = cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx)));
+        assert!(
+            outcome.is_err(),
+            "Save after dismissing external change must conflict and refuse silent overwrite"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            external,
+            "external file on disk must not be overwritten after dismissing reload banner"
+        );
+        cx.read(|cx| assert!(shared.read(cx).dirty()));
 
         let _ = fs::remove_dir_all(dir);
     }

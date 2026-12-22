@@ -1342,6 +1342,9 @@ export default {
         banner: 'Este arquivo foi alterado no disco.',
         bannerDirty: 'Este arquivo foi alterado no disco. Recarregar descartará as alterações não salvas.',
         reload: 'Recarregar',
+        confirmTitle: 'Recarregar arquivo?',
+        discardAndReload: 'Descartar e recarregar',
+        reloadFailed: 'Não foi possível recarregar o arquivo. O documento atual continua aberto.',
     },
     common: {
         loading: 'Carregando...',

@@ -2712,6 +2712,14 @@ impl Viewer {
                     (text(cx, "tabs.discardChanges"), String::new()),
                 ],
             ),
+            Panel::ConfirmReload => (
+                "fileChanged.confirmTitle",
+                vec![
+                    (text(cx, "menu.saveAs"), String::new()),
+                    (text(cx, "fileChanged.discardAndReload"), String::new()),
+                    (text(cx, "common.cancel"), "Esc".to_owned()),
+                ],
+            ),
             Panel::Ocr(_)
             | Panel::Crop(_)
             | Panel::Output(_)
@@ -2727,6 +2735,7 @@ impl Viewer {
                 let (t, d) = self.confirm_close_copy(*scope, cx);
                 (t, Some(d))
             }
+            Panel::ConfirmReload => (text(cx, title), Some(text(cx, "fileChanged.bannerDirty"))),
             _ => (text(cx, title), None),
         };
         let entity = cx.entity();
@@ -2762,8 +2771,9 @@ impl Viewer {
             });
         match &dialog.panel {
             // A question: Stable's AppModal with its description and footer buttons.
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
+            Panel::ConfirmClose { .. } | Panel::ConfirmReload | Panel::ClearRecent => {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
+                let reload = matches!(dialog.panel, Panel::ConfirmReload);
                 modal =
                     modal
                         .description(description_override.unwrap_or_else(|| {
@@ -2771,12 +2781,19 @@ impl Viewer {
                         }))
                         .selected(Some(dialog.selected));
                 for (index, (label, _)) in rows.into_iter().enumerate() {
-                    let button = match (clear, index) {
-                        (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
-                        (true, _) | (false, 2) => {
-                            crate::ui::DialogButton::danger(label, row(index))
+                    let button = if reload {
+                        match index {
+                            1 => crate::ui::DialogButton::danger(label, row(index)),
+                            _ => crate::ui::DialogButton::secondary(label, row(index)),
                         }
-                        _ => crate::ui::DialogButton::primary(label, row(index)),
+                    } else {
+                        match (clear, index) {
+                            (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
+                            (true, _) | (false, 2) => {
+                                crate::ui::DialogButton::danger(label, row(index))
+                            }
+                            _ => crate::ui::DialogButton::primary(label, row(index)),
+                        }
                     };
                     modal = modal.button(button);
                 }

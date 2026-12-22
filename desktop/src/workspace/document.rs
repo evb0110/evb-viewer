@@ -26,6 +26,9 @@ const DISK_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 /// Stability window before surfacing the reload banner so a file still being
 /// written (truncated or streaming bytes) settles before prompting the reader.
 const DISK_STABLE_DELAY: Duration = Duration::from_millis(350);
+/// Maximum file size hashed on a worker to suppress equal-length `touch`/sync-tool
+/// false alarms; larger files surface the banner directly without full-file hashing.
+const DISK_HASH_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Lightweight on-disk identity (`stat(2)` only, never reads file bytes) used to
 /// detect external modifications to an open document without breaking across
@@ -52,6 +55,14 @@ impl DiskStamp {
             #[cfg(unix)]
             ino,
         })
+    }
+
+    /// Streams a content hash on a worker when `len` is within `DISK_HASH_MAX_BYTES`.
+    pub fn hash_if_small(path: &Path, len: u64) -> Option<String> {
+        if len == 0 || len > DISK_HASH_MAX_BYTES {
+            return None;
+        }
+        crate::store::witness::content_of_path(path, len).ok()
     }
 }
 
@@ -127,6 +138,9 @@ pub struct SharedDocument {
     unprotected_ok: bool,
     /// On-disk identity captured when opened, saved, or reloaded.
     disk_stamp: Option<DiskStamp>,
+    /// Content hash for `disk_stamp` when `len <= DISK_HASH_MAX_BYTES`, used to suppress
+    /// equal-length `touch`/sync-tool false alarms without weakening Save's conflict guard.
+    disk_hash: Option<String>,
     /// Changed on-disk identity waiting for one stability probe before surfacing the banner.
     disk_pending: Option<DiskStamp>,
     /// One-shot stability timer verifying a freshly written file stopped changing.
@@ -137,9 +151,11 @@ pub struct SharedDocument {
     disk_change_dismissed: Option<DiskStamp>,
     /// Coalesces in-flight background `stat(2)` probes.
     disk_check_inflight: bool,
+    /// True while a validated worker `Opened::open` reload is running before swap.
+    pub reloading: bool,
     /// Periodic disk watcher kept alive only while `views > 0`.
     disk_watch: Option<Task<()>>,
-    /// Most recent generation produced by an explicit `reload_from_disk`.
+    /// Most recent generation produced by an explicit external disk reload.
     reloaded_generation: u64,
 }
 
@@ -211,11 +227,13 @@ impl SharedDocument {
             forgotten: 0,
             unprotected_ok: false,
             disk_stamp,
+            disk_hash: None,
             disk_pending: None,
             disk_settle: None,
             disk_changed: None,
             disk_change_dismissed: None,
             disk_check_inflight: false,
+            reloading: false,
             disk_watch: None,
             reloaded_generation: 0,
         }
@@ -433,7 +451,46 @@ impl SharedDocument {
         }));
     }
 
+    /// Snapshot of currently staged note drafts across all linked views.
+    pub fn notes_snapshot(&self) -> NoteDrafts {
+        self.notes.clone()
+    }
+
+    /// The baseline on-disk stamp currently tracked by the watcher.
+    #[cfg(test)]
+    pub fn disk_stamp(&self) -> Option<&DiskStamp> {
+        self.disk_stamp.as_ref()
+    }
+
+    fn seed_disk_hash(&mut self, cx: &mut Context<Self>) {
+        if self.disk_hash.is_some() {
+            return;
+        }
+        let Some(path) = self.saved_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(expected) = self.disk_stamp.clone() else {
+            return;
+        };
+        if expected.len == 0 || expected.len > DISK_HASH_MAX_BYTES {
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { DiskStamp::hash_if_small(&path, expected.len) });
+        cx.spawn(async move |this, cx| {
+            let hash = task.await;
+            let _ = this.update(cx, |doc, _| {
+                if doc.disk_stamp.as_ref() == Some(&expected) && doc.disk_hash.is_none() {
+                    doc.disk_hash = hash;
+                }
+            });
+        })
+        .detach();
+    }
+
     fn start_disk_watch(&mut self, cx: &mut Context<Self>) {
+        self.seed_disk_hash(cx);
         if self.disk_watch.is_some() || self.saved_path().is_none() || self.disk_stamp.is_none() {
             return;
         }
@@ -452,9 +509,13 @@ impl SharedDocument {
 
     /// Runs a lightweight background `stat(2)` check for external modifications.
     /// Files truncated to 0 bytes or still being modified within `DISK_STABLE_DELAY`
-    /// wait for one matching follow-up probe before surfacing the banner.
+    /// wait for one matching follow-up probe before surfacing the banner. When the byte
+    /// length is unchanged and within `DISK_HASH_MAX_BYTES`, compares content hashes on
+    /// the worker so `touch`/sync-tool metadata updates refresh `disk_stamp` quietly
+    /// without showing a false-alarm banner (while keeping Save's own conflict revision intact).
     pub fn check_disk_change(&mut self, cx: &mut Context<Self>) {
         if self.disk_check_inflight
+            || self.reloading
             || self.saving
             || self.paging
             || self.ocr.applying()
@@ -468,15 +529,31 @@ impl SharedDocument {
         let Some(expected) = self.disk_stamp.clone() else {
             return;
         };
+        let expected_hash = self.disk_hash.clone();
         self.disk_check_inflight = true;
-        let probe = cx
-            .background_executor()
-            .spawn(async move { DiskStamp::read(&path) });
+        let probe_expected = expected.clone();
+        let probe = cx.background_executor().spawn(async move {
+            let observed = DiskStamp::read(&path);
+            let same_content = match (&observed, &expected_hash) {
+                (Some(stamp), Some(base_hash))
+                    if *stamp != probe_expected
+                        && stamp.len > 0
+                        && stamp.len == probe_expected.len
+                        && stamp.len <= DISK_HASH_MAX_BYTES =>
+                {
+                    DiskStamp::hash_if_small(&path, stamp.len).as_deref()
+                        == Some(base_hash.as_str())
+                }
+                _ => false,
+            };
+            (observed, same_content)
+        });
         cx.spawn(async move |this, cx| {
-            let observed = probe.await;
+            let (observed, same_content) = probe.await;
             let _ = this.update(cx, |doc, cx| {
                 doc.disk_check_inflight = false;
-                if doc.saving
+                if doc.reloading
+                    || doc.saving
                     || doc.paging
                     || doc.ocr.applying()
                     || doc.correcting
@@ -485,6 +562,16 @@ impl SharedDocument {
                     return;
                 }
                 match observed {
+                    Some(stamp) if same_content => {
+                        // Content is byte-identical (`touch` or sync-tool metadata update):
+                        // update `disk_stamp` quietly without touching `revision` or PilotEdit.
+                        doc.disk_stamp = Some(stamp);
+                        doc.disk_pending = None;
+                        doc.disk_settle = None;
+                        if doc.disk_changed.take().is_some() {
+                            cx.notify();
+                        }
+                    }
                     Some(stamp) if stamp != expected => {
                         if stamp.len == 0 {
                             // Truncated mid-write: wait for the writer to finish.
@@ -524,18 +611,18 @@ impl SharedDocument {
         .detach();
     }
 
-    /// Reloads the document from the latest bytes on disk, retiring any discarded
-    /// edits so every linked view reopens cleanly at its current place.
-    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.saving || self.paging || self.ocr.applying() || self.correcting {
-            return false;
-        }
-        let Some(path) = self.saved_path().map(Path::to_path_buf) else {
-            return false;
-        };
-        let Some(stamp) = DiskStamp::read(&path).filter(|s| s.len > 0) else {
-            return false;
-        };
+    /// Commits a reload ONLY AFTER `Opened::open` has already validated the new bytes
+    /// on a worker and verified no new edits or typing arrived meanwhile.
+    /// Returns the new document generation.
+    pub fn commit_reloaded_disk(
+        &mut self,
+        stamp: DiskStamp,
+        hash: Option<String>,
+        revision: String,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let path = self.destination();
+        self.reloading = false;
         self.cancel_import(cx);
         self.ocr.cancel();
         self.scan.stop_all();
@@ -546,13 +633,12 @@ impl SharedDocument {
         self.inventory = None;
         self.moves.clear();
         self.disk_stamp = Some(stamp);
+        self.disk_hash = hash;
         self.disk_pending = None;
         self.disk_settle = None;
         self.disk_changed = None;
         self.disk_change_dismissed = None;
-        if let Ok(revision) = crate::engine::file_revision(&path) {
-            self.revision = revision;
-        }
+        self.revision = revision;
         if let Some(old_edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
@@ -571,7 +657,7 @@ impl SharedDocument {
         self.reloaded_generation = self.generation;
         self.import(cx);
         cx.notify();
-        true
+        self.generation
     }
 
     /// A view closed. The last one retires the directory when nothing is unsaved, or when the reader
@@ -908,6 +994,7 @@ impl SharedDocument {
         self.requires_save_as = edits.needs_save_as();
         if result.is_ok() {
             self.disk_stamp = self.saved_path().and_then(DiskStamp::read);
+            self.disk_hash = None;
             self.disk_pending = None;
             self.disk_settle = None;
             self.disk_changed = None;

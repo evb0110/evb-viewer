@@ -1336,6 +1336,9 @@ export default {
         banner: 'Este archivo cambió en el disco.',
         bannerDirty: 'Este archivo cambió en el disco. Recargarlo descartará los cambios sin guardar.',
         reload: 'Recargar',
+        confirmTitle: '¿Recargar el archivo?',
+        discardAndReload: 'Descartar y recargar',
+        reloadFailed: 'No se pudo recargar el archivo. El documento actual sigue abierto.',
     },
     common: {
         loading: 'Cargando...',

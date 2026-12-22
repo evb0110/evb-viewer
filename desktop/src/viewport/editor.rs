@@ -230,6 +230,19 @@ impl Editor {
         self.draft.is_some()
     }
 
+    pub(super) fn has_local_unsaved(&self) -> bool {
+        self.draft.is_some() || self.image.is_some()
+    }
+
+    pub(super) fn composing_snapshot(&self, cx: &gpui::App) -> Option<(String, String)> {
+        self.draft.as_ref().map(|draft| {
+            (
+                draft.note.id().to_owned(),
+                draft.field.read(cx).text().to_owned(),
+            )
+        })
+    }
+
     pub(super) fn composing_sticky_note(&self) -> bool {
         self.draft
             .as_ref()
