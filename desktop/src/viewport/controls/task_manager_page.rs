@@ -3,7 +3,7 @@
 //! Drawing the page asks for the next sample, once a second and off the UI thread. A closed page,
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
-use super::{Viewer, settings_page, status_bar::settings_page_vertical_insets};
+use super::{Viewer, settings_page};
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -692,7 +692,6 @@ impl Viewer {
         let pane_width = self.effective_pane_width(window);
         let narrow = pane_width < NARROW_LAYOUT_WIDTH * scale;
         let s = |v: f32| px(v * scale);
-        let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
         let display_font = ui::display_font(cx);
 
         let now = Instant::now();
@@ -1533,8 +1532,6 @@ impl Viewer {
             .debug_selector(|| "task-manager-page".into())
             .absolute()
             .inset_0()
-            .top(px(top_inset))
-            .bottom(px(bottom_inset))
             .overflow_hidden()
             .bg(settings_page::start_bg(dark))
             .child(
