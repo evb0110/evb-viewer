@@ -20,6 +20,8 @@ pub(crate) mod tests;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
+/// On a changed saved label's identity: the colour and size its open editor proposes.
+const DRAFT_STYLE: &str = "draftStyle";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 
 /// A single engine read per document on a worker, only for a valid plan
@@ -425,7 +427,7 @@ pub(super) fn encode(
             continue;
         }
         changes.insert(entity.identity.id.clone(), json!(fields));
-        entities.push(portable(entity.clone()));
+        entities.push(json!(portable(entity.clone())));
     }
     for (tab, note) in notes {
         if note.text.encode_utf16().count() > MAX_TEXT {
@@ -458,12 +460,17 @@ pub(super) fn encode(
             if held.is_none() {
                 changes.insert(id, json!(entity.changed_since(None)));
             }
-            entities.push(entity);
-        } else if entity.identity.pdf_ref.is_none() && !style.is_empty() {
+            entities.push(json!(entity));
+        } else if !style.is_empty() {
             // Keep the first edit intact for Cancel and Undo. N5 already
             // rejected this pair for a newly created label, but requires
-            // exactly the old editor keys for a PDF-backed one.
-            draft["style"] = json!(style);
+            // exactly the old editor keys for a PDF-backed one. Every
+            // reader skips an identity key it does not know.
+            if entity.identity.pdf_ref.is_none() {
+                draft["style"] = json!(style);
+            } else if let Some(entity) = entities.iter_mut().find(|e| e["identity"]["id"] == id) {
+                entity["identity"][DRAFT_STYLE] = json!(style);
+            }
         }
         drafts.push(draft);
     }
@@ -889,9 +896,14 @@ pub(crate) fn decode(
             }
         }
         if entity.kind == Kind::TextBox
-            && fresh
             && pending
-            && let Some(patch) = editor.style
+            && let Some(patch) = editor.style.as_ref().or_else(|| {
+                value["annotationRecovery"]["payload"]["entities"]
+                    .as_array()?
+                    .iter()
+                    .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
+                    .get(DRAFT_STYLE)
+            })
         {
             if rgb(patch.get("color")).is_some() {
                 style.insert("color".into(), patch["color"].clone());
