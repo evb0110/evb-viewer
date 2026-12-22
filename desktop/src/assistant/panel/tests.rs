@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::assistant::{chat::Status, models, runtime::CopiedTarget};
-use gpui::EntityInputHandler;
+use gpui::{EntityInputHandler, FocusHandle};
 
 #[gpui::test]
 fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext) {

@@ -14,7 +14,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, KeyDownEvent, Role as A11y,
-    SharedString, Window, div, prelude::*, px, svg,
+    SharedString, div, prelude::*, px, svg,
 };
 use std::rc::Rc;
 
