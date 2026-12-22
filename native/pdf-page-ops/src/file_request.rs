@@ -164,7 +164,6 @@ struct TileKey {
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 impl TileKey {
     /// Whether a page prepared for `self` is still current beside `next`:
     /// the same document, and not the same page before or after an edit.
