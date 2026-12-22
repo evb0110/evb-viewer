@@ -79,9 +79,11 @@ impl PilotEdit {
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision, false)?;
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
-        if state.current.as_ref().map(|current| current.id) != basis.expected {
+        // The run can have read the destination before its private copy became revision 1.
+        let expected = state.current.as_ref().map(|current| current.id);
+        if expected.unwrap_or(1) != basis.expected.unwrap_or(1) {
             return Err(changed());
         }
         if let Some(read) = &basis.file_revision {
@@ -120,10 +122,7 @@ impl PilotEdit {
             inherit_text_identity: false,
         };
         let before = basis.expected.unwrap_or(1);
-        match document
-            .mutate(basis.expected, mutation)
-            .map_err(store_error)?
-        {
+        match document.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(revision) => {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();

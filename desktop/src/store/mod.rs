@@ -15,6 +15,7 @@ pub mod drill;
 pub mod fsio;
 pub mod guard;
 mod installed;
+pub use installed::space::leaves_room;
 pub mod kept_notices;
 pub mod lease;
 pub mod manifest;

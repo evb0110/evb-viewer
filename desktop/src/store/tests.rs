@@ -1255,3 +1255,63 @@ fn long_names_are_saved_and_an_interrupted_save_finds_its_backup() {
         assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
     }
 }
+
+/// A private copy is revision 1 with the baseline's witness: nothing to publish, no new byte revision,
+/// and stored edits stay valid. A touched destination moves the witness with the baseline.
+#[test]
+fn a_private_copy_is_the_unchanged_first_revision() {
+    let fixture = Fixture::new("private-copy");
+    let source = fixture.file("open.pdf", b"opened");
+    let mut document = fixture.open_from(&source);
+    document
+        .set_drafts(None, Some(json!({"note": 1})), DraftGuard::default())
+        .unwrap();
+    let revision = document.state().byte_revision;
+    let copy = document.copy_path();
+    fs::write(&copy, b"opened").unwrap();
+    document.adopt_copy(&copy).unwrap();
+    assert!(!copy.exists());
+    let state = document.state();
+    assert_eq!(state.byte_revision, revision);
+    assert_eq!(state.current.as_ref().map(|current| current.id), Some(1));
+    assert!(!document.snapshot().needs_publication());
+    let lease = document.baseline_copy().unwrap();
+    assert_eq!(fs::read(&lease.path).unwrap(), b"opened");
+    // There is never a second one.
+    document.clone_destination().unwrap();
+    assert_eq!(document.state().current, state.current);
+    document.rebaseline("file-v2:6:1:2:3".into()).unwrap();
+    assert!(!document.snapshot().needs_publication());
+    assert!(document.baseline_copy().is_some());
+    assert!(matches!(
+        document
+            .set_drafts(None, None, DraftGuard::default())
+            .unwrap(),
+        DraftResult::Stored(_)
+    ));
+    assert!(document.snapshot().has_no_user_edits());
+}
+
+/// A file locked in Finder is cloned with its lock. The copy must still go with the document.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_copy_of_a_locked_file_can_be_removed() {
+    let fixture = Fixture::new("locked-copy");
+    let source = fixture.file("open.pdf", b"opened");
+    let lock = |flags: &str| {
+        assert!(
+            std::process::Command::new("chflags")
+                .arg(flags)
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    lock("uchg");
+    let mut document = fixture.open_from(&source);
+    document.clone_destination().unwrap();
+    let removed = document.remove();
+    lock("nouchg");
+    removed.unwrap();
+}
