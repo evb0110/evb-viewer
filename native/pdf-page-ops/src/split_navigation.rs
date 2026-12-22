@@ -545,16 +545,51 @@ pub(crate) fn remap_split_catalog(
             }
         }
     }
-    if let Some(action) = catalog.remove(b"OpenAction") {
-        if let Some(remapped) =
-            remap_open_action(source, &action, &mut |dest| remap(dest), &mut |value| {
-                Ok(value.clone())
-            })?
-        {
-            catalog.set("OpenAction", remapped);
+    match kind {
+        SplitCatalog::Source => {
+            if let Some(action) = catalog.remove(b"OpenAction") {
+                if let Some(remapped) =
+                    remap_open_action(source, &action, &mut |dest| remap(dest), &mut |value| {
+                        Ok(value.clone())
+                    })?
+                {
+                    catalog.set("OpenAction", remapped);
+                }
+            }
+        }
+        SplitCatalog::Assembly => {
+            if let Ok(action) = source_catalog.get(b"OpenAction") {
+                if let Some(remapped) = remap_assembly_open_action(source, action, &remap)? {
+                    catalog.set("OpenAction", remapped);
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Keeps only a local destination (or local `/GoTo` destination) for an
+/// assembled catalog's `/OpenAction`, never copying arbitrary catalog actions.
+fn remap_assembly_open_action(
+    source: &Document,
+    action: &Object,
+    remap: &impl Fn(&Object) -> Result<Option<Object>>,
+) -> Result<Option<Object>> {
+    let Some(resolved) = deref_local(source, action) else {
+        return Ok(None);
+    };
+    if resolved.is_null() {
+        return Ok(None);
+    }
+    match resolved {
+        Object::Dictionary(dict) => {
+            let Some(destination) = goto_destination(source, dict) else {
+                return Ok(None);
+            };
+            remap(destination)
+        }
+        _ => remap(action),
+    }
 }
 
 /// A split chooses the first surviving output containing a destination, so

@@ -1453,6 +1453,111 @@ fn final_overlay_preserves_source_title_and_author_without_copying_other_info() 
 }
 
 #[test]
+fn final_overlay_preserves_local_open_action_and_skips_arbitrary_actions() {
+    let two_page_instructions = TextLayerFile {
+        provenance_stamp_hex: None,
+        pages: (0..2)
+            .map(|index| TextLayerInstruction {
+                source_page_index: index,
+                output_page_index: index,
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                filter_to_output_page: false,
+                normalize_greek_micro_sign: false,
+                link_only: true,
+                unmapped_geometry: false,
+                source_region: None,
+            })
+            .collect(),
+    };
+
+    // 1. Explicit destination array targeting source page 2 survives remapped to target page 2.
+    let mut source = create_overlay_source_document();
+    let source_page2 = *source.get_pages().get(&2).unwrap();
+    let source_root = source.root_id().unwrap();
+    source.get_dictionary_mut(source_root).unwrap().set(
+        "OpenAction",
+        Object::Array(vec![Object::Reference(source_page2), "Fit".into()]),
+    );
+    let mut target = create_overlay_source_document();
+    let target_page2 = *target.get_pages().get(&2).unwrap();
+    finalize_cleanup_copy(&mut target, &source, &two_page_instructions);
+    assert_eq!(read_pdf_opening_page_index(&target).unwrap(), Some(1));
+    let open_action = catalog(&target).get(b"OpenAction").unwrap().as_array().unwrap();
+    assert_eq!(open_action[0].as_reference().unwrap(), target_page2);
+
+    // 2. Indirect /GoTo action with a named destination (and a /Next JS action) keeps only the local destination.
+    let mut goto_source = create_overlay_source_document();
+    let goto_page2 = *goto_source.get_pages().get(&2).unwrap();
+    let dests_tree = goto_source.add_object(dictionary! {
+        "Names" => vec![
+            Object::string_literal("OpeningLeaf"),
+            Object::Array(vec![Object::Reference(goto_page2), "Fit".into()]),
+        ],
+    });
+    let names_dict = goto_source.add_object(dictionary! { "Dests" => dests_tree });
+    let next_js = goto_source.add_object(dictionary! {
+        "S" => "JavaScript",
+        "JS" => Object::string_literal("app.alert('drop me')"),
+    });
+    let goto_action = goto_source.add_object(dictionary! {
+        "Type" => "Action",
+        "S" => "GoTo",
+        "D" => Object::string_literal("OpeningLeaf"),
+        "Next" => next_js,
+    });
+    let goto_root = goto_source.root_id().unwrap();
+    {
+        let cat = goto_source.get_dictionary_mut(goto_root).unwrap();
+        cat.set("Names", names_dict);
+        cat.set("OpenAction", goto_action);
+    }
+    let mut goto_target = create_overlay_source_document();
+    let goto_target_page2 = *goto_target.get_pages().get(&2).unwrap();
+    finalize_cleanup_copy(&mut goto_target, &goto_source, &two_page_instructions);
+    assert_eq!(read_pdf_opening_page_index(&goto_target).unwrap(), Some(1));
+    let goto_open = catalog(&goto_target)
+        .get(b"OpenAction")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(goto_open[0].as_reference().unwrap(), goto_target_page2);
+
+    // 3. Local destination targeting an excluded source page is dropped.
+    let one_page_instructions = TextLayerFile {
+        provenance_stamp_hex: None,
+        pages: vec![TextLayerInstruction {
+            source_page_index: 0,
+            output_page_index: 0,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            filter_to_output_page: false,
+            normalize_greek_micro_sign: false,
+            link_only: true,
+            unmapped_geometry: false,
+            source_region: None,
+        }],
+    };
+    let mut pruned_target = create_overlay_source_document();
+    finalize_cleanup_copy(&mut pruned_target, &source, &one_page_instructions);
+    assert!(catalog(&pruned_target).get(b"OpenAction").is_err());
+    assert_eq!(read_pdf_opening_page_index(&pruned_target).unwrap(), None);
+
+    // 4. Non-GoTo catalog actions (e.g. /JavaScript) are not copied into assembly output.
+    let mut js_source = create_overlay_source_document();
+    let js_action = js_source.add_object(dictionary! {
+        "S" => "JavaScript",
+        "JS" => Object::string_literal("app.alert('hi')"),
+    });
+    let js_root = js_source.root_id().unwrap();
+    js_source
+        .get_dictionary_mut(js_root)
+        .unwrap()
+        .set("OpenAction", js_action);
+    let mut js_target = create_overlay_source_document();
+    finalize_cleanup_copy(&mut js_target, &js_source, &two_page_instructions);
+    assert!(catalog(&js_target).get(b"OpenAction").is_err());
+}
+
+#[test]
 fn cleanup_overlay_preserves_notes_replies_and_markup_at_affine_positions() {
     let mut source = create_overlay_source_document();
     let source_page = *source.get_pages().get(&1).unwrap();
