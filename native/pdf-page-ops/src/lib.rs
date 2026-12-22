@@ -40,6 +40,7 @@ mod catalog;
 mod conformance;
 pub(crate) use evb_pdf_reader::content_parse;
 mod decrypt;
+mod equalize_sizes;
 mod file_request;
 mod job_source;
 pub use job_source::job_source;
@@ -113,6 +114,7 @@ pub(crate) use catalog::*;
 pub(crate) use conformance::*;
 pub(crate) use content_parse::*;
 pub(crate) use decrypt::*;
+pub(crate) use equalize_sizes::*;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub use file_request::release_prepared_tile_page;
 pub use file_request::{FileOperation, FileReport, FileRequest, FileRequestIo, FileRequestRunner};
@@ -180,6 +182,7 @@ mod tests {
     include!("tests/support.rs");
     include!("tests/decryption.rs");
     include!("tests/crop.rs");
+    include!("tests/equalize_sizes.rs");
     include!("tests/notes.rs");
     include!("tests/request_admission.rs");
     include!("tests/identity_bindings.rs");

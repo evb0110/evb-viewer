@@ -12,6 +12,7 @@ use std::{
 
 struct Stage<'a> {
     files: &'a Files<'a>,
+    progress: &'a dyn Fn(u32, u32) -> io::Result<()>,
     writer: RefCell<Option<Box<dyn Write + 'a>>>,
     position: Cell<u64>,
     appended: Cell<bool>,
@@ -63,11 +64,21 @@ impl FileRequestIo for &Stage<'_> {
         self.flush()?;
         self.files.read_output(offset, bytes)
     }
+
+    fn progress(&self, completed: u32, total: u32) -> io::Result<()> {
+        (self.progress)(completed, total)
+    }
 }
 
-pub(super) fn execute(files: &Files<'_>, count: usize, options: &PdfOptions) -> Result<PdfReport> {
+pub(super) fn execute(
+    files: &Files<'_>,
+    count: usize,
+    options: &PdfOptions,
+    progress: &dyn Fn(u32, u32) -> io::Result<()>,
+) -> Result<PdfReport> {
     let stage = Stage {
         files,
+        progress,
         writer: RefCell::new(None),
         position: Cell::new(0),
         appended: Cell::new(false),

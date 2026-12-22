@@ -133,8 +133,8 @@ fn transformed_point_array(
         .chunks_exact(2)
         .flat_map(|pair| {
             let point = (|| {
-                let x = f64::from(document.resolved(&pair[0]).ok()?.as_float().ok()?);
-                let y = f64::from(document.resolved(&pair[1]).ok()?.as_float().ok()?);
+                let x = object_to_f64(document.resolved(&pair[0]).ok()?).ok()?;
+                let y = object_to_f64(document.resolved(&pair[1]).ok()?).ok()?;
                 let tx = matrix[0] * x + matrix[2] * y + matrix[4];
                 let ty = matrix[1] * x + matrix[3] * y + matrix[5];
                 (tx.is_finite() && ty.is_finite()).then_some([number_object(tx), number_object(ty)])
@@ -173,7 +173,7 @@ fn transformed_ink_list(
 /// the writer put between the annotation and its numbers. qpdf and the app both
 /// write indirect arrays, and reading only the direct form leaves those
 /// coordinates where the untransformed content used to be.
-fn annotation_array(
+pub(crate) fn annotation_array(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
     key: &[u8],
@@ -391,6 +391,10 @@ fn transform_appearance(
         return Err("Annotation appearance is nested beyond its supported shape".into());
     }
     let source = AppendedRevision::from_documents(base.unwrap_or(target), target);
+    let base_stream_id = base.and_then(|base_doc| {
+        crate::internal_destinations::deref_local_with_id(base_doc, object)
+            .and_then(|(id, obj)| matches!(obj, Object::Stream(_)).then_some(id).flatten())
+    });
     let object = source.resolved(object)?.clone();
     match object {
         Object::Stream(mut stream) => {
@@ -437,8 +441,13 @@ fn transform_appearance(
             // does not apply another scale to the transformed source form.
             // A blank appearance draws nothing; keep its wrapper blank too.
             let blank = stream.content.is_empty() && !is_unread_base_stream(&source, &stream);
-            stream.start_position = None;
-            let source_form = target.add_object(stream);
+            let source_form = match base_stream_id {
+                Some(base_id) => base_id,
+                None => {
+                    stream.start_position = None;
+                    target.add_object(stream)
+                }
+            };
             let content = format!(
                 "q {} {} {} {} {} {} cm /EVBSourceAppearance Do Q",
                 number_to_content(composed.a),
