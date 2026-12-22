@@ -718,7 +718,7 @@ pub struct Viewer {
     /// When `true` (single-pane workspace), the assistant panel docks inside
     /// this viewer's body row below the full-width toolbar, matching Stable.
     assistant_docked_in_pane: bool,
-    /// Last rendered width of the pane-docked assistant panel (0 when closed or split).
+    /// Width of the pane-docked assistant panel (0 when closed, disabled, or split).
     assistant_pane_width: Pixels,
 }
 
@@ -4154,9 +4154,10 @@ impl Render for Viewer {
         let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let assistant_docked = (self.assistant_docked_in_pane && !zen)
             .then(|| {
-                crate::assistant::panel::mount(
-                    Some(self.tab.id.clone()),
-                    Some(cx.entity()),
+                crate::assistant::panel::mount_for_viewer(
+                    self.tab.id.clone(),
+                    self,
+                    cx.entity(),
                     window,
                     cx,
                 )
@@ -4576,8 +4577,8 @@ impl Render for Viewer {
 
 impl Viewer {
     /// Controls whether this viewer mounts the assistant panel inside its own
-    /// body row below the full-width toolbar (single-pane mode, matching Stable)
-    /// instead of beside the panes at window level (multi-pane split mode).
+    /// body row below the full-width reader toolbar (single-pane mode, matching
+    /// Stable) instead of beside the panes at window level (split panes).
     pub(crate) fn set_assistant_docked_in_pane(&mut self, docked: bool) {
         self.assistant_docked_in_pane = docked;
         if !docked {
