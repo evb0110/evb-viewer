@@ -259,7 +259,7 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
     cx.run_until_parked();
     assert!(cx.read(|cx| tab.read(cx).unsaved(cx)));
     std::fs::rename(&held, &working).unwrap();
-    cx.simulate_keystrokes(handle.window(), "escape up enter");
+    cx.simulate_keystrokes(handle.window(), "escape up space");
     assert_eq!(
         handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
         1
@@ -1229,7 +1229,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         cx.read(|cx| viewer.read(cx).dialog_kind()),
         Some("confirm-close")
     );
-    cx.simulate_keystrokes(handle.window(), "down down enter");
+    cx.simulate_keystrokes(handle.window(), "down down space");
     for _ in 0..10 {
         cx.run_until_parked();
         write_queued(&writes, &checkpoints);
@@ -3764,7 +3764,7 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
         cx.read(|cx| viewer1.read(cx).dialog_kind()),
         Some("confirm-close")
     );
-    cx.simulate_keystrokes(win1.window(), "down down enter");
+    cx.simulate_keystrokes(win1.window(), "down down space");
     cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| viewer2.read(cx).dialog_kind()),
@@ -3989,7 +3989,7 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
         cx.read(|cx| discard_viewer.read(cx).dialog_kind()),
         Some("confirm-close")
     );
-    cx.simulate_keystrokes(discard_win.window(), "down down enter");
+    cx.simulate_keystrokes(discard_win.window(), "down down space");
     cx.run_until_parked();
     assert_eq!(
         cx.read(workspaces).len(),
@@ -4608,7 +4608,7 @@ fn close_others_and_close_to_the_right_ask_about_one_tab_at_a_time(cx: &mut gpui
         // Don't save closes the tab. A question asked on its own closes no other tab.
         view.dispatch_action(crate::shell::commands::Close);
         view.run_until_parked();
-        view.simulate_keystrokes("down down enter");
+        view.simulate_keystrokes("down down space");
         view.run_until_parked();
         assert_eq!(
             questions(handle, &mut view),
@@ -4644,7 +4644,7 @@ fn closing_the_window_or_quitting_asks_about_one_tab_at_a_time(cx: &mut gpui::Te
         };
         ask(&mut view);
         assert_eq!(asking(&mut view), ["a.pdf"]);
-        view.simulate_keystrokes("down down enter");
+        view.simulate_keystrokes("down down space");
         view.run_until_parked();
         assert_eq!(asking(&mut view), ["c.pdf"]);
         assert_eq!(front_title(handle, &mut view), "c.pdf");

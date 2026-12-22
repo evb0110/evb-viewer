@@ -36,6 +36,7 @@ pub enum ButtonKind {
     Ghost,
     /// A choice that loses work or data, such as Discard.
     Danger,
+    DangerGhost,
 }
 
 /// One footer button.
@@ -105,7 +106,6 @@ impl DialogButton {
 
     /// Place this button on the leading edge of the footer while keeping it in
     /// the dialog's button focus and selection order.
-    #[allow(dead_code)]
     pub fn leading(mut self) -> Self {
         self.leading = true;
         self
@@ -119,6 +119,7 @@ pub struct Dialog {
     focus: FocusHandle,
     title: SharedString,
     description: Option<SharedString>,
+    body_description: bool,
     body: Vec<AnyElement>,
     footer_leading: Option<AnyElement>,
     buttons: Vec<DialogButton>,
@@ -149,6 +150,7 @@ impl Dialog {
             focus: focus.clone(),
             title: title.into(),
             description: None,
+            body_description: false,
             body: Vec::new(),
             footer_leading: None,
             buttons: Vec::new(),
@@ -174,6 +176,12 @@ impl Dialog {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    pub fn body_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self.body_description = true;
         self
     }
 
@@ -437,15 +445,18 @@ impl RenderOnce for Dialog {
                             .whitespace_normal()
                             .child(self.title.clone()),
                     )
-                    .when_some(self.description.clone(), |column, description| {
-                        column.child(
-                            div()
-                                .text_size(pad(description_size))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(description),
-                        )
-                    }),
+                    .when_some(
+                        self.description.clone().filter(|_| !self.body_description),
+                        |column, description| {
+                            column.child(
+                                div()
+                                    .text_size(pad(description_size))
+                                    .text_color(theme.muted)
+                                    .whitespace_normal()
+                                    .child(description),
+                            )
+                        },
+                    ),
             );
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
             let ring = self.close_ring && selected.is_none() && self.focus.is_focused(window);
@@ -496,7 +507,7 @@ impl RenderOnce for Dialog {
             );
         }
 
-        let has_body = !self.body.is_empty();
+        let has_body = self.body_description || !self.body.is_empty();
         let body = div()
             .debug_selector(|| "dialog-body".into())
             .flex()
@@ -509,6 +520,18 @@ impl RenderOnce for Dialog {
             .pb(pad(body_bottom))
             .text_size(pad(tokens::FONT_SIZE_SM))
             .when(self.flush_body, |body| body.p_0().gap_0())
+            .when_some(
+                self.description.clone().filter(|_| self.body_description),
+                |body, description| {
+                    body.child(
+                        div()
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(description),
+                    )
+                },
+            )
             .children(self.body);
         let body = if self.flush_body {
             body.into_any_element()
@@ -538,6 +561,12 @@ impl RenderOnce for Dialog {
                     (theme.overlay, theme.text, theme.strong_border, theme.hover)
                 }
                 ButtonKind::Ghost => (theme.overlay, theme.text, theme.overlay, theme.hover),
+                ButtonKind::DangerGhost => (
+                    theme.overlay,
+                    theme.error,
+                    theme.overlay,
+                    theme.error.opacity(0.1),
+                ),
             };
             let press = button.on_press.clone();
             let ring = Some(index) == selected;
@@ -555,13 +584,16 @@ impl RenderOnce for Dialog {
                 .h(pad(tokens::CONTROL_HEIGHT_SM))
                 .rounded(pad(tokens::CONTROL_RADIUS))
                 .bg(bg)
-                .when(button.kind != ButtonKind::Ghost, |s| {
-                    s.border_1().border_color(border)
-                })
+                .when(
+                    !matches!(button.kind, ButtonKind::Ghost | ButtonKind::DangerGhost),
+                    |s| s.border_1().border_color(border),
+                )
                 .px(pad(tokens::SPACE_6XL))
                 .font_weight(match button.kind {
                     ButtonKind::Primary | ButtonKind::Danger => gpui::FontWeight::SEMIBOLD,
-                    ButtonKind::Secondary | ButtonKind::Ghost => gpui::FontWeight::MEDIUM,
+                    ButtonKind::Secondary | ButtonKind::Ghost | ButtonKind::DangerGhost => {
+                        gpui::FontWeight::MEDIUM
+                    }
                 })
                 .text_color(fg)
                 .text_size(pad(tokens::FONT_SIZE_SM))

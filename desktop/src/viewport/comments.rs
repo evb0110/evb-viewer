@@ -1,7 +1,7 @@
 //! The annotations panel (ED-38): the predecessor's comments list
 //! (`PdfAnnotationCommentsList.vue`) in the sidebar's Annotations tab.
 //!
-//! Live annotations are ordered by page, creation time, then source order
+//! Live annotations are ordered by page, creation time, then PDF reference or annotation ID
 //! (`compareAnnotationCommentSummaries`). Each row shows its kind, page, colour
 //! chip, shape style preview (for shapes without text), text, author, formatted
 //! timestamp, replies, and search-match highlights. Edits keep the list's scroll
@@ -64,7 +64,7 @@ struct Row {
     author: String,
     created_at_ms: i64,
     display_ms: Option<i64>,
-    source_index: usize,
+    sort_key: String,
     replies: Vec<(String, String)>,
     deletable: bool,
 }
@@ -278,7 +278,7 @@ fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
     })
 }
 
-fn row(entity: &Entity, source_index: usize) -> Row {
+fn row(entity: &Entity) -> Row {
     let field_text = |key: &str| {
         entity
             .fields
@@ -317,7 +317,7 @@ fn row(entity: &Entity, source_index: usize) -> Row {
         Kind::TextBox => field_text("text"),
         _ => field_text("contents"),
     };
-    let created_at_ms = created_timestamp_ms(entity).unwrap_or(0);
+    let created_at_ms = created_timestamp_ms(entity).unwrap_or(0).max(0);
     let shape_style = shape_style(entity, &text);
     Row {
         id: entity.identity.id.clone(),
@@ -333,21 +333,21 @@ fn row(entity: &Entity, source_index: usize) -> Row {
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
         created_at_ms,
         display_ms: display_timestamp_ms(entity),
-        source_index,
+        sort_key: entity
+            .identity
+            .pdf_ref
+            .as_ref()
+            .unwrap_or(&entity.identity.id)
+            .clone(),
         replies,
         deletable: entity.fields.get("readOnly") != Some(&Value::Bool(true)),
     }
 }
 
-/// Orders live annotations by page, creation time, then source order
-/// (`compareAnnotationCommentSummaries` in `app/utils/pdfAnnotationComments.ts`).
+/// Stable's summaries have no sortIndex. For saved annotations the key is
+/// the PDF reference as text, so e.g. "10 0 R" sorts before "4 0 R".
 fn compare_rows(a: &Row, b: &Row) -> std::cmp::Ordering {
-    (a.page, a.created_at_ms, a.source_index, a.id.as_str()).cmp(&(
-        b.page,
-        b.created_at_ms,
-        b.source_index,
-        b.id.as_str(),
-    ))
+    (a.page, a.created_at_ms, &a.sort_key).cmp(&(b.page, b.created_at_ms, &b.sort_key))
 }
 
 /// Whether `row` matches the lowercased `query` (`matchesCommentQuery`).
@@ -397,8 +397,7 @@ impl super::tab::Sidebar {
 }
 
 impl Viewer {
-    /// The rows in view: live annotations ordered by page, creation time, then
-    /// source order, filtered by the query.
+    /// The ordered annotation rows filtered by the query.
     fn note_rows(
         &mut self,
         query: &str,
@@ -423,8 +422,7 @@ impl Viewer {
         }
         let mut rows: Vec<Row> = edits
             .live()
-            .enumerate()
-            .map(|(source_index, entity)| row(entity, source_index))
+            .map(row)
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
@@ -567,6 +565,7 @@ impl Viewer {
     pub(super) fn notes_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
+        let scale = active.scale();
         let theme = Theme::new(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let highlight_bg = palette.search_highlight_bg;
@@ -583,7 +582,12 @@ impl Viewer {
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
+            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
+            .px(px(tokens::SPACE_SM * scale))
+            .pt(px(tokens::SPACE_SM * scale))
+            .pb(px(tokens::SPACE_9XL * scale))
+            .border_b_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .flex_1()
@@ -607,7 +611,7 @@ impl Viewer {
                         .role(Role::Status)
                         .aria_label(format!("({count})"))
                         .flex_none()
-                        .text_xs()
+                        .text_size(px(tokens::TEXT_SIZE_META * scale))
                         .text_color(theme.muted)
                         .child(format!("({count})")),
                 )
@@ -1096,7 +1100,7 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .h(px(30.))
+                .h(px(tokens::CONTROL_HEIGHT_MD))
                 .px_1p5()
                 .rounded_md()
                 .text_xs()
@@ -1207,7 +1211,11 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap_2()
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .px(px(if panel == Panel::Annotations {
+                tokens::SPACE_12XL
+            } else {
+                tokens::SIDEBAR_ROW_PADDING_INLINE
+            } * scale))
             .pt(px(tokens::SPACE_9XL * scale))
             .pb(px(tokens::SPACE_SM * scale))
             .child(
@@ -1364,7 +1372,7 @@ mod tests {
                 "position": {"left":0.2,"top":0.2,"width":0.05,"height":0.05}
             }),
         );
-        let expected = time_label(row(&note, 0).display_ms, &Strings::default()).unwrap();
+        let expected = time_label(row(&note).display_ms, &Strings::default()).unwrap();
         let draft = crate::pilot_edit::NoteDraft::editing(&note).unwrap();
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.edit_draft(draft, window, cx)));
         cx.run_until_parked();
@@ -1734,7 +1742,7 @@ mod tests {
                 "replies": [{"author": "Editor", "contents": "Done", "state": "Accepted"},
                     {"author": "Nobody", "contents": "  "}]}),
         );
-        let found = row(&highlight, 0);
+        let found = row(&highlight);
         assert_eq!(found.kind, "annotations.highlightLabel");
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
@@ -1766,17 +1774,14 @@ mod tests {
             },
             ..highlight
         };
-        assert!(
-            row(&restored, 0).replies.is_empty(),
-            "no object, no replies"
-        );
+        assert!(row(&restored).replies.is_empty(), "no object, no replies");
         let ink = entity(
             "b",
             2,
             Kind::Shape,
             json!({"tool": "draw", "strokeColor": "#e11d48", "strokeWidth": 2.5, "fill": "#fde047", "readOnly": true}),
         );
-        let found = row(&ink, 1);
+        let found = row(&ink);
         assert_eq!(found.kind, "annotations.freehandLineLabel");
         assert!(!found.deletable && !found.selected(None));
         let style = found.shape_style.as_ref().expect("shape style preview");
@@ -1786,63 +1791,39 @@ mod tests {
     }
 
     #[test]
-    fn ed38_comments_order_by_page_creation_time_then_source_order() {
-        let p2_early = row(
-            &entity(
+    fn comments_order_by_page_creation_time_then_pdf_reference() {
+        let saved = |id, page, reference: &str, fields| {
+            let mut annotation = entity(id, page, Kind::Note, fields);
+            annotation.identity.pdf_ref = Some(reference.into());
+            row(&annotation)
+        };
+        let mut rows = [
+            saved(
                 "p2-early",
                 1,
-                Kind::Note,
-                json!({"contents": "p2", "createdAt": "2026-01-01T08:00:00Z"}),
+                "7 0 R",
+                json!({"createdAt": "2026-01-01T08:00:00Z"}),
             ),
-            0,
-        );
-        let p1_late = row(
-            &entity(
+            saved(
                 "p1-late",
                 0,
-                Kind::Note,
-                json!({"contents": "late", "createdAt": "2026-01-02T12:00:00Z"}),
+                "3 0 R",
+                json!({"createdAt": "2026-01-02T12:00:00Z"}),
             ),
-            1,
-        );
-        let p1_early_second = row(
-            &entity(
+            saved("p1-m-only", 0, "4 0 R", json!({"M": "D:20260101120000Z"})),
+            saved(
                 "p1-early-2",
                 0,
-                Kind::Note,
-                json!({"contents": "early2", "creationDate": "D:20260101090000Z"}),
+                "9 0 R",
+                json!({"creationDate": "D:20260101090000Z"}),
             ),
-            3,
-        );
-        let p1_early_first = row(
-            &entity(
+            saved(
                 "p1-early-1",
                 0,
-                Kind::Note,
-                json!({"contents": "early1", "createdAt": "2026-01-01T09:00:00Z"}),
+                "8 0 R",
+                json!({"createdAt": "2026-01-01T09:00:00Z"}),
             ),
-            2,
-        );
-        let p1_undated = row(
-            &entity("p1-undated", 0, Kind::Note, json!({"contents": "none"})),
-            4,
-        );
-        let p1_m_only = row(
-            &entity(
-                "p1-m-only",
-                0,
-                Kind::Note,
-                json!({"contents": "pdf-m", "M": "D:20260101120000Z"}),
-            ),
-            5,
-        );
-        let mut rows = [
-            p2_early,
-            p1_late,
-            p1_m_only,
-            p1_early_second,
-            p1_early_first,
-            p1_undated,
+            saved("p1-undated", 0, "10 0 R", json!({})),
         ];
         rows.sort_by(compare_rows);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
@@ -1856,7 +1837,7 @@ mod tests {
                 "p1-late",
                 "p2-early"
             ],
-            "orders by page, then creation time (unknown = 0), then source order"
+            "orders by page, then creation time (unknown = 0), then its PDF reference or annotation ID"
         );
     }
 
@@ -1875,7 +1856,7 @@ mod tests {
     fn annotation_highlights_follow_the_filter_for_final_sigma_and_expanded_letters() {
         let text = "İXabcX · ΟΔΟΣ · İİ";
         let note = entity("note", 0, Kind::Note, json!({"contents": text}));
-        let found = row(&note, 0);
+        let found = row(&note);
         for (query, expected) in [
             ("οδος", vec!["ΟΔΟΣ"]),
             ("x", vec!["X", "X"]),

@@ -225,7 +225,7 @@ impl Viewer {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
-            .pb(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
+            .py(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(tools)
             .child(
                 div()
@@ -273,7 +273,11 @@ impl Viewer {
         for chunk in PANEL_TOOLS.chunks(cols) {
             let mut row = div().flex().items_center().gap(px(grid_gap)).w_full();
             for &(id, tool, label_key, icon) in chunk {
-                let is_active = current_tool == tool;
+                let is_active = if let Some(tool) = tool {
+                    current_tool == Some(tool)
+                } else {
+                    current_tool.is_none() && self.editor.annotation_select
+                };
                 let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
                 let entity = cx.entity();
@@ -301,6 +305,7 @@ impl Viewer {
                                     viewer.drag = None;
                                     viewer.area_armed = false;
                                     viewer.editor.disarm();
+                                    viewer.editor.annotation_select = true;
                                     viewer.record(json!({"event": "tool", "tool": "None"}));
                                     cx.notify();
                                 }
@@ -385,7 +390,12 @@ impl Viewer {
             }),
         );
 
-        let mut whiteboard_actions = div().flex().flex_wrap().items_center().gap_1();
+        let mut whiteboard_actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::SPACE_XS * scale))
+            .ml(px(-tokens::SPACE_SM * scale));
         whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
             "annotation-new-whiteboard",
             "ph:chalkboard-simple",
@@ -423,7 +433,7 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(1.0 * scale))
+                    .px(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
                     .child(keep_active_row)
                     .child(pen_tablet_row)
                     .child(whiteboard_actions),
@@ -445,7 +455,7 @@ impl Viewer {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
         let box_size = px(tokens::ICON_SIZE_XS * scale);
-        let check_size = px(tokens::CONTROL_ICON_2XS * scale);
+        let check_size = px(tokens::CONTROL_ICON_XS * scale);
         let unchecked_border: Hsla = gpui::rgba(palette.border_accented).into();
         div()
             .id(id)
@@ -460,10 +470,10 @@ impl Viewer {
             .when_some(tooltip_text, |el, tip| el.app_tooltip(tip, ""))
             .flex()
             .items_center()
-            .gap(px(tokens::SPACE_XL * scale))
+            .gap(px(tokens::SPACE_3XL * scale))
             .min_w_0()
-            .px(px(2.0 * scale))
-            .py(px(1.0 * scale))
+            .min_h(px(tokens::CONTROL_ICON_SM * scale))
+            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
             .rounded_sm()
             .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE * scale))
             .font_weight(FontWeight::MEDIUM)
@@ -527,11 +537,11 @@ impl Viewer {
             .aria_label(label.clone())
             .flex()
             .items_center()
-            .gap(px(tokens::SPACE_MD * scale))
-            .px(px(2.0 * scale))
-            .py(px(2.0 * scale))
+            .gap(px(tokens::SPACE_SM * scale))
+            .px(px(tokens::SPACE_3XL * scale))
+            .h(px(tokens::CONTROL_HEIGHT_XS * scale))
             .rounded(px(tokens::CONTROL_RADIUS * scale))
-            .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE * scale))
+            .text_size(px(tokens::FONT_SIZE_XS * scale))
             .font_weight(FontWeight::MEDIUM)
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
