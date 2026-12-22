@@ -704,7 +704,10 @@ impl Viewer {
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                 .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
+                .when(
+                    !disabled && id != "start-rail-combine",
+                    crate::ui::navigation_cursor,
+                )
                 .when(is_active, |d| {
                     d.bg(theme.selected).text_color(theme.primary)
                 })
@@ -959,7 +962,6 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme.hover))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -1009,7 +1011,7 @@ impl Viewer {
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.primary)
                     .underline()
-                    .cursor_pointer()
+                    .map(crate::ui::navigation_cursor)
                     .hover(move |s| s.text_color(primary_hover))
                     .child(label)
             };
@@ -1145,7 +1147,7 @@ impl Viewer {
                                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
-                                        .cursor_pointer()
+                                        .map(crate::ui::navigation_cursor)
                                         .hover(move |s| s.bg(theme.hover))
                                         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
@@ -1551,7 +1553,6 @@ impl Viewer {
                         .bg(gpui::rgb(hex_val))
                         .border_1()
                         .border_color(rgba(ring))
-                        .cursor_pointer()
                         // Stable's 2px surface gap and 2px primary ring.
                         .when(selected || focused, |d| {
                             d.child(
@@ -1833,7 +1834,6 @@ impl Viewer {
                 if enabled {
                     btn = btn
                         .keyboard_control(theme)
-                        .cursor_pointer()
                         .hover(move |s| {
                             if primary {
                                 s.bg(primary_hover).border_color(primary_hover)
@@ -2042,7 +2042,6 @@ impl Viewer {
                 .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover))
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default()

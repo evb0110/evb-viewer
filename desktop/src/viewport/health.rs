@@ -160,6 +160,7 @@ impl Viewer {
             let retry = settings.strings.text("common.retry").to_owned();
             let mut notice = div()
                 .id(("retry-page", page as usize))
+                .cursor_default()
                 .role(Role::Button)
                 .aria_label(format!("{message}. {retry}"))
                 .keyboard_control(theme)
@@ -177,7 +178,6 @@ impl Viewer {
                 .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.strong)
-                .cursor_pointer()
                 .child(message)
                 .child(div().text_color(theme.primary).child(retry))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {

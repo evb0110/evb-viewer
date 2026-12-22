@@ -1246,8 +1246,7 @@ impl Viewer {
                                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                         })
                         .when(!disabled, |s| {
-                            s.cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected).text_color(theme.primary))
+                            s.hover(move |s| s.bg(theme.selected).text_color(theme.primary))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, _| {

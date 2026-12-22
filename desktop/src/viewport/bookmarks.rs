@@ -2422,9 +2422,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| {
-                    b.cursor_pointer().hover(move |s| s.bg(theme.selected))
-                })
+                .when(enabled, |b| b.hover(move |s| s.bg(theme.selected)))
                 .child(strings.text(key).to_owned())
         };
         let has_selection = !chosen.is_empty();
@@ -2728,7 +2726,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -2773,7 +2771,7 @@ impl Viewer {
                                 .text_size(gpui::rems(0.8125))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
-                                .when(drag_source.is_none(), |d| d.cursor_pointer())
+                                .when(drag_source.is_none(), crate::ui::navigation_cursor)
                                 // A chosen row keeps its fill under the pointer.
                                 .when(!(on && edit_mode), |d| d.hover(move |s| s.bg(theme.hover)))
                                 .when(is_dragging, |d| d.opacity(0.55))
@@ -2940,7 +2938,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .when(!always_visible, |d| {
                                         d.opacity(0.0)
                                             .group_hover(row_group.clone(), |s| s.opacity(1.0))

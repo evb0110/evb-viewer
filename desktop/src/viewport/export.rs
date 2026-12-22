@@ -618,7 +618,6 @@ impl Viewer {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.primary)
                     .whitespace_nowrap()
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.primary.opacity(0.15)))
                     .aria_label(SharedString::from(action_label.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

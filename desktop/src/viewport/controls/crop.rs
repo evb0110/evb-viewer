@@ -981,7 +981,6 @@ impl Viewer {
                                 .text_size(pad(tokens::FONT_SIZE_SM))
                                 .line_height(relative(tokens::LINE_HEIGHT_SM))
                                 .text_color(theme.text)
-                                .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                     window.prevent_default();
                                     window.focus(&focus_handle, cx);

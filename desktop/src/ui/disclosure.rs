@@ -204,9 +204,7 @@ impl RenderOnce for Disclosure {
                 el.opacity(OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
-            .when(!disabled, |el| {
-                el.cursor_pointer().hover(move |st| st.text_color(hover_fg))
-            })
+            .when(!disabled, |el| el.hover(move |st| st.text_color(hover_fg)))
             .when(focused && !disabled, |el| {
                 el.shadow(vec![
                     BoxShadow::new(px(0.), px(0.), theme.primary)

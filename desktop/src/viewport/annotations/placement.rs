@@ -132,7 +132,7 @@ impl Viewer {
                         .role(Role::Button)
                         .aria_label(label.clone())
                         .keyboard_control(theme)
-                        .cursor_pointer()
+                        .cursor_default()
                         .rounded_full()
                         .border_1()
                         .border_color(if apply { theme.primary } else { theme.border })

@@ -344,7 +344,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                             el.bg(rgba(palette.bg_elevated)).text_color(theme.muted)
                         })
                 })
-                .when(!item_disabled, |el| el.cursor_pointer())
                 .when(!is_selected && !item_disabled, |el| {
                     let hover_fg = theme.text;
                     if is_tabs {

@@ -742,8 +742,7 @@ impl Viewer {
                     .text_color(nr_fg)
                     .whitespace_nowrap()
                     .when(!busy, |el| {
-                        el.cursor_pointer()
-                            .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                        el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
@@ -1056,7 +1055,7 @@ impl Viewer {
                                 .focus_visible(move |st| {
                                     st.opacity(1.0).border_color(theme_copy.primary)
                                 })
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, cx| {
@@ -1097,7 +1096,7 @@ impl Viewer {
                         .h(item.bounds.size.height + px(SCAN_RAIL_LABEL_HEIGHT))
                         .flex()
                         .flex_col()
-                        .cursor_pointer()
+                        .map(crate::ui::navigation_cursor)
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default()
                         })
@@ -1128,7 +1127,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_xs()
                                             .text_color(theme.error)
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|_, _: &MouseDownEvent, _, cx| {

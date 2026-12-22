@@ -692,13 +692,12 @@ impl Viewer {
                 btn.opacity(ui::tokens::OPACITY_DISABLED)
             })
             .when(target_valid, |btn| {
-                btn.cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.apply_sidebar_numbering(cx);
-                    }))
+                btn.on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.apply_sidebar_numbering(cx);
+                }))
             })
             .child(apply_label);
 
@@ -740,7 +739,6 @@ impl Viewer {
                             .flex_none()
                             .text_xs()
                             .text_color(theme.primary)
-                            .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })

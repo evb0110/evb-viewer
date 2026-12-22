@@ -1670,7 +1670,6 @@ impl Viewer {
             reset_button = if can_reset {
                 reset_button
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Reset, window, cx);
@@ -1727,7 +1726,6 @@ impl Viewer {
                 .text_size(px(tokens::FONT_SIZE_XS * scale))
                 .text_color(theme.text)
                 .whitespace_nowrap()
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.elevated))
                 .when(selected_tool == Some(Tool::Copy), |el| {
                     el.shadow(keyboard_focus_ring(theme))
@@ -1786,7 +1784,6 @@ impl Viewer {
             export_button = if can_export {
                 export_button
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::ExportDocx, window, cx);
@@ -1903,7 +1900,6 @@ impl Viewer {
                 apply_button = if !locked {
                     apply_button
                         .keyboard_control(theme)
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.elevated))
                         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.review_activate(Tool::Apply, window, cx);

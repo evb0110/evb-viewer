@@ -386,9 +386,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 inset: true,
                             }])
                         })
-                        .when(!disabled, |el| {
-                            el.cursor_pointer().hover(move |s| s.bg(subtle_hover))
-                        })
+                        .when(!disabled, |el| el.hover(move |s| s.bg(subtle_hover)))
                 },
                 |el| {
                     el.when(!self.fit_content, |el| el.w_full())
@@ -425,9 +423,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 inset: false,
                             }])
                         })
-                        .when(!disabled, |el| {
-                            el.cursor_pointer().hover(move |s| s.bg(elevated))
-                        })
+                        .when(!disabled, |el| el.hover(move |s| s.bg(elevated)))
                 },
             )
             .when(disabled, |el| {
@@ -669,7 +665,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .when(opt_disabled, |el| el.opacity(OPACITY_DISABLED))
                     .when(!opt_disabled, |el| {
                         let hover_bg = theme.accent_soft;
-                        el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                        el.hover(move |s| s.bg(hover_bg))
                     })
                     .on_hover(move |entered, _, cx| {
                         if *entered && !opt_disabled {

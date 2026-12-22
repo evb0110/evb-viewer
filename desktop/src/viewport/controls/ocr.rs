@@ -977,7 +977,6 @@ impl Viewer {
             .py(pad(tokens::SPACE_3XL))
             .border_t_1()
             .border_color(theme.border)
-            .cursor_pointer()
             .hover(move |s| s.bg(theme.hover))
             .when(selected, |s| {
                 s.aria_active_descendant().shadow(inset_focus_ring(
@@ -1708,7 +1707,6 @@ impl Viewer {
                                     .rounded(pad(tokens::CONTROL_RADIUS))
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .text_color(theme.muted)
-                                    .cursor_pointer()
                                     .hover(move |s| s.bg(theme.hover).text_color(theme.strong))
                                     .when(promote_selected, |s| {
                                         s.aria_active_descendant().shadow(inset_focus_ring(

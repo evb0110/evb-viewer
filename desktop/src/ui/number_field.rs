@@ -802,8 +802,7 @@ impl RenderOnce for NumberFieldElement {
                 .text_color(icon_color)
                 .when(btn_disabled, |el| el.opacity(OPACITY_DISABLED))
                 .when(!btn_disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                    el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                 })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();
