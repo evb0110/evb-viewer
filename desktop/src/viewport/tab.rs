@@ -958,14 +958,24 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
-    pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
+    pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();
+        let owner = shared.read(cx);
+        let current = self.tab.generation == owner.generation;
+        let mut view = self.capture_view(false);
+        if !current && let Ok(Some(map)) = owner.moves_since(self.tab.generation) {
+            Self::follow(&mut view, &map);
+        }
         Some(TabSeed {
-            initial: self.opened_clone().map(Ok),
+            initial: current.then(|| self.opened_clone()).flatten().map(Ok),
             shared: Some(shared),
-            view: Some(self.capture_view(false)),
-            stand_ins: self.clone_visible_stand_ins(),
-            preview_seed: self.clone_preview_seed(),
+            view: Some(view),
+            stand_ins: if current {
+                self.clone_visible_stand_ins()
+            } else {
+                Vec::new()
+            },
+            preview_seed: current.then(|| self.clone_preview_seed()).flatten(),
             ..TabSeed::default()
         })
     }
@@ -3393,6 +3403,24 @@ pub(super) mod tests {
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved.clone(), cx)));
         cx.run_until_parked();
         assert_eq!(selected(&a, cx), [3, 4], "Redo");
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_stale_split_opens_at_the_moved_page(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "stale-split");
+        cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            let a = linked.a.clone();
+            let shared = linked.shared.clone();
+            a.update(cx, |viewer, _| viewer.page = 2);
+            let moved = crate::history::pages::PageMap::move_pages(4, &[1], 4).unwrap();
+            shared.update(cx, |shared, cx| shared.commit_moved(moved, cx));
+            let seed = a.read(cx).linked_seed(cx).unwrap();
+            assert!(seed.initial.is_none());
+            assert_eq!(seed.view.unwrap().page, 4);
+        });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
     }
