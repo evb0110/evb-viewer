@@ -195,7 +195,11 @@ pub struct Export {
 }
 
 pub enum Outcome {
-    Saved { paths: Vec<PathBuf>, omitted: bool },
+    Saved {
+        paths: Vec<PathBuf>,
+        omitted: bool,
+        dpi_clamped: Option<(u32, u32)>,
+    },
     Cancelled,
     Warning(String),
 }
@@ -268,7 +272,7 @@ impl Export {
                 "pdfStrategy": self.conversion.pdf_strategy(),
                 "subsample": self.conversion.subsample(),
                 "reportSourceText":true, "preserveBookmarks":self.bookmarks,
-                "maxOutputBytes":i32::MAX, "pageNumbers":self.pages, "resumable":false
+                "maxOutputBytes":9_999_999_999_u64, "pageNumbers":self.pages, "resumable":false
             }}),
             _ => json!({"kind":"image-export","options":{
                 "source": if djvu {"djvu"} else {"pdf"}, "desktop":true, "pageNumbers":self.pages,
@@ -331,11 +335,17 @@ impl Export {
                     .ok_or_else(|| Error::new("output", "Missing source text status"))?;
                 output = optimize(source.owner, output, count, stop)?;
             }
+            let dpi_clamped = report.get("dpiClamped").and_then(|limit| {
+                Some((
+                    u32::try_from(limit["requestedDpi"].as_u64()?).ok()?,
+                    u32::try_from(limit["usedDpi"].as_u64()?).ok()?,
+                ))
+            });
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((destination, output, parts, omitted))
+            Ok((destination, output, parts, omitted, dpi_clamped))
         })();
-        let (destination, output, parts, omitted) = match prepared {
+        let (destination, output, parts, omitted, dpi_clamped) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
             Err(error) => {
@@ -350,7 +360,11 @@ impl Export {
         match destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
         }) {
-            Ok(paths) => Outcome::Saved { paths, omitted },
+            Ok(paths) => Outcome::Saved {
+                paths,
+                omitted,
+                dpi_clamped,
+            },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
             Err(failure) => Outcome::Warning(failure.notice(strings)),
         }

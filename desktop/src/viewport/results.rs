@@ -6,15 +6,19 @@ use super::{Viewer, find::Found};
 use crate::{
     search::{self, Hit},
     shell::{catalog::Strings, settings::Settings, theme::Theme},
-    ui::tokens,
+    ui::{tokens, tooltip::TooltipExt as _},
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, HighlightStyle,
-    Hsla, IntoElement, MouseButton, Role, StyledText, Transformation, div, percentage, prelude::*,
-    px, rgba, svg,
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Entity, FontWeight,
+    HighlightStyle, Hsla, IntoElement, MouseButton, Role, SharedString, StyledText, Transformation,
+    canvas, div, percentage, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, ops::Range, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+    time::Duration,
+};
 use unicode_bidi::{BidiClass, bidi_class};
 
 /// `--app-search-virtual-group-row-height` and `--app-search-virtual-row-height`.
@@ -95,9 +99,18 @@ fn preview_element(
     highlight: Hsla,
     theme: Theme,
     scale: f32,
+    viewer: Entity<Viewer>,
+    ordinal: usize,
+    cut: &HashSet<String>,
 ) -> impl IntoElement {
     let (text, matched) = preview(excerpt);
+    let key = format!("hit-{ordinal}");
+    let tip = cut.contains(&key).then(|| text.clone());
     let block = div()
+        .id(("search-excerpt", ordinal))
+        .debug_selector(move || format!("search-excerpt-{ordinal}"))
+        .relative()
+        .when_some(tip, |block, tip| block.app_tooltip(tip, ""))
         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
         .line_height(px(18. * scale))
         .text_color(theme.text);
@@ -110,7 +123,13 @@ fn preview_element(
     {
         let before = text[..matched.start].trim_end();
         let after = text[matched.end..].trim_start();
+        let hit = &text[matched.clone()];
+        let parts = [before, hit, after]
+            .into_iter()
+            .map(|part| (SharedString::from(part.to_owned()), 0..0))
+            .collect();
         return block
+            .child(cut_probe(viewer, key, parts, 1))
             .when(!before.is_empty(), |d| {
                 d.child(
                     div()
@@ -133,7 +152,9 @@ fn preview_element(
                 d.child(div().truncate().child(after.to_owned()))
             });
     }
+    let parts = vec![(SharedString::from(text.clone()), matched.clone())];
     block
+        .child(cut_probe(viewer, key, parts, 3))
         .whitespace_normal()
         .line_clamp(3)
         .text_ellipsis()
@@ -145,6 +166,94 @@ fn preview_element(
                 ..Default::default()
             },
         )]))
+}
+
+/// Stable's warning about a search that could not see the whole document.
+fn incomplete_text(coverage: search::Coverage, strings: &Strings) -> Option<String> {
+    let fill = |key: &'static str| {
+        strings
+            .text(key)
+            .replace("{processed}", &coverage.pages_scanned.to_string())
+            .replace("{total}", &coverage.page_count.to_string())
+            .replace("{nextPage}", &(coverage.pages_scanned + 1).to_string())
+    };
+    let limit = coverage.truncated.then(|| {
+        [
+            fill("searchResults.incompleteCoverage"),
+            fill("searchResults.incompleteCoverageHint"),
+        ]
+        .join(" ")
+    });
+    let unread = coverage
+        .incomplete_text
+        .then(|| fill("searchResults.incompleteText"));
+    let text: Vec<String> = limit.into_iter().chain(unread).collect();
+    (!text.is_empty()).then(|| text.join(" "))
+}
+
+/// Measures the text its parent paints, where the parent's font and width are
+/// known, and records under `key` whether any part needs more than `lines`.
+/// The bytes of a part in its range are bold.
+fn cut_probe(
+    viewer: Entity<Viewer>,
+    key: String,
+    parts: Vec<(SharedString, Range<usize>)>,
+    lines: usize,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let style = window.text_style();
+            let size = style.font_size.to_pixels(window.rem_size());
+            let cut = parts.iter().any(|(text, bold)| {
+                let plain = style.to_run(text.len());
+                let mut runs = Vec::with_capacity(3);
+                for (len, heavy) in [
+                    (bold.start, false),
+                    (bold.len(), true),
+                    (text.len() - bold.end, false),
+                ] {
+                    let mut run = plain.clone();
+                    run.len = len;
+                    if heavy {
+                        run.font.weight = FontWeight::BOLD;
+                    }
+                    if len > 0 {
+                        runs.push(run);
+                    }
+                }
+                let text_system = window.text_system();
+                if lines == 1 {
+                    let line = text_system.shape_line(text.clone(), size, &runs, None);
+                    return line.width > bounds.size.width + px(0.5);
+                }
+                text_system
+                    .shape_text(text.clone(), size, &runs, Some(bounds.size.width), None)
+                    .is_ok_and(|wrapped| {
+                        let painted: usize = wrapped
+                            .iter()
+                            .map(|line| line.wrap_boundaries().len() + 1)
+                            .sum();
+                        painted > lines
+                    })
+            });
+            viewer.update(cx, |viewer, _| {
+                let Some(found) = viewer.found_mut() else {
+                    return;
+                };
+                let changed = if cut {
+                    found.cut.insert(key)
+                } else {
+                    found.cut.remove(&key)
+                };
+                if changed {
+                    window.request_animation_frame();
+                }
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// `DocumentPanelEmptyState.vue`.
@@ -223,21 +332,27 @@ impl Viewer {
                 strings.text("searchResults.enterSearchHint").to_owned(),
             );
         };
-        if !found.searching {
-            if let Some(error) = &found.error {
-                return empty(
-                    "ph:warning",
-                    strings.text("searchResults.error"),
-                    error.clone(),
-                );
-            }
-            if found.results.is_empty() {
-                return empty(
-                    "ph:magnifying-glass",
-                    strings.text("searchResults.noResults"),
-                    strings.text("searchResults.noResultsHint").to_owned(),
-                );
-            }
+        if !found.searching
+            && let Some(error) = &found.error
+        {
+            return empty(
+                "ph:warning",
+                strings.text("searchResults.error"),
+                error.clone(),
+            );
+        }
+        // Stable says this only once the search is over.
+        let incomplete = found
+            .coverage
+            .filter(|_| !found.searching)
+            .and_then(|coverage| incomplete_text(coverage, &strings));
+        if !found.searching && found.results.is_empty() {
+            return empty(
+                "ph:magnifying-glass",
+                strings.text("searchResults.noResults"),
+                incomplete
+                    .unwrap_or_else(|| strings.text("searchResults.noResultsHint").to_owned()),
+            );
         }
 
         let summary = if found.searching && found.results.is_empty() {
@@ -252,13 +367,14 @@ impl Viewer {
             )
         };
         let progress = found.progress.filter(|_| found.searching);
-        let caption = |text: String| {
+        let caption = |text: String, color: Hsla| {
             div()
                 .flex_none()
                 .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .py(px(tokens::SPACE_2XL * scale))
                 .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
-                .text_color(theme.dimmed)
+                .text_color(color)
+                .whitespace_normal()
                 .child(text)
         };
         // Known with the first matches, so it never pushes the list down later.
@@ -282,7 +398,25 @@ impl Viewer {
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .text_size(px(tokens::TEXT_SIZE_META * scale))
             .text_color(theme.muted)
-            .child(div().flex_1().min_w_0().truncate().child(summary))
+            .child(
+                div()
+                    .id("search-summary")
+                    .debug_selector(|| "search-summary".into())
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(found.cut.contains("summary"), |d| {
+                        d.app_tooltip(summary.clone(), "")
+                    })
+                    .child(cut_probe(
+                        cx.entity(),
+                        "summary".into(),
+                        vec![(summary.clone().into(), 0..0)],
+                        1,
+                    ))
+                    .child(summary),
+            )
             .when(found.searching, |header| {
                 header.child(
                     svg()
@@ -319,7 +453,19 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(header)
-                .when_some(range, |panel, range| panel.child(caption(range)))
+                .when_some(range, |panel, range| {
+                    panel.child(caption(range, theme.dimmed))
+                })
+                .when_some(incomplete, |panel, text| {
+                    panel.child(
+                        div()
+                            .id("search-incomplete")
+                            .role(Role::Status)
+                            .aria_label(text.clone())
+                            .debug_selector(|| "search-incomplete".into())
+                            .child(caption(text, theme.muted)),
+                    )
+                })
                 // Kept in place when idle, so finishing does not lift the list.
                 .child(
                     div()
@@ -489,7 +635,25 @@ impl Viewer {
                     .flex_none()
                     .text_color(theme.dimmed),
             )
-            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child({
+                let key = format!("page-{page}");
+                div()
+                    .id(("search-page-label", page as usize))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(found.cut.contains(&key), |d| {
+                        d.app_tooltip(title.clone(), "")
+                    })
+                    .child(cut_probe(
+                        cx.entity(),
+                        key,
+                        vec![(title.clone().into(), 0..0)],
+                        1,
+                    ))
+                    .child(title)
+            })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if let Some(focus) = &list_focus {
                     window.focus(focus, cx);
@@ -573,7 +737,15 @@ impl Viewer {
                     .text_color(if current { theme.primary } else { theme.muted })
                     .child(title),
             )
-            .child(preview_element(&hit.excerpt, highlight, theme, scale))
+            .child(preview_element(
+                &hit.excerpt,
+                highlight,
+                theme,
+                scale,
+                cx.entity(),
+                ordinal,
+                &found.cut,
+            ))
             // The list takes the keys after a click.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if let Some(focus) = &focused {
@@ -645,8 +817,8 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Row, preview, rows};
-    use crate::{search::Excerpt, viewport::Viewer};
+    use super::{Hit, Row, incomplete_text, preview, rows};
+    use crate::{search::Excerpt, shell::settings::Settings, viewport::Viewer};
     use gpui::{Entity, VisualTestContext, px};
     use std::collections::BTreeSet;
 
@@ -773,6 +945,65 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.select_match(1, cx)));
         cx.run_until_parked();
         assert_eq!(state(cx), (Some(1), None, BTreeSet::new()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_partial_index_is_said_with_and_without_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-partial", cx);
+        panel(&view, cx);
+        assert!(cx.debug_bounds("search-incomplete").is_none());
+        let coverage = crate::search::Coverage {
+            page_count: 2000,
+            pages_scanned: 1200,
+            truncated: true,
+            incomplete_text: true,
+        };
+        let strings = cx.update(|_, cx| cx.global::<Settings>().active.strings.clone());
+        assert_eq!(
+            incomplete_text(coverage, &strings).unwrap(),
+            "Only 1200 of 2000 pages were searched because the text index reached its size \
+             limit. To continue, extract pages 1201\u{2013}2000 into a new PDF and search it. \
+             Some text could not be read. Search results may be incomplete."
+        );
+        let show = |cx: &mut VisualTestContext, searching: bool| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let found = viewer.found_mut().unwrap();
+                    found.coverage = Some(coverage);
+                    found.searching = searching;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        // Not while the search still runs.
+        show(cx, true);
+        assert!(cx.debug_bounds("search-incomplete").is_none());
+        show(cx, false);
+        let warning = cx.debug_bounds("search-incomplete").expect("the warning");
+        let list = cx.debug_bounds("search-results-rows").unwrap();
+        assert!(warning.bottom() <= list.top());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn only_cut_off_texts_are_offered_whole(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-cut", cx);
+        panel(&view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let found = viewer.found_mut().unwrap();
+                found.results[1].excerpt.after = " and much more".repeat(60);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let cut = cx.update(|_, cx| view.read(cx).found().unwrap().cut.clone());
+        assert!(cut.contains("hit-1"), "{cut:?}");
+        assert!(!cut.contains("hit-0") && !cut.contains("page-1"), "{cut:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

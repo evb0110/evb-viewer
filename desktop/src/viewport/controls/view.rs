@@ -1716,13 +1716,14 @@ impl Viewer {
                 format!("{message}  \u{2068}{file}\u{2069}")
             };
             let details = path.as_ref().map(|p| p.display().to_string());
-            let mut item = ToastItem::new(
-                format!("viewer-error-{tab_id}"),
-                ToastTone::Error,
-                title.clone(),
-            )
-            .lifetime(ToastLifetime::Failure);
-            if let Some(details) = details {
+            let id = format!("viewer-error-{tab_id}");
+            let mut item = ToastItem::new(id.clone(), ToastTone::Error, title.clone())
+                .lifetime(ToastLifetime::Failure);
+            // Stable tells a gone Recent file as a titled warning, not as a failure.
+            if *key == "errors.recent.notFoundDescription" {
+                let heading = text(cx, "errors.recent.notFoundTitle");
+                item = ToastItem::new(id, ToastTone::Warning, heading).description(title);
+            } else if let Some(details) = details {
                 let copy = format!("{title}\n{details}");
                 item = item.details(details).copy_text(copy);
             }

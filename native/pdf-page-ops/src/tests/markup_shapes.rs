@@ -1990,9 +1990,9 @@ fn rejects_text_markup_geometry_budget_during_deserialization() {
         .err()
         .expect("the mutation-wide geometry budget must reject one item over");
 
-    assert!(error
-        .to_string()
-        .contains("text-markup geometry exceeds the 512-item admission ceiling"));
+    assert!(error.to_string().contains(&format!(
+        "text-markup geometry exceeds the {MAX_MARKUP_GEOMETRY_ITEMS}-item admission ceiling"
+    )));
 }
 
 #[test]

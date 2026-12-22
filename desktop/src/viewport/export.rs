@@ -807,7 +807,11 @@ impl Viewer {
                     output::Outcome::Cancelled => Err("The export was cancelled.".into()),
                 });
                 let (outcome, notice, reveal) = match result {
-                    output::Outcome::Saved { paths, omitted } => {
+                    output::Outcome::Saved {
+                        paths,
+                        omitted,
+                        dpi_clamped,
+                    } => {
                         let first = paths.first().cloned();
                         let title = strings.text(match format {
                             output::Format::MultipageTiff => "export.successTiff",
@@ -832,7 +836,13 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("djvu.sourceTextOmitted"));
                         }
-                        ("saved", Some((summary, omitted, None)), first)
+                        if let Some((requested, used)) = dpi_clamped {
+                            summary.push_str(&format!(
+                                " · Exported at {used} DPI (lowered from {requested} DPI)"
+                            ));
+                        }
+                        let warn = omitted || dpi_clamped.is_some();
+                        ("saved", Some((summary, warn, None)), first)
                     }
                     output::Outcome::Warning(message) => {
                         let retry = match format {
