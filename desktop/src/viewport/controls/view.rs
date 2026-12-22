@@ -4485,6 +4485,7 @@ mod tests {
                 .expect("cancelled print toast");
             assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
         });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
