@@ -1317,6 +1317,7 @@ mod tests {
 
         // Point #4: `touch` / atomic-rename with IDENTICAL content changes mtime/inode
         // without changing content -> must update disk_stamp quietly with NO banner.
+        #[cfg(unix)]
         let initial_stamp = cx.read(|cx| shared.read(cx).disk_stamp().cloned().unwrap());
         let same_tmp = dir.join("same-content.tmp");
         fs::write(&same_tmp, &original_bytes).unwrap();
