@@ -109,6 +109,16 @@ enum State {
     Notice(&'static str, String, Option<&'static str>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Preparing,
+    Rendering,
+    Assembling,
+    CompressingImages,
+    Optimizing,
+    Validating,
+}
+
 struct Run {
     stop: Stop,
     done: u32,
@@ -126,11 +136,35 @@ impl Run {
         }
     }
 
+    // The optimization engine reports two ticks per page followed by four closing ticks.
+    fn stage(&self) -> Stage {
+        let Some(page_ticks) = self.total.checked_sub(4) else {
+            return Stage::Preparing;
+        };
+        match self.done.saturating_sub(page_ticks) {
+            0 if self.done == 0 || !self.done.is_multiple_of(2) => Stage::Rendering,
+            0 => Stage::Assembling,
+            1 => Stage::CompressingImages,
+            2 => Stage::Optimizing,
+            _ => Stage::Validating,
+        }
+    }
+
     fn percent(&self) -> i64 {
-        (u64::from(self.done) * 100)
-            .checked_div(u64::from(self.total))
-            .unwrap_or(0)
-            .min(99) as i64
+        match self.stage() {
+            Stage::Preparing => 0,
+            Stage::Rendering | Stage::Assembling => {
+                let done = u64::from(self.done);
+                let pages = u64::from((self.total - 4) / 2);
+                (20 * (3 * done.div_ceil(2) + done / 2))
+                    .checked_div(pages)
+                    .unwrap_or(0) as i64
+            }
+            Stage::CompressingImages => 80,
+            Stage::Optimizing => 85,
+            Stage::Validating if self.done == self.total => 99,
+            Stage::Validating => 90,
+        }
     }
 }
 
@@ -1162,10 +1196,11 @@ impl Viewer {
                                 if let Some((_, dialog)) = viewer.optimize_dialog()
                                     && let State::Running(run) = &mut dialog.state
                                 {
-                                    if (run.total == 0) != (total == 0) {
+                                    let previous = run.stage();
+                                    (run.done, run.total) = (done, total);
+                                    if run.stage() != previous {
                                         run.stage_started = Instant::now();
                                     }
-                                    (run.done, run.total) = (done, total);
                                     cx.notify();
                                 }
                             });
@@ -1910,10 +1945,15 @@ impl Viewer {
                     let pct = run.percent();
                     let phase = if stopping {
                         "optimizePdf.cancelling"
-                    } else if run.total > 0 {
-                        "optimizePdf.progress.optimizing"
                     } else {
-                        "optimizePdf.progress.preparing"
+                        match run.stage() {
+                            Stage::Preparing => "optimizePdf.progress.preparing",
+                            Stage::Rendering => "optimizePdf.progress.rendering",
+                            Stage::Assembling => "optimizePdf.progress.assembling",
+                            Stage::CompressingImages => "optimizePdf.progress.compressingImages",
+                            Stage::Optimizing => "optimizePdf.progress.optimizing",
+                            Stage::Validating => "optimizePdf.progress.validating",
+                        }
                     };
                     let elapsed = run.stage_started.elapsed().as_secs();
                     let label = div()
@@ -1922,7 +1962,7 @@ impl Viewer {
                         .gap(s(tokens::SPACE_3XL))
                         .child(strings.text(phase).to_owned())
                         .child(div().font(font(tokens::FONT_MONO[0])).child(format!(
-                            "{:02}:{:02}",
+                            "{}:{:02}",
                             elapsed / 60,
                             elapsed % 60
                         )));
@@ -3598,8 +3638,8 @@ mod tests {
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.edit_generation = edit_generation;
                 dialog.state = State::Running(Run {
-                    done: 1,
-                    total: 2,
+                    done: 10,
+                    total: 20,
                     ..Run::new(stop.clone())
                 });
                 viewer.dismiss(window, cx);
