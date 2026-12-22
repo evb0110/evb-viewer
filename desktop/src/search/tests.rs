@@ -796,3 +796,34 @@ fn probe_view_session_replies() {
         }
     }
 }
+
+#[test]
+fn a_page_past_either_limit_ends_the_index() {
+    use super::{MAX_TOTAL_TEXT_BYTES, budgeted};
+    let page = |len: usize| PageText::Text {
+        text: "a".repeat(len),
+        incomplete: false,
+    };
+    let mut total = MAX_TOTAL_TEXT_BYTES - 4;
+    assert_eq!(budgeted(page(4), &mut total), page(4));
+    assert_eq!(budgeted(page(1), &mut total), PageText::OverBudget);
+    assert_eq!(total, MAX_TOTAL_TEXT_BYTES);
+    let mut total = 0;
+    let long = page(text::MAX_PAGE_TEXT_BYTES + 1);
+    assert_eq!(budgeted(long, &mut total), PageText::OverBudget);
+}
+
+#[test]
+fn the_index_answer_carries_what_it_could_not_take() {
+    use super::Window;
+    use serde_json::json;
+    let window: Window = serde_json::from_value(json!({
+        "results": [], "truncated": false, "pageCount": 9,
+        "coverage": {"pageCount": 9, "pagesScanned": 4, "pagesWritten": 4,
+            "truncated": true, "missingTextPageSample": []}
+    }))
+    .unwrap();
+    let coverage = window.coverage.unwrap();
+    assert!(coverage.truncated && !coverage.incomplete_text);
+    assert_eq!((coverage.pages_scanned, coverage.page_count), (4, 9));
+}
