@@ -480,7 +480,11 @@ impl WindowsPlatform {
                         break;
                     }
                     if let Err(err) = device_monitor() {
-                        panic!("Device lost: {err}");
+                        // A driver update can take longer than the monitor's own
+                        // retries. The device stays lost, so the next pass tries again.
+                        log::error!("Device lost: {err:#}");
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        continue;
                     }
                     let Some(all_windows) = all_windows.upgrade() else {
                         break;
