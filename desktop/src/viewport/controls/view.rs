@@ -236,6 +236,7 @@ struct ToolbarLayout {
     file: bool,
     history: bool,
     tasks: bool,
+    compact_tasks: bool,
     interaction: bool,
     fit: bool,
     continuous_scroll: bool,
@@ -271,6 +272,7 @@ impl ToolbarLayout {
             file: width >= 20.0 * em,
             history: width >= 22.0 * em,
             tasks: width >= 28.5 * em,
+            compact_tasks: width < 42.0 * em,
             interaction: width >= 31.0 * em,
             fit: width >= 34.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
@@ -333,6 +335,7 @@ struct TaskTrigger {
     id: &'static str,
     label_key: &'static str,
     icon: Option<&'static str>,
+    compact: bool,
     actions: &'static [Action],
 }
 
@@ -613,7 +616,14 @@ impl Viewer {
             } else {
                 0.0
             };
-        let ordinal_w = (digits.max(3.0) + 0.5) * ch;
+        // Keep enough room for the physical page and an ellipsis when the
+        // printed label shrinks. The parentheses and separating space also
+        // take a character each in the monospace face.
+        let ordinal_w = if show_edges && !ordinal.is_empty() {
+            (ordinal.len() as f32 + 1.0) * ch
+        } else {
+            (digits.max(3.0) + 0.5) * ch
+        };
         let minimum = px(f32::from(layout.page_field_width) * scale).max(px(ordinal_w + fixed_w));
         let preferred = px(current_w + fixed_w).max(minimum);
         let mono = crate::ui::mono_font(cx);
@@ -624,6 +634,11 @@ impl Viewer {
         } else {
             format!("{label}  {shortcut}\n{value}")
         };
+        #[cfg(test)]
+        let label_text =
+            chrome_layout_tests::capture_text("page-label-text", &page, page.clone().into(), cx);
+        #[cfg(not(test))]
+        let label_text = page.clone();
         let display = if let Some(field) = self.controls.page_editor_field().cloned() {
             let focus_field = field.clone();
             let editor = div()
@@ -721,6 +736,7 @@ impl Viewer {
                             .max_w(px(current_w))
                             .flex()
                             .items_baseline()
+                            .debug_selector(|| "page-current-slot".into())
                             .justify_end()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -728,13 +744,15 @@ impl Viewer {
                                 div()
                                     .min_w_0()
                                     .text_ellipsis()
+                                    .debug_selector(|| "page-label-text".into())
                                     .text_color(theme.text)
-                                    .child(page.clone()),
+                                    .child(label_text),
                             )
                             .when(!ordinal.is_empty(), |row| {
                                 row.child(
                                     div()
                                         .flex_none()
+                                        .debug_selector(|| "page-ordinal-text".into())
                                         .text_color(theme.dimmed)
                                         .child(ordinal.clone()),
                                 )
@@ -783,8 +801,12 @@ impl Viewer {
             track_button(display.app_tooltip(tip, ""), "page-navigation", cx)
         };
 
+        let arrows = if show_edges { 4. } else { 2. };
         div()
-            .min_w_0()
+            .min_w(
+                minimum
+                    + px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale)),
+            )
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
@@ -1299,14 +1321,46 @@ impl Viewer {
         if let Some(icon) = trigger.icon
             && let Some(data) = icons::svg(icon)
         {
-            btn = btn.child(svg().data(data).size(px(16.0 * scale)).text_color(ink));
+            btn = btn.child(
+                svg()
+                    .data(data)
+                    .size(px(16.0 * scale))
+                    .flex_none()
+                    .text_color(ink),
+            );
         }
-        btn = btn.child(div().whitespace_nowrap().child(label.clone()));
+        let mut rendered_label = SharedString::from(label.clone());
+        if trigger.compact {
+            // Truncate with the toolbar's font before layout. Intrinsic text
+            // measurement can otherwise leave the full run in the capped box.
+            let style = gpui::TextStyle {
+                font_family: crate::ui::FONT.into(),
+                font_weight: gpui::FontWeight::MEDIUM,
+                ..Default::default()
+            };
+            let run = style.to_run(rendered_label.len());
+            rendered_label = cx
+                .text_system()
+                .line_wrapper(style.font(), px(13. * scale))
+                .truncate_line(
+                    rendered_label,
+                    px(52. * scale),
+                    "…",
+                    &[run],
+                    gpui::TruncateFrom::End,
+                )
+                .0;
+        }
+        #[cfg(test)]
+        let rendered_label =
+            chrome_layout_tests::capture_text(trigger.id, &label, rendered_label, cx);
+        btn = btn.child(div().whitespace_nowrap().child(rendered_label));
         if let Some(data) = icons::svg("ph:caret-down") {
             btn = btn.child(
                 svg()
                     .data(data)
                     .size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
+                    .flex_none()
                     .text_color(theme.muted),
             );
         }
@@ -1376,6 +1430,7 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .h(px((crate::viewport::TOOLBAR * scale).round()))
+            .font_family(crate::ui::FONT)
             .text_size(px(13.0 * scale));
 
         let bar = if !has_document {
@@ -1581,6 +1636,7 @@ impl Viewer {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
                                     icon: layout.fit.then_some("ph:pen-nib"),
+                                    compact: layout.compact_tasks,
                                     actions: super::ANNOTATE_MENU,
                                 },
                                 focus.tool.is_some_and(|tool| {
@@ -1594,6 +1650,7 @@ impl Viewer {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
                                     icon: None,
+                                    compact: layout.compact_tasks,
                                     actions: super::SCAN_OCR_MENU,
                                 },
                                 focus.scan || focus.review,
@@ -3231,6 +3288,10 @@ fn recent_reveal_presentation(
         )
     }
 }
+
+#[cfg(test)]
+#[path = "chrome_layout_tests.rs"]
+mod chrome_layout_tests;
 
 #[cfg(test)]
 mod tests {

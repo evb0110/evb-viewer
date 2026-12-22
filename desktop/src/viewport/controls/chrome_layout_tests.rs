@@ -1,0 +1,587 @@
+use super::*;
+use crate::{
+    history::metadata::LabelRange,
+    page_labels::PageLabels,
+    pilot_edit::NoteDraft,
+    shell::catalog::{LANGUAGES, Strings},
+    viewport::{
+        Zoom,
+        review::tests::{ready_review_page, sample_page},
+        tab::{
+            Panel,
+            tests::{PAGE, editable_tab},
+        },
+    },
+};
+use gpui::{
+    Bounds, Entity, Pixels, Render, TestAppContext, TestDispatcher, VisualTestContext, size,
+};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct TextLayouts(BTreeMap<&'static str, (String, gpui::TextLayout)>);
+
+impl gpui::Global for TextLayouts {}
+
+pub(super) fn capture_text(
+    id: &'static str,
+    original: &str,
+    value: SharedString,
+    cx: &mut App,
+) -> gpui::StyledText {
+    let element = gpui::StyledText::new(value);
+    if cx.has_global::<TextLayouts>() {
+        cx.global_mut::<TextLayouts>()
+            .0
+            .insert(id, (original.to_owned(), element.layout().clone()));
+    }
+    element
+}
+
+struct Bars(Entity<Viewer>);
+
+impl Render for Bars {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width;
+        self.0.update(cx, |viewer, cx| {
+            viewer.buttons.clear();
+            viewer.sidebar_bounds.clear();
+            cx.global_mut::<TextLayouts>().0.clear();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .font_family(crate::ui::FONT)
+                .child(viewer.header(width, window, cx))
+                .child(viewer.status_bar(window, cx))
+                .when(scan_sample(f32::from(width) as i32), |root| {
+                    root.child(viewer.scan_toolbar_element(cx))
+                })
+                .child(
+                    div()
+                        .w(px(240.))
+                        .child(viewer.sidebar_tabs(Panel::Annotations, true, cx)),
+                )
+        })
+    }
+}
+
+fn scan_sample(width: i32) -> bool {
+    matches!(width, 480 | 639 | 640 | 641 | 960 | 1920)
+}
+
+type Failures = BTreeMap<(&'static str, &'static str, &'static str), String>;
+
+fn check_bar(
+    row: &'static str,
+    bounds: Bounds<Pixels>,
+    controls: &[(&'static str, Bounds<Pixels>)],
+    case: &str,
+    failures: &mut Failures,
+) {
+    let tolerance = px(0.5);
+    for (index, &(id, control)) in controls.iter().enumerate() {
+        if control.left() < bounds.left() - tolerance
+            || control.right() > bounds.right() + tolerance
+            || control.top() < bounds.top() - tolerance
+            || control.bottom() > bounds.bottom() + tolerance
+        {
+            failures
+                .entry((row, id, "outside row"))
+                .or_insert_with(|| format!("{case}: {control:?} outside {bounds:?}"));
+        }
+        for &(other, next) in &controls[index + 1..] {
+            if control.right().min(next.right()) - control.left().max(next.left()) > tolerance
+                && control.bottom().min(next.bottom()) - control.top().max(next.top()) > tolerance
+            {
+                failures
+                    .entry((row, id, other))
+                    .or_insert_with(|| format!("{case}: {control:?} overlaps {next:?}"));
+            }
+        }
+    }
+}
+
+fn check_selected(
+    cx: &mut VisualTestContext,
+    row: &'static str,
+    ids: &[&'static str],
+    case: &str,
+    failures: &mut Failures,
+) {
+    let bounds = cx.debug_bounds(row).expect(row);
+    let controls: Vec<_> = ids
+        .iter()
+        .filter_map(|&id| cx.debug_bounds(id).map(|bounds| (id, bounds)))
+        .collect();
+    assert!(!controls.is_empty(), "{row} {case}");
+    check_bar(row, bounds, &controls, case, failures);
+}
+
+#[test]
+fn settled_chrome_controls_fit() {
+    let mut app = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    let (dir, view, cx) = editable_tab("chrome-fit", &mut app);
+    let handle = cx.update(|window, cx| {
+        crate::application::update::test_support::install_mock(
+            crate::application::update::StateSummary::Idle,
+            cx,
+        );
+        cx.set_global(TextLayouts::default());
+        window.replace_root(cx, |_, _| Bars(view.clone()));
+        window.window_handle()
+    });
+    // The default GPUI test platform uses NoopTextSystem. Check that this
+    // window actually has the embedded font and proportional glyph advances.
+    cx.update(|window, cx| {
+        let style = gpui::TextStyle {
+            font_family: crate::ui::FONT.into(),
+            ..Default::default()
+        };
+        assert!(
+            cx.text_system()
+                .all_font_names()
+                .iter()
+                .any(|font| font == crate::ui::FONT)
+        );
+        let measure = |value: &'static str| {
+            window
+                .text_system()
+                .shape_line(value.into(), px(13.), &[style.to_run(value.len())], None)
+                .width
+        };
+        assert!(measure("WWWW") > measure("iiii"));
+    });
+    let original = cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1);
+    let mut dirty = original.clone();
+    let mut note = NoteDraft::sticky(0, PAGE, [50., 50.], "#ffd400").unwrap();
+    note.text = "Synthetic edit".into();
+    dirty.accept_sticky(note).unwrap();
+    let labels = PageLabels::from_ranges(
+        &[LabelRange {
+            start_page: 1,
+            style: Some("D".into()),
+            prefix: "Very long printed folio ".repeat(8),
+            start_number: 1,
+        }],
+        12345,
+    );
+    let mut failures = Failures::new();
+    for (language, &(locale, _)) in LANGUAGES.iter().enumerate() {
+        let strings = Strings::new(language);
+        for scale in [0.9, 1.0, 1.1, 1.25] {
+            // Sweep every width at each scale in English. In other locales,
+            // exercise every transition at 100% and the constrained side of
+            // every transition at the other scales.
+            let english = locale == "en";
+            let mut widths: Vec<_> = if english {
+                (480..=1920)
+                    .step_by(40)
+                    .chain([639, 641, 799, 801])
+                    .collect()
+            } else {
+                vec![480, 1920]
+            };
+            let inset = -reader_toolbar_inner_width(0., scale);
+            for breakpoint in [15., 17., 20., 22., 28.5, 31., 34., 36., 38., 42.]
+                .map(|em| em * tokens::TOOLBAR_CONTROL_SIZE * scale)
+                .into_iter()
+                .chain([520.])
+            {
+                let width = (breakpoint + inset).ceil() as i32;
+                let around = if english || scale == 1.0 {
+                    width - 1..=width + 1
+                } else {
+                    width..=width
+                };
+                widths.extend(around.filter(|w| (480..=1920).contains(w)));
+            }
+            widths.sort_unstable();
+            widths.dedup();
+            cx.update(|_, cx| {
+                let active = &mut cx.global_mut::<Settings>().active;
+                active.strings = strings.clone();
+                active.set_scale_override_for_test(Some(scale));
+            });
+            let cases = widths
+                .into_iter()
+                .map(|width| (width, true))
+                .chain([480, 960, 1920].into_iter().map(|width| (width, false)));
+            for (width, stress) in cases {
+                let page = if stress { 12344 } else { 1 };
+                cx.simulate_window_resize(handle, size(px(width as f32), px(800.)));
+                let (mut buttons, sidebar) = cx.update(|window, cx| {
+                    cx.global_mut::<Settings>().active.assistant = stress;
+                    view.update(cx, |viewer, cx| {
+                        let edits = if stress { &dirty } else { &original };
+                        viewer.shared().unwrap().update(cx, |shared, _| {
+                            shared.edits = Some(edits.clone());
+                        });
+                        let doc = viewer.document.as_mut().unwrap();
+                        doc.pages.resize(if stress { 12345 } else { 4 }, PAGE);
+                        doc.labels = if stress {
+                            labels.clone()
+                        } else {
+                            PageLabels::default()
+                        };
+                        doc.edits = Some(edits.clone());
+                        viewer.page = page;
+                        viewer.zoom = Zoom::Manual(64.);
+                    });
+                    window.draw(cx).clear(cx);
+                    let viewer = view.read(cx);
+                    (viewer.buttons.clone(), viewer.sidebar_bounds.clone())
+                });
+                for (id, selector) in [
+                    ("first-page", "icon-button:first-page"),
+                    ("last-page", "icon-button:last-page"),
+                    ("save-options", "icon-button:save-options"),
+                ] {
+                    buttons.extend(cx.debug_bounds(selector).map(|bounds| (id, bounds)));
+                }
+                let case = format!("{locale} at {width}px / {scale}× / page {page}");
+                assert!(buttons.iter().any(|(id, _)| *id == "page-navigation"));
+                check_bar(
+                    "reader-toolbar",
+                    cx.debug_bounds("reader-toolbar").unwrap(),
+                    &buttons,
+                    &case,
+                    &mut failures,
+                );
+                let zoom = buttons
+                    .iter()
+                    .find(|(id, _)| *id == "actual-size")
+                    .unwrap()
+                    .1;
+                let ordinal = cx.debug_bounds("page-ordinal-text");
+                let label = cx.debug_bounds("page-label-text");
+                let current = cx.debug_bounds("page-current-slot");
+                let (zoom_width, ordinal_width) = cx.update(|window, cx| {
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::mono_font(cx).into(),
+                        ..Default::default()
+                    };
+                    let measure = |value: &str| {
+                        window
+                            .text_system()
+                            .shape_line(
+                                value.to_owned().into(),
+                                px(tokens::TEXT_SIZE_BODY * scale),
+                                &[style.to_run(value.len())],
+                                None,
+                            )
+                            .width
+                    };
+                    (measure("6400%"), measure(&format!(" ({page})")))
+                });
+                assert!(
+                    zoom_width <= zoom.size.width - px(12. * scale),
+                    "{case}: zoom"
+                );
+                if let (Some(ordinal), Some(label), Some(current)) = (ordinal, label, current) {
+                    assert!(
+                        ordinal.size.width >= ordinal_width - px(0.5),
+                        "{case}: page ordinal"
+                    );
+                    check_bar(
+                        "page-current-slot",
+                        current,
+                        &[("page-label-text", label), ("page-ordinal-text", ordinal)],
+                        &case,
+                        &mut failures,
+                    );
+                }
+                cx.read(|cx| {
+                    for (&id, (full, layout)) in &cx.global::<TextLayouts>().0 {
+                        if id == "page-label-text" && current.is_none() {
+                            continue;
+                        }
+                        let displayed = layout.text();
+                        assert!(
+                            displayed == *full || displayed.ends_with('…'),
+                            "{case}: {id} displays {displayed:?}"
+                        );
+                        let lines = layout.line_layouts();
+                        assert_eq!(lines.len(), 1, "{case}: {id}");
+                        assert!(
+                            lines[0].unwrapped_layout.width <= layout.bounds().size.width + px(0.5),
+                            "{case}: {id} clips {displayed:?}"
+                        );
+                    }
+                });
+                check_selected(
+                    cx,
+                    "status-bar",
+                    &[
+                        "status-show-in-folder",
+                        "status-file-path",
+                        "status-file-size",
+                        "status-zoom",
+                        "status-save-state",
+                        "status-update",
+                    ],
+                    &case,
+                    &mut failures,
+                );
+                if scan_sample(width) {
+                    check_selected(
+                        cx,
+                        "scan-toolbar",
+                        &["scan-back", "scan-status", "scan-cleanup"],
+                        &case,
+                        &mut failures,
+                    );
+                }
+                let sidebar: Vec<_> = sidebar.into_iter().collect();
+                assert_eq!(sidebar.len(), 4);
+                check_bar(
+                    "sidebar-tabs",
+                    cx.debug_bounds("sidebar-tabs").unwrap(),
+                    &sidebar,
+                    &case,
+                    &mut failures,
+                );
+            }
+        }
+    }
+    cx.update(|_, cx| {
+        cx.remove_global::<TextLayouts>();
+    });
+    check_detail_bars(&view, cx, &mut failures);
+    assert!(failures.is_empty(), "{failures:#?}");
+    check_tab_strip(&mut app, &dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct DetailBars(Entity<Viewer>, Panel);
+
+impl Render for DetailBars {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0.update(cx, |viewer, cx| {
+            viewer.sidebar_bounds.clear();
+            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+            sidebar.open = true;
+            sidebar.panel = self.1;
+            let (docked, overlay) = viewer.sidebar_elements(window, cx);
+            let sidebar = div()
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(px(400.))
+                .children(docked)
+                .children(overlay);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .font_family(crate::ui::FONT)
+                .child(sidebar)
+                .when(self.1 == Panel::Annotations, |root| {
+                    viewer.sync_review_pane_width(f32::from(window.viewport_size().width), cx);
+                    root.children(viewer.review_element(window, cx))
+                })
+        })
+    }
+}
+
+fn check_detail_bars(view: &Entity<Viewer>, cx: &mut VisualTestContext, failures: &mut Failures) {
+    for panel in [Panel::Search, Panel::Annotations] {
+        let handle = cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| DetailBars(view.clone(), panel));
+            view.update(cx, |viewer, cx| {
+                viewer.show_sidebar_panel(panel, window, cx);
+                if panel == Panel::Search {
+                    viewer.focus_search(window, cx);
+                    let query = viewer.tab.sidebar.as_ref().unwrap().query.clone().unwrap();
+                    query.update(cx, |field, cx| {
+                        field.set_text("a long search query ".repeat(8).trim_end(), window, cx);
+                    });
+                } else {
+                    ready_review_page(viewer, sample_page("Sample OCR text", None), window, cx);
+                }
+            });
+            window.window_handle()
+        });
+        for (language, &(locale, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(language);
+            for (width, scale, sidebar_width) in
+                [(480., 1.25, 200.), (640., 0.9, 240.), (1920., 1.1, 490.)]
+            {
+                cx.simulate_window_resize(handle, size(px(width), px(800.)));
+                let sidebar = cx.update(|window, cx| {
+                    let active = &mut cx.global_mut::<Settings>().active;
+                    active.strings = strings.clone();
+                    active.set_scale_override_for_test(Some(scale));
+                    active.sidebar_width = sidebar_width;
+                    window.draw(cx).clear(cx);
+                    view.read(cx).sidebar_bounds.clone()
+                });
+                let case = format!("{locale} at {width}px / {scale}×");
+                if panel == Panel::Search {
+                    let controls = [
+                        "search-previous",
+                        "search-next",
+                        "search-case",
+                        "search-word",
+                        "search-regex",
+                        "search-run",
+                    ]
+                    .map(|id| (id, sidebar[id]));
+                    let tabs = cx.debug_bounds("sidebar-tabs").unwrap();
+                    let bottom = sidebar["search-run"].bottom();
+                    let row = Bounds::from_corners(
+                        gpui::point(tabs.left(), tabs.bottom()),
+                        gpui::point(tabs.right(), bottom),
+                    );
+                    check_bar("sidebar-search", row, &controls, &case, failures);
+                } else {
+                    check_selected(
+                        cx,
+                        "annotations-tools",
+                        &[
+                            "icon-button:annotation-tool-select",
+                            "icon-button:annotation-tool-draw",
+                            "icon-button:annotation-tool-text",
+                            "icon-button:annotation-tool-note",
+                            "icon-button:annotation-tool-highlight",
+                            "icon-button:annotation-tool-underline",
+                            "icon-button:annotation-tool-strikethrough",
+                            "icon-button:annotation-tool-squiggly",
+                            "icon-button:annotation-tool-rectangle",
+                            "icon-button:annotation-tool-circle",
+                            "icon-button:annotation-tool-line",
+                            "icon-button:annotation-tool-arrow",
+                        ],
+                        &case,
+                        failures,
+                    );
+                    check_selected(
+                        cx,
+                        "review-header",
+                        &[
+                            "review-title",
+                            "review-draft-info-trigger",
+                            "review-page-caption",
+                            "icon-button:review-previous",
+                            "icon-button:review-next",
+                            "icon-button:review-close",
+                            "review-direction",
+                            "icon-button:review-undo",
+                            "icon-button:review-redo",
+                            "review-reset",
+                            "review-copy",
+                            "review-exportdocx",
+                            "review-apply",
+                        ],
+                        &case,
+                        failures,
+                    );
+                }
+                let tabs: Vec<_> = sidebar
+                    .into_iter()
+                    .filter(|(id, _)| id.starts_with("sidebar-"))
+                    .collect();
+                assert_eq!(tabs.len(), 4);
+                check_bar(
+                    "sidebar-tabs",
+                    cx.debug_bounds("sidebar-tabs").unwrap(),
+                    &tabs,
+                    &case,
+                    failures,
+                );
+            }
+        }
+    }
+}
+
+fn check_tab_strip(app: &mut TestAppContext, dir: &std::path::Path) {
+    use crate::workspace::window::{self, Seed};
+
+    for count in [1, 5, 30] {
+        app.update(|cx| {
+            cx.global_mut::<Settings>().active.system_title_bar = false;
+            let seeds = (0..count)
+                .map(|index| {
+                    let path = dir.join(format!("{index}-{}.pdf", "Long chapter title ".repeat(9)));
+                    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                    Seed::opened(Ok(cx
+                        .global::<session::Session>()
+                        .readers
+                        .inert_pdf(path, PAGE)))
+                })
+                .collect();
+            window::open(crate::viewport::tab::tests::test_options(), seeds, None, cx);
+        });
+        app.run_until_parked();
+        let workspace = app.read(|cx| session::workspaces(cx).last().copied().unwrap());
+        let mut cx = VisualTestContext::from_window(workspace.window(), app);
+        #[cfg(target_os = "linux")]
+        cx.simulate_window_decorations_change(
+            workspace.window(),
+            gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            },
+        );
+        let (pane, tabs, active) = cx.read(|cx| {
+            let (active, tabs) = workspace.read(cx).unwrap().agent_tabs();
+            (
+                tabs[0].1.clone(),
+                tabs.iter().map(|tab| tab.0.clone()).collect::<Vec<_>>(),
+                active.unwrap().clone(),
+            )
+        });
+        assert_eq!(tabs.len(), count);
+        let selector = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+        let row = selector(format!("tabs-{pane}"));
+        let list = selector(format!("tab-list-{pane}"));
+        let add = selector(format!("new-tab-{pane}"));
+        let active_selector = selector(format!("tab-{active}"));
+        let split = selector(format!("pane-split-{pane}"));
+        let tab_selectors: Vec<_> = tabs
+            .iter()
+            .map(|id| selector(format!("tab-{id}")))
+            .collect();
+        for (width, scale) in [(480., 1.25), (640., 1.0), (1024., 0.9), (1920., 1.1)] {
+            cx.simulate_window_resize(workspace.window(), size(px(width), px(800.)));
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let strip = cx.debug_bounds(row).unwrap();
+            let list = cx.debug_bounds(list).unwrap();
+            let add = cx.debug_bounds(add).unwrap();
+            let split = cx.debug_bounds(split).unwrap();
+            assert!(strip.left() <= list.left() && list.right() <= add.left());
+            assert!(add.right() <= split.left() && split.right() <= strip.right());
+            if let Some(captions) = cx.debug_bounds("caption-controls") {
+                assert!(split.right() <= captions.left());
+            }
+            if let Some(menu) = cx.debug_bounds("window-menu") {
+                assert!(menu.right() <= list.left());
+            }
+            let tab_bounds: Vec<_> = tab_selectors
+                .iter()
+                .filter_map(|id| cx.debug_bounds(id))
+                .collect();
+            assert_eq!(tab_bounds.len(), count);
+            for pair in tab_bounds.windows(2) {
+                assert!(pair[0].right() <= pair[1].left() + px(0.5));
+            }
+            // Offscreen siblings live in a horizontally scrollable list.
+            // The active tab must be fully visible after the strip settles.
+            let active = cx.debug_bounds(active_selector).unwrap();
+            assert!(active.left() >= list.left() - px(0.5));
+            assert!(active.right() <= list.right() + px(0.5));
+            assert!(active.top() >= strip.top() && active.bottom() <= strip.bottom() + px(0.5));
+        }
+        cx.update(|window, _| window.remove_window());
+        app.run_until_parked();
+    }
+}

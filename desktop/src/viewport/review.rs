@@ -1534,6 +1534,7 @@ impl Viewer {
             .child(
                 div()
                     .id("review-page-caption")
+                    .debug_selector(|| "review-page-caption".into())
                     .min_w_0()
                     .truncate()
                     .whitespace_nowrap()
@@ -1599,6 +1600,7 @@ impl Viewer {
 
             let direction_control = highlight_tool(
                 div()
+                    .debug_selector(|| "review-direction".into())
                     .flex_none()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -1662,6 +1664,7 @@ impl Viewer {
             let reset_label = text(cx, "textReview.reset");
             let mut reset_button = div()
                 .id("review-reset")
+                .debug_selector(|| "review-reset".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(reset_label.clone()))
                 .flex_none()
@@ -1721,6 +1724,7 @@ impl Viewer {
             let copy_label = text(cx, "menu.copy");
             let copy_button = div()
                 .id("review-copy")
+                .debug_selector(|| "review-copy".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(copy_label.clone()))
                 .aria_expanded(copy_open)
@@ -1774,6 +1778,7 @@ impl Viewer {
             let export_label = text(cx, "toolbar.exportDocx");
             let mut export_button = div()
                 .id("review-exportdocx")
+                .debug_selector(|| "review-exportdocx".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(export_label.clone()))
                 .flex_none()
@@ -1891,6 +1896,7 @@ impl Viewer {
                 let apply_label = text(cx, "textReview.apply");
                 let mut apply_button = div()
                     .id("review-apply")
+                    .debug_selector(|| "review-apply".into())
                     .role(Role::Button)
                     .aria_label(SharedString::from(apply_label.clone()))
                     .flex_none()
@@ -1956,6 +1962,7 @@ impl Viewer {
 
         let header = div()
             .id("review-header")
+            .debug_selector(|| "review-header".into())
             .flex()
             .flex_col()
             .flex_none()
@@ -2272,7 +2279,7 @@ impl Viewer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         ocr::{
@@ -2287,7 +2294,7 @@ mod tests {
     use gpui::{Keystroke, Modifiers, MouseMoveEvent, TestAppContext, point};
     use std::fs;
 
-    fn sample_page(text: &str, layout: Option<Layout>) -> Page {
+    pub(in crate::viewport) fn sample_page(text: &str, layout: Option<Layout>) -> Page {
         Page {
             number: 1,
             text: text.to_owned(),
@@ -2296,7 +2303,7 @@ mod tests {
         }
     }
 
-    fn ready_review_page(
+    pub(in crate::viewport) fn ready_review_page(
         viewer: &mut Viewer,
         page: Page,
         window: &mut Window,

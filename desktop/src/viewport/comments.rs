@@ -1198,6 +1198,7 @@ impl Viewer {
                 })
             })
             .id("sidebar-tabs")
+            .debug_selector(|| "sidebar-tabs".into())
             .role(Role::TabList)
             .flex()
             .flex_none()

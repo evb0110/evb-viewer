@@ -315,7 +315,12 @@ impl RenderOnce for IconButton {
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
 
-        let mut button = div()
+        #[cfg(test)]
+        let selector = format!("icon-button:{}", self.id);
+        let button = div();
+        #[cfg(test)]
+        let button = button.debug_selector(|| selector);
+        let mut button = button
             .id(self.id)
             .role(self.role)
             .aria_label(label.clone())
