@@ -1160,9 +1160,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             })
             .when(!toolbar, |body| body.p(s(SPACE_SM)).gap(px(1.)));
 
-        let heading = |label: &SharedString| {
+        let heading = |index, label: &SharedString| {
             let font_size = if pdf_context { 10.24 } else { FONT_SIZE_XS };
             let heading = div()
+                .id(("menu-heading", index))
                 .min_w_0()
                 .truncate()
                 .text_size(s(font_size))
@@ -1197,7 +1198,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     );
                 }
                 MenuEntry::Label(text) => {
-                    body = body.child(div().px(s(SPACE_3XL)).py(s(SPACE_SM)).child(heading(text)));
+                    body = body.child(
+                        div()
+                            .px(s(SPACE_3XL))
+                            .py(s(SPACE_SM))
+                            .child(heading(ix, text)),
+                    );
                 }
                 MenuEntry::LabelWithDot { label, color } => {
                     let dot = color.as_deref().and_then(parse_hex_rgb).map(|rgb| {
@@ -1219,7 +1225,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .px(s(SPACE_3XL))
                             .py(s(SPACE_SM))
                             .children(dot)
-                            .child(heading(label)),
+                            .child(heading(ix, label)),
                     );
                 }
                 MenuEntry::ColorSwatches { label, swatches } => {
