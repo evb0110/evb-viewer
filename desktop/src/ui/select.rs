@@ -14,11 +14,11 @@ use super::tokens::{
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, Context, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, PathBuilder, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point,
-    prelude::FluentBuilder, px, rgb, rgba, svg,
+    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, point,
+    prelude::FluentBuilder, px, rgb, rgba, size, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -534,8 +534,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .occlude()
                 .flex()
                 .flex_col()
-                .min_w(popup_width)
-                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .p(px(SPACE_SM * scale))
@@ -695,30 +693,58 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 list = list.child(row);
             }
 
-            let (anchor_pos, anchor_corner) = if borderless {
-                (
-                    point(
-                        trigger_bounds.right(),
-                        trigger_bounds.bottom() + px(SPACE_LG * scale),
-                    ),
-                    Anchor::TopRight,
-                )
-            } else {
-                (
-                    point(
-                        trigger_bounds.origin.x,
-                        trigger_bounds.bottom() + px(SPACE_LG * scale),
-                    ),
-                    Anchor::TopLeft,
-                )
-            };
             wrapper = wrapper.child(
                 deferred(
-                    anchored()
-                        .position(anchor_pos)
-                        .anchor(anchor_corner)
-                        .snap_to_window_with_margin(px(POPOVER_MARGIN))
-                        .child(list),
+                    canvas(
+                        move |_, window, cx| {
+                            // GPUI's anchored element tests against the raw viewport,
+                            // which includes the client-side window shadow.
+                            let viewport = window.viewport_size();
+                            let frame = gpui_component::window_paddings(window);
+                            let margin = px(POPOVER_MARGIN);
+                            let max_width =
+                                (viewport.width - frame.left - frame.right - margin * 2.)
+                                    .max(px(0.));
+                            let max_height =
+                                (viewport.height - frame.top - frame.bottom - margin * 2.)
+                                    .max(px(0.));
+                            let mut list = list
+                                .min_w(popup_width.min(max_width))
+                                .max_w(max_width)
+                                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height))
+                                .into_any_element();
+                            let measured = list.layout_as_root(
+                                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                                window,
+                                cx,
+                            );
+
+                            let mut x = if borderless {
+                                trigger_bounds.right() - measured.width
+                            } else {
+                                trigger_bounds.left()
+                            };
+                            let mut y = trigger_bounds.bottom() + px(SPACE_LG * scale);
+                            let right = viewport.width - frame.right;
+                            let bottom = viewport.height - frame.bottom;
+                            if x < frame.left || x + measured.width > right {
+                                x = x.clamp(
+                                    frame.left + margin,
+                                    (right - margin - measured.width).max(frame.left + margin),
+                                );
+                            }
+                            if y < frame.top || y + measured.height > bottom {
+                                y = y.clamp(
+                                    frame.top + margin,
+                                    (bottom - margin - measured.height).max(frame.top + margin),
+                                );
+                            }
+                            list.prepaint_at(point(x, y), window, cx);
+                            list
+                        },
+                        |_, mut list, window, cx| list.paint(window, cx),
+                    )
+                    .absolute(),
                 )
                 .with_priority(POPOVER_PRIORITY),
             );
@@ -961,7 +987,7 @@ fn paint_circular_flag(code: &'static str, bounds: Bounds<Pixels>, window: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
 
     struct SelectHarness {
@@ -1177,6 +1203,93 @@ mod tests {
             Some("color")
         );
         assert_eq!(output.read_with(&cx, |s, _| s.trigger_bounds.get()), before);
+    }
+
+    #[gpui::test]
+    fn select_popup_stays_inside_the_client_frame(cx: &mut TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+
+        struct EdgeSelect {
+            select: Entity<Select<&'static str>>,
+            left: Pixels,
+        }
+
+        impl Render for EdgeSelect {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().pl(self.left).child(div().w(px(230.)).child(select(
+                    &self.select,
+                    "page-output",
+                    "Output",
+                    cx,
+                )))
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let entity = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("inherit", "Dokumenteinstellung übernehmen · Farbe"),
+                    SelectOption::new("color", "Farbe"),
+                ],
+                Some("inherit"),
+                cx,
+            )
+        });
+        let width = px(600.);
+        let inset = px(20.);
+        let view = entity.clone();
+        let window = cx.open_window(size(width, px(320.)), move |_, _| EdgeSelect {
+            select: view,
+            left: px(0.),
+        });
+        cx.simulate_window_decorations_change(
+            window.into(),
+            gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            },
+        );
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        for scale in [2, 4] {
+            window
+                .update(&mut cx, |view, window, cx| {
+                    view.left = px(40.);
+                    window.set_client_inset(inset);
+                    Settings::set_preference(PreferenceEdit::UiScale(scale), cx);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let trigger = entity.read_with(&cx, |s, _| s.trigger_bounds.get());
+            cx.simulate_click(trigger.center(), Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let fitting = cx.debug_bounds("select-listbox").unwrap();
+            assert_eq!(fitting.left(), trigger.left());
+            assert!(fitting.size.width > trigger.size.width);
+            cx.simulate_keystrokes("escape");
+
+            // The desired bounds enter the frame shadow but fit in the raw viewport.
+            window
+                .update(&mut cx, |view, _, cx| {
+                    view.left = width - fitting.size.width - inset / 2.;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let trigger = entity.read_with(&cx, |s, _| s.trigger_bounds.get());
+            cx.simulate_click(trigger.center(), Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let snapped = cx.debug_bounds("select-listbox").unwrap();
+            assert_eq!(snapped.size, fitting.size);
+            assert!(
+                snapped.right() <= width - inset - px(POPOVER_MARGIN),
+                "{snapped:?}"
+            );
+            cx.simulate_keystrokes("escape");
+        }
     }
 
     #[gpui::test]
