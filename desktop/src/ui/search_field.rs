@@ -628,10 +628,26 @@ mod tests {
                 // Second draw after layout sync settles field metrics at the new scale.
                 window.draw(cx).clear(cx);
             });
-            for id in ["clip-search", "clip-normal", "clip-compact"] {
+            for (id, area_id, placeholder_id) in [
+                (
+                    "clip-search",
+                    "clip-search-input-area",
+                    "clip-search-placeholder",
+                ),
+                (
+                    "clip-normal",
+                    "clip-normal-input-area",
+                    "clip-normal-placeholder",
+                ),
+                (
+                    "clip-compact",
+                    "clip-compact-input-area",
+                    "clip-compact-placeholder",
+                ),
+            ] {
                 let frame = cx.debug_bounds(id).unwrap();
-                let area = cx.debug_bounds(&format!("{id}-input-area")).unwrap();
-                let placeholder = cx.debug_bounds(&format!("{id}-placeholder")).unwrap();
+                let area = cx.debug_bounds(area_id).unwrap();
+                let placeholder = cx.debug_bounds(placeholder_id).unwrap();
                 let inner_h = frame.size.height - px(2.0);
                 assert!(
                     (f32::from(area.size.height) - f32::from(inner_h)).abs() <= 0.5,
@@ -668,25 +684,28 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
 
-            let fields: [(&str, Entity<Field>); 5] = [
+            let fields: [(&'static str, &'static str, Entity<Field>); 5] = [
                 (
                     "clip-search",
+                    "clip-search-input-area",
                     search.read_with(&cx, |s, _| s.field().clone()),
                 ),
-                ("clip-normal", normal.clone()),
-                ("clip-compact", compact.clone()),
+                ("clip-normal", "clip-normal-input-area", normal.clone()),
+                ("clip-compact", "clip-compact-input-area", compact.clone()),
                 (
                     "clip-num-normal",
+                    "clip-num-normal-input-area",
                     num_normal.read_with(&cx, |n, _| n.field().clone()),
                 ),
                 (
                     "clip-num-compact",
+                    "clip-num-compact-input-area",
                     num_compact.read_with(&cx, |n, _| n.field().clone()),
                 ),
             ];
-            for (id, field_entity) in fields {
+            for (id, area_id, field_entity) in fields {
                 let frame = cx.debug_bounds(id).unwrap();
-                let area = cx.debug_bounds(&format!("{id}-input-area")).unwrap();
+                let area = cx.debug_bounds(area_id).unwrap();
                 let inner_h = frame.size.height - px(2.0);
                 assert!(
                     (f32::from(area.size.height) - f32::from(inner_h)).abs() <= 0.5,
