@@ -1149,7 +1149,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
                 );
                 assert!(platform.ran_installer());
                 assert!(server.requests().iter().any(|(path, headers)| {
-                    path.ends_with("?channel=nightly")
+                    path == "/landing/api/releases/next"
                         && headers
                             .contains("evb_release_cohort=07070707-0707-4707-8707-070707070707")
                 }));

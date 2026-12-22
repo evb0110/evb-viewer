@@ -186,6 +186,40 @@ impl ImportSummary {
     }
 }
 
+/// Formats the single user-facing startup toast title and description, naming only the
+/// categories that were really copied. Returns `None` when nothing was copied.
+pub fn format_summary(
+    summary: &ImportSummary,
+    strings: &crate::shell::catalog::Strings,
+) -> Option<(String, String)> {
+    if summary.is_empty() {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut labels = Vec::new();
+    for &part in &summary.copied {
+        if !seen.insert(part) {
+            continue;
+        }
+        let key = match part {
+            Part::Settings => "stableImport.partSettings",
+            Part::RecentFiles => "stableImport.partRecentFiles",
+            Part::ScanCleanup => "stableImport.partScanCleanup",
+            Part::AssistantProviders => "stableImport.partAssistantProviders",
+            Part::OcrModels => "stableImport.partOcrModels",
+        };
+        labels.push(strings.text(key));
+    }
+    if labels.is_empty() {
+        return None;
+    }
+    let title = strings.text("stableImport.title").to_owned();
+    let description = strings
+        .text("stableImport.description")
+        .replace("{items}", &labels.join(", "));
+    Some((title, description))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StepResult {
     /// Finished cleanly (copied = true if any data was written to Next).
@@ -318,13 +352,11 @@ fn same_directory(a: &Path, b: &Path) -> bool {
 }
 
 /// Resolves the shipping Stable profile directory on the current host.
-#[allow(dead_code, reason = "wired on startup in follow-up PR")]
 pub fn default_stable_profile() -> Option<PathBuf> {
     guard::stable_user_data(&guard::Environment::current())
 }
 
 /// Runs the synchronous startup phase against the host's default Stable profile.
-#[allow(dead_code, reason = "wired on startup in follow-up PR")]
 pub fn run_sync_default(next_dir: &Path) -> SyncOutcome {
     let Some(stable_dir) = default_stable_profile() else {
         return SyncOutcome::default();
@@ -2464,5 +2496,36 @@ mod tests {
             Some("EVB Viewer")
         );
         assert!(resolved.starts_with(&fake_home));
+    }
+
+    #[test]
+    fn format_summary_names_only_copied_parts_in_english_and_german() {
+        use crate::shell::catalog::{Strings, language};
+
+        let en = Strings::new(language("en"));
+        let de = Strings::new(language("de"));
+
+        assert!(format_summary(&ImportSummary::default(), &en).is_none());
+
+        let subset = ImportSummary {
+            copied: vec![Part::Settings, Part::OcrModels, Part::Settings],
+        };
+        let (en_title, en_desc) = format_summary(&subset, &en).unwrap();
+        assert_eq!(en_title, "Copied from EVB Viewer");
+        assert_eq!(en_desc, "Imported settings, OCR models.");
+
+        let (de_title, de_desc) = format_summary(&subset, &de).unwrap();
+        assert_eq!(de_title, "Aus EVB Viewer kopiert");
+        assert_eq!(de_desc, "Übernommen: Einstellungen, OCR-Modelle.");
+
+        let all = ImportSummary {
+            copied: Part::ALL.to_vec(),
+        };
+        let (_, all_en) = format_summary(&all, &en).unwrap();
+        assert!(all_en.contains("settings"));
+        assert!(all_en.contains("recent files"));
+        assert!(all_en.contains("scan cleanup"));
+        assert!(all_en.contains("assistant accounts"));
+        assert!(all_en.contains("OCR models"));
     }
 }

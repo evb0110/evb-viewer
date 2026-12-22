@@ -36,6 +36,8 @@ const COPY_BYTES: usize = 4 * 1024 * 1024;
 pub enum Source<'a> {
     /// Copied from a file outside the store (cloned where the system can).
     Path(&'a Path),
+    /// As `Path`, refused where the disk would copy the bytes instead of sharing them.
+    Clone(&'a Path),
     #[allow(
         dead_code,
         reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
@@ -44,10 +46,6 @@ pub enum Source<'a> {
     /// Written by the caller into the created file.
     Writer(&'a mut dyn FnMut(&mut File) -> io::Result<()>),
     /// A file the caller wrote on the store's volume and gives up.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
     Move(&'a Path),
 }
 
@@ -178,7 +176,6 @@ pub struct State {
     pub destination: Option<String>,
     pub baseline: Option<String>,
     pub text_identity: Option<String>,
-    pub drafts: Option<Value>,
     pub dirty: bool,
     pub damaged: bool,
     pub protected_original: Option<Protected>,
@@ -222,7 +219,6 @@ pub struct DocumentDirectory {
     root: PathBuf,
     dir: PathBuf,
     manifest: Manifest,
-    drafts: Option<Value>,
     damaged: bool,
     /// Why every call is refused until the directory is opened again; see `commit`.
     refusal: Option<String>,
@@ -239,6 +235,10 @@ fn extension_of(name: &str) -> String {
         Some((_, ext)) if manifest::is_ext(ext) => ext.to_lowercase(),
         _ => "bin".into(),
     }
+}
+
+fn unreadable_drafts(error: serde_json::Error) -> StoreError {
+    StoreError::Invalid(format!("unreadable drafts: {error}"))
 }
 
 fn file_len(path: &Path) -> io::Result<u64> {
@@ -258,7 +258,6 @@ impl DocumentDirectory {
             root: store.root.clone(),
             dir,
             manifest,
-            drafts: None,
             damaged: false,
             refusal: None,
             byte_revision: 0,
@@ -317,7 +316,7 @@ impl DocumentDirectory {
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
-                doc.commit_with(initial, None, true)
+                doc.commit_with(initial, true)
             }
             Init::Source {
                 source,
@@ -340,7 +339,6 @@ impl DocumentDirectory {
                         destination: destination.filter(|_| imported),
                         ..base
                     },
-                    None,
                     true,
                 )
             }
@@ -428,10 +426,8 @@ impl DocumentDirectory {
         }
         self.leases.retire(keep, Vec::new());
         if let Some(drafts) = &self.manifest.drafts {
-            self.drafts = Some(
-                serde_json::from_slice(&fs::read(self.dir.join(drafts))?)
-                    .map_err(|error| StoreError::Invalid(format!("unreadable drafts: {error}")))?,
-            );
+            serde_json::from_slice::<serde::de::IgnoredAny>(&fs::read(self.dir.join(drafts))?)
+                .map_err(unreadable_drafts)?;
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending()
@@ -449,6 +445,16 @@ impl DocumentDirectory {
         &self.manifest
     }
 
+    /// The unsaved state on the disk. It can be large, and only a recovery needs it: nothing keeps it.
+    pub fn drafts(&self) -> Result<Option<Value>, StoreError> {
+        let Some(name) = &self.manifest.drafts else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&fs::read(self.dir.join(name))?)
+            .map(Some)
+            .map_err(unreadable_drafts)
+    }
+
     pub fn state(&self) -> State {
         let manifest = &self.manifest;
         State {
@@ -463,7 +469,6 @@ impl DocumentDirectory {
             } else {
                 manifest.current_text_identity()
             },
-            drafts: self.drafts.clone(),
             dirty: self.damaged || manifest.is_dirty(),
             damaged: self.damaged,
             protected_original: self.protected.clone(),
@@ -556,7 +561,7 @@ impl DocumentDirectory {
             self.manifest.current.clone()
         };
         // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
-        let (drafts_name, drafts_value) = self.write_drafts(mutation.drafts)?;
+        let drafts = self.write_drafts(mutation.drafts)?;
         drill::point("s2-drafts-written")?;
         let manifest = self.manifest.clone();
         let id = manifest.next;
@@ -629,10 +634,8 @@ impl DocumentDirectory {
                     }
                     Change::Extend { .. } => unreachable!("handled above"),
                 };
-                let can_mark_open_only = open_only
-                    && !is_imported
-                    && drafts_name.is_none()
-                    && manifest.has_no_user_edits();
+                let can_mark_open_only =
+                    open_only && !is_imported && drafts.is_none() && manifest.has_no_user_edits();
                 Revision {
                     witness: created.witness,
                     text_identity: Some(text_identity),
@@ -655,10 +658,9 @@ impl DocumentDirectory {
                 history,
                 destination: next_destination,
                 baseline,
-                drafts: drafts_name,
+                drafts,
                 ..manifest
             },
-            drafts_value,
             false,
         )?;
         Ok(MutationResult::Committed(revision))
@@ -739,7 +741,6 @@ impl DocumentDirectory {
                 drafts: None,
                 ..manifest
             },
-            None,
             false,
         )?;
         Ok(RestoreResult::Committed(restored))
@@ -822,15 +823,15 @@ impl DocumentDirectory {
                 return Ok(stale);
             }
         }
-        let (name, value) = self.write_drafts(match drafts {
+        let drafts = self.write_drafts(match drafts {
             Some(drafts) => DraftsAfter::Replace(drafts),
             None => DraftsAfter::Clear,
         })?;
         let next = Manifest {
-            drafts: name,
+            drafts,
             ..self.manifest.clone()
         };
-        self.commit_with(next, value, false)?;
+        self.commit_with(next, false)?;
         Ok(DraftResult::Stored(self.manifest.current.clone()))
     }
 
@@ -867,13 +868,93 @@ impl DocumentDirectory {
         Ok(Some(current))
     }
 
-    /// The destination holds the baseline's bytes under other metadata, `fact`.
+    /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
+    /// those bytes keep naming them.
     pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
         self.admit()?;
-        self.commit(Manifest {
-            baseline: Some(fact),
-            ..self.manifest.clone()
-        })
+        let mut next = self.manifest.clone();
+        let before = next.baseline.replace(fact.clone());
+        let held = |witness: &Option<String>| witness::same(witness.as_deref(), before.as_deref());
+        for revision in next.current.iter_mut().chain(
+            next.history
+                .iter_mut()
+                .filter_map(HistoryRevision::as_file_mut),
+        ) {
+            if held(&revision.witness) {
+                revision.witness = Some(fact.clone());
+            }
+        }
+        for revision in &mut next.history {
+            if let HistoryRevision::Destination { witness, .. } = revision
+                && witness::same(Some(witness), before.as_deref())
+            {
+                *witness = fact.clone();
+            }
+        }
+        self.commit(next)
+    }
+
+    /// Records what a start after a crash needs to judge the destination without a copy of it.
+    pub fn describe_opened(
+        &mut self,
+        content: &str,
+        pages: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.admit()?;
+        let mut next = self.manifest.clone();
+        next.describe_opened(content, pages);
+        self.commit(next)
+    }
+
+    /// The store's own copy of the bytes the baseline names, if it keeps one: the version the
+    /// destination had when it was opened or last saved.
+    pub fn baseline_copy(&self) -> Option<ReadLease> {
+        let manifest = &self.manifest;
+        let copy = manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .find(|revision| {
+                witness::same(revision.witness.as_deref(), manifest.baseline.as_deref())
+            })?;
+        Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
+    }
+
+    /// Gives the document a private copy of its destination where the disk can share the bytes.
+    /// Fails where it cannot, and when the destination no longer holds the baseline.
+    pub fn clone_destination(&mut self) -> Result<(), StoreError> {
+        self.admit()?;
+        if self.manifest.current.is_some() {
+            return Ok(());
+        }
+        let name = format!("r1.{}", self.manifest.ext);
+        let created = self
+            .create_from_destination(&name, false, true)?
+            .ok_or_else(|| StoreError::Invalid("the destination changed".into()))?;
+        self.commit_first(name, created).map(drop)
+    }
+
+    /// As `clone_destination`, with a copy of the baseline's bytes the caller made at `copy_path`.
+    pub fn adopt_copy(&mut self, copy: &Path) -> Result<(), StoreError> {
+        self.admit()?;
+        if self.manifest.current.is_some() {
+            return Ok(());
+        }
+        let name = format!("r1.{}", self.manifest.ext);
+        let created = Created {
+            witness: self.manifest.baseline.clone(),
+            ..self.create_revision_file(&name, Source::Move(copy), false)?
+        };
+        self.commit_first(name, created).map(drop)
+    }
+
+    /// A name in the directory for a copy still being written, one that recovery removes.
+    pub fn copy_path(&self) -> PathBuf {
+        self.path(&format!(
+            "r1.{}.{}.tmp",
+            self.manifest.ext,
+            fsio::random_uuid()
+        ))
     }
 
     /// Protects the signed original at `path`: from now on a plain Save needs Save As, and Save As refuses it.
@@ -894,6 +975,13 @@ impl DocumentDirectory {
     pub fn remove(self) -> Result<(), StoreError> {
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
+        Ok(())
+    }
+
+    /// `remove` for a directory no view holds, without settling or checking it first.
+    pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
+        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        signed::clear(store.root(), id);
         Ok(())
     }
 
@@ -1244,7 +1332,7 @@ impl DocumentDirectory {
             return Ok(());
         }
         let name = format!("r1.{}", manifest.ext);
-        let Ok(Some(created)) = self.create_from_destination(&name, false) else {
+        let Ok(Some(created)) = self.create_from_destination(&name, false, false) else {
             return Ok(());
         };
         let revision = HistoryRevision::File(Revision {
@@ -1282,9 +1370,14 @@ impl DocumentDirectory {
             )));
         }
         let name = format!("r1.{}", self.manifest.ext);
-        let Some(created) = self.create_from_destination(&name, as_it_is)? else {
+        let Some(created) = self.create_from_destination(&name, as_it_is, false)? else {
             return Ok(None);
         };
+        self.commit_first(name, created).map(Some)
+    }
+
+    /// Makes the file `name`, the destination's bytes, revision 1.
+    fn commit_first(&mut self, name: String, created: Created) -> Result<Revision, StoreError> {
         let text_identity = match created.witness {
             None => Some(manifest::mint_text_identity()),
             Some(_) => {
@@ -1301,8 +1394,12 @@ impl DocumentDirectory {
             current: Some(current.clone()),
             ..self.manifest.clone()
         };
-        self.commit(next)?;
-        Ok(Some(current))
+        let result = self.commit(next);
+        if self.manifest.current.is_none() {
+            let _ = fsio::remove(&self.dir.join(&current.file));
+        }
+        result?;
+        Ok(current)
     }
 
     /// A revision file copied from the destination, with the baseline as its witness while the destination
@@ -1312,6 +1409,7 @@ impl DocumentDirectory {
         &mut self,
         name: &str,
         as_it_is: bool,
+        clone_only: bool,
     ) -> Result<Option<Created>, StoreError> {
         let destination = PathBuf::from(self.manifest.destination.clone().unwrap_or_default());
         let baseline = self.manifest.baseline.clone();
@@ -1319,7 +1417,12 @@ impl DocumentDirectory {
         if !as_it_is && !witness::same(before.as_deref(), baseline.as_deref()) {
             return Ok(None);
         }
-        let created = self.create_revision_file(name, Source::Path(&destination), false)?;
+        let source = if clone_only {
+            Source::Clone(&destination)
+        } else {
+            Source::Path(&destination)
+        };
+        let created = self.create_revision_file(name, source, false)?;
         let discard = |this: &Self| {
             let _ = fsio::remove(&this.dir.join(name));
         };
@@ -1584,8 +1687,7 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        let drafts = self.drafts.clone();
-        self.commit_with(next, drafts, false)
+        self.commit_with(next, false)
     }
 
     /// Replaces the manifest, the only commit point, then deletes the files the new manifest no longer names
@@ -1593,12 +1695,7 @@ impl DocumentDirectory {
     /// A replacement that fails may still have landed, so this continues from what the disk holds: the new
     /// manifest, kept without deleting what the old one named; or the old one. A disk that shows neither
     /// leaves the directory refusing everything until it is opened again.
-    fn commit_with(
-        &mut self,
-        next: Manifest,
-        drafts: Option<Value>,
-        initial: bool,
-    ) -> Result<(), StoreError> {
+    fn commit_with(&mut self, next: Manifest, initial: bool) -> Result<(), StoreError> {
         let before = self.manifest.clone();
         let text = manifest::encode_bytes(&next);
         let path = self.dir.join(MANIFEST_NAME);
@@ -1618,7 +1715,6 @@ impl DocumentDirectory {
             }
             failure = Some(error);
         }
-        self.drafts = next.drafts.as_ref().and(drafts);
         self.manifest = next;
         if !initial {
             self.record_revision_change(&before);
@@ -1667,17 +1763,14 @@ impl DocumentDirectory {
     }
 
     /// Writes the drafts a change leaves as a new file, for the change's manifest to name.
-    fn write_drafts(
-        &self,
-        after: DraftsAfter,
-    ) -> Result<(Option<String>, Option<Value>), StoreError> {
+    fn write_drafts(&self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
         match after {
-            DraftsAfter::Keep => Ok((self.manifest.drafts.clone(), self.drafts.clone())),
-            DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok((None, None)),
+            DraftsAfter::Keep => Ok(self.manifest.drafts.clone()),
+            DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
             DraftsAfter::Replace(value) => {
                 let name = format!("drafts-{}.json", fsio::random_uuid());
                 fsio::write_atomic(&self.dir.join(&name), &serde_json::to_vec(&value)?)?;
-                Ok((Some(name), Some(value)))
+                Ok(Some(name))
             }
         }
     }
@@ -1697,6 +1790,10 @@ impl DocumentDirectory {
                 Source::Move(file) => move_into_store(file, &path)?,
                 Source::Path(file) => {
                     fsio::copy_new_working(file, &path)?;
+                    open_rw(&path)?.sync_all()?;
+                }
+                Source::Clone(file) => {
+                    fsio::clone_new_working(file, &path)?;
                     open_rw(&path)?.sync_all()?;
                 }
                 Source::Bytes(bytes) => {

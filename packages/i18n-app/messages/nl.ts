@@ -2395,6 +2395,7 @@ export default {
             passwordPromptLabel: 'Wachtwoord',
             passwordPromptOpen: 'Openen',
             passwordPromptIncorrect: 'Dat wachtwoord is onjuist. Probeer het opnieuw.',
+            passwordPromptTooLong: 'Het wachtwoord overschrijdt de limiet van {limit} bytes.',
             unsupportedEncryption: 'Deze PDF gebruikt versleuteling die EVB Viewer niet kan openen.',
             djvuRasterLimit: 'Deze DjVu-pagina is te groot om op volledige resolutie weer te geven.',
             djvuComponentsRequired:
@@ -2564,6 +2565,10 @@ export default {
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',
             workingCopyLostDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
+            changedWhileClosedDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna Opslaan als.',
+            changesDoNotFitDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen passen niet op de pagina’s, dus ze worden niet getoond. Ze blijven bewaard. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
         settings: {
             load: 'Instellingen konden niet worden geladen',
@@ -2694,5 +2699,15 @@ export default {
         searchPlaceholder: 'Document doorzoeken',
         goToPage: 'Ga naar pagina {page}',
         goToPageRenderFailed: 'Ga naar pagina {page}. Paginavoorbeeld niet beschikbaar.',
+    },
+    stableImport: {
+        title: 'Gekopieerd uit EVB Viewer',
+        description: 'Geïmporteerd: {items}.',
+        openSettings: 'Instellingen openen',
+        partSettings: 'instellingen',
+        partRecentFiles: 'recente bestanden',
+        partScanCleanup: 'scanopschoning',
+        partAssistantProviders: 'assistentaccounts',
+        partOcrModels: 'OCR-modellen',
     },
 };

@@ -19,7 +19,7 @@ const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
 const MAX_AGE_MS: f64 = 180.0 * 24.0 * 60.0 * 60.0 * 1000.0;
-const MAX_DOCUMENTS: usize = 50;
+const MAX_DOCUMENTS: usize = 250;
 /// The keys a document entry may hold (`SCAN_CLEANUP_DOCUMENT_OVERRIDE_KEYS`).
 const DOCUMENT_KEYS: [&str; 6] = [
     "overrides",
@@ -543,11 +543,12 @@ mod tests {
         let mut saved = Saved::default();
         let mut options = Options::default();
         options.edit_page(1, |page| page.excluded = true);
-        for i in 0..55u32 {
+        for i in 0..(MAX_DOCUMENTS as u32 + 5) {
             let key = format!("{i:064x}");
             saved.record(&options, Some(&key), f64::from(i) * 1000.0);
         }
         assert_eq!(saved.documents.len(), MAX_DOCUMENTS);
+        assert_eq!(MAX_DOCUMENTS, 250);
         assert!(
             !saved.documents.contains_key(&format!("{:064x}", 0)),
             "the oldest go first"

@@ -2398,6 +2398,7 @@ export default {
             passwordPromptLabel: 'Senha',
             passwordPromptOpen: 'Abrir',
             passwordPromptIncorrect: 'A senha está incorreta. Tente novamente.',
+            passwordPromptTooLong: 'A senha excede o limite de {limit} bytes.',
             unsupportedEncryption: 'Este PDF usa uma criptografia que o EVB Viewer não consegue abrir.',
             djvuRasterLimit: 'Esta página DjVu é grande demais para ser exibida em resolução total.',
             djvuComponentsRequired:
@@ -2566,6 +2567,10 @@ export default {
             workingCopyLostTitle: 'Alterações não salvas não encontradas',
             workingCopyLostDescription:
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas para uma próxima inicialização que encontre a cópia de trabalho.',
+            changedWhileClosedDescription:
+                '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use Salvar como.',
+            changesDoNotFitDescription:
+                '{fileName} foi alterado enquanto o aplicativo estava fechado e suas alterações não salvas não correspondem às páginas, por isso não são mostradas. Elas são mantidas. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },
         settings: {
             load: 'Não foi possível carregar as configurações',
@@ -2696,5 +2701,15 @@ export default {
         searchPlaceholder: 'Pesquisar no documento',
         goToPage: 'Ir para a página {page}',
         goToPageRenderFailed: 'Ir para a página {page}. Prévia da página indisponível.',
+    },
+    stableImport: {
+        title: 'Copiado do EVB Viewer',
+        description: 'Importado: {items}.',
+        openSettings: 'Abrir configurações',
+        partSettings: 'configurações',
+        partRecentFiles: 'arquivos recentes',
+        partScanCleanup: 'limpeza de digitalização',
+        partAssistantProviders: 'contas do assistente',
+        partOcrModels: 'modelos de OCR',
     },
 } as const;

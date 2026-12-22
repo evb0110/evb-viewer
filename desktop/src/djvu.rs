@@ -104,13 +104,13 @@ pub struct Opened {
     pub session: Session,
     pub document: DjvuDocument,
     pub grants: Vec<ComponentGrant>,
-    /// Normalized read-only outline entries (SB-B3).
-    pub outline: Vec<Value>,
+    /// Normalized read-only outline entries (SB-B3); `None` when reading or normalizing failed.
+    pub outline: Option<Vec<Value>>,
 }
 
 const OUTLINE_MAX_DEPTH: usize = 64;
-const OUTLINE_MAX_NODES: usize = 10_000;
-const OUTLINE_MAX_TITLE_UTF16: usize = 1_000_000;
+const OUTLINE_MAX_NODES: usize = 100_000;
+const OUTLINE_MAX_TITLE_UTF16: usize = 16_000_000;
 
 /// Resolves a DjVu outline URL (`#<component-id>` or `#<1-based-page>`) to a 0-based page index,
 /// matching Stable's `resolveDjvuOutlineUrlToPageIndex`.
@@ -222,17 +222,17 @@ pub fn normalize_outline(value: &Value, page_count: Option<u32>) -> Result<Vec<V
     )
 }
 
-fn read_outline(session: &mut Session, page_count: u32, timeout: Duration) -> Vec<Value> {
+fn read_outline(session: &mut Session, page_count: u32, timeout: Duration) -> Option<Vec<Value>> {
     if session.read_djvu(0, json!({"op": "outline"})).is_err() {
-        return Vec::new();
+        return None;
     }
     let Ok(Reply::Data {
         data: Some(data), ..
     }) = answer(session, timeout)
     else {
-        return Vec::new();
+        return None;
     };
-    normalize_outline(&data["value"], Some(page_count)).unwrap_or_default()
+    normalize_outline(&data["value"], Some(page_count)).ok()
 }
 
 /// Opens a DjVu document. An indirect one is opened again with grants for
@@ -411,5 +411,17 @@ mod tests {
         assert!(normalize_outline(&json!({"raw": [node]}), Some(2)).is_ok());
         let too_deep = json!({"title": "Root", "url": "#1", "children": [node]});
         assert!(normalize_outline(&json!({"raw": [too_deep]}), Some(2)).is_err());
+
+        // 12,000 nodes succeed (above the old 10,000 cap); 100,001 nodes are rejected.
+        let large: Vec<Value> = (0..12_000)
+            .map(|i| json!({"title": format!("Entry {i}"), "url": "#1", "children": []}))
+            .collect();
+        let normalized = normalize_outline(&json!({"raw": large}), Some(2)).unwrap();
+        assert_eq!(normalized.len(), 12_000);
+
+        let hostile: Vec<Value> = (0..=OUTLINE_MAX_NODES)
+            .map(|_| json!({"title": "x", "url": "#1", "children": []}))
+            .collect();
+        assert!(normalize_outline(&json!({"raw": hostile}), Some(2)).is_err());
     }
 }

@@ -185,6 +185,36 @@ enum DragMode {
     Line(Range<usize>),
 }
 
+/// Edit-menu availability of the currently focused [`Field`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditState {
+    pub can_cut: bool,
+    pub can_copy: bool,
+    pub can_paste: bool,
+}
+
+#[derive(Default)]
+struct ActiveField(Option<gpui::WeakEntity<Field>>);
+
+impl gpui::Global for ActiveField {}
+
+/// Returns the Edit-menu state of the focused [`Field`], or `None` if focus is
+/// not inside a text field.
+pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
+    let entity = cx.try_global::<ActiveField>()?.0.as_ref()?.upgrade()?;
+    let field = entity.read(cx);
+    if field.disabled || !field.focus_handle.is_focused(window) {
+        return None;
+    }
+    let writable = !field.read_only && field.mode != Mode::Pending;
+    let has_selection = !field.selection().is_empty();
+    Some(EditState {
+        can_cut: writable && has_selection,
+        can_copy: has_selection,
+        can_paste: writable,
+    })
+}
+
 /// A multiline editor. The parent handles CommitNote and CancelNote actions
 /// and owns the PDF transaction. Only the synthetic probe logs field text.
 pub struct Field {
@@ -512,6 +542,47 @@ impl Field {
             || self.align != align
     }
 
+    /// Updates scale and density of an inline text/search field (`FieldFrame`) in place.
+    pub(crate) fn set_inline_text_layout(
+        &mut self,
+        compact: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::FONT_SIZE_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
+        if (self.font_size - font_size).abs() > 1e-3
+            || (self.line_height - line_height).abs() > 1e-3
+        {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.layout = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn needs_inline_text_layout(&self, compact: bool, scale: f32) -> bool {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::FONT_SIZE_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
+        (self.font_size - font_size).abs() > 1e-3 || (self.line_height - line_height).abs() > 1e-3
+    }
+
     pub(crate) fn is_disabled(&self) -> bool {
         self.disabled
     }
@@ -554,9 +625,35 @@ impl Field {
         self.composition.is_some()
     }
 
-    #[cfg(test)]
     pub(crate) fn is_bare(&self) -> bool {
         self.bare
+    }
+
+    /// Returns `(line_top, line_bottom, glyph_top, glyph_bottom)` for the first
+    /// painted line using the host shaper's actual ascent/descent metrics and
+    /// GPUI's `paint_line` centering formula.
+    #[cfg(test)]
+    pub(crate) fn painted_glyph_vertical_span(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
+        let bounds = self.bounds?;
+        let layout = self.layout.as_ref()?;
+        let line = layout.lines.first()?;
+        let mut max_ascent = px(0.0);
+        let mut max_descent = px(0.0);
+        for run in &line.runs {
+            for part in &run.payload.parts {
+                if part.line.ascent > max_ascent {
+                    max_ascent = part.line.ascent;
+                }
+                if part.line.descent > max_descent {
+                    max_descent = part.line.descent;
+                }
+            }
+        }
+        let line_h = px(self.line_height);
+        let padding_top = (line_h - max_ascent - max_descent) / 2.0;
+        let glyph_top = bounds.top() + padding_top;
+        let glyph_bottom = glyph_top + max_ascent + max_descent;
+        Some((bounds.top(), bounds.bottom(), glyph_top, glyph_bottom))
     }
 
     pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -1054,7 +1151,7 @@ impl Field {
     fn write_primary(&self, _: &App) {}
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.mode == Mode::Pending {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -1074,7 +1171,7 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only || self.mode == Mode::Pending {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         window.focus(&self.focus_handle, cx);
@@ -1725,14 +1822,18 @@ impl Render for Field {
             Mode::Composer => ("assistant-input", "assistant.documentPlaceholder", CONTEXT),
         };
         let label = if let Some(own) = &self.label {
-            own.as_str()
+            own.clone()
         } else if matches!(
             self.mode,
             Mode::Page | Mode::Zoom | Mode::Search | Mode::Composer
         ) {
-            cx.global::<Settings>().active.strings.text(label)
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text(label)
+                .to_owned()
         } else {
-            label
+            label.to_owned()
         };
         let access = window
             .is_a11y_active()
@@ -1742,6 +1843,9 @@ impl Render for Field {
             self.ink = colors.text;
         }
         let focused = !self.disabled && self.focus_handle.is_focused(window);
+        if focused {
+            cx.set_global(ActiveField(Some(cx.entity().downgrade())));
+        }
         let el = div()
             .id(id)
             .role(
@@ -1754,7 +1858,7 @@ impl Render for Field {
                     Role::MultilineTextInput
                 },
             )
-            .aria_label(SharedString::from(label.to_owned()))
+            .aria_label(SharedString::from(label))
             .aria_value(SharedString::from(self.text.clone()))
             .when(self.disabled, |el| {
                 el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -1799,7 +1903,18 @@ impl Render for Field {
         #[cfg(target_os = "linux")]
         let el = el.on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down));
         el.overflow_hidden()
-            .when(self.bare, |el| el.flex_1().min_w_0().w_full())
+            .when(self.bare, |el| {
+                el.flex_1()
+                    .min_w_0()
+                    .w_full()
+                    .when(self.is_single_line(), |el| {
+                        // Fill the full inner height inside the wrapper's border so
+                        // vertical clipping never cuts descenders ("gjpqy") or tall
+                        // uppercase diacritics ("ÄÖÜ") while keeping horizontal
+                        // clipping and centered text position unchanged.
+                        el.h_full().flex().items_center()
+                    })
+            })
             .when(!self.bare, |el| {
                 el.flex_none()
                     .w(px(self.width + 2.0 * 6.0))

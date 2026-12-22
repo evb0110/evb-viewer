@@ -531,6 +531,7 @@ fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "contents": "Original note",
             "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
@@ -553,6 +554,7 @@ fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "text": "Original label",
             "rect": { "left": 0.1, "top": 0.3, "width": 0.3, "height": 0.08 },
@@ -798,6 +800,7 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         .as_object()
         .unwrap()
         .clone(),
+        image_data: None,
     };
     let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
     edits.import(vec![saved_note.clone()], &revision).unwrap();

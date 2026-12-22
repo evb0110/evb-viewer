@@ -23,13 +23,38 @@ pub fn icon(action: Action) -> &'static str {
     }
 }
 
-/// The icon of a nested submenu named `name` in the reader's language, as Stable's File menu
-/// shows it.
+/// The icon of an OS text-edit action in the in-window Edit menu.
+pub fn os_action(action: gpui::OsAction) -> &'static str {
+    match action {
+        gpui::OsAction::Cut => "ph:scissors",
+        gpui::OsAction::Copy => "ph:copy",
+        gpui::OsAction::Paste => "ph:clipboard-text",
+        gpui::OsAction::SelectAll => "ph:selection-all",
+        gpui::OsAction::Undo => "ph:arrow-u-up-left",
+        gpui::OsAction::Redo => "ph:arrow-u-up-right",
+    }
+}
+
+/// The icon of a GPUI menu action, including window actions without an [`Action`] variant.
+pub fn gpui_action(action: &dyn gpui::Action) -> &'static str {
+    if let Some(command) = Action::from_gpui_action(action) {
+        return icon(command);
+    }
+    if action.as_any().is::<super::commands::Minimize>() {
+        "ph:minus"
+    } else {
+        ""
+    }
+}
+
+/// The icon of a nested submenu named `name` in the reader's language, as Stable's menus show it.
 pub fn submenu(name: &str, strings: &Strings) -> Option<&'static str> {
     [
         ("menu.openRecent", "ph:clock"),
         ("menu.exportRaster", "ph:images"),
         ("menu.pdfMaintenance", "ph:gauge"),
+        ("menu.moveActiveTabToWindow", "ph:arrow-square-out"),
+        ("menu.mergeWindowInto", "ph:browsers"),
     ]
     .into_iter()
     .find(|(key, _)| strings.text(key) == name)
@@ -137,6 +162,38 @@ mod tests {
             assert!(
                 !mac.contains("Shift+") && !mac.contains("Ctrl+"),
                 "macOS shortcut for {action:?} must use symbols without Shift+/Ctrl+: {mac}"
+            );
+        }
+    }
+
+    #[test]
+    fn edit_and_window_menu_items_have_registered_icons() {
+        let strings = Strings::default();
+        for action in [
+            gpui::OsAction::Cut,
+            gpui::OsAction::Copy,
+            gpui::OsAction::Paste,
+            gpui::OsAction::SelectAll,
+            gpui::OsAction::Undo,
+            gpui::OsAction::Redo,
+        ] {
+            let name = os_action(action);
+            assert!(!name.is_empty(), "os action must have an icon");
+            assert!(
+                icons::svg(name).is_some(),
+                "os action icon {name} must be registered"
+            );
+        }
+        let minimize = gpui_action(&super::super::commands::Minimize);
+        assert_eq!(minimize, "ph:minus");
+        assert!(icons::svg(minimize).is_some());
+
+        for key in ["menu.moveActiveTabToWindow", "menu.mergeWindowInto"] {
+            let name = submenu(strings.text(key), &strings)
+                .unwrap_or_else(|| panic!("submenu {key} must have an icon"));
+            assert!(
+                icons::svg(name).is_some(),
+                "submenu icon {name} for {key} must be registered"
             );
         }
     }

@@ -20,7 +20,7 @@ const LEGACY_ANNOTATION_PREFIX: &str = "pdfjs_internal_id_";
 
 /// Precompiled nested accessibility plan for one tagged PDF page.
 #[derive(Clone, Debug)]
-pub(super) struct TaggedPlan {
+pub(in crate::selection) struct TaggedPlan {
     nodes: Vec<PlannedNode>,
     roots: Vec<usize>,
 }
@@ -424,7 +424,7 @@ impl TaggedPlan {
     ///
     /// Runs iteratively in linear time with O(1) marked-content and link lookups,
     /// bounded by `MAX_STRUCT_TREE_DEPTH`, `MAX_STRUCT_TREE_NODES`, and `MAX_ELEMENTS`.
-    pub(super) fn build(
+    pub(in crate::selection) fn build(
         page_number: usize,
         text: &Inventory,
         tree: &Element,
@@ -819,6 +819,16 @@ impl TaggedPlan {
         }
 
         Arc::new(Self { nodes, roots })
+    }
+
+    #[cfg(test)]
+    pub(in crate::selection) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    #[cfg(test)]
+    pub(in crate::selection) fn has_role(&self, role: Role) -> bool {
+        self.nodes.iter().any(|node| node.role == role)
     }
 
     /// Emits this page's nested accessibility subtree into `builder`, appending
