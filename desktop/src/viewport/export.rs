@@ -380,9 +380,6 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        if *warn {
-            item = item.details(line.clone()).copy_text(line.clone());
-        }
         if let Some(retry) = *retry {
             let retry_label = strings.text("common.retry").to_owned();
             let retry_viewer = weak.clone();
