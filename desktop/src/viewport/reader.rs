@@ -219,6 +219,20 @@ impl Reader {
         guard.active.len() + guard.pending.len()
     }
 
+    /// The pages of queued PDF tiles, and whether each is a preview.
+    #[cfg(test)]
+    pub(super) fn queued_tiles(&self) -> Vec<(u32, bool)> {
+        let queue = self.queue.lock().unwrap();
+        queue
+            .pending
+            .iter()
+            .filter_map(|batch| match &batch.demand.work {
+                Work::Pdf(tile, _) => Some((tile.page, tile.preview)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Requests a clean restart of the backing `evb-engine view` process on the
     /// reader thread without disturbing the document's edits, page, or zoom.
     pub(crate) fn restart(&self) {

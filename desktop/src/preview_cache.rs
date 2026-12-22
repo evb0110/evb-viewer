@@ -31,8 +31,10 @@ pub(crate) const MAX_IN_MEMORY_BYTES: usize = 16 << 20;
 /// Idle wait after the last user input before background full-book warming begins.
 pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(2);
 /// Shorter idle wait after the visible page settles before pre-warming the first
-/// screen of Pages-sidebar thumbnails around the current page at low priority.
-pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_millis(250);
+/// screen of Pages-sidebar thumbnails around the current page at low priority. The
+/// engine cannot interrupt a scan's decode, so a series of zooms or page turns
+/// must not find one running.
+pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_secs(1);
 /// Number of thumbnails around the current page warmed in advance so opening the
 /// Pages sidebar at rest paints the first screen complete in one step.
 pub(crate) const SIDEBAR_PREWARM_PAGES: usize = 12;
