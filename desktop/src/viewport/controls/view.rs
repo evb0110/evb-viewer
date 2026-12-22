@@ -1193,7 +1193,7 @@ impl Viewer {
         const SCAN_OCR_MENU: &[Action] =
             &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
-        let focus = self.focus_state(window, cx);
+        let focus = self.visual_focus_state(window, cx);
         let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
@@ -1280,12 +1280,10 @@ impl Viewer {
                         .child(self.control(Reader(Print), focus, cx)),
                 );
             }
-            // Stable (`PdfToolbar.vue` `.is-history-empty`): hide Undo/Redo while
-            // neither has history, preserving their layout width so the center
-            // page/zoom controls stay stationary when the first edit happens.
+            // Keep Undo/Redo mounted as long as edit history exists so a
+            // temporary block (Save, dialog, label commit) never shifts controls.
             if layout.history && Reader(Undo).state(focus).visible {
-                let has_edit_history =
-                    Reader(Undo).state(focus).enabled || Reader(Redo).state(focus).enabled;
+                let has_edit_history = focus.undo || focus.redo;
                 if has_edit_history {
                     left = left.child(
                         div()
@@ -1315,8 +1313,7 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
             if layout.nav_history {
-                let has_nav_history = Reader(NavigateBack).state(focus).enabled
-                    || Reader(NavigateForward).state(focus).enabled;
+                let has_nav_history = focus.back || focus.forward;
                 if has_nav_history {
                     center = center.child(
                         div()
@@ -1422,17 +1419,21 @@ impl Viewer {
                                 ))
                             })
                             .when(focus.pdf, |cluster| {
-                                cluster.child(self.task_menu_trigger(
-                                    TaskTrigger {
-                                        id: "toolbar-scan-ocr",
-                                        label_key: "toolbar.scanAndOcr",
-                                        icon: None,
-                                        actions: SCAN_OCR_MENU,
-                                    },
-                                    focus.scan || focus.review,
-                                    focus.composition.is_none(),
-                                    cx,
-                                ))
+                                cluster.child(
+                                    self.task_menu_trigger(
+                                        TaskTrigger {
+                                            id: "toolbar-scan-ocr",
+                                            label_key: "toolbar.scanAndOcr",
+                                            icon: None,
+                                            actions: SCAN_OCR_MENU,
+                                        },
+                                        focus.scan || focus.review,
+                                        SCAN_OCR_MENU
+                                            .iter()
+                                            .any(|action| action.state(focus).enabled),
+                                        cx,
+                                    ),
+                                )
                             }),
                     )
                     .child(toolbar_separator(theme, scale));
@@ -1841,6 +1842,9 @@ impl Viewer {
             return None;
         }
         let id = format!("viewer-editor-{tab_id}");
+        if notice_key == Some("noteWindow.saving") && !self.visual_busy_shown(cx) {
+            return None;
+        }
         if matches!(
             notice_key,
             Some("pageOps.operationInProgress" | "noteWindow.saving")
@@ -4232,6 +4236,285 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn short_and_long_save_never_blink_toolbar_or_drop_history_groups(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::pilot_edit::NoteDraft;
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("save-no-blink", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.resize(gpui::size(px(1440.), px(900.)));
+            // Seed edit history (undo + dirty) and navigation history (back).
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let page = viewer.pages()[0];
+                let mut note = NoteDraft::sticky(0, page, [50., 50.], "#ffd400").unwrap();
+                note.text = "Dirty edit".into();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.jump_edge(true, cx);
+                viewer.status = crate::viewport::Status::Open;
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let snapshot_bounds = |cx: &mut gpui::VisualTestContext| -> BTreeMap<&'static str, gpui::Bounds<gpui::Pixels>> {
+            cx.read(|cx| {
+                view.read(cx)
+                    .buttons
+                    .iter()
+                    .copied()
+                    .collect()
+            })
+        };
+        let snapshot_visual =
+            |cx: &mut gpui::VisualTestContext| -> (Focus, Focus, (Focus, bool, bool)) {
+                cx.update(|window, cx| {
+                    let viewer = view.read(cx);
+                    (
+                        viewer.focus_state(window, cx),
+                        viewer.visual_focus_state(window, cx),
+                        viewer.menu_focus(window, cx),
+                    )
+                })
+            };
+
+        let bounds_before = snapshot_bounds(cx);
+        for required in [
+            "save",
+            "undo",
+            "redo",
+            "navigate-back",
+            "navigate-forward",
+            "print",
+            "next-page",
+            "zoom-in",
+            "zoom-out",
+            "toolbar-annotate",
+            "toolbar-scan-ocr",
+        ] {
+            assert!(
+                bounds_before.contains_key(required),
+                "expected toolbar button {required:?} in baseline: {:?}",
+                bounds_before.keys().collect::<Vec<_>>()
+            );
+        }
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let a11y_disabled = |cx: &mut gpui::VisualTestContext| -> BTreeMap<String, bool> {
+            let raw = cx.update(|window, _| {
+                window
+                    .debug_a11y_tree_json()
+                    .expect("a11y tree available after draw")
+            });
+            let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let mut out = BTreeMap::new();
+            if let Some(nodes) = tree.get("nodes").and_then(|v| v.as_object()) {
+                for node in nodes.values() {
+                    if let Some(label) = node
+                        .get("aria")
+                        .and_then(|a| a.get("label"))
+                        .and_then(|l| l.as_str())
+                        && !label.is_empty()
+                    {
+                        let disabled = node
+                            .get("disabled")
+                            .and_then(|d| d.as_bool())
+                            .unwrap_or(false);
+                        out.insert(label.to_owned(), disabled);
+                    }
+                }
+            }
+            out
+        };
+        let a11y_before = a11y_disabled(cx);
+        let (_, visual_before, menu_before) = snapshot_visual(cx);
+        assert!(visual_before.dirty);
+        assert!(visual_before.undo);
+        assert!(visual_before.back);
+        assert!(!visual_before.saving);
+
+        // 1. Save held for 100 ms (< 300 ms grace): toolbar bounds, colours/enabled state,
+        //    status bar and menu bar must NOT blink, while execution dispatch still refuses
+        //    conflicting actions immediately and allows reading navigation.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, cx| {
+                        doc.saving = true;
+                        cx.notify();
+                    });
+                }
+                viewer.sync_loading_delays(cx);
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(100));
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let bounds_100ms = snapshot_bounds(cx);
+        let a11y_100ms = a11y_disabled(cx);
+        let (exec_100ms, visual_100ms, menu_100ms) = snapshot_visual(cx);
+        assert_eq!(
+            bounds_100ms, bounds_before,
+            "100 ms save must not move or drop any toolbar button"
+        );
+        assert_eq!(
+            a11y_100ms, a11y_before,
+            "100 ms save must not disable or grey out any rendered toolbar button"
+        );
+        assert!(
+            visual_100ms == visual_before,
+            "100 ms save must not change any visual toolbar/status state"
+        );
+        assert!(
+            menu_100ms == menu_before,
+            "100 ms save must not rebuild or disable menu bar"
+        );
+        assert!(
+            exec_100ms.saving,
+            "execution truth must report saving immediately"
+        );
+        assert!(
+            !Action::Reader(Command::Save).state(exec_100ms).enabled,
+            "second Save must be refused immediately during 100 ms save"
+        );
+        assert!(
+            !Action::Draw.state(exec_100ms).enabled,
+            "annotation tools must be refused immediately during 100 ms save"
+        );
+        assert!(
+            Action::NextPage.state(exec_100ms).enabled
+                && Action::Reader(Command::Zoom).state(exec_100ms).enabled
+                && Action::Reader(Command::ToggleSidebar)
+                    .state(exec_100ms)
+                    .enabled
+                && Action::Find.state(exec_100ms).enabled
+                && Action::Reader(Command::Fullscreen)
+                    .state(exec_100ms)
+                    .enabled,
+            "non-conflicting reading actions must stay enabled during a save"
+        );
+
+        // 2. Save held for 1 second (>= 300 ms): Undo/Redo and Back/Forward stay mounted at exact
+        //    bounds, and ONLY conflicting controls turn disabled while reading controls stay enabled.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let bounds_1s = snapshot_bounds(cx);
+        let (_, visual_1s, _) = snapshot_visual(cx);
+        assert_eq!(
+            bounds_1s, bounds_before,
+            "1 s save must keep every toolbar button (including Undo/Redo and Back/Forward) at identical bounds"
+        );
+        assert!(visual_1s.saving, "1 s save must reveal visual saving state");
+        for conflicting in [
+            Action::Reader(Command::Save),
+            Action::Reader(Command::SaveAs),
+            Action::Reader(Command::Print),
+            Action::Reader(Command::Undo),
+            Action::Reader(Command::Redo),
+            Action::Reader(Command::QuickNote),
+            Action::Draw,
+            Action::Reader(Command::Ocr),
+        ] {
+            assert!(
+                !conflicting.state(visual_1s).enabled,
+                "{conflicting:?} must grey out after 300 ms of saving"
+            );
+        }
+        for reading in [
+            Action::PreviousPage,
+            Action::NextPage,
+            Action::Reader(Command::NavigateBack),
+            Action::Reader(Command::Zoom),
+            Action::ZoomOut,
+            Action::Reader(Command::FitWidth),
+            Action::Reader(Command::FitHeight),
+            Action::Reader(Command::ContinuousScroll),
+            Action::Reader(Command::ToggleSidebar),
+            Action::Find,
+            Action::Reader(Command::Fullscreen),
+        ] {
+            assert!(
+                reading.state(visual_1s).enabled,
+                "{reading:?} must stay enabled and un-greyed even during a 1 s save"
+            );
+        }
+
+        // 3. Finish save and check label-commit busy (< 300 ms suppresses toast and chrome blink,
+        //    >= 300 ms reveals toast without dropping history groups).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, cx| {
+                        doc.saving = false;
+                        cx.notify();
+                    });
+                }
+                viewer.sync_loading_delays(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(snapshot_bounds(cx), bounds_before);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.set_busy_for_test(true);
+                viewer.editor.feedback_key("noteWindow.saving");
+                viewer.sync_loading_delays(cx);
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(100));
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+            assert!(
+                toasts
+                    .iter()
+                    .all(|t| t.id.as_ref() != "viewer-editor-tab-1"),
+                "short (< 300 ms) label commit must not flash noteWindow.saving toast"
+            );
+        });
+        assert_eq!(snapshot_bounds(cx), bounds_before);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+            assert!(
+                toasts
+                    .iter()
+                    .any(|t| t.id.as_ref() == "viewer-editor-tab-1"),
+                "long (>= 300 ms) label commit must show noteWindow.saving toast"
+            );
+        });
+        assert_eq!(
+            snapshot_bounds(cx),
+            bounds_before,
+            "long label commit must still keep Undo/Redo and Back/Forward at identical bounds"
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

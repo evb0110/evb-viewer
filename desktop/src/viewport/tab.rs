@@ -1051,6 +1051,7 @@ impl Viewer {
                 self.reopen(path, generation, moved, cx);
             }
         }
+        self.sync_loading_delays(cx);
         self.scan_take_output(cx);
         cx.notify();
     }
@@ -1130,6 +1131,7 @@ impl Viewer {
                     }
                     // V-R07 / ED-14 / D33: carry painted tiles across reopen only when
                     // page identity is proven (`Ok(Some(map))` via `PageMap::map` or `Ok(None)`).
+                    let was_open = matches!(viewer.status, Status::Open);
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
@@ -1148,9 +1150,10 @@ impl Viewer {
                                 if draining.draining() > 0 {
                                     viewer.closing.push(draining);
                                 }
-                                if doc.tiles.len() > 0 {
-                                    // Stand-ins cover the viewport immediately: skip the
-                                    // initial "Opening document..." overlay.
+                                if doc.tiles.len() > 0 || (was_open && map.is_none()) {
+                                    // Stand-ins cover the viewport immediately (or the same
+                                    // document reopened after a Save): skip the initial
+                                    // "Opening document..." overlay and keep status-bar metrics.
                                     viewer.status = Status::Open;
                                 }
                             }
