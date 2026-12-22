@@ -218,39 +218,64 @@ pub struct JobBudget {
 
 /// Computes a per-job `cores` and `memoryMb` budget from live host availability
 /// divided across `active_jobs` concurrent job processes (PR-P08).
+/// Computes the `cores` and `memoryMb` budget passed to one `evb-engine run`
+/// process among `active_jobs`, respecting the user's `PerformanceMode` (R01 A2).
+pub fn job_budget_for_mode(
+    logical_cpus: usize,
+    available_ram_bytes: Option<u64>,
+    total_ram_bytes: Option<u64>,
+    active_jobs: usize,
+    mode: crate::shell::settings::PerformanceMode,
+) -> JobBudget {
+    let slots = active_jobs.max(1);
+    let base_cores = (logical_cpus.max(1) / slots).max(1);
+    let cores = if mode == crate::shell::settings::PerformanceMode::Low {
+        1
+    } else {
+        base_cores
+    };
+    let pool_bytes = available_ram_bytes
+        .filter(|&bytes| bytes > 0)
+        .or_else(|| total_ram_bytes.filter(|&bytes| bytes > 0).map(|b| b / 2))
+        .unwrap_or(2048 * 1024 * 1024);
+    let per_job_mb = (pool_bytes / (1024 * 1024)) / (slots as u64);
+    let memory_mb = if mode == crate::shell::settings::PerformanceMode::Low {
+        per_job_mb.clamp(512, 1024)
+    } else {
+        per_job_mb.max(512)
+    };
+    JobBudget { cores, memory_mb }
+}
+
+/// Computes the `cores` and `memoryMb` budget passed to one `evb-engine run`
+/// process among `active_jobs` in `PerformanceMode::Auto`.
 pub fn job_budget_for(
     logical_cpus: usize,
     available_ram_bytes: Option<u64>,
     total_ram_bytes: Option<u64>,
     active_jobs: usize,
 ) -> JobBudget {
-    let slots = active_jobs.max(1);
-    let cores = (logical_cpus.max(1) / slots).max(1);
-    let pool_bytes = available_ram_bytes
-        .filter(|&bytes| bytes > 0)
-        .or_else(|| total_ram_bytes.filter(|&bytes| bytes > 0).map(|b| b / 2))
-        .unwrap_or(2048 * 1024 * 1024);
-    let per_job_mb = (pool_bytes / (1024 * 1024)) / (slots as u64);
-    JobBudget {
-        cores,
-        memory_mb: per_job_mb.max(512),
-    }
+    job_budget_for_mode(
+        logical_cpus,
+        available_ram_bytes,
+        total_ram_bytes,
+        active_jobs,
+        crate::shell::settings::PerformanceMode::Auto,
+    )
 }
 
 /// Live host resource budget for one `evb-engine run` process among `active_jobs`.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
     let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    let env_mem = env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(1024 * 1024));
-    let total = env_mem.or_else(crate::ledger::host_memory);
-    let available = match (env_mem, crate::ledger::host_available_memory()) {
-        (Some(cap), Some(avail)) => Some(avail.min(cap)),
-        (Some(cap), None) => Some(cap),
-        (None, avail) => avail,
-    };
-    job_budget_for(logical_cpus, available, total, active_jobs)
+    let total = crate::ledger::effective_memory();
+    let available = crate::ledger::effective_available_memory();
+    job_budget_for_mode(
+        logical_cpus,
+        available,
+        total,
+        active_jobs,
+        crate::ledger::performance_mode(),
+    )
 }
 
 /// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
@@ -1395,5 +1420,16 @@ mod tests {
         );
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+
+        // Low performance mode caps to 1 core (one engine lane) and <= 1024 MiB even on 16 GiB / 16 cores.
+        let low = job_budget_for_mode(
+            16,
+            Some(12 * 1024 * 1024 * 1024),
+            Some(16 * 1024 * 1024 * 1024),
+            1,
+            crate::shell::settings::PerformanceMode::Low,
+        );
+        assert_eq!(low.cores, 1);
+        assert_eq!(low.memory_mb, 1024);
     }
 }

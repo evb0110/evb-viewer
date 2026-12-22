@@ -181,10 +181,7 @@ fn main() {
         pause: std::time::Duration::ZERO,
         edits: None,
         // Lanes that cannot pass arguments (the pilot) set the tier this way.
-        memory: std::env::var("EVB_MEMORY_MIB")
-            .ok()
-            .and_then(|mib| mib.parse::<u64>().ok())
-            .map(|mib| mib << 20),
+        memory: ledger::env_memory_override(),
     };
     let mut window_size = (1000.0, 800.0);
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -242,6 +239,7 @@ fn main() {
         }
         next = args.next();
     }
+    ledger::set_memory_override(options.memory);
     if let Some(cycles) = reader_teardown
         && (cycles == 0
             || options.log.is_none()

@@ -16,6 +16,7 @@ pub mod scratch;
 pub mod shutdown;
 
 use crate::engine::{Error, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget};
+use crate::shell::settings::PerformanceMode;
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
 use serde_json::Value;
@@ -166,6 +167,14 @@ pub fn existing_app() -> Option<Supervisor> {
     APP.get().cloned()
 }
 
+/// Refreshes the running app supervisor's process limit after a live
+/// `PerformanceMode` preference change (R01 A2).
+pub fn refresh_app_capacity() {
+    if let Some(supervisor) = APP.get() {
+        supervisor.set_max_running(native_process_capacity());
+    }
+}
+
 /// Detects the host resource tier from logical cores and physical RAM,
 /// matching BASE `resolveDetectedHostResourceTier`.
 pub fn detect_host_tier(logical_cpus: usize, total_ram_bytes: Option<u64>) -> HostTier {
@@ -222,25 +231,43 @@ pub fn native_process_capacity_for(
     }
 }
 
-fn host_memory_bytes() -> Option<u64> {
-    env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(MIB))
-        .or_else(crate::ledger::host_memory)
+/// Resolves the effective host tier from hardware detection and user
+/// `PerformanceMode`. Never raises the tier above detected hardware (R01 A2).
+pub fn effective_host_tier(
+    logical_cpus: usize,
+    total_ram_bytes: Option<u64>,
+    mode: PerformanceMode,
+) -> HostTier {
+    let detected = detect_host_tier(logical_cpus, total_ram_bytes);
+    match mode {
+        PerformanceMode::Low => HostTier::Low,
+        PerformanceMode::Medium => match detected {
+            HostTier::High => HostTier::Medium,
+            other => other,
+        },
+        PerformanceMode::Auto | PerformanceMode::High => detected,
+    }
 }
 
-/// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
+/// Current effective host resource tier from logical cores, effective RAM
+/// (cgroup/`EVB_MEMORY_MIB` aware), and `PerformanceMode`.
 pub fn host_tier() -> HostTier {
     let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    detect_host_tier(logical_cpus, host_memory_bytes())
+    effective_host_tier(
+        logical_cpus,
+        crate::ledger::effective_memory(),
+        crate::ledger::performance_mode(),
+    )
 }
 
 /// Engines that may run at once across all windows, bounded by both cores and
-/// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
+/// effective memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
 pub fn native_process_capacity() -> usize {
     let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    native_process_capacity_for(logical_cpus, host_memory_bytes(), None)
+    let ram = crate::ledger::effective_memory();
+    let mode = crate::ledger::performance_mode();
+    let tier = effective_host_tier(logical_cpus, ram, mode);
+    native_process_capacity_for(logical_cpus, ram, Some(tier))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -292,6 +319,7 @@ struct State {
 
 struct Shared {
     config: Config,
+    max_running: std::sync::atomic::AtomicUsize,
     engine_identity: String,
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
@@ -312,15 +340,25 @@ impl Supervisor {
     }
 
     pub fn with_checkpoints(config: Config, checkpoints: Box<dyn CheckpointStore>) -> Self {
+        let max_running = std::sync::atomic::AtomicUsize::new(config.max_running.max(1));
         Self {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
+                max_running,
                 config,
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
             }),
         }
+    }
+
+    pub(crate) fn set_max_running(&self, max_running: usize) {
+        self.shared
+            .max_running
+            .store(max_running.max(1), std::sync::atomic::Ordering::Relaxed);
+        let mut state = self.shared.lock();
+        self.shared.admit(&mut state);
     }
 
     /// Startup cleanup: removes job scratch whose owner ended and
@@ -568,7 +606,12 @@ impl Shared {
 
     /// Starts queued jobs while the limit allows.
     fn admit(self: &Arc<Self>, state: &mut State) {
-        while state.running < self.config.max_running.max(1) {
+        while state.running
+            < self
+                .max_running
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(1)
+        {
             let Some(id) = state.queue.pop_front() else {
                 return;
             };
@@ -877,5 +920,32 @@ mod capacity_tests {
         assert_eq!(native_process_capacity_for(0, Some(0), None), 2);
         // Host query always produces a positive bound.
         assert!(native_process_capacity() >= 1);
+    }
+
+    #[test]
+    fn effective_host_tier_caps_low_and_medium_without_raising_above_hardware() {
+        // Low mode forces HostTier::Low even on 16 GiB / 16 cores.
+        assert_eq!(
+            effective_host_tier(16, Some(16 * GIB), PerformanceMode::Low),
+            HostTier::Low
+        );
+        // Medium caps High hardware to Medium, but never raises Low hardware.
+        assert_eq!(
+            effective_host_tier(16, Some(16 * GIB), PerformanceMode::Medium),
+            HostTier::Medium
+        );
+        assert_eq!(
+            effective_host_tier(2, Some(2 * GIB), PerformanceMode::Medium),
+            HostTier::Low
+        );
+        // High never raises Low hardware above Low.
+        assert_eq!(
+            effective_host_tier(2, Some(2 * GIB), PerformanceMode::High),
+            HostTier::Low
+        );
+        assert_eq!(
+            effective_host_tier(16, Some(16 * GIB), PerformanceMode::High),
+            HostTier::High
+        );
     }
 }

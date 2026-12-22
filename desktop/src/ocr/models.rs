@@ -206,13 +206,7 @@ fn default_concurrency_for(tier: crate::jobs::HostTier) -> usize {
 }
 
 fn default_concurrency() -> usize {
-    let logical_cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    let total_ram_bytes = std::env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(1 << 20))
-        .or_else(crate::ledger::host_memory);
-    default_concurrency_for(crate::jobs::detect_host_tier(logical_cpus, total_ram_bytes))
+    default_concurrency_for(crate::jobs::host_tier())
 }
 
 impl Models {

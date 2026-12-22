@@ -1016,20 +1016,19 @@ impl Viewer {
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
         if !cx.has_global::<MemoryPool>() {
-            use crate::shell::settings::PerformanceMode;
-            const GIB: u64 = 1 << 30;
-            let memory = options.memory.or_else(|| {
-                let mode = cx
-                    .try_global::<Settings>()
-                    .map(|settings| settings.active.performance_mode)
-                    .unwrap_or_default();
-                match mode {
-                    PerformanceMode::Auto => crate::ledger::host_memory(),
-                    PerformanceMode::Low => Some(2 * GIB),
-                    PerformanceMode::Medium => Some(8 * GIB),
-                    PerformanceMode::High => Some(32 * GIB),
-                }
-            });
+            let mode = cx
+                .try_global::<Settings>()
+                .map(|settings| settings.active.performance_mode)
+                .unwrap_or_default();
+            crate::ledger::set_performance_mode(mode);
+            let memory = crate::ledger::effective_memory_for(
+                crate::ledger::host_memory(),
+                options
+                    .memory
+                    .or_else(crate::ledger::memory_override)
+                    .or_else(crate::ledger::env_memory_override),
+                mode,
+            );
             cx.set_global(MemoryPool(Pool::for_memory(memory)));
         }
         cx.global::<MemoryPool>().0.join()

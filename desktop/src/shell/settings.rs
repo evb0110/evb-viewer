@@ -888,8 +888,10 @@ impl Settings {
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
+        let active = Preferences::from_json(&data);
+        crate::ledger::set_performance_mode(active.performance_mode);
         Self {
-            active: Preferences::from_json(&data),
+            active,
             path,
             data,
             error,
@@ -1085,6 +1087,8 @@ impl Settings {
             PreferenceEdit::PerformanceMode(mode) => {
                 store.active.performance_mode = mode;
                 store.data["performanceMode"] = mode.as_str().into();
+                crate::ledger::set_performance_mode(mode);
+                crate::jobs::refresh_app_capacity();
             }
             PreferenceEdit::OptimizePdfOnSaveAs(enabled) => {
                 store.active.optimize_pdf_on_save_as = enabled;

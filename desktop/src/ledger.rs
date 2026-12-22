@@ -13,7 +13,14 @@
 //! background tab) gives its tiles back and takes no part in the split
 //! until it renders again, so a shown view can always hold one visible
 //! view's worth (P0, G08).
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use crate::shell::settings::PerformanceMode;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::Path,
+    rc::Rc,
+    sync::atomic::{AtomicU8, AtomicU64, Ordering},
+};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -91,14 +98,185 @@ impl Tier {
     }
 }
 
-/// Physical memory of this host, when the platform reports it.
+static MEMORY_OVERRIDE_BYTES: AtomicU64 = AtomicU64::new(0);
+static PERFORMANCE_MODE: AtomicU8 = AtomicU8::new(0);
+
+fn encode_performance_mode(mode: PerformanceMode) -> u8 {
+    match mode {
+        PerformanceMode::Auto => 0,
+        PerformanceMode::Low => 1,
+        PerformanceMode::Medium => 2,
+        PerformanceMode::High => 3,
+    }
+}
+
+fn decode_performance_mode(raw: u8) -> PerformanceMode {
+    match raw {
+        1 => PerformanceMode::Low,
+        2 => PerformanceMode::Medium,
+        3 => PerformanceMode::High,
+        _ => PerformanceMode::Auto,
+    }
+}
+
+/// Records the process-wide CLI `--memory-mib` override (0 / `None` clears it).
+pub fn set_memory_override(bytes: Option<u64>) {
+    MEMORY_OVERRIDE_BYTES.store(bytes.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Active CLI `--memory-mib` override, if any.
+pub fn memory_override() -> Option<u64> {
+    match MEMORY_OVERRIDE_BYTES.load(Ordering::Relaxed) {
+        0 => None,
+        bytes => Some(bytes),
+    }
+}
+
+/// Records the active `Settings.performance_mode` so the tile pool, job
+/// supervisor, and engine budgets share one effective resource limit (R01 A2).
+pub fn set_performance_mode(mode: PerformanceMode) {
+    PERFORMANCE_MODE.store(encode_performance_mode(mode), Ordering::Relaxed);
+}
+
+/// Active `Settings.performance_mode` (defaults to `Auto`).
+pub fn performance_mode() -> PerformanceMode {
+    decode_performance_mode(PERFORMANCE_MODE.load(Ordering::Relaxed))
+}
+
+/// Single parser for `EVB_MEMORY_MIB` across the viewer, job supervisor, and engine.
+pub fn env_memory_override() -> Option<u64> {
+    std::env::var("EVB_MEMORY_MIB")
+        .ok()
+        .and_then(|mib| mib.parse::<u64>().ok())
+        .filter(|&mib| mib > 0)
+        .map(|mib| mib.saturating_mul(MIB))
+}
+
+/// Parses a Linux cgroup v2 `memory.max` or v1 `memory.limit_in_bytes` value.
+/// Returns `None` for `"max"`, unparseable text, zero, or kernel unlimited sentinels.
+pub(crate) fn parse_cgroup_memory_limit(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("max") {
+        return None;
+    }
+    let bytes: u64 = trimmed.parse().ok()?;
+    // Reject zero and Linux cgroup v1 PAGE_COUNTER_MAX (~2^63) sentinels.
+    (bytes > 0 && bytes < (1u64 << 60)).then_some(bytes)
+}
+
+/// Reads the tightest finite Linux cgroup memory limit along the process's
+/// cgroup hierarchy from `/proc/self/cgroup` contents under `cgroup_root`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn cgroup_memory_limit_from(proc_cgroup: &str, cgroup_root: &Path) -> Option<u64> {
+    fn consider(best: &mut Option<u64>, path: std::path::PathBuf) {
+        if let Ok(raw) = std::fs::read_to_string(path)
+            && let Some(limit) = parse_cgroup_memory_limit(&raw)
+        {
+            *best = Some(best.map_or(limit, |prev| prev.min(limit)));
+        }
+    }
+
+    let mut best: Option<u64> = None;
+
+    // cgroup v2: line `0::<relpath>` -> walk from leaf up to `cgroup_root/memory.max`.
+    if let Some(rel) = proc_cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+    {
+        let mut cur = cgroup_root.to_path_buf();
+        let trimmed = rel.trim().trim_start_matches('/');
+        if !trimmed.is_empty() {
+            cur.push(trimmed);
+        }
+        loop {
+            consider(&mut best, cur.join("memory.max"));
+            if cur == cgroup_root || !cur.pop() {
+                break;
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+
+    // cgroup v1 fallback: controller list containing `memory`.
+    if let Some(rel) = proc_cgroup.lines().find_map(|line| {
+        let mut parts = line.splitn(3, ':');
+        let _id = parts.next()?;
+        let controllers = parts.next()?;
+        let path = parts.next()?;
+        controllers
+            .split(',')
+            .any(|ctrl| ctrl == "memory")
+            .then_some(path)
+    }) {
+        let base = cgroup_root.join("memory");
+        let mut cur = base.clone();
+        let trimmed = rel.trim().trim_start_matches('/');
+        if !trimmed.is_empty() {
+            cur.push(trimmed);
+        }
+        loop {
+            consider(&mut best, cur.join("memory.limit_in_bytes"));
+            if cur == base || !cur.pop() {
+                break;
+            }
+        }
+    }
+
+    best
+}
+
+/// Resolves the effective memory budget from physical (or cgroup-capped) RAM,
+/// explicit test/CLI override (`--memory-mib` / `EVB_MEMORY_MIB`), and the
+/// user's `PerformanceMode`. Never raises the effective limit above real RAM.
+pub fn effective_memory_for(
+    physical: Option<u64>,
+    override_bytes: Option<u64>,
+    mode: PerformanceMode,
+) -> Option<u64> {
+    if let Some(bytes) = override_bytes.filter(|&b| b > 0) {
+        return Some(bytes);
+    }
+    match mode {
+        PerformanceMode::Auto | PerformanceMode::High => physical,
+        PerformanceMode::Low => Some(physical.map_or(2 * GIB, |p| p.min(2 * GIB))),
+        PerformanceMode::Medium => Some(physical.map_or(8 * GIB, |p| p.min(8 * GIB))),
+    }
+}
+
+/// Process-wide effective memory budget shared by the tile pool, job
+/// supervisor, and `evb-engine run` budgets (R01 A2).
+pub fn effective_memory() -> Option<u64> {
+    effective_memory_for(
+        host_memory(),
+        memory_override().or_else(env_memory_override),
+        performance_mode(),
+    )
+}
+
+/// Available memory capped by [`effective_memory`].
+pub fn effective_available_memory() -> Option<u64> {
+    match (effective_memory(), host_available_memory()) {
+        (Some(cap), Some(avail)) => Some(avail.min(cap)),
+        (Some(cap), None) => Some(cap),
+        (None, avail) => avail,
+    }
+}
+
+/// Physical memory of this host (capped by Linux container cgroup limits when
+/// present), when the platform reports it.
 pub fn host_memory() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
         let line = text.lines().find(|line| line.starts_with("MemTotal:"))?;
         let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some(kib * 1024)
+        let physical = kib * 1024;
+        let cgroup = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|cg| cgroup_memory_limit_from(&cg, Path::new("/sys/fs/cgroup")));
+        Some(cgroup.map_or(physical, |limit| physical.min(limit)))
     }
     #[cfg(target_os = "macos")]
     {
@@ -726,5 +904,71 @@ mod tests {
         assert!(hidden.set_hidden(false));
         assert!(shown.over_share(), "the shown view sheds to the even split");
         shown.release(lease);
+    }
+
+    #[test]
+    fn effective_memory_caps_low_and_medium_without_exceeding_physical_ram() {
+        // Explicit override wins regardless of mode.
+        assert_eq!(
+            effective_memory_for(Some(16 * GIB), Some(GIB), PerformanceMode::High),
+            Some(GIB)
+        );
+        // Auto and High preserve physical RAM and never invent more than the host has.
+        assert_eq!(
+            effective_memory_for(Some(4 * GIB), None, PerformanceMode::Auto),
+            Some(4 * GIB)
+        );
+        assert_eq!(
+            effective_memory_for(Some(4 * GIB), None, PerformanceMode::High),
+            Some(4 * GIB)
+        );
+        // Low caps to 2 GiB on large hosts and stays at 1 GiB on a 1 GiB host.
+        assert_eq!(
+            effective_memory_for(Some(16 * GIB), None, PerformanceMode::Low),
+            Some(2 * GIB)
+        );
+        assert_eq!(
+            effective_memory_for(Some(GIB), None, PerformanceMode::Low),
+            Some(GIB)
+        );
+        // Medium caps to 8 GiB on large hosts and stays at 4 GiB on a 4 GiB host.
+        assert_eq!(
+            effective_memory_for(Some(32 * GIB), None, PerformanceMode::Medium),
+            Some(8 * GIB)
+        );
+        assert_eq!(
+            effective_memory_for(Some(4 * GIB), None, PerformanceMode::Medium),
+            Some(4 * GIB)
+        );
+    }
+
+    #[test]
+    fn cgroup_memory_limit_parses_v2_hierarchy_and_ignores_sentinels() {
+        assert_eq!(parse_cgroup_memory_limit("max\n"), None);
+        assert_eq!(parse_cgroup_memory_limit("0\n"), None);
+        assert_eq!(parse_cgroup_memory_limit("9223372036854771712\n"), None);
+        assert_eq!(
+            parse_cgroup_memory_limit("1073741824\n"),
+            Some(1024 * 1024 * 1024)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("user.slice");
+        let leaf = parent.join("evb.scope");
+        std::fs::create_dir_all(&leaf).unwrap();
+        std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
+        std::fs::write(parent.join("memory.max"), format!("{}\n", 2 * GIB)).unwrap();
+        std::fs::write(leaf.join("memory.max"), format!("{}\n", GIB)).unwrap();
+        assert_eq!(
+            cgroup_memory_limit_from("0::/user.slice/evb.scope\n", dir.path()),
+            Some(GIB)
+        );
+
+        // If leaf is "max", parent's tighter limit still applies.
+        std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+        assert_eq!(
+            cgroup_memory_limit_from("0::/user.slice/evb.scope\n", dir.path()),
+            Some(2 * GIB)
+        );
     }
 }
