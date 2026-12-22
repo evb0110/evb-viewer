@@ -63,7 +63,10 @@ pub use toast::{
     ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{TOOLTIP_DELAY, TooltipExt, dismiss_active_tooltips};
+pub use tooltip::{
+    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
+    note_tooltip_overlay,
+};
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
@@ -240,6 +243,9 @@ fn sync(cx: &mut App) {
         theme.sidebar_border = hsla(palette.sidebar_border);
         theme.scrollbar_thumb = hsla(palette.scrollbar_thumb);
         theme.scrollbar_thumb_hover = hsla(palette.scrollbar_thumb_hover);
+        // Keep scrollbars visible whenever a scrollable component (such as a tall
+        // submenu) actually overflows so users have an immediate cue that more rows exist.
+        theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
         theme.link = colors.primary;
         theme.window_border = colors.border;
         theme.font_family = FONT.into();

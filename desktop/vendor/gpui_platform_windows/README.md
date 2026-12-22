@@ -6,7 +6,7 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
 
-`src/events.rs` carries two patches.
+`src/events.rs` carries three patches.
 
 **Tablet input.** Dispatch pen contact and hover from `WM_POINTER*` with
 the current tool, barrel button and coalesced positions in logical client
@@ -23,9 +23,17 @@ buttons stays clickable and Windows 11 snap layouts trigger on `HTMAXBUTTON`,
 while free title-row drag space (`HTCAPTION`) still yields to the top resize
 band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 
-Both test modules import Rust's built-in `test` attribute explicitly to
+**One screen per wheel notch.** With that system setting the line or character count is the
+`WHEEL_PAGESCROLL` sentinel (`u32::MAX`), which jumped to the end of the document. A notch now
+scrolls the window's height or width; Control-wheel keeps three lines so that zoom is unchanged.
+`wheel_tests` covers it.
+
+**Grab cursors.** `src/util.rs` shows the hand for `OpenHand` and `ClosedHand`, which fell back to
+the arrow. Windows has no stock grab cursor.
+
+The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with
-`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests`.
+`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests wheel_tests`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

@@ -299,6 +299,71 @@ fn read_catalog_resolves_named_destinations_through_the_name_tree() {
 }
 
 #[test]
+fn a_renamed_bookmark_with_a_twice_defined_name_opens_the_same_page() {
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_ids = (0..2)
+        .map(|_| document.add_object(dictionary! {"Type" => "Page", "Parent" => pages_id}))
+        .collect::<Vec<_>>();
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+            "Count" => 2,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        },
+    );
+    let fit = |page_id| {
+        Object::Array(vec![
+            Object::Reference(page_id),
+            Object::Name(b"Fit".to_vec()),
+        ])
+    };
+    let outlines_id = document.new_object_id();
+    let item_id = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Old"),
+        "Parent" => outlines_id,
+        "Dest" => Object::Name(b"Dual".to_vec()),
+    });
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => item_id,
+            "Last" => item_id,
+            "Count" => 1,
+        },
+    );
+    // `/Dual` (a name) opens page 1; `(Dual)` (a string) opens page 2.
+    let tree_id = document.add_object(dictionary! {
+        "Names" => vec![Object::string_literal("Dual"), fit(page_ids[1])],
+    });
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "Outlines" => outlines_id,
+        "Dests" => dictionary! {"Dual" => fit(page_ids[0])},
+        "Names" => dictionary! {"Dests" => tree_id},
+    });
+    document.trailer.set("Root", catalog_id);
+
+    let mut items = read_pdf_outline(&document, true).unwrap();
+    assert_eq!(items[0].page_index, Some(0));
+    items[0].title = "Renamed".to_string();
+    let mutation = BookmarksMutation {
+        total_pages: 2,
+        untitled_label: "Untitled".to_string(),
+        items,
+    };
+    set_bookmarks(&mut document, &mutation, None).unwrap();
+
+    let saved = read_pdf_outline(&document, true).unwrap();
+    assert_eq!(saved[0].title, "Renamed");
+    assert_eq!(saved[0].page_index, Some(0));
+}
+
+#[test]
 fn saves_and_reopens_10_001_bookmarks_across_path_addressed_fragments() {
     let (mut document, _page_id) = create_test_document();
     let input_path = temp_pdf_path("append-bookmark-subtree-input");
