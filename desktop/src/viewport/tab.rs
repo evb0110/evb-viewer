@@ -1575,7 +1575,6 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
         let opening_page = doc
             .edits
             .as_ref()
@@ -1586,16 +1585,17 @@ impl Viewer {
             .as_ref()
             .and_then(|edits| edits.metadata().labels.as_ref())
             .is_some();
-        let inline_form = open
+        let (inline_form, apply) = open
             .then(|| self.render_sidebar_numbering(can_number, cx))
-            .flatten();
+            .flatten()
+            .unzip();
 
         Some(
             div()
                 .id("sidebar-number-pages")
                 .flex()
                 .flex_col()
-                .flex_none()
+                .min_h_0()
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
@@ -1656,8 +1656,8 @@ impl Viewer {
                             .id("sidebar-number-pages-body")
                             .flex()
                             .flex_col()
+                            .min_h_0()
                             .gap_2()
-                            .max_h(px(360. * scale))
                             .overflow_y_scroll()
                             .px_1()
                             .pb_1()
@@ -1760,6 +1760,8 @@ impl Viewer {
                             ),
                     )
                 })
+                // Outside the scrolling part, so a short window never hides it.
+                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
                 .into_any_element(),
         )
     }
@@ -1878,7 +1880,6 @@ impl Viewer {
                                     .flex()
                                     .flex_col()
                                     .flex_1()
-                                    .min_h_0()
                                     .px_2()
                                     .pb_2()
                                     .children(rail),

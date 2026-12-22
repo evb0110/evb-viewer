@@ -435,7 +435,7 @@ impl Viewer {
         &self,
         can_number: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, AnyElement)> {
         if !can_number {
             return None;
         }
@@ -624,7 +624,38 @@ impl Viewer {
         let clear_label = text(cx, "pageNumbering.clear");
         let apply_label = text(cx, "pageNumbering.applyNumbering");
 
-        Some(
+        let apply = div()
+            .id("sidebar-numbering-apply")
+            .role(Role::Button)
+            .aria_label(SharedString::from(apply_label.clone()))
+            .keyboard_control(theme)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme.primary)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(primary_fg)
+            .when(!target_valid, |btn| {
+                btn.opacity(ui::tokens::OPACITY_DISABLED)
+            })
+            .when(target_valid, |btn| {
+                btn.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.apply_sidebar_numbering(cx);
+                    }))
+            })
+            .child(apply_label)
+            .into_any_element();
+
+        Some((
             div()
                 .id("sidebar-numbering-form")
                 .flex()
@@ -689,40 +720,9 @@ impl Viewer {
                                 .child(clear_label),
                         ),
                 )
-                .child(
-                    div()
-                        .id("sidebar-numbering-apply")
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(apply_label.clone()))
-                        .keyboard_control(theme)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.primary)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg)
-                        .when(!target_valid, |btn| {
-                            btn.opacity(ui::tokens::OPACITY_DISABLED)
-                        })
-                        .when(target_valid, |btn| {
-                            btn.cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                )
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    viewer.apply_sidebar_numbering(cx);
-                                }))
-                        })
-                        .child(apply_label),
-                )
                 .into_any_element(),
-        )
+            apply,
+        ))
     }
 }
 
