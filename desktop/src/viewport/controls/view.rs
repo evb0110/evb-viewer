@@ -3808,11 +3808,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn confirm_close_places_discard_first_visually_and_enter_cannot_discard(
+    fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
         cx: &mut gpui::TestAppContext,
     ) {
         let (_dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("confirm-close-actions", cx);
+        let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+        let _subscription = cx.update(|_, cx| {
+            let answer = answer.clone();
+            cx.subscribe(
+                &view,
+                move |_, event: &crate::viewport::TabEvent, _| match event {
+                    crate::viewport::TabEvent::Cancelled(scope) => {
+                        answer.set(Some((*scope, false)))
+                    }
+                    crate::viewport::TabEvent::Discarded { scope, .. } => {
+                        answer.set(Some((*scope, true)))
+                    }
+                    _ => {}
+                },
+            )
+        });
         for scope in [
             crate::workspace::close::Scope::Tab,
             crate::workspace::close::Scope::Window,
@@ -3842,10 +3858,11 @@ mod tests {
             cx.simulate_keystrokes("enter");
             assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none()));
 
+            assert_eq!(answer.get(), Some((scope, false)));
+
             open(cx);
             cx.simulate_keystrokes("shift-tab enter");
-            assert!(cx.read(|cx| view.read(cx).controls.dialog.is_some()));
-            cx.simulate_keystrokes("escape");
+            assert_eq!(answer.get(), Some((scope, true)));
             assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none()));
         }
     }

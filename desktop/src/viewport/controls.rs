@@ -2398,7 +2398,6 @@ impl Viewer {
                     window.focus(&dialog.focus, cx);
                     cx.notify();
                 }
-                "enter" if selected == 2 && matches!(dialog.panel, Panel::ConfirmClose { .. }) => {}
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
                 _ => {}
             }
