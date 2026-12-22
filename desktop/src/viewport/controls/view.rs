@@ -2107,7 +2107,7 @@ impl Viewer {
                                 .id("clear-history")
                                 .role(Role::Button)
                                 .keyboard_control(theme)
-                                .aria_label(clear_aria)
+                                .aria_label(clear_aria.clone())
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -2128,6 +2128,7 @@ impl Viewer {
                                         .text_color(theme.muted),
                                 )
                                 .when(!narrow_controls, |b| b.child(clear))
+                                .when(narrow_controls, |b| b.app_tooltip(clear_aria.clone(), ""))
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.dispatch(
                                         Action::ClearRecent,
@@ -2265,6 +2266,7 @@ impl Viewer {
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
             let reveal_label = text(cx, "status.showInFolder");
+            let unavailable_label = text(cx, "emptyState.fileUnavailable");
 
             for entry in &filtered {
                 let location = entry.location(entries);
@@ -2401,11 +2403,17 @@ impl Viewer {
 
                 if !compact_table {
                     let location_cell = {
+                        let (loc_aria, loc_tip, loc_detail) = recent_reveal_presentation(
+                            &tip,
+                            entry.unavailable,
+                            &reveal_label,
+                            &unavailable_label,
+                        );
                         let mut loc_btn = div()
                             .id(SharedString::from(format!("recent-reveal:{tip}")))
                             .role(Role::Button)
-                            .aria_label(format!("{reveal_label}: {tip}"))
-                            .app_tooltip(tip.clone(), "")
+                            .aria_label(loc_aria)
+                            .app_tooltip_with(loc_tip, "", loc_detail, crate::ui::TOOLTIP_DELAY)
                             .flex()
                             .items_center()
                             .gap(px(tokens::SPACE_2XL * scale))
@@ -2926,6 +2934,30 @@ fn recent_reveal_target(original_path: &str, unavailable: bool) -> Option<std::p
     path.is_absolute().then_some(path)
 }
 
+/// Returns `(aria_label, tooltip_label, tooltip_detail)` for a recent-file
+/// row's location/reveal button so disabled rows never present an actionable
+/// `"Reveal in Folder"` label and instead explain that the file is unavailable.
+fn recent_reveal_presentation(
+    original_path: &str,
+    unavailable: bool,
+    reveal_label: &str,
+    unavailable_label: &str,
+) -> (String, String, String) {
+    if recent_reveal_target(original_path, unavailable).is_some() {
+        (
+            format!("{reveal_label}: {original_path}"),
+            original_path.to_owned(),
+            String::new(),
+        )
+    } else {
+        (
+            format!("{unavailable_label}: {original_path}"),
+            original_path.to_owned(),
+            unavailable_label.to_owned(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3000,6 +3032,34 @@ mod tests {
         assert_eq!(recent_reveal_target(&abs_str, true), None);
         assert_eq!(recent_reveal_target("relative/sample.pdf", false), None);
         assert_eq!(recent_reveal_target("", false), None);
+
+        let strings = crate::shell::catalog::Strings::default();
+        let reveal = strings.text("status.showInFolder");
+        let unavailable = strings.text("emptyState.fileUnavailable");
+        assert_eq!(
+            recent_reveal_presentation(&abs_str, false, reveal, unavailable),
+            (
+                format!("{reveal}: {abs_str}"),
+                abs_str.clone(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            recent_reveal_presentation(&abs_str, true, reveal, unavailable),
+            (
+                format!("{unavailable}: {abs_str}"),
+                abs_str,
+                unavailable.to_owned()
+            )
+        );
+        assert_eq!(
+            recent_reveal_presentation("relative/sample.pdf", false, reveal, unavailable),
+            (
+                format!("{unavailable}: relative/sample.pdf"),
+                "relative/sample.pdf".to_owned(),
+                unavailable.to_owned()
+            )
+        );
     }
 
     #[test]
