@@ -17,7 +17,7 @@ use gpui::{Context, Entity, Subscription, Window};
 use serde_json::{Value, json};
 
 mod entry;
-pub(super) use entry::{Property, StyleEntry};
+pub(super) use entry::{Property, StyleEntry, StyleNumberField};
 
 /// The property a tool's control writes in the shared settings. Selected objects use history instead.
 pub(super) type Setting = fn(&mut AnnotationStyles, f64);
@@ -104,7 +104,7 @@ const SELECTED_TEXT_SIZE: Stepper = Stepper {
 
 const OPACITY: Stepper = Stepper {
     field: "opacity",
-    label: "annotationProperties.opacity",
+    label: "annotations.opacity",
     hint: None,
     less: ("style-opacity-less", "annotations.decreaseOpacity"),
     more: ("style-opacity-more", "annotations.increaseOpacity"),

@@ -6,8 +6,10 @@
 //! neither the log nor the agent snapshot ever sees it.
 use super::{Dialog, Panel, Status, Viewer};
 use crate::{
+    field::{CancelPassword, CommitPassword, Field},
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
     shell::{settings::Settings, theme::Theme},
+    ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
         document::{self, SharedDocument},
@@ -15,8 +17,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -29,13 +31,47 @@ const CONTINUE: usize = 2;
 
 pub(in crate::viewport) struct PasswordDialog {
     path: PathBuf,
-    secret: Secret,
+    field: Entity<Field>,
     /// The last password was not accepted.
     incorrect: bool,
-    /// The last typed or pasted input exceeded `MAX_PASSWORD_BYTES`.
-    too_long: bool,
-    /// The engine is trying the password: the dialog takes no input meanwhile.
+    /// The engine is trying the password: the field and Open take no input meanwhile,
+    /// while Cancel and Escape remain active to abort the attempt (deliberate improvement
+    /// over Stable).
     checking: bool,
+    _observe: Subscription,
+    _on_focus: Subscription,
+}
+
+impl PasswordDialog {
+    fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Viewer>) -> Self {
+        let label = text(cx, "errors.file.passwordPromptLabel");
+        let field = cx.new(|cx| Field::password(label, cx));
+        let focus = field.focus_handle(cx);
+        let observe = cx.observe(&field, |viewer, field, cx| {
+            let has_text = !field.read(cx).text().is_empty();
+            if has_text && let Some(dialog) = viewer.password_dialog() {
+                dialog.incorrect = false;
+            }
+            cx.notify();
+        });
+        let on_focus = cx.on_focus(&focus, window, |viewer, _, cx| {
+            if let Some(dialog) = &mut viewer.controls.dialog
+                && matches!(dialog.panel, Panel::Password(_))
+                && dialog.selected != FIELD
+            {
+                dialog.selected = FIELD;
+                cx.notify();
+            }
+        });
+        Self {
+            path,
+            field,
+            incorrect: false,
+            checking: false,
+            _observe: observe,
+            _on_focus: on_focus,
+        }
+    }
 }
 
 /// The Save that waits for the answer to the unprotected-save notice.
@@ -165,25 +201,31 @@ impl Viewer {
             }
             Ok(Unlock::NeedsPassword) => {
                 self.status = Status::Empty;
-                let retry = match self.password_dialog() {
+                let retry_field = match self.password_dialog() {
                     Some(dialog) => {
                         dialog.incorrect = true;
                         dialog.checking = false;
-                        dialog.secret.clear();
-                        true
+                        let field = dialog.field.clone();
+                        field.update(cx, |f, cx| {
+                            f.set_disabled(false, None, cx);
+                            f.clear_secret(window, cx);
+                        });
+                        Some(field)
                     }
-                    None => false,
+                    None => None,
                 };
+                let retry = retry_field.is_some();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
-                if !retry {
-                    let dialog = PasswordDialog {
-                        path,
-                        secret: Secret::default(),
-                        incorrect: false,
-                        too_long: false,
-                        checking: false,
-                    };
+                if let Some(field) = retry_field {
+                    if let Some(dialog) = &mut self.controls.dialog {
+                        dialog.selected = FIELD;
+                    }
+                    window.focus(&field.focus_handle(cx), cx);
+                } else {
+                    let dialog = PasswordDialog::new(path, window, cx);
+                    let focus = dialog.field.focus_handle(cx);
                     self.show_panel(Panel::Password(dialog), window, cx);
+                    window.focus(&focus, cx);
                 }
             }
             Ok(Unlock::Unsupported) => {
@@ -297,7 +339,7 @@ impl Viewer {
     }
 
     /// The rows for the diagnostic log: never the password, only how long it is.
-    pub(super) fn password_rows(&self) -> Vec<String> {
+    pub(super) fn password_rows(&self, cx: &App) -> Vec<String> {
         let Some(Dialog {
             panel: Panel::Password(dialog),
             ..
@@ -305,14 +347,15 @@ impl Viewer {
         else {
             return Vec::new();
         };
+        let field = dialog.field.read(cx);
         let mut rows = vec![
-            format!("field:{}", dialog.secret.chars()),
+            format!("field:{}", field.secret_chars()),
             "cancel".into(),
             "open".into(),
             format!("incorrect:{}", dialog.incorrect),
             format!("checking:{}", dialog.checking),
         ];
-        if dialog.too_long {
+        if field.password_too_long() {
             rows.push("too-long:true".into());
         }
         rows
@@ -333,8 +376,8 @@ impl Viewer {
         }
         let Some(Dialog {
             panel: Panel::Password(dialog),
-            selected,
             focus,
+            selected,
             ..
         }) = &mut self.controls.dialog
         else {
@@ -346,15 +389,23 @@ impl Viewer {
         match index {
             FIELD => {
                 *selected = FIELD;
-                let focus = focus.clone();
-                window.focus(&focus, cx);
+                let field_focus = dialog.field.focus_handle(cx);
+                window.focus(&field_focus, cx);
+                cx.notify();
             }
-            OPEN if !dialog.secret.is_empty() => {
+            OPEN if !dialog.field.read(cx).text().is_empty() => {
                 dialog.checking = true;
                 dialog.incorrect = false;
-                dialog.too_long = false;
-                let secret = dialog.secret.take();
+                let field = dialog.field.clone();
                 let path = dialog.path.clone();
+                let dialog_focus = focus.clone();
+                *selected = CANCEL;
+                let secret = field.update(cx, |f, cx| {
+                    let secret = f.take_secret(window, cx);
+                    f.set_disabled(true, None, cx);
+                    secret
+                });
+                window.focus(&dialog_focus, cx);
                 self.status = Status::Opening;
                 self.attempt(path, Some(secret), window, cx);
             }
@@ -374,7 +425,7 @@ impl Viewer {
         )
     }
 
-    pub(super) fn password_paste(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn password_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(Dialog {
             panel: Panel::Password(dialog),
             selected,
@@ -386,11 +437,12 @@ impl Viewer {
         if dialog.checking || *selected != FIELD {
             return false;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            dialog.too_long = !dialog.secret.push(text.trim_end_matches(['\r', '\n']));
+        let field = dialog.field.clone();
+        field.update(cx, |f, cx| f.paste_from_clipboard(window, cx));
+        if let Some(dialog) = self.password_dialog() {
             dialog.incorrect = false;
-            cx.notify();
         }
+        cx.notify();
         true
     }
 
@@ -404,52 +456,63 @@ impl Viewer {
         let m = event.keystroke.modifiers;
         let Some(Dialog {
             panel: Panel::Password(dialog),
+            focus,
             selected,
             ..
         }) = &mut self.controls.dialog
         else {
             return false;
         };
+        let field_focus = dialog.field.focus_handle(cx);
+        let field_focused = field_focus.is_focused(window);
         if dialog.checking {
-            if key == "escape" {
+            if key == "escape" && !m.modified() {
                 self.dismiss(window, cx);
                 cx.notify();
+            } else if matches!(key, "enter" | "space")
+                && !event.is_held
+                && !m.modified()
+                && *selected == CANCEL
+            {
+                self.password_row(CANCEL, window, cx);
             }
             return true;
         }
-        let row = *selected;
+        let dialog_focus = focus.clone();
+        let row = if field_focused { FIELD } else { *selected };
         match key {
-            "escape" => self.dismiss(window, cx),
-            "tab" | "down" | "up" => {
-                let back = key == "up" || (key == "tab" && m.shift);
-                *selected = if back { (row + 2) % 3 } else { (row + 1) % 3 };
+            "escape" if !m.modified() => self.dismiss(window, cx),
+            "tab" => {
+                let next = if m.shift {
+                    (row + 2) % 3
+                } else {
+                    (row + 1) % 3
+                };
+                *selected = next;
+                if next == FIELD {
+                    window.focus(&field_focus, cx);
+                } else {
+                    window.focus(&dialog_focus, cx);
+                }
             }
-            "enter" if !event.is_held => {
+            "down" | "up" | "left" | "right" if !field_focused => {
+                let back = matches!(key, "up" | "left");
+                let next = if back { (row + 2) % 3 } else { (row + 1) % 3 };
+                *selected = next;
+                if next == FIELD {
+                    window.focus(&field_focus, cx);
+                } else {
+                    window.focus(&dialog_focus, cx);
+                }
+            }
+            "enter" if !event.is_held && !field_focused => {
                 let row = if row == FIELD { OPEN } else { row };
                 self.password_row(row, window, cx)
             }
-            "space" if row != FIELD && !event.is_held => self.password_row(row, window, cx),
-            "backspace" if row == FIELD => {
-                dialog.secret.pop();
-                dialog.incorrect = false;
-                dialog.too_long = false;
+            "space" if !field_focused && row != FIELD && !event.is_held => {
+                self.password_row(row, window, cx)
             }
-            "v" if row == FIELD && (m.platform || m.control) && !m.alt => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    dialog.too_long = !dialog.secret.push(text.trim_end_matches(['\r', '\n']));
-                    dialog.incorrect = false;
-                }
-            }
-            _ if row == FIELD && !m.platform && !m.control => {
-                if let Some(typed) = event.keystroke.key_char.as_deref()
-                    && !typed.is_empty()
-                    && !typed.chars().any(char::is_control)
-                {
-                    dialog.too_long = !dialog.secret.push(typed);
-                    dialog.incorrect = false;
-                }
-            }
-            _ => {}
+            _ => return !field_focused,
         }
         cx.notify();
         true
@@ -549,59 +612,170 @@ impl Viewer {
     pub(super) fn protected_overlay(
         &self,
         dialog: &Dialog,
-        _: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let settings = cx.global::<Settings>();
-        let theme = Theme::new(settings.active.dark);
-        let (title, description, rows, note): (
-            String,
-            String,
-            Vec<(String, String)>,
-            Option<String>,
-        ) = match &dialog.panel {
-            Panel::Password(password) => {
-                let name = password
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let dots = "•".repeat(password.secret.chars());
-                (
-                    text(cx, "errors.file.passwordPromptTitle"),
-                    text(cx, "errors.file.passwordPromptDescription").replace("{name}", &name),
-                    vec![
-                        (text(cx, "errors.file.passwordPromptLabel"), dots),
-                        (text(cx, "common.cancel"), "Esc".into()),
-                        (text(cx, "errors.file.passwordPromptOpen"), String::new()),
-                    ],
-                    if password.too_long {
-                        Some(
-                            text(cx, "errors.file.passwordPromptTooLong")
-                                .replace("{limit}", &MAX_PASSWORD_BYTES.to_string()),
-                        )
-                    } else {
-                        password
-                            .incorrect
-                            .then(|| text(cx, "errors.file.passwordPromptIncorrect"))
-                    },
-                )
+        match &dialog.panel {
+            Panel::Password(password) => self.password_overlay(dialog, password, window, cx),
+            Panel::Unprotected(notice) => self.unprotected_overlay(dialog, notice, window, cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn password_overlay(
+        &self,
+        dialog: &Dialog,
+        password: &PasswordDialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let pad = |value: f32| px(value * scale);
+        let name = password
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = text(cx, "errors.file.passwordPromptTitle");
+        let description =
+            text(cx, "errors.file.passwordPromptDescription").replace("{name}", &name);
+        let label = text(cx, "errors.file.passwordPromptLabel");
+        let cancel = text(cx, "common.cancel");
+        let open = text(cx, "errors.file.passwordPromptOpen");
+        let entity = cx.entity();
+        let press = |index: usize| {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| {
+                    if let Some(dialog) = &mut viewer.controls.dialog {
+                        dialog.selected = index;
+                    }
+                    viewer.activate_row(index, 1, window, cx)
+                })
             }
-            Panel::Unprotected(notice) => (
-                text(cx, "errors.save.unencryptedTitle"),
-                text(cx, "errors.save.unencryptedDescription"),
-                vec![
-                    (
-                        text(cx, "errors.save.unencryptedDontShowAgain"),
-                        if notice.dont_show { "✓" } else { "—" }.into(),
-                    ),
-                    (text(cx, "common.cancel"), "Esc".into()),
-                    (text(cx, "errors.save.unencryptedContinue"), String::new()),
-                ],
-                None,
-            ),
-            _ => return div().into_any_element(),
         };
+        let dismiss = {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+            }
+        };
+
+        // Stable reserves one line below the password field (`\u{00A0}`) so
+        // showing or clearing the wrong-password message never shifts the footer.
+        let too_long = password.field.read(cx).password_too_long();
+        let error = if too_long {
+            Some(
+                text(cx, "errors.file.passwordPromptTooLong")
+                    .replace("{limit}", &MAX_PASSWORD_BYTES.to_string()),
+            )
+        } else {
+            password
+                .incorrect
+                .then(|| text(cx, "errors.file.passwordPromptIncorrect"))
+        };
+        let status_line = if let Some(err) = error {
+            div()
+                .id("password-error")
+                .debug_selector(|| "password-error".into())
+                .role(Role::Alert)
+                .aria_label(SharedString::from(err.clone()))
+                .mt(pad(tokens::SPACE_3XL))
+                .text_size(pad(tokens::FONT_SIZE_SM))
+                .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                .text_color(theme.error)
+                .whitespace_normal()
+                .child(err)
+        } else {
+            div()
+                .id("password-help")
+                .debug_selector(|| "password-help".into())
+                .mt(pad(tokens::SPACE_3XL))
+                .text_size(pad(tokens::FONT_SIZE_SM))
+                .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                .text_color(theme.muted)
+                .child("\u{00A0}")
+        };
+
+        let body = div()
+            .id("password-form")
+            .flex()
+            .flex_col()
+            .gap(pad(tokens::SPACE_12XL))
+            .on_action(cx.listener(|viewer, _: &CommitPassword, window, cx| {
+                viewer.password_row(OPEN, window, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|viewer, _: &CancelPassword, window, cx| {
+                viewer.dismiss(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .text_size(pad(tokens::FONT_SIZE_SM))
+                    .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(description),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(pad(tokens::FONT_SIZE_SM))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(label),
+                    )
+                    .child(
+                        div().mt(pad(tokens::SPACE_SM)).child(
+                            ui::text_field(&password.field, "password-input", "", cx)
+                                .disabled(password.checking)
+                                .invalid(password.incorrect || too_long),
+                        ),
+                    )
+                    .child(status_line),
+            );
+
+        let field_focused = password.field.focus_handle(cx).is_focused(window);
+        let footer_selected = if field_focused {
+            None
+        } else {
+            dialog.selected.checked_sub(1)
+        };
+
+        ui::Dialog::new(&dialog.focus, title)
+            .close_ring(false)
+            .keyboard(false)
+            .selected(footer_selected)
+            .on_dismiss(text(cx, "common.close"), dismiss)
+            .child(body)
+            .button(ui::DialogButton::ghost(cancel, press(CANCEL)))
+            .button(ui::DialogButton::primary(open, press(OPEN)).disabled(password.checking))
+            .into_any_element()
+    }
+
+    fn unprotected_overlay(
+        &self,
+        dialog: &Dialog,
+        notice: &UnprotectedDialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let pad = |value: f32| px(value * scale);
+        let title = text(cx, "errors.save.unencryptedTitle");
+        let description = text(cx, "errors.save.unencryptedDescription");
+        let field_label = text(cx, "errors.save.unencryptedDontShowAgain");
+        let cancel = text(cx, "common.cancel");
+        let action = text(cx, "errors.save.unencryptedContinue");
         let entity = cx.entity();
         let row = |index: usize| {
             let entity = entity.clone();
@@ -614,95 +788,64 @@ impl Viewer {
                 })
             }
         };
-        let mut rows = rows.into_iter();
-        let (field_label, value) = rows.next().unwrap_or_default();
-        // The field (or the option) stays a row the keys reach; Cancel and the action are buttons.
-        let selected = dialog.selected == FIELD;
-        let announced = if matches!(dialog.panel, Panel::Password(_)) {
-            // A password is announced by its length alone.
-            field_label.clone()
-        } else {
-            format!("{field_label} {value}")
-        };
-        let is_password = matches!(dialog.panel, Panel::Password(_));
-        let field = div()
-            .id(("protected-row", FIELD))
-            .role(Role::Button)
-            .aria_label(SharedString::from(announced))
-            .aria_selected(selected)
-            .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-            .flex()
-            .justify_between()
-            .items_center()
-            .rounded_md()
-            .px_2()
-            .py_2()
-            .gap_3()
-            .cursor_pointer()
-            .hover(move |s| s.bg(theme.selected))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
+        let checkbox_selected = dialog.selected == DONT_SHOW
+            && dialog.focus.is_focused(window)
+            && window.last_input_was_keyboard();
+        let checkbox = div()
+            .id(("protected-row", DONT_SHOW))
+            .rounded(pad(tokens::CONTROL_RADIUS))
+            .when(checkbox_selected, |el| {
+                el.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
+                        .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
+                ])
             })
-            .child(div().min_w_0().whitespace_normal().child(field_label))
-            .child(div().text_color(theme.primary).child(value))
-            .on_click({
-                let press = row(FIELD);
-                move |_: &ClickEvent, window, cx| press(window, cx)
-            });
-        #[cfg(target_os = "linux")]
-        let field = field.when(is_password, |el| {
-            let entity = entity.clone();
-            el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                entity.update(cx, |viewer, cx| {
-                    if let Some(Dialog {
-                        panel: Panel::Password(dialog),
-                        selected,
-                        ..
-                    }) = &mut viewer.controls.dialog
-                    {
-                        if dialog.checking {
-                            return;
+            .child(
+                ui::Checkbox::new("unencrypted-save-dont-show-again", notice.dont_show)
+                    .label(field_label)
+                    .on_change({
+                        let entity = entity.clone();
+                        move |checked, _, cx| {
+                            entity.update(cx, |viewer, cx| {
+                                if let Some(dialog) = &mut viewer.controls.dialog {
+                                    dialog.selected = DONT_SHOW;
+                                    if let Panel::Unprotected(notice) = &mut dialog.panel {
+                                        notice.dont_show = checked;
+                                    }
+                                }
+                                cx.notify();
+                            })
                         }
-                        *selected = FIELD;
-                        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
-                            dialog.secret.push(text.trim_end_matches(['\r', '\n']));
-                            dialog.incorrect = false;
-                            cx.notify();
-                        }
-                    }
-                });
-            })
-        });
-        #[cfg(not(target_os = "linux"))]
-        let _ = is_password;
-        let (cancel, _) = rows.next().unwrap_or_default();
-        let (action, _) = rows.next().unwrap_or_default();
+                    }),
+            );
         let dismiss = {
             let entity = entity.clone();
             move |window: &mut Window, cx: &mut App| {
                 entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             }
         };
-        crate::ui::Dialog::new(&dialog.focus, title)
-            .close_ring(!matches!(dialog.panel, Panel::Password(_)))
-            .description(description)
+        ui::Dialog::new(&dialog.focus, title)
+            .close_ring(true)
             .keyboard(false)
             .selected(dialog.selected.checked_sub(1))
             .on_dismiss(text(cx, "common.close"), dismiss)
-            .child(field)
-            .children(note.map(|note| {
+            .child(
                 div()
-                    .id("password-error")
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(note.clone()))
-                    .text_color(theme.warning)
-                    .whitespace_normal()
-                    .child(note)
-            }))
-            .button(crate::ui::DialogButton::secondary(cancel, row(1)))
-            .button(crate::ui::DialogButton::primary(action, row(2)))
+                    .flex()
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_12XL))
+                    .child(
+                        div()
+                            .text_size(pad(tokens::FONT_SIZE_SM))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(description),
+                    )
+                    .child(checkbox),
+            )
+            .button(ui::DialogButton::ghost(cancel, row(1)))
+            .button(ui::DialogButton::primary(action, row(2)))
             .into_any_element()
     }
 }
@@ -781,17 +924,12 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
         viewer.close(cx);
         let gen_before = viewer.next_document;
         viewer.status = Status::Opening;
-        viewer.show_panel(
-            Panel::Password(PasswordDialog {
-                path: path.clone(),
-                secret: Secret::default(),
-                incorrect: false,
-                too_long: false,
-                checking: true,
-            }),
-            window,
-            cx,
-        );
+        let mut dialog = PasswordDialog::new(path.clone(), window, cx);
+        dialog.checking = true;
+        dialog
+            .field
+            .update(cx, |f, cx| f.set_disabled(true, None, cx));
+        viewer.show_panel(Panel::Password(dialog), window, cx);
         let esc = KeyDownEvent {
             keystroke: gpui::Keystroke::parse("escape").unwrap(),
             is_held: false,
@@ -814,17 +952,12 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
     view.update_in(cx, |viewer, window, cx| {
         let gen_before = viewer.next_document;
         viewer.status = Status::Opening;
-        viewer.show_panel(
-            Panel::Password(PasswordDialog {
-                path: path.clone(),
-                secret: Secret::default(),
-                incorrect: false,
-                too_long: false,
-                checking: true,
-            }),
-            window,
-            cx,
-        );
+        let mut dialog = PasswordDialog::new(path.clone(), window, cx);
+        dialog.checking = true;
+        dialog
+            .field
+            .update(cx, |f, cx| f.set_disabled(true, None, cx));
+        viewer.show_panel(Panel::Password(dialog), window, cx);
         // Non-Escape keys and Open stay ignored while checking.
         let enter = KeyDownEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -854,126 +987,264 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
 
 #[cfg(test)]
 #[gpui::test]
+fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-field-parity", cx);
+    let path = dir.join("secret.pdf");
+
+    // 1. Open via Unlock::NeedsPassword: focuses the masked field immediately.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.close(cx);
+        let id = viewer.next_document;
+        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let field = cx.update(|_, cx| match &view.read(cx).controls.dialog {
+        Some(Dialog {
+            panel: Panel::Password(d),
+            ..
+        }) => d.field.clone(),
+        _ => panic!("expected password dialog"),
+    });
+    assert!(
+        cx.update(|window, cx| field.focus_handle(cx).is_focused(window)),
+        "password field must receive initial focus"
+    );
+
+    // 2. Typing, caret movement, selection, paste, and blocked copy/cut.
+    cx.simulate_input("ab");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("left");
+    cx.simulate_input("X");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| field.read(cx).text().to_owned()),
+        "aXb",
+        "caret left + insert must edit in the middle of the masked password"
+    );
+    // Select all + Copy/Cut must NOT leak password to clipboard or delete text.
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".to_owned()));
+    });
+    let (select_all, copy, cut, paste) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c", "cmd-x", "cmd-v")
+    } else {
+        ("ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v")
+    };
+    cx.simulate_keystrokes(select_all);
+    cx.simulate_keystrokes(copy);
+    cx.simulate_keystrokes(cut);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())),
+        Some("sentinel".to_owned()),
+        "copy and cut must never expose a password to the clipboard"
+    );
+    assert_eq!(
+        cx.update(|_, cx| field.read(cx).text().to_owned()),
+        "aXb",
+        "cut must leave the password unchanged"
+    );
+    // text_for_range must never expose password bytes to platform/IME/accessibility queries.
+    let ime_read = cx.update(|window, cx| {
+        field.update(cx, |f, cx| {
+            let mut actual = None;
+            f.text_for_range(0..3, &mut actual, window, cx)
+        })
+    });
+    assert_eq!(
+        ime_read, None,
+        "EntityInputHandler::text_for_range must never return password plaintext"
+    );
+    // Paste replaces selection and strips newlines.
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "pasted\r\npass\n".to_owned(),
+        ));
+    });
+    cx.simulate_keystrokes(paste);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| field.read(cx).text().to_owned()),
+        "pastedpass"
+    );
+    // Diagnostic rows expose only length, never plaintext.
+    let rows = cx.update(|_, cx| view.read(cx).password_rows(cx));
+    assert!(rows.iter().any(|r| r == "field:10"));
+    assert!(
+        !rows.iter().any(|r| r.contains("pastedpass")),
+        "diagnostic rows must never contain password plaintext"
+    );
+
+    // 3. Layout stability: showing wrong-password error must NOT shift footer button Y!
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let cancel_before = cx.debug_bounds("dialog-button-0").unwrap();
+    let open_before = cx.debug_bounds("dialog-button-1").unwrap();
+    assert!(cx.debug_bounds("password-help").is_some());
+    assert!(cx.debug_bounds("password-error").is_none());
+
+    // Simulate wrong password returned by engine.
+    view.update_in(cx, |viewer, window, cx| {
+        let id = viewer.next_document;
+        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        cx.update(|_, cx| field.read(cx).text().is_empty()),
+        "failed password check must clear and wipe the field"
+    );
+    assert!(
+        cx.update(|window, cx| field.focus_handle(cx).is_focused(window)),
+        "failed password check must return focus to the field"
+    );
+    assert!(cx.debug_bounds("password-error").is_some());
+    let cancel_after = cx.debug_bounds("dialog-button-0").unwrap();
+    let open_after = cx.debug_bounds("dialog-button-1").unwrap();
+    assert_eq!(
+        cancel_before.origin.y, cancel_after.origin.y,
+        "wrong-password error must not shift the Cancel button"
+    );
+    assert_eq!(
+        open_before.origin.y, open_after.origin.y,
+        "wrong-password error must not shift the Open button"
+    );
+
+    // Typing again clears the incorrect error state.
+    cx.simulate_input("z");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("password-error").is_none());
+
+    // 4. Tab cycles field -> Cancel -> Open -> field.
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).controls.dialog.as_ref().map(|d| d.selected)),
+        Some(CANCEL)
+    );
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).controls.dialog.as_ref().map(|d| d.selected)),
+        Some(OPEN)
+    );
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).controls.dialog.as_ref().map(|d| d.selected)),
+        Some(FIELD)
+    );
+    assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("unencrypted-checkbox", cx);
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.show_panel(
+            Panel::Unprotected(UnprotectedDialog {
+                saving: Saving::Save,
+                dont_show: false,
+            }),
+            window,
+            cx,
+        );
+        if let Some(dialog) = &mut viewer.controls.dialog {
+            dialog.selected = CONTINUE;
+        }
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Real Checkbox is rendered with debug bounds and starts unchecked.
+    let checkbox = cx
+        .debug_bounds("unencrypted-save-dont-show-again")
+        .expect("unencrypted save dialog must render ui::Checkbox");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).unprotected_rows()),
+        vec!["dont-show:false", "cancel", "continue"]
+    );
+
+    // Clicking the checkbox toggles dont_show without closing the dialog.
+    cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_some()));
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).unprotected_rows()),
+        vec!["dont-show:true", "cancel", "continue"]
+    );
+
+    // Dismissing on Cancel leaves the setting unsuppressed.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.unprotected_row(CANCEL, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_none()));
+    assert!(
+        cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice()),
+        "Cancel must not suppress future unencrypted-save notices"
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
 fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-field-click", cx);
     let path = dir.join("locked.pdf");
 
-    let key = |ch: &str| KeyDownEvent {
-        keystroke: gpui::Keystroke {
-            key: ch.to_owned(),
-            key_char: Some(ch.to_owned()),
-            modifiers: gpui::Modifiers::default(),
-        },
-        is_held: false,
-        prefer_character_input: false,
-    };
-
-    // 1. Typing a partial password and clicking/activating FIELD must keep the dialog open,
-    //    select FIELD, keep checking false, and preserve the secret; Enter submits it.
     view.update_in(cx, |viewer, window, cx| {
         viewer.close(cx);
-        viewer.clear_error(cx);
-        viewer.show_panel(
-            Panel::Password(PasswordDialog {
-                path: path.clone(),
-                secret: Secret::default(),
-                incorrect: false,
-                too_long: false,
-                checking: false,
-            }),
-            window,
-            cx,
-        );
-        for ch in ["a", "b", "c"] {
-            assert!(viewer.password_key(&key(ch), window, cx));
-        }
-        assert_eq!(
-            viewer.password_rows(),
-            vec![
-                "field:3",
-                "cancel",
-                "open",
-                "incorrect:false",
-                "checking:false"
-            ]
-        );
+        let id = viewer.next_document;
+        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+    });
+    cx.run_until_parked();
 
-        // Move selection away, then click/activate the FIELD row.
+    cx.simulate_input("abc");
+    cx.run_until_parked();
+
+    // Move selection away to OPEN, then activate FIELD: must focus FIELD without submitting.
+    view.update_in(cx, |viewer, window, cx| {
         if let Some(dialog) = &mut viewer.controls.dialog {
             dialog.selected = OPEN;
         }
         viewer.activate_row(FIELD, 1, window, cx);
-
-        let dialog = viewer
-            .controls
-            .dialog
-            .as_ref()
-            .expect("clicking FIELD must leave the password dialog open");
-        assert_eq!(dialog.selected, FIELD);
-        assert!(viewer.controls.error.is_none());
         assert_eq!(
-            viewer.password_rows(),
+            viewer.controls.dialog.as_ref().map(|d| d.selected),
+            Some(FIELD)
+        );
+        assert_eq!(
+            viewer.password_rows(cx),
             vec![
                 "field:3",
                 "cancel",
                 "open",
                 "incorrect:false",
                 "checking:false"
-            ]
-        );
-
-        // Pressing Enter while on FIELD submits the password.
-        let enter = KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        assert!(viewer.password_key(&enter, window, cx));
-        assert_eq!(
-            viewer.password_rows(),
-            vec![
-                "field:0",
-                "cancel",
-                "open",
-                "incorrect:false",
-                "checking:true"
             ]
         );
     });
 
-    // 2. Activating OPEN directly also submits after a FIELD click left the secret intact.
+    // Activating OPEN submits the password.
     view.update_in(cx, |viewer, window, cx| {
-        viewer.dismiss(window, cx);
-        viewer.clear_error(cx);
-        viewer.show_panel(
-            Panel::Password(PasswordDialog {
-                path: path.clone(),
-                secret: Secret::default(),
-                incorrect: false,
-                too_long: false,
-                checking: false,
-            }),
-            window,
-            cx,
-        );
-        for ch in ["x", "y", "z"] {
-            assert!(viewer.password_key(&key(ch), window, cx));
-        }
-        viewer.activate_row(FIELD, 1, window, cx);
-        assert_eq!(
-            viewer.password_rows(),
-            vec![
-                "field:3",
-                "cancel",
-                "open",
-                "incorrect:false",
-                "checking:false"
-            ]
-        );
-
         viewer.activate_row(OPEN, 1, window, cx);
         assert_eq!(
-            viewer.password_rows(),
+            viewer.password_rows(cx),
             vec![
                 "field:0",
                 "cancel",
@@ -988,21 +1259,12 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
     view.update_in(cx, |viewer, window, cx| {
         viewer.dismiss(window, cx);
         viewer.clear_error(cx);
-        viewer.show_panel(
-            Panel::Password(PasswordDialog {
-                path: path.clone(),
-                secret: Secret::default(),
-                incorrect: false,
-                too_long: false,
-                checking: false,
-            }),
-            window,
-            cx,
-        );
+        let id = viewer.next_document;
+        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".repeat(2_000)));
-        assert!(viewer.password_paste(cx));
+        assert!(viewer.password_paste(window, cx));
         assert_eq!(
-            viewer.password_rows(),
+            viewer.password_rows(cx),
             vec![
                 "field:2000",
                 "cancel",
@@ -1012,9 +1274,9 @@ fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::Test
             ]
         );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("q".repeat(2_096)));
-        assert!(viewer.password_paste(cx));
+        assert!(viewer.password_paste(window, cx));
         assert_eq!(
-            viewer.password_rows(),
+            viewer.password_rows(cx),
             vec![
                 "field:2000",
                 "cancel",

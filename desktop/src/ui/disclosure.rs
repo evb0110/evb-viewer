@@ -39,6 +39,7 @@ type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct Disclosure {
     id: ElementId,
     label: SharedString,
+    label_font: Option<SharedString>,
     open: bool,
     disabled: bool,
     caret_side: CaretSide,
@@ -58,6 +59,7 @@ impl Disclosure {
         Self {
             id: id.into(),
             label: label.into(),
+            label_font: None,
             open,
             disabled: false,
             caret_side: CaretSide::Leading,
@@ -85,6 +87,11 @@ impl Disclosure {
 
     pub fn full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
+        self
+    }
+
+    pub fn label_font(mut self, font: impl Into<SharedString>) -> Self {
+        self.label_font = Some(font.into());
         self
     }
 
@@ -143,6 +150,7 @@ impl RenderOnce for Disclosure {
                 div()
                     .min_w_0()
                     .whitespace_normal()
+                    .when_some(self.label_font, |el, font| el.font_family(font))
                     .child(self.label.clone()),
             );
         if let Some(badge) = self.badge {

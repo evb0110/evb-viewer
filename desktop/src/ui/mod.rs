@@ -38,7 +38,10 @@ pub use disclosure::{CaretSide, Disclosure};
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
-pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
+pub use menu::{
+    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem,
+    MenuStyleFlagState, MenuStyleToggle, menu_layer,
+};
 #[allow(unused_imports)]
 pub use number_field::{
     NumberChanged, NumberCommitted, NumberDensity, NumberField, NumberFieldConfig,
