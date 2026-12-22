@@ -924,3 +924,600 @@ fn xyz_and_fit_h_keep_the_destination_coordinate_and_normalized_uri() {
     assert_eq!(fit.fraction(page, 0), Some(0.5));
     assert_eq!(url.as_str(), "http://example.invalid/a%20b");
 }
+
+#[test]
+fn tagged_role_mapping_matches_stable_struct_tree_layer() {
+    use gpui::Role;
+    use layer::structure::resolve_role;
+
+    assert_eq!(resolve_role("Root", None, false), None);
+    assert_eq!(resolve_role("", None, false), None);
+    assert_eq!(resolve_role("Span", None, false), None);
+    assert_eq!(resolve_role("Div", None, false), None);
+    assert_eq!(resolve_role("Lbl", None, false), None);
+    assert_eq!(resolve_role("LBody", None, false), None);
+    assert_eq!(
+        resolve_role("H1", None, false),
+        Some((Role::Heading, Some(1)))
+    );
+    assert_eq!(
+        resolve_role("H6", None, false),
+        Some((Role::Heading, Some(6)))
+    );
+    assert_eq!(resolve_role("H", None, false), Some((Role::Heading, None)));
+    assert_eq!(
+        resolve_role("Title", None, false),
+        Some((Role::Heading, Some(1)))
+    );
+    assert_eq!(
+        resolve_role("Document", None, false),
+        Some((Role::Document, None))
+    );
+    assert_eq!(
+        resolve_role("DocumentFragment", None, false),
+        Some((Role::Document, None))
+    );
+    assert_eq!(resolve_role("Part", None, false), Some((Role::Group, None)));
+    assert_eq!(
+        resolve_role("Index", None, false),
+        Some((Role::Group, None))
+    );
+    assert_eq!(
+        resolve_role("Art", None, false),
+        Some((Role::Article, None))
+    );
+    assert_eq!(resolve_role("Sect", None, false), Some((Role::Group, None)));
+    assert_eq!(resolve_role("Sect", None, true), Some((Role::Region, None)));
+    assert_eq!(
+        resolve_role("Aside", None, false),
+        Some((Role::Complementary, None))
+    );
+    assert_eq!(
+        resolve_role("BlockQuote", None, false),
+        Some((Role::Blockquote, None))
+    );
+    assert_eq!(
+        resolve_role("Caption", None, false),
+        Some((Role::Caption, None))
+    );
+    assert_eq!(resolve_role("L", None, false), Some((Role::List, None)));
+    assert_eq!(resolve_role("TOC", None, false), Some((Role::List, None)));
+    assert_eq!(
+        resolve_role("LI", None, false),
+        Some((Role::ListItem, None))
+    );
+    assert_eq!(
+        resolve_role("TOCI", None, false),
+        Some((Role::ListItem, None))
+    );
+    assert_eq!(
+        resolve_role("P", None, false),
+        Some((Role::Paragraph, None))
+    );
+    assert_eq!(
+        resolve_role("Table", None, false),
+        Some((Role::Table, None))
+    );
+    assert_eq!(
+        resolve_role("THead", None, false),
+        Some((Role::RowGroup, None))
+    );
+    assert_eq!(
+        resolve_role("TBody", None, false),
+        Some((Role::RowGroup, None))
+    );
+    assert_eq!(
+        resolve_role("TFoot", None, false),
+        Some((Role::RowGroup, None))
+    );
+    assert_eq!(resolve_role("TR", None, false), Some((Role::Row, None)));
+    assert_eq!(
+        resolve_role("TH", None, false),
+        Some((Role::ColumnHeader, None))
+    );
+    assert_eq!(
+        resolve_role("TH", Some("Column"), false),
+        Some((Role::ColumnHeader, None))
+    );
+    assert_eq!(
+        resolve_role("TH", Some("Row"), false),
+        Some((Role::RowHeader, None))
+    );
+    assert_eq!(
+        resolve_role("TH", Some("row"), false),
+        Some((Role::RowHeader, None))
+    );
+    assert_eq!(resolve_role("TD", None, false), Some((Role::Cell, None)));
+    assert_eq!(resolve_role("Note", None, false), Some((Role::Note, None)));
+    assert_eq!(
+        resolve_role("FENote", None, false),
+        Some((Role::Note, None))
+    );
+    assert_eq!(resolve_role("Code", None, false), Some((Role::Code, None)));
+    assert_eq!(
+        resolve_role("Em", None, false),
+        Some((Role::Emphasis, None))
+    );
+    assert_eq!(
+        resolve_role("Strong", None, false),
+        Some((Role::Strong, None))
+    );
+    assert_eq!(resolve_role("Link", None, false), Some((Role::Link, None)));
+    assert_eq!(
+        resolve_role("Figure", None, false),
+        Some((Role::Figure, None))
+    );
+    assert_eq!(
+        resolve_role("Formula", None, false),
+        Some((Role::Math, None))
+    );
+    assert_eq!(resolve_role("Form", None, false), Some((Role::Group, None)));
+    assert_eq!(resolve_role("Form", None, true), Some((Role::Form, None)));
+}
+
+fn marked_inventory(entries: &[(&str, &str, f64, f64)]) -> Inventory {
+    let mut items = Vec::with_capacity(entries.len() * 3);
+    for &(mcid, text, x, y) in entries {
+        items.push(json!({"type": "beginMarkedContentProps", "id": mcid}));
+        items.push(json!({
+            "str": text,
+            "dir": "ltr",
+            "transform": [12.0, 0.0, 0.0, 12.0, x, y],
+            "width": (text.chars().count() as f64) * 6.0,
+            "height": 12.0,
+            "fontName": "f1",
+            "spaceWidth": 4.0,
+            "hasEOL": true
+        }));
+        items.push(json!({"type": "endMarkedContent"}));
+    }
+    Inventory::from_data(json!({
+        "kind": "text",
+        "content": {
+            "items": items,
+            "styles": {
+                "f1": { "ascent": 800, "descent": -200, "charWidths": {} }
+            }
+        }
+    }))
+    .expect("marked inventory")
+}
+
+struct A11yProbeView {
+    layer: layer::Layer,
+    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::LinkAction>>>,
+}
+
+impl gpui::Render for A11yProbeView {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
+        let layer = self.layer.clone();
+        let actions = self.actions.clone();
+        div()
+            .id("probe-pages")
+            .role(Role::Document)
+            .aria_label("Pages")
+            .size_full()
+            .a11y_synthetic_children(move |builder| {
+                let emitted = layer.accessible(1, 1.0, Default::default(), builder);
+                *actions.borrow_mut() = emitted;
+            })
+    }
+}
+
+#[gpui::test]
+fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
+    cx: &mut gpui::TestAppContext,
+) {
+    let inv = marked_inventory(&[
+        ("mc0", "Quarterly Report", 72.0, 720.0),
+        ("mc1", "Metric", 72.0, 660.0),
+        ("mc2", "Value", 240.0, 660.0),
+        ("mc3", "Revenue", 72.0, 635.0),
+        ("mc4", "42M", 240.0, 635.0),
+        ("mc5", "1.", 72.0, 560.0),
+        ("mc6", "First item", 96.0, 560.0),
+        ("mc7", "2.", 72.0, 535.0),
+        ("mc8", "Second item", 96.0, 535.0),
+        ("mc9", "Quoted line", 72.0, 480.0),
+        ("mc10", "Sidebar footnote", 72.0, 440.0),
+        ("mc11", "Visit site", 72.0, 400.0),
+        ("mc12", "Page header artifact", 72.0, 770.0),
+    ]);
+
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(inv)));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+    let tree = json!({
+        "kind": "structure",
+        "tree": {
+            "role": "Root",
+            "children": [{
+                "role": "Document",
+                "children": [
+                    { "role": "Artifact", "children": [{ "type": "content", "id": "mc12" }] },
+                    { "role": "Div", "children": [] },
+                    { "role": "H1", "children": [{ "type": "content", "id": "mc0" }] },
+                    {
+                        "role": "Table",
+                        "summary": "Quarterly metrics",
+                        "children": [
+                            {
+                                "role": "THead",
+                                "children": [{
+                                    "role": "TR",
+                                    "children": [
+                                        { "role": "TH", "scope": "Column", "structId": "h-metric", "children": [{ "type": "content", "id": "mc1" }] },
+                                        { "role": "TH", "scope": "Column", "structId": "h-value", "colSpan": 2, "children": [{ "type": "content", "id": "mc2" }] }
+                                    ]
+                                }]
+                            },
+                            {
+                                "role": "TBody",
+                                "children": [{
+                                    "role": "TR",
+                                    "children": [
+                                        { "role": "TH", "scope": "Row", "rowSpan": 2, "short": "Rev", "children": [{ "type": "content", "id": "mc3" }] },
+                                        { "role": "TD", "headers": ["h-value"], "children": [{ "type": "content", "id": "mc4" }] }
+                                    ]
+                                }]
+                            }
+                        ]
+                    },
+                    {
+                        "role": "L",
+                        "children": [
+                            {
+                                "role": "LI",
+                                "children": [
+                                    { "role": "Lbl", "children": [{ "type": "content", "id": "mc5" }] },
+                                    { "role": "LBody", "children": [{ "type": "content", "id": "mc6" }] }
+                                ]
+                            },
+                            {
+                                "role": "LI",
+                                "children": [
+                                    { "role": "Lbl", "children": [{ "type": "content", "id": "mc7" }] },
+                                    { "role": "LBody", "children": [{ "type": "content", "id": "mc8" }] }
+                                ]
+                            }
+                        ]
+                    },
+                    { "role": "BlockQuote", "children": [{ "role": "P", "children": [{ "type": "content", "id": "mc9" }] }] },
+                    {
+                        "role": "Sect",
+                        "alt": "Notes",
+                        "children": [{
+                            "role": "Aside",
+                            "children": [{ "role": "Note", "children": [{ "type": "content", "id": "mc10" }] }]
+                        }]
+                    },
+                    { "role": "Figure", "alt": "Sales chart", "bbox": [72.0, 200.0, 300.0, 350.0], "children": [] },
+                    {
+                        "role": "Link",
+                        "children": [
+                            { "type": "content", "id": "mc11" },
+                            { "type": "annotation", "id": "19R" }
+                        ]
+                    }
+                ]
+            }]
+        }
+    });
+    text.receive(1, 1, layer::PageData::decode(tree));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({
+            "kind": "annotations",
+            "annotations": [
+                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+            ]
+        })),
+    );
+    assert!(text.select_all());
+
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view({
+        let layer = text.clone();
+        let actions = actions.clone();
+        move |_, _| A11yProbeView {
+            layer: layer.clone(),
+            actions: actions.clone(),
+        }
+    });
+    cx.simulate_accessibility_activation();
+    let json_text = cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+        window.debug_a11y_tree_json().expect("a11y tree")
+    });
+    assert_eq!(actions.borrow().len(), 1, "link action should be emitted");
+
+    let tree: Value = serde_json::from_str(&json_text).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+
+    // Every non-root node must have exactly one parent (no flattened duplicates).
+    let mut parent_count: HashMap<&str, usize> = HashMap::new();
+    for node in nodes.values() {
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children {
+                *parent_count.entry(child.as_str().unwrap()).or_default() += 1;
+            }
+        }
+    }
+    for (id, &count) in &parent_count {
+        assert_eq!(count, 1, "node {id} referenced by {count} parents");
+    }
+
+    let find_role = |role: &str| -> Vec<(&String, &Value)> {
+        nodes
+            .iter()
+            .filter(|(_, n)| n["aria"]["role"].as_str() == Some(role))
+            .collect()
+    };
+    let child_roles = |node: &Value| -> Vec<String> {
+        node.get("children")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|cid| {
+                nodes[cid.as_str().unwrap()]["aria"]["role"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+
+    // Artifact must be omitted completely.
+    assert!(!json_text.contains("Page header artifact"));
+
+    // Outer pages document contains the PDF Document node directly (not flattened cells).
+    let (_, pages_doc) = nodes
+        .iter()
+        .find(|(_, n)| n["aria"]["label"].as_str() == Some("Pages"))
+        .expect("Pages container");
+    assert_eq!(child_roles(pages_doc), vec!["Document"]);
+
+    let doc_id = pages_doc["children"][0].as_str().unwrap();
+    let pdf_doc = &nodes[doc_id];
+    assert_eq!(
+        child_roles(pdf_doc),
+        vec![
+            "Heading",
+            "Table",
+            "List",
+            "Blockquote",
+            "Region",
+            "Figure",
+            "Link"
+        ]
+    );
+
+    // Table -> RowGroup (THead/TBody) -> Row -> ColumnHeader / RowHeader / Cell.
+    let (_, table) = find_role("Table")[0];
+    assert_eq!(
+        table["aria"]["description"].as_str(),
+        Some("Quarterly metrics")
+    );
+    assert_eq!(child_roles(table), vec!["RowGroup", "RowGroup"]);
+
+    let thead = &nodes[table["children"][0].as_str().unwrap()];
+    let tbody = &nodes[table["children"][1].as_str().unwrap()];
+    assert_eq!(child_roles(thead), vec!["Row"]);
+    assert_eq!(child_roles(tbody), vec!["Row"]);
+
+    let head_row = &nodes[thead["children"][0].as_str().unwrap()];
+    assert_eq!(child_roles(head_row), vec!["ColumnHeader", "ColumnHeader"]);
+    let th_metric = &nodes[head_row["children"][0].as_str().unwrap()];
+    let th_value = &nodes[head_row["children"][1].as_str().unwrap()];
+    assert_eq!(th_metric["aria"]["label"].as_str(), Some("Metric"));
+    assert_eq!(th_value["aria"]["label"].as_str(), Some("Value"));
+
+    let body_row = &nodes[tbody["children"][0].as_str().unwrap()];
+    assert_eq!(child_roles(body_row), vec!["RowHeader", "Cell"]);
+    let th_rev = &nodes[body_row["children"][0].as_str().unwrap()];
+    let td_rev = &nodes[body_row["children"][1].as_str().unwrap()];
+    assert_eq!(th_rev["aria"]["label"].as_str(), Some("Revenue"));
+    assert_eq!(td_rev["aria"]["label"].as_str(), Some("42M"));
+    assert_eq!(child_roles(td_rev), vec!["TextRun"]);
+
+    // List -> ListItem with transparent Lbl/LBody text preserved.
+    let (_, list) = find_role("List")[0];
+    assert_eq!(child_roles(list), vec!["ListItem", "ListItem"]);
+    let li1 = &nodes[list["children"][0].as_str().unwrap()];
+    let li2 = &nodes[list["children"][1].as_str().unwrap()];
+    assert_eq!(li1["aria"]["label"].as_str(), Some("1. First item"));
+    assert_eq!(li2["aria"]["label"].as_str(), Some("2. Second item"));
+
+    // Other containers: Blockquote -> Paragraph, Region -> Complementary -> Note, Figure, Link.
+    let (_, quote) = find_role("Blockquote")[0];
+    assert_eq!(child_roles(quote), vec!["Paragraph"]);
+    let (_, region) = find_role("Region")[0];
+    assert_eq!(region["aria"]["label"].as_str(), Some("Notes"));
+    assert_eq!(child_roles(region), vec!["Complementary"]);
+    let (_, figure) = find_role("Figure")[0];
+    assert_eq!(figure["aria"]["label"].as_str(), Some("Sales chart"));
+    let (_, link) = find_role("Link")[0];
+    assert_eq!(link["aria"]["label"].as_str(), Some("Visit site"));
+    assert!(
+        link["aria"]["on_action"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "Click")
+    );
+}
+
+#[gpui::test]
+fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::TestAppContext) {
+    use std::time::Instant;
+
+    // 1. Untagged page with 2,500 lines stays fast and emits flat TextRuns.
+    let untagged_entries: Vec<(String, String, f64, f64)> = (0..2500)
+        .map(|i| {
+            (
+                format!("u{i}"),
+                format!("Line {i}"),
+                72.0,
+                760.0 - (i as f64) * 0.25,
+            )
+        })
+        .collect();
+    let untagged_refs: Vec<(&str, &str, f64, f64)> = untagged_entries
+        .iter()
+        .map(|(id, text, x, y)| (id.as_str(), text.as_str(), *x, *y))
+        .collect();
+    let untagged_inv = marked_inventory(&untagged_refs);
+    let mut untagged = layer::Layer::default();
+    untagged.place([placed(1)].into_iter());
+    assert!(untagged.request(1, 1).is_some());
+    untagged.receive(1, 1, Some(layer::PageData::Text(untagged_inv)));
+    assert_eq!(untagged.request(1, 1).unwrap()["kind"], "structure");
+    untagged.receive(1, 1, Some(layer::PageData::Structure(None)));
+
+    // 2. Very long tagged page: 2,500-row x 4-col table (10,000 cells, 12,500+ struct nodes).
+    let tagged_entries: Vec<(String, String, f64, f64)> = (0..10_000)
+        .map(|i| {
+            (
+                format!("mc{i}"),
+                format!("C{i}"),
+                72.0 + ((i % 4) as f64) * 100.0,
+                760.0 - ((i / 4) as f64) * 0.25,
+            )
+        })
+        .collect();
+    let tagged_refs: Vec<(&str, &str, f64, f64)> = tagged_entries
+        .iter()
+        .map(|(id, text, x, y)| (id.as_str(), text.as_str(), *x, *y))
+        .collect();
+    let tagged_inv = marked_inventory(&tagged_refs);
+
+    let mut rows = Vec::with_capacity(2500);
+    for r in 0..2500 {
+        let base = r * 4;
+        rows.push(json!({
+            "role": "TR",
+            "children": [
+                {"role": "TD", "children": [{"type": "content", "id": format!("mc{}", base)}]},
+                {"role": "TD", "children": [{"type": "content", "id": format!("mc{}", base + 1)}]},
+                {"role": "TD", "children": [{"type": "content", "id": format!("mc{}", base + 2)}]},
+                {"role": "TD", "children": [{"type": "content", "id": format!("mc{}", base + 3)}]},
+            ]
+        }));
+    }
+    let big_tree = json!({
+        "kind": "structure",
+        "tree": {
+            "role": "Document",
+            "children": [{
+                "role": "Table",
+                "children": [{
+                    "role": "TBody",
+                    "children": rows
+                }]
+            }]
+        }
+    });
+
+    let mut tagged = layer::Layer::default();
+    tagged.place([placed(1)].into_iter());
+    assert!(tagged.request(1, 1).is_some());
+    tagged.receive(1, 1, Some(layer::PageData::Text(tagged_inv)));
+    assert_eq!(tagged.request(1, 1).unwrap()["kind"], "structure");
+    let build_start = Instant::now();
+    tagged.receive(1, 1, layer::PageData::decode(big_tree));
+    let build_elapsed = build_start.elapsed();
+    assert!(
+        build_elapsed.as_millis() < 2_000,
+        "10,000-cell tagged plan build took {build_elapsed:?}"
+    );
+
+    // 3. Deeply nested structure tree (200 levels) must stop cleanly at MAX_STRUCT_TREE_DEPTH.
+    let mut deep = json!({"role": "P", "children": [{"type": "content", "id": "mc0"}]});
+    for _ in 0..200 {
+        deep = json!({"role": "Sect", "children": [deep]});
+    }
+    let deep_inv = marked_inventory(&[("mc0", "Deep", 72.0, 720.0)]);
+    let mut deep_layer = layer::Layer::default();
+    deep_layer.place([placed(1)].into_iter());
+    assert!(deep_layer.request(1, 1).is_some());
+    deep_layer.receive(1, 1, Some(layer::PageData::Text(deep_inv)));
+    assert_eq!(deep_layer.request(1, 1).unwrap()["kind"], "structure");
+    deep_layer.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({"kind": "structure", "tree": deep})),
+    );
+
+    // Render both untagged and big tagged trees and verify bounded counts + intact nesting.
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view({
+        let layer = untagged.clone();
+        let actions = actions.clone();
+        move |_, _| A11yProbeView {
+            layer: layer.clone(),
+            actions: actions.clone(),
+        }
+    });
+    cx.simulate_accessibility_activation();
+    let untagged_start = Instant::now();
+    let untagged_json = cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+        window.debug_a11y_tree_json().expect("untagged tree")
+    });
+    let untagged_elapsed = untagged_start.elapsed();
+    assert!(untagged_json.contains("Line 0"));
+
+    cx.update(|_, cx| {
+        view.update(cx, |probe, cx| {
+            probe.layer = tagged.clone();
+            cx.notify();
+        });
+    });
+    let tagged_start = Instant::now();
+    let tagged_json = cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+        window.debug_a11y_tree_json().expect("tagged tree")
+    });
+    let tagged_elapsed = tagged_start.elapsed();
+    let parsed: Value = serde_json::from_str(&tagged_json).unwrap();
+    let nodes = parsed["nodes"].as_object().unwrap();
+    // Bounded at MAX_ELEMENTS (4096) plus the window and outer Pages container.
+    assert!(
+        nodes.len() <= 4096 + 10,
+        "very long tagged page exceeded node budget: {}",
+        nodes.len()
+    );
+    // Even after truncation at MAX_ELEMENTS, Table -> RowGroup -> Row -> Cell nesting stays valid.
+    assert!(nodes.values().any(|n| n["aria"]["role"] == "Table"));
+    assert!(nodes.values().any(|n| n["aria"]["role"] == "RowGroup"));
+    assert!(nodes.values().any(|n| n["aria"]["role"] == "Row"));
+    assert!(nodes.values().any(|n| n["aria"]["role"] == "Cell"));
+    // Every emitted child has exactly one parent (no orphans/duplicates on truncation).
+    let mut parents: HashMap<&str, usize> = HashMap::new();
+    for node in nodes.values() {
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children {
+                *parents.entry(child.as_str().unwrap()).or_default() += 1;
+            }
+        }
+    }
+    for (id, &count) in &parents {
+        assert_eq!(count, 1, "truncated tree node {id} has {count} parents");
+    }
+    assert!(
+        tagged_elapsed.as_millis() < 2_000 && untagged_elapsed.as_millis() < 2_000,
+        "frame emit too slow: untagged={untagged_elapsed:?} tagged={tagged_elapsed:?}"
+    );
+}

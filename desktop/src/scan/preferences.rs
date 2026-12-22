@@ -106,7 +106,7 @@ fn preferences(stored: &Value, pre_ink: bool) -> Options {
 }
 
 /// The file's `settings` object for `options`' document-wide preferences.
-fn preferences_value(options: &Options) -> Value {
+pub(crate) fn preferences_value(options: &Options) -> Value {
     let mut value = json!({
         "preserveOriginalQuality": options.preserve_original_quality,
         "binarization": options.binarization,
@@ -129,6 +129,19 @@ fn preferences_value(options: &Options) -> Value {
 
 fn is_sha256(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Decodes only the document-wide scan cleanup preferences from a schema 1 or 2 file.
+pub(crate) fn decode_general(value: &Value) -> Option<Options> {
+    let schema = value.get("schemaVersion")?.as_u64()?;
+    if schema != SCHEMA && schema != PRE_INK_SCHEMA {
+        return None;
+    }
+    let settings = value.get("settings")?.as_object()?;
+    Some(preferences(
+        &Value::Object(settings.clone()),
+        schema == PRE_INK_SCHEMA,
+    ))
 }
 
 /// `decodeScanCleanupSettingsFileWithDiagnostics`. `None`: the file is not one.

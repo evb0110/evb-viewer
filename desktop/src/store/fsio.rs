@@ -164,14 +164,17 @@ thread_local! {
 /// Lets the owner of a new copy read, write and remove it.
 fn own(target: &Path) -> io::Result<()> {
     let owned = (|| {
-        // A copy of a file locked in Finder is locked too: nothing could change or remove it.
+        // A copy of a file locked in Finder is locked too: nothing could change or remove it. The other
+        // flags stay: clearing the compressed one would unpack the file.
         #[cfg(target_os = "macos")]
         {
             use std::os::{macos::fs::MetadataExt, unix::ffi::OsStrExt};
-            if fs::metadata(target)?.st_flags() != 0 {
+            let flags = fs::metadata(target)?.st_flags();
+            let unlocked = flags & !(libc::UF_IMMUTABLE | libc::UF_APPEND);
+            if unlocked != flags {
                 let name = std::ffi::CString::new(target.as_os_str().as_bytes())?;
                 // SAFETY: the name is NUL-terminated.
-                if unsafe { libc::chflags(name.as_ptr(), 0) } != 0 {
+                if unsafe { libc::chflags(name.as_ptr(), unlocked) } != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }

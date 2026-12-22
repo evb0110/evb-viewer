@@ -7,9 +7,11 @@
 
 use evb_engine::{run, view::serve, Control};
 use serde_json::{json, Value};
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     thread,
 };
@@ -46,9 +48,9 @@ fn view(lines: &[Value]) -> Vec<Reply> {
 /// A running view session that answers one request at a time, so a test can
 /// change files between requests.
 struct Live {
-    requests: Option<PipeWriter>,
-    replies: BufReader<PipeReader>,
-    server: Option<thread::JoinHandle<io::Result<()>>>,
+    requests: Option<Box<dyn Write>>,
+    replies: Box<dyn BufRead>,
+    server: Option<Box<dyn FnOnce()>>,
 }
 
 impl Live {
@@ -57,9 +59,27 @@ impl Live {
         let (replies, output) = io::pipe().unwrap();
         let server = thread::spawn(move || serve(BufReader::new(input), output));
         Self {
-            requests: Some(requests),
-            replies: BufReader::new(replies),
-            server: Some(server),
+            requests: Some(Box::new(requests)),
+            replies: Box::new(BufReader::new(replies)),
+            server: Some(Box::new(move || server.join().unwrap().unwrap())),
+        }
+    }
+
+    /// The engine as its own process, under the open-file limit of an app
+    /// started from the macOS Dock.
+    #[cfg(unix)]
+    fn limited_to_256_files() -> Self {
+        let mut child = Command::new("sh")
+            .args(["-c", "ulimit -n 256 && exec \"$0\" view"])
+            .arg(env!("CARGO_BIN_EXE_evb-engine"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            requests: Some(Box::new(child.stdin.take().unwrap())),
+            replies: Box::new(BufReader::new(child.stdout.take().unwrap())),
+            server: Some(Box::new(move || assert!(child.wait().unwrap().success()))),
         }
     }
 
@@ -80,7 +100,7 @@ impl Drop for Live {
     fn drop(&mut self) {
         drop(self.requests.take());
         if let Some(server) = self.server.take() {
-            server.join().unwrap().unwrap();
+            server();
         }
     }
 }
@@ -355,6 +375,60 @@ fn assert_error(reply: &Reply, generation: u64, needle: &str) {
         header["message"].as_str().unwrap().contains(needle),
         "{header} lacks {needle}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_book_with_more_page_files_than_the_process_may_open_stays_readable() {
+    let scratch = Scratch::new("many");
+    let index = scratch.0.join("index.djvu");
+    fs::copy(source("indirect-300-pages.djvu"), &index).unwrap();
+    let names: Vec<String> = (1..=300).map(|page| format!("p{page:04}.djvu")).collect();
+    let paths: Vec<PathBuf> = names.iter().map(|name| scratch.0.join(name)).collect();
+    for path in &paths {
+        fs::copy(source("indirect/low-dpi.djvu"), path).unwrap();
+    }
+    let components: Vec<(&str, &Path)> = names
+        .iter()
+        .zip(&paths)
+        .map(|(name, path)| (name.as_str(), path.as_path()))
+        .collect();
+    let render = |page: u32| tile(u64::from(page), page, (320, 240), 0, [0, 0, 32, 32]);
+    let text = |page: u32| {
+        read(
+            u64::from(page),
+            json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
+        )
+    };
+
+    let mut live = Live::limited_to_256_files();
+    let opened = live.send(&open(&index, &components));
+    let pages = opened.header["djvu"]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 300);
+    assert!(pages.iter().all(|page| page["width"] == 640), "{pages:?}");
+    assert_tile(&live.send(&render(299)), 299);
+    for page in 1..=300 {
+        let reply = live.send(&text(page));
+        assert_eq!(reply.header["type"], "data", "{}", reply.header);
+    }
+
+    // Deleted, rewritten, and swapped for a file of the same length and time.
+    fs::remove_file(&paths[9]).unwrap();
+    fs::write(&paths[19], b"other").unwrap();
+    let swap = scratch.0.join("swap");
+    fs::copy(&paths[29], &swap).unwrap();
+    let modified = fs::metadata(&paths[29]).unwrap().modified().unwrap();
+    let times = fs::File::options().write(true).open(&swap).unwrap();
+    times.set_modified(modified).unwrap();
+    fs::rename(&swap, &paths[29]).unwrap();
+    for page in [10, 20, 30] {
+        assert_error(
+            &live.send(&render(page)),
+            u64::from(page),
+            &format!("p{page:04}.djvu changed after the document was opened"),
+        );
+        assert_tile(&live.send(&render(page + 1)), u64::from(page + 1));
+    }
 }
 
 fn assert_tile(reply: &Reply, generation: u64) {

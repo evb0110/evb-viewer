@@ -1308,10 +1308,14 @@ fn the_copy_of_a_locked_file_can_be_removed() {
                 .success()
         );
     };
-    lock("uchg");
+    lock("uchg,uappnd,hidden");
     let mut document = fixture.open_from(&source);
     document.clone_destination().unwrap();
+    let copy = document.baseline_copy().unwrap();
+    let flags = std::os::macos::fs::MetadataExt::st_flags(&fs::metadata(&copy.path).unwrap());
+    assert_eq!(flags, libc::UF_HIDDEN, "only what blocks writing goes");
+    drop(copy);
     let removed = document.remove();
-    lock("nouchg");
+    lock("nouchg,nouappnd,nohidden");
     removed.unwrap();
 }

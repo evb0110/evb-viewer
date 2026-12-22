@@ -540,9 +540,12 @@ pub fn color_picker(
                         "color-picker-swatch-{col_ix}-{row_ix}"
                     )))
                     .debug_selector(move || format!("color-picker-swatch-{col_ix}-{row_ix}"))
-                    .role(Role::Button)
+                    .role(Role::RadioButton)
                     .aria_label(SharedString::from(format!("{} {hex}", labels.label)))
-                    .aria_selected(is_selected)
+                    .aria_selected(preview_hex.as_deref() == Some(hex.as_str()))
+                    .when(swatch_cursor == Some((col_ix, row_ix)), |swatch| {
+                        swatch.aria_active_descendant()
+                    })
                     .size(px(18.0))
                     .rounded(px(RADIUS_SM))
                     .bg(color)

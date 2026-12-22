@@ -31,7 +31,10 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Physical points cut from each side of the unrotated MediaBox.
@@ -50,6 +53,22 @@ impl Margins {
             .iter()
             .all(|side| side.is_finite() && *side >= 0.)
     }
+}
+
+/// One page's target visible dimensions (in standard 1/72-inch points, after `/Rotate`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqualizePage {
+    pub page_index: u32,
+    pub target_width: f64,
+    pub target_height: f64,
+}
+
+/// Summary counts returned by `PageOp::EqualizeSizes` for the completion toast (D49).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EqualizeOutcome {
+    pub resized: u32,
+    pub skipped: u32,
+    pub skipped_pattern: u32,
 }
 
 /// One page operation on the document. Pages are zero-based.
@@ -82,6 +101,11 @@ pub enum PageOp {
     RemoveCrop {
         pages: Vec<u32>,
     },
+    /// Normalizes page sizes via vector transform only (D49).
+    EqualizeSizes {
+        pages: Vec<u32>,
+        instructions: Vec<EqualizePage>,
+    },
 }
 
 impl PageOp {
@@ -94,6 +118,7 @@ impl PageOp {
             Self::Insert { .. } => "insert",
             Self::Crop { .. } => "crop",
             Self::RemoveCrop { .. } => "removeCrop",
+            Self::EqualizeSizes { .. } => "equalizeSizes",
         }
     }
 
@@ -104,7 +129,8 @@ impl PageOp {
             | Self::Delete { pages }
             | Self::Move { pages, .. }
             | Self::Crop { pages, .. }
-            | Self::RemoveCrop { pages } => pages,
+            | Self::RemoveCrop { pages }
+            | Self::EqualizeSizes { pages, .. } => pages,
             Self::Insert { .. } => &[],
         }
     }
@@ -134,19 +160,26 @@ pub struct Committed {
     map: PageMap,
     parsed: Vec<Entity>,
     metadata: crate::history::metadata::Metadata,
+    equalized: Option<EqualizeOutcome>,
 }
 
 pub struct PagesDone {
     generation: u64,
+    equalized: Option<EqualizeOutcome>,
     result: Result<Option<Committed>, Error>,
 }
 
 /// What one operation did, for the user.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
     Done,
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
+    /// D49 page-size equalization finished with explicit resized/skipped counts.
+    Equalized {
+        changed: bool,
+        outcome: EqualizeOutcome,
+    },
 }
 
 fn one_based(pages: &[u32]) -> Vec<u32> {
@@ -214,7 +247,13 @@ impl PilotEdit {
     /// between: editing waits while an operation runs.
     pub fn finish_pages(&mut self, done: PagesDone) -> Result<Paged, Error> {
         let Some(committed) = done.result? else {
-            return Ok(Paged::Unchanged);
+            return Ok(match done.equalized {
+                Some(outcome) => Paged::Equalized {
+                    changed: false,
+                    outcome,
+                },
+                None => Paged::Unchanged,
+            });
         };
         debug_assert_eq!(
             done.generation, self.generation,
@@ -226,6 +265,7 @@ impl PilotEdit {
             map,
             parsed,
             metadata,
+            equalized,
         } = committed;
         let map = Arc::new(map);
         self.history
@@ -242,7 +282,13 @@ impl PilotEdit {
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, map));
-        Ok(Paged::Done)
+        Ok(match equalized {
+            Some(outcome) => Paged::Equalized {
+                changed: true,
+                outcome,
+            },
+            None => Paged::Done,
+        })
     }
 }
 
@@ -401,21 +447,78 @@ fn job(
                 "options": {"operation": "insertPages", "afterPage": after}});
             (job, vec![source.to_owned()], map)
         }
+        PageOp::EqualizeSizes {
+            pages,
+            instructions,
+        } => {
+            if instructions.is_empty()
+                || instructions.iter().any(|item| {
+                    !item.target_width.is_finite()
+                        || !item.target_height.is_finite()
+                        || item.target_width <= 0.
+                        || item.target_height <= 0.
+                })
+            {
+                return Err(failed(op, "Invalid page size equalization instructions"));
+            }
+            let map = PageMap::touch(count, pages).map_err(map_error)?;
+            let items: Vec<Value> = instructions
+                .iter()
+                .map(|item| {
+                    json!({
+                        "pageIndex": item.page_index,
+                        "targetWidth": item.target_width,
+                        "targetHeight": item.target_height,
+                    })
+                })
+                .collect();
+            let job = json!({
+                "kind": "pdf-operation",
+                "options": {
+                    "operation": "equalizePageSizes",
+                    "payload": { "pages": items },
+                }
+            });
+            (job, Vec::new(), map)
+        }
     })
 }
 
 impl PageTicket {
     /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
     /// the document's directory.
+    #[cfg(test)]
     pub fn run(self) -> PagesDone {
+        let never = AtomicBool::new(false);
+        self.run_cancellable(&never, |_, _| {})
+    }
+
+    /// Runs the operation with live progress reporting and cancellation support.
+    pub fn run_cancellable(
+        self,
+        cancelled: &AtomicBool,
+        on_progress: impl FnMut(u32, u32),
+    ) -> PagesDone {
         let generation = self.generation;
-        PagesDone {
-            generation,
-            result: self.commit(),
+        match self.commit(cancelled, on_progress) {
+            Ok((committed, equalized)) => PagesDone {
+                generation,
+                equalized,
+                result: Ok(committed),
+            },
+            Err(error) => PagesDone {
+                generation,
+                equalized: None,
+                result: Err(error),
+            },
         }
     }
 
-    fn commit(self) -> Result<Option<Committed>, Error> {
+    fn commit(
+        self,
+        cancelled: &AtomicBool,
+        on_progress: impl FnMut(u32, u32),
+    ) -> Result<(Option<Committed>, Option<EqualizeOutcome>), Error> {
         let Self {
             op,
             source,
@@ -429,6 +532,9 @@ impl PageTicket {
             mut kept,
             ..
         } = self;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "Cancelled"));
+        }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
@@ -464,9 +570,30 @@ impl PageTicket {
             .chain(extra.iter().map(PathBuf::as_path))
             .collect();
         let scratch = Scratch::create()?;
-        let result = engine::run(&inputs, &scratch, job).map_err(|error| failed(&op, error))?;
+        let result = engine::run_cancellable(&inputs, &scratch, job, cancelled, on_progress)
+            .map_err(|error| {
+                if error.code == "cancelled" {
+                    error
+                } else {
+                    failed(&op, error)
+                }
+            })?;
+        let equalized = matches!(op, PageOp::EqualizeSizes { .. }).then(|| {
+            let data = &result.report["data"];
+            let resized = data["modifiedPages"].as_u64().unwrap_or(0) as u32;
+            let skipped = data["skippedPages"]
+                .as_u64()
+                .map(|v| v as u32)
+                .unwrap_or_else(|| count.saturating_sub(resized));
+            let skipped_pattern = data["skippedPatternPages"].as_u64().unwrap_or(0) as u32;
+            EqualizeOutcome {
+                resized,
+                skipped,
+                skipped_pattern,
+            }
+        });
         let Some(output) = result.output else {
-            return Ok(None);
+            return Ok((None, equalized));
         };
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
@@ -485,7 +612,8 @@ impl PageTicket {
             | PageOp::Move { .. }
             | PageOp::Insert { .. }
             | PageOp::Crop { .. }
-            | PageOp::RemoveCrop { .. } => None,
+            | PageOp::RemoveCrop { .. }
+            | PageOp::EqualizeSizes { .. } => None,
         };
         let output = pruned.as_ref().map_or(output, |(_, pruned)| pruned.clone());
         let parsed = kinds::read(&output)?;
@@ -511,13 +639,17 @@ impl PageTicket {
                 directory
                     .retain(&kept.into_iter().collect::<Vec<_>>())
                     .map_err(store_error)?;
-                Ok(Some(Committed {
-                    before,
-                    after: committed.id,
-                    map,
-                    parsed,
-                    metadata: read_metadata,
-                }))
+                Ok((
+                    Some(Committed {
+                        before,
+                        after: committed.id,
+                        map,
+                        parsed,
+                        metadata: read_metadata,
+                        equalized,
+                    }),
+                    equalized,
+                ))
             }
             MutationResult::Stale { .. } | MutationResult::Conflict => Err(Error::new(
                 "revision",

@@ -659,10 +659,11 @@ impl Viewer {
         {
             return;
         }
-        let Some((bold, italic, color, editable)) = self.bookmark_menu_state(&path) else {
+        let Some(state) = self.bookmark_menu_state(&path) else {
             return;
         };
-        if !editable {
+        let (bold, italic, color) = (state.bold, state.italic, state.color);
+        if !state.editable {
             return;
         }
         let Some(target) = self.bookmark_identity(&path) else {
@@ -675,7 +676,7 @@ impl Viewer {
                 item_choice(BookmarkChoice::SetColor(None)),
                 strings.text("bookmarks.defaultColor"),
             );
-            if color.is_none() {
+            if color.is_none() && !state.color_mixed {
                 item = item.checked(true);
             }
             item.into()
@@ -696,7 +697,7 @@ impl Viewer {
         }))
         .collect();
 
-        let entries = vec![
+        let mut entries = vec![
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Edit),
                 strings.text("bookmarks.editBookmark"),
@@ -753,13 +754,26 @@ impl Viewer {
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Remove),
-                strings.text("bookmarks.removeBookmark"),
+                if state.removed > 1 {
+                    strings.count("bookmarks.removeSelectedBookmarks", state.removed)
+                } else {
+                    strings.text("bookmarks.removeBookmark").to_owned()
+                },
             )
             .icon("ph:trash")
             .danger()
             .into(),
         ];
 
+        if state.styled > 1 {
+            // Above the style rows, as Stable's scope line.
+            let at = entries
+                .iter()
+                .position(|entry| matches!(entry, ui::MenuEntry::Separator))
+                .map_or(0, |separator| separator + 1);
+            let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
+            entries.insert(at, ui::MenuEntry::Label(scope.into()));
+        }
         self.record(json!({"event": "bookmark-context-menu"}));
         self.open_menu(
             strings.text("contextMenu.outlineMenu").to_owned(),
@@ -1027,12 +1041,11 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let (bold, italic, color, editable) =
-                    viewer.bookmark_menu_state(&[0]).expect("bookmark [0]");
-                assert!(editable);
-                assert!(bold);
-                assert!(!italic);
-                assert_eq!(color.as_deref(), Some("#1d4ed8"));
+                let state = viewer.bookmark_menu_state(&[0]).expect("bookmark [0]");
+                assert!(state.editable);
+                assert!(state.bold);
+                assert!(!state.italic);
+                assert_eq!(state.color.as_deref(), Some("#1d4ed8"));
                 assert!(
                     viewer.bookmark_menu_state(&[0, 0]).is_some(),
                     "child bookmark must exist at [0, 0]"

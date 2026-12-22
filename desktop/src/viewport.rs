@@ -411,7 +411,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -424,7 +424,7 @@ impl Opened {
                     })
                     .collect::<Result<_, Error>>()?;
                 view.outline = Arc::new(opened.outline);
-                (Some(view), pages, None, opened.session)
+                (Some(view), pages, Arc::from([]), None, opened.session)
             } else {
                 // Single owner for opening geometry: read exact page sizes,
                 // catalog (/OpenAction, /PageLabels), and start the view
@@ -438,18 +438,25 @@ impl Opened {
                     (sizes, catalog.join().ok().flatten(), session.join().ok())
                 });
                 let sizes = sizes?;
+                let viewport_pages: Arc<[u32]> = sizes
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, page)| page.has_viewport.then_some(idx as u32))
+                    .collect();
                 let pages = page_boxes_from_sizes(&sizes);
                 let session = match session {
                     Some(result) => result?,
                     None => Session::open(path.clone(), revision.clone())?,
                 };
-                (None, pages, catalog, session)
+                (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
             readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
+                viewport_pages,
                 catalog,
                 djvu,
                 session,
@@ -1722,6 +1729,12 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
+    fn viewport_pages(&self) -> &[u32] {
+        self.document
+            .as_ref()
+            .map_or(&[], |document| document.reader.viewport_pages())
+    }
+
     fn layout_identity(&self) -> (u64, u64) {
         self.document
             .as_ref()
@@ -1937,7 +1950,9 @@ impl Viewer {
         }
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            self.tab.history.explicit_jump(key, live, count);
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
         }
         self.page = page.clamp(1, count);
         let anchor = Anchor {
@@ -3873,7 +3888,7 @@ impl Viewer {
                     "bookmarks": metadata.bookmarks.as_deref().map(titles),
                     "labelsDirty": edits.labels_dirty(), "dirty": edits.dirty()})
             }),
-            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
+            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.cursor().cloned()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(cx),
@@ -4545,6 +4560,9 @@ impl Viewer {
         }
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
+        }
+        if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
+            items.push(equalize);
         }
         if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
             items.push(print_warning);
@@ -5992,6 +6010,7 @@ mod tests {
             ("failed", None, TextStatus::Unavailable, "unavailable"),
         ];
 
+        cx.simulate_accessibility_activation();
         for (label, payload, expected_status, expected_tag) in cases {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -6035,7 +6054,8 @@ mod tests {
                 cx.debug_bounds("document-status").is_none(),
                 "{label}: text-status badge must not be painted"
             );
-            if let Some(tree) = cx.update(|window, _| window.debug_a11y_tree_json()) {
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            {
                 for forbidden in [
                     "No selectable text",
                     "Partial text",

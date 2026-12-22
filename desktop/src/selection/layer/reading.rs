@@ -1,8 +1,17 @@
 //! Map the current PDF selection onto this frame's actual AccessKit text runs.
 //! Page offsets are UTF-16, the inventory slices by byte, and these runs use
 //! one character length per selectable cluster.
-use super::{Layer, Selection, State};
+use super::{Layer, State};
 use accesskit::{NodeId, TextPosition, TextSelection};
+
+/// One trimmed marked-content slice inside a synthesized `TextRun` node.
+#[derive(Clone, Debug)]
+pub(super) struct SelectionSpan {
+    pub(super) page_byte_start: usize,
+    pub(super) page_byte_len: usize,
+    pub(super) run_byte_start: usize,
+    pub(super) run_char_prefix: usize,
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::selection) struct Reading {
@@ -83,23 +92,28 @@ impl Reading {
 
     /// Tagged text joins trimmed marked-content fragments with one space.
     /// Never point to a label, alternate text or a link as a text run.
-    pub(super) fn marked(&mut self, page: usize, id: NodeId, content: &[Selection<'_>]) {
-        let mut prefix = 0;
-        for item in content {
-            let text = item.text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let start = item.bytes.start + item.text.len() - item.text.trim_start().len();
+    pub(super) fn marked_spans(
+        &mut self,
+        page: usize,
+        id: NodeId,
+        text: &str,
+        spans: &[SelectionSpan],
+    ) {
+        for span in spans {
+            let start = span.page_byte_start;
+            let end = start + span.page_byte_len;
             for point in [&mut self.anchor, &mut self.focus] {
-                if page == point.page && (start..=start + text.len()).contains(&point.byte) {
+                if page == point.page && (start..=end).contains(&point.byte) {
+                    let local_end = span.run_byte_start + (point.byte - start);
+                    let chars = text
+                        .get(span.run_byte_start..local_end)
+                        .map_or(0, |slice| slice.chars().count());
                     point.position = Some(TextPosition {
                         node: id,
-                        character_index: prefix + text[..point.byte - start].chars().count(),
+                        character_index: span.run_char_prefix + chars,
                     });
                 }
             }
-            prefix += text.chars().count() + 1;
         }
     }
 
