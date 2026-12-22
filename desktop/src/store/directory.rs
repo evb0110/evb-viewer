@@ -651,7 +651,7 @@ impl DocumentDirectory {
             Vec::new()
         };
         let baseline = revision.witness.clone().or(manifest.baseline.clone());
-        self.commit_with(
+        if let Err(error) = self.commit_with(
             Manifest {
                 next: id + 1,
                 current: Some(revision.clone()),
@@ -662,7 +662,15 @@ impl DocumentDirectory {
                 ..manifest
             },
             false,
-        )?;
+        ) {
+            if self.manifest.current.as_ref() != Some(&revision) {
+                return Err(error);
+            }
+            log::warn!(
+                "Document revision {} committed with a sync error: {error}",
+                revision.id
+            );
+        }
         Ok(MutationResult::Committed(revision))
     }
 

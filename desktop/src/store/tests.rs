@@ -177,6 +177,43 @@ fn store_files(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
+fn mutation_committed_before_directory_sync_failed_keeps_old_files() {
+    let fixture = Fixture::new("mutation-sync");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let rewrite = || {
+        Mutation::new(Change::Rewrite {
+            source: Source::Path(&book),
+            imported: false,
+            open_only: false,
+            destination: None,
+        })
+    };
+    let first = doc.mutate(None, rewrite()).unwrap();
+    let MutationResult::Committed(first) = first else {
+        panic!("the first revision did not commit: {first:?}");
+    };
+    let second = doc.mutate(Some(first.id), rewrite()).unwrap();
+    let MutationResult::Committed(second) = second else {
+        panic!("the second revision did not commit: {second:?}");
+    };
+
+    hooks::on("atomic-directory-sync", || {
+        Err(io::Error::other(drill::Forced))
+    });
+    let result = doc.mutate(Some(second.id), rewrite());
+    hooks::clear();
+
+    let MutationResult::Committed(current) = result.unwrap() else {
+        panic!("the revision on disk was not reported as committed");
+    };
+    assert_eq!(doc.state().current, Some(current.clone()));
+    assert!(fixture.doc_dir().join(first.file).is_file());
+    drop(doc);
+    assert_eq!(fixture.reopen().state().current, Some(current));
+}
+
+#[test]
 fn save_as_requires_the_document_format_before_committing_edits() {
     let fixture = Fixture::new("save-as-format");
     let source = fixture.file("source.pdf", ORIGINAL);

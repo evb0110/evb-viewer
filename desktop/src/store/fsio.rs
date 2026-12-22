@@ -117,6 +117,8 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
+    #[cfg(test)]
+    super::drill::point("atomic-directory-sync")?;
     sync_dir(parent)
 }
 

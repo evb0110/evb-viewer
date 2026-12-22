@@ -130,9 +130,9 @@ impl PilotEdit {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
                 kept.extend([before, revision.id]);
-                document
-                    .retain(&kept.into_iter().collect::<Vec<_>>())
-                    .map_err(store_error)?;
+                if let Err(error) = document.retain(&kept.into_iter().collect::<Vec<_>>()) {
+                    log::warn!("Could not prune OCR history: {error}");
+                }
                 Ok(Adopted {
                     before,
                     after: revision.id,
