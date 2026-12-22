@@ -2743,7 +2743,8 @@ impl Viewer {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), |d| d.cursor_pointer())
-                                .hover(move |s| s.bg(theme.hover))
+                                // A chosen row keeps its fill under the pointer.
+                                .when(!(on && edit_mode), |d| d.hover(move |s| s.bg(theme.hover)))
                                 .when(is_dragging, |d| d.opacity(0.55))
                                 .when(is_current, |d| {
                                     d.bg(theme.selected).text_color(theme.primary).child(
