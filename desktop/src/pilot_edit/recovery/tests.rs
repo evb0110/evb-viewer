@@ -1042,3 +1042,48 @@ fn reopening_a_changed_saved_label_restores_the_unsaved_revision_over_the_pdf() 
     assert!(restored.dirty());
     assert!(!restored.can_undo());
 }
+
+/// A saved label with one edit pending, whose reopened editor has a new colour and size.
+#[test]
+fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    edits
+        .update("anno_t1", Map::from_iter([("text".into(), json!("First"))]))
+        .unwrap();
+    let first = edits.get("anno_t1").unwrap().clone();
+    let mut draft = NoteDraft::editing(&first).unwrap();
+    draft.text = "Second".into();
+    draft.restyle_label("fontSize", json!(19.));
+    draft.restyle_label("color", json!("#123456"));
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let note = &read.notes["tab"];
+    assert_eq!(note.text, "Second");
+    assert_eq!(note.label_field("fontSize"), Some(&json!(19.)));
+    assert_eq!(note.label_field("color"), Some(&json!("#123456")));
+    // Cancel returns to the first edit, without the proposal.
+    for key in ["text", "fontSize", "color"] {
+        assert_eq!(read.entities[0].fields[key], first.fields[key]);
+    }
+    // Older builds refuse the whole record over an editor key they do not know.
+    let editor = data["annotationRecovery"]["payload"]["drafts"][0]
+        .as_object()
+        .unwrap();
+    let keys: BTreeSet<&str> = editor.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "annotationId",
+            "canonicalRevision",
+            "generation",
+            "geometry",
+            "kind",
+            "ownerTabId",
+            "text",
+        ])
+    );
+}

@@ -293,6 +293,20 @@ fn sync(cx: &mut App) {
     });
 }
 
+/// The accessibility nodes of the drawn window: each has `aria.role`, `aria.label` and so on.
+/// The test must call `simulate_accessibility_activation` before it draws.
+#[cfg(test)]
+pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde_json::Value> {
+    let tree = window
+        .debug_a11y_tree_json()
+        .expect("accessibility is active");
+    let mut tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    match tree["nodes"].take() {
+        serde_json::Value::Object(nodes) => nodes,
+        other => panic!("no nodes: {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +388,56 @@ mod tests {
             let svg = Assets.load(&name).unwrap();
             assert!(svg.is_some_and(|svg| svg.starts_with(b"<svg")), "{name}");
         }
+    }
+
+    /// accesskit offers no Invoke for a button with a selected state, so Narrator and Voice
+    /// Access cannot press it. Use `aria_toggled`, `aria_expanded`, the active descendant, or
+    /// a choice role.
+    #[test]
+    fn no_button_has_a_selected_state() {
+        // Open pull requests rewrite these; remove each entry as its file is fixed.
+        const PENDING: &[&str] = &[
+            "ui/menu.rs",
+            "viewport/annotations_panel.rs",
+            "viewport/controls/output.rs",
+            "viewport/controls/protected.rs",
+            "viewport/controls/settings_page.rs",
+            "viewport/controls/view.rs",
+            "viewport/review.rs",
+            "viewport/scan.rs",
+        ];
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root.clone()];
+        let mut found = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !name.ends_with(".rs") || PENDING.contains(&name.as_str()) {
+                    continue;
+                }
+                // The last role written before a selected state is its element's.
+                let mut button = false;
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (line, text) in source.lines().enumerate() {
+                    if let Some((_, role)) = text.split_once(".role(") {
+                        button = role.contains("::Button)");
+                    }
+                    if button && text.contains(".aria_selected(") {
+                        found.push(format!("{name}:{}", line + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "buttons with a selected state: {found:?}");
     }
 
     /// Stable's family resolves to its own face in each weight Next uses, on

@@ -492,6 +492,27 @@ mod tests {
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
             });
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
+            // The reader moved on to another page, and the tab went to sleep in the background.
+            b.update(cx, |view, cx| {
+                view.jump(4);
+                assert!(view.release_cold(cx) && view.resume_if_cold(cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            b.update(cx, |view, cx| {
+                assert!(requests().is_some(), "the woken tab asks again");
+                for answered in [false, true] {
+                    if answered {
+                        answer(view, cx);
+                    }
+                    let found = view.found().unwrap();
+                    assert_eq!(found.query, regex);
+                    assert_eq!((found.searching, found.results.len()), (!answered, 3));
+                    assert_eq!(view.current_mark_json()["ordinal"], 501);
+                    assert_eq!(view.page, 4, "waking a search must not move the page");
+                }
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -731,7 +752,9 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Without matches, Previous/Next expose disabled in the accessibility tree and
+        cx.simulate_accessibility_activation();
+
+        // Without matches, Previous/Next offer no click to assistive technology and
         // are omitted from keyboard tab stops (not tracked by focus handles).
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -740,30 +763,22 @@ mod tests {
             let next = sidebar.focuses.next.clone();
             assert!(!prev.is_focused(window));
             assert!(!next.is_focused(window));
-            if let Some(tree) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                let mut disabled_count = 0usize;
-                fn count_disabled_step(node: &serde_json::Value, out: &mut usize) {
-                    if let Some(name) = node.get("name").and_then(|v| v.as_str())
-                        && (name == "Previous match" || name == "Next match")
-                    {
-                        assert_eq!(
-                            node.get("disabled").and_then(|v| v.as_bool()),
-                            Some(true),
-                            "empty-match search step button {name:?} must expose disabled: {node}"
-                        );
-                        *out += 1;
-                    }
-                    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
-                        for child in children {
-                            count_disabled_step(child, out);
-                        }
-                    }
-                }
-                count_disabled_step(&parsed, &mut disabled_count);
-                assert_eq!(
-                    disabled_count, 2,
-                    "expected Previous and Next match buttons"
+            let nodes = crate::ui::a11y_nodes(window);
+            let steps: Vec<_> = nodes
+                .values()
+                .filter(|node| {
+                    matches!(
+                        node["aria"]["label"].as_str(),
+                        Some("Previous match" | "Next match")
+                    ) && node["aria"]["role"] == "Button"
+                })
+                .collect();
+            assert_eq!(steps.len(), 2, "expected Previous and Next match buttons");
+            for step in steps {
+                let actions = step["aria"]["on_action"].as_array();
+                assert!(
+                    actions.is_none_or(|actions| actions.iter().all(|action| action != "Click")),
+                    "an empty-match step button must not be clickable: {step}"
                 );
             }
         });
@@ -866,32 +881,30 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("a11y-names-guard", cx);
-        let check_tree = |surface: &str, json: &str| {
-            let parsed: serde_json::Value = serde_json::from_str(json).expect("valid a11y json");
-            fn walk(node: &serde_json::Value, surface: &str, missing: &mut Vec<String>) {
-                let role = node.get("role").and_then(|v| v.as_str()).unwrap_or("");
-                if matches!(role, "Button" | "Tab" | "ToggleButton" | "Switch") {
-                    let name = node
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if name.is_empty() {
-                        missing.push(format!("{surface}: unnamed {role}: {node}"));
-                    }
-                }
-                if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
-                    for child in children {
-                        walk(child, surface, missing);
-                    }
-                }
-            }
-            let mut missing = Vec::new();
-            walk(&parsed, surface, &mut missing);
+        cx.simulate_accessibility_activation();
+        let check_tree = |surface: &str, window: &gpui::Window| {
+            let nodes = crate::ui::a11y_nodes(window);
+            let interactive: Vec<_> = nodes
+                .values()
+                .filter(|node| {
+                    matches!(
+                        node["aria"]["role"].as_str(),
+                        Some("Button" | "Tab" | "ToggleButton" | "Switch")
+                    )
+                })
+                .collect();
+            assert!(!interactive.is_empty(), "{surface}: no buttons or tabs");
+            let unnamed: Vec<_> = interactive
+                .into_iter()
+                .filter(|node| {
+                    node["aria"]["label"]
+                        .as_str()
+                        .is_none_or(|label| label.trim().is_empty())
+                })
+                .collect();
             assert!(
-                missing.is_empty(),
-                "every interactive clickable must expose a non-empty accessible name:\n{}",
-                missing.join("\n")
+                unnamed.is_empty(),
+                "{surface}: every button and tab needs an accessible name: {unnamed:#?}"
             );
         };
 
@@ -899,25 +912,19 @@ mod tests {
             window.activate_window();
             view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
             window.draw(cx).clear(cx);
-            if let Some(json) = window.debug_a11y_tree_json() {
-                check_tree("reader+pages", &json);
-            }
+            check_tree("reader+pages", window);
         });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
             window.draw(cx).clear(cx);
-            if let Some(json) = window.debug_a11y_tree_json() {
-                check_tree("reader+search", &json);
-            }
+            check_tree("reader+search", window);
         });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx)
             });
             window.draw(cx).clear(cx);
-            if let Some(json) = window.debug_a11y_tree_json() {
-                check_tree("reader+bookmarks", &json);
-            }
+            check_tree("reader+bookmarks", window);
         });
     }
 }
@@ -1110,6 +1117,23 @@ impl Viewer {
         {
             worker.warm();
         }
+    }
+
+    /// A tab that woke up keeps the results, options and current match it went to sleep with while
+    /// the same window is asked for again, so the page on screen does not move.
+    pub(super) fn resume_search(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.as_ref().map(|document| document.id) else {
+            return;
+        };
+        if let Some(found) = self.found_mut() {
+            found.document = document;
+            if !found.searching && !found.query.text.is_empty() && found.error.is_none() {
+                found.searching = true;
+                found.provisional = true;
+                found.want = Want::First;
+            }
+        }
+        self.search_visibility_changed(cx);
     }
 
     /// The pane owns its requests and event stream. Linked panes share

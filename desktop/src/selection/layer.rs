@@ -11,6 +11,7 @@
 //! Pages without text say so without inventing structure.
 mod link;
 mod reading;
+pub(in crate::selection) mod structure;
 
 pub(crate) use link::LinkTarget;
 use link::Target;
@@ -99,17 +100,42 @@ struct Contents {
     str: String,
 }
 
+/// One element node of the engine's structure tree (boxed inside [`Element`]
+/// so `Leaf` entries in large tagged trees stay compact).
+#[derive(Deserialize, Clone, Debug)]
+pub(crate) struct StructNode {
+    pub(super) role: String,
+    #[serde(default)]
+    pub(super) alt: Option<String>,
+    #[serde(default, rename = "actualText")]
+    pub(super) actual_text: Option<String>,
+    #[serde(default)]
+    pub(super) lang: Option<String>,
+    #[serde(default, rename = "structId")]
+    pub(super) struct_id: Option<String>,
+    #[serde(default)]
+    pub(super) scope: Option<String>,
+    #[serde(default, rename = "rowSpan")]
+    pub(super) row_span: Option<u32>,
+    #[serde(default, rename = "colSpan")]
+    pub(super) col_span: Option<u32>,
+    #[serde(default)]
+    pub(super) headers: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) summary: Option<String>,
+    #[serde(default)]
+    pub(super) short: Option<String>,
+    #[serde(default)]
+    pub(super) bbox: Option<[f64; 4]>,
+    #[serde(default)]
+    pub(super) children: Vec<Element>,
+}
+
 /// One node of the engine's structure tree.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(untagged)]
 pub(crate) enum Element {
-    Node {
-        role: String,
-        #[serde(default)]
-        alt: Option<String>,
-        #[serde(default)]
-        children: Vec<Element>,
-    },
+    Node(Box<StructNode>),
     Leaf {
         id: String,
         #[serde(rename = "type")]
@@ -179,7 +205,26 @@ struct Page {
     link_index: Option<usize>,
     /// `None` until read; `Some(None)` for an untagged page.
     structure: Option<Option<Arc<Element>>>,
+    /// Precompiled nested accessibility plan when this page is tagged.
+    tagged_plan: Option<Arc<structure::TaggedPlan>>,
     links: Arc<Vec<Link>>,
+}
+
+impl Page {
+    fn refresh_tagged_plan(&mut self, number: usize) {
+        self.tagged_plan = match (
+            &self.state,
+            self.structure.as_ref().and_then(Option::as_ref),
+        ) {
+            (State::Ready(text), Some(tree)) => Some(structure::TaggedPlan::build(
+                number,
+                text,
+                tree,
+                &self.links,
+            )),
+            _ => None,
+        };
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -200,7 +245,7 @@ pub(crate) struct Mark<'a> {
 
 /// Annotation batches append to one placed page. The key lives only as
 /// long as that page remains in this view, even for a shared document.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LinkKey {
     page: usize,
     index: usize,
@@ -272,6 +317,7 @@ impl Layer {
                 next_index: Some(0),
                 link_index: Some(0),
                 structure: None,
+                tagged_plan: None,
                 links: Arc::default(),
             });
             page.placement = placement;
@@ -465,15 +511,22 @@ impl Layer {
                 }
                 if for_links {
                     page.link_index = next;
+                    if page.structure.as_ref().and_then(Option::as_ref).is_some() {
+                        page.refresh_tagged_plan(number);
+                    }
                 }
                 None
             }
             (Read::Structure, Some(PageData::Structure(tree))) => {
                 page.structure = Some(tree.map(Arc::new));
+                page.refresh_tagged_plan(number);
                 None
             }
             (Read::Resolve(link), data) => {
                 Arc::make_mut(&mut page.links)[link].target.resolve(data);
+                if page.structure.as_ref().and_then(Option::as_ref).is_some() {
+                    page.refresh_tagged_plan(number);
+                }
                 None
             }
             (Read::Text, data) => {
@@ -488,6 +541,9 @@ impl Layer {
                     }
                     _ => State::Unavailable,
                 };
+                if page.structure.as_ref().and_then(Option::as_ref).is_some() {
+                    page.refresh_tagged_plan(number);
+                }
                 Some(number)
             }
             (read, _) => {
@@ -945,6 +1001,10 @@ impl Layer {
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
+        // Only snapshot and rewrite parent children when a placed page emits a
+        // nested tagged tree, keeping untagged documents at zero extra work.
+        let has_tagged = self.pages.values().any(|page| page.tagged_plan.is_some());
+        let mut top_children = has_tagged.then(|| builder.parent_node().children().to_vec());
         for (&number, page) in &self.pages {
             let b = page.placement.bounds;
             let page_rect = accesskit::Rect {
@@ -953,105 +1013,28 @@ impl Layer {
                 x1: device(b.right()),
                 y1: device(b.bottom()),
             };
+            if let Some(plan) = &page.tagged_plan {
+                if let Some(top) = &mut top_children {
+                    plan.emit(
+                        document,
+                        number,
+                        page.placement,
+                        scale,
+                        page_rect,
+                        builder,
+                        &mut selection,
+                        &mut actions,
+                        top,
+                    );
+                }
+                continue;
+            }
             let text = match &page.state {
                 State::Waiting => continue,
                 State::Ready(text) if !text.text().trim().is_empty() => Some(text),
                 _ => None,
             };
-            let tagged = text.zip(page.structure.as_ref().and_then(Option::as_ref));
-            if let Some((text, tree)) = tagged {
-                let mut index = 0;
-                let mut walk = Vec::new();
-                flatten(tree, &mut walk);
-                for (tag, alt, leaves) in walk.into_iter().take(MAX_ELEMENTS) {
-                    let content: Vec<Selection> =
-                        leaves.iter().filter_map(|id| text.marked(id)).collect();
-                    let spoken: String = content
-                        .iter()
-                        .map(|s| s.text.trim())
-                        .filter(|t| !t.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let link = (tag == "Link")
-                        .then(|| {
-                            page.links
-                                .iter()
-                                .enumerate()
-                                .find(|(_, link)| leaves.contains(&link.id))
-                        })
-                        .flatten();
-                    let (role, name) = match tag.as_str() {
-                        "H" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => {
-                            (Role::Heading, spoken.clone())
-                        }
-                        "Link" => (Role::Link, alt.clone().unwrap_or_else(|| spoken.clone())),
-                        "Figure" => (Role::Image, alt.clone().unwrap_or_else(|| spoken.clone())),
-                        _ if spoken.is_empty() => continue,
-                        _ => (Role::TextRun, String::new()),
-                    };
-                    if name.is_empty() && role != Role::TextRun {
-                        continue;
-                    }
-                    let id = builder.synthetic_node_id((document, number, index));
-                    index += 1;
-                    let mut node = accesskit::Node::new(role);
-                    if role == Role::TextRun {
-                        node.set_value(spoken.as_str());
-                        node.set_character_lengths(
-                            spoken
-                                .chars()
-                                .map(|c| c.len_utf8() as u8)
-                                .collect::<Vec<_>>(),
-                        );
-                    } else {
-                        node.set_label(name);
-                        if !spoken.is_empty() {
-                            node.set_value(spoken.as_str());
-                        }
-                    }
-                    if let Some(level) = tag.strip_prefix('H').and_then(|l| l.parse().ok()) {
-                        node.set_level(level);
-                    }
-                    // A link's bounds are its annotation; others, their text.
-                    let quads: Vec<[f64; 8]> = match link {
-                        Some((_, link)) => {
-                            let [l, bt, r, t] = link.rect;
-                            vec![[l, t, r, t, l, bt, r, bt]]
-                        }
-                        None => content
-                            .iter()
-                            .flat_map(|s| s.quads.iter().copied())
-                            .collect(),
-                    };
-                    node.set_bounds(
-                        bounds_of(&quads, page.placement.matrix, scale).unwrap_or(page_rect),
-                    );
-                    if let Some((
-                        index,
-                        Link {
-                            target: Target::Ready(target),
-                            ..
-                        },
-                    )) = link
-                    {
-                        node.add_action(accesskit::Action::Click);
-                        node.add_action(accesskit::Action::Focus);
-                        node.set_description(target.label());
-                        actions.push((
-                            id,
-                            LinkKey {
-                                page: number,
-                                index,
-                            },
-                        ));
-                    }
-                    if builder.push_child(id, node)
-                        && role == Role::TextRun
-                        && let Some(selection) = &mut selection
-                    {
-                        selection.marked(number, id, &content);
-                    }
-                }
+            if page.structure.as_ref().and_then(Option::as_ref).is_some() {
                 continue;
             }
             if let Some(text) = text {
@@ -1076,6 +1059,9 @@ impl Layer {
                     }
                     if builder.push_child(id, node) {
                         selection = mapped;
+                        if let Some(top) = &mut top_children {
+                            top.push(id);
+                        }
                     }
                 }
             }
@@ -1102,7 +1088,11 @@ impl Layer {
                         index,
                     },
                 ));
-                builder.push_child(id, node);
+                if builder.push_child(id, node)
+                    && let Some(top) = &mut top_children
+                {
+                    top.push(id);
+                }
             }
         }
         if let Some((id, _)) = actions
@@ -1152,37 +1142,16 @@ impl Layer {
                 x1: x0.max(x1),
                 y1: y0.max(y1),
             });
-            builder.push_child(id, node);
+            if builder.push_child(id, node)
+                && let Some(top) = &mut top_children
+            {
+                top.push(id);
+            }
+        }
+        if let Some(top) = top_children {
+            builder.parent_node().set_children(top);
         }
         actions
-    }
-}
-
-/// Elements that hold content directly, in tree order: role, alternate
-/// text and the content and annotation ids they own.
-fn flatten(element: &Element, out: &mut Vec<(String, Option<String>, Vec<String>)>) {
-    let Element::Node {
-        role,
-        alt,
-        children,
-    } = element
-    else {
-        return;
-    };
-    let leaves: Vec<String> = children
-        .iter()
-        .filter_map(|child| match child {
-            Element::Leaf { id, kind } if kind == "content" || kind == "annotation" => {
-                Some(id.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    if !leaves.is_empty() {
-        out.push((role.clone(), alt.clone(), leaves));
-    }
-    for child in children {
-        flatten(child, out);
     }
 }
 

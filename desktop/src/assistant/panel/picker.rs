@@ -1734,7 +1734,6 @@ fn render_picker_content(
                     .id(("assistant-picker-effort", idx))
                     .role(A11y::RadioButton)
                     .aria_label(SharedString::from(level.label.clone()))
-                    .aria_selected(is_selected)
                     .aria_toggled(if is_selected {
                         Toggled::True
                     } else {
@@ -1908,7 +1907,6 @@ fn render_picker_content(
                             .id("assistant-speed-standard")
                             .role(A11y::RadioButton)
                             .aria_label(SharedString::from(text(cx, "assistant.speedStandard")))
-                            .aria_selected(!is_fast)
                             .aria_toggled(if !is_fast {
                                 Toggled::True
                             } else {
@@ -1936,7 +1934,6 @@ fn render_picker_content(
                             .id("assistant-speed-fast")
                             .role(A11y::RadioButton)
                             .aria_label(SharedString::from(text(cx, "assistant.speedFast")))
-                            .aria_selected(is_fast)
                             .aria_toggled(if is_fast {
                                 Toggled::True
                             } else {

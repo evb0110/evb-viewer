@@ -85,14 +85,20 @@ impl OwnedScratch {
         );
         let path = root.join(name);
         fs::create_dir(&path)?;
-        // The owner file exists and is locked before anything else is in
-        // the directory, so the sweep never sees it unowned.
-        match lock_owner(&path) {
-            Ok(Some(owner)) => Ok(Self {
+        // The sweep recognises scratch by OWNER_FILE. Publish that name
+        // only once its lock is held, including on another instance's startup.
+        let publish = || -> io::Result<File> {
+            let pending = path.join(".evb-owner.tmp");
+            let owner = File::create_new(&pending)?;
+            owner.try_lock()?;
+            fs::rename(pending, path.join(OWNER_FILE))?;
+            Ok(owner)
+        };
+        match publish() {
+            Ok(owner) => Ok(Self {
                 path,
                 owner: Some(owner),
             }),
-            Ok(None) => Err(io::Error::other("a fresh scratch is already locked")),
             Err(error) => {
                 let _ = fs::remove_dir_all(&path);
                 Err(error)
@@ -163,6 +169,40 @@ mod tests {
         let root = std::env::temp_dir().join(format!("evb-scratch-test-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&root);
         root
+    }
+
+    #[test]
+    fn startup_sweep_never_takes_scratch_being_created() {
+        const ROUNDS: usize = 512;
+        let root = root("race");
+        fs::create_dir_all(&root).unwrap();
+        let phase = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let swept = s.spawn(|| {
+                let mut removed = 0;
+                for _ in 0..ROUNDS {
+                    phase.wait();
+                    removed += sweep(&root);
+                    phase.wait();
+                }
+                removed
+            });
+            let mut writable = 0;
+            for _ in 0..ROUNDS {
+                phase.wait();
+                let scratch = OwnedScratch::create(&root);
+                phase.wait();
+                if let Ok(live) = scratch
+                    && live.path().join(OWNER_FILE).is_file()
+                    && fs::write(live.path().join("page.bin"), b"x").is_ok()
+                {
+                    writable += 1;
+                }
+            }
+            assert_eq!(swept.join().unwrap(), 0);
+            assert_eq!(writable, ROUNDS);
+        });
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

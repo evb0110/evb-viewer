@@ -273,6 +273,8 @@ struct Item {
     row_bounds: Bounds<Pixels>,
     /// Thumbnail image bounds inside the row, window logical pixels.
     bounds: Bounds<Pixels>,
+    /// Common inline thumbnail frame width shared across every row in the rail.
+    slot_width: Pixels,
     /// Whether the item intersects the visible rail viewport (vs virtual overscan).
     visible: bool,
     key: Option<TileKey>,
@@ -810,6 +812,7 @@ impl Viewer {
                 page: index + 1,
                 row_bounds,
                 bounds: thumb_bounds,
+                slot_width: px(preview_w as f32),
                 visible: is_visible,
                 key,
             });
@@ -1303,7 +1306,7 @@ impl Viewer {
                 let section_detail = self.rail_section_title(page).map(str::to_owned);
                 let label_width = inline_label_width(
                     f32::from(item.row_bounds.size.width),
-                    f32::from(item.bounds.size.width),
+                    f32::from(item.slot_width),
                 );
                 let accessible_page = format!("{page_word} {page}");
                 let visible_page = visible_page_label(&page_word, page, label_width, ui_scale);
@@ -1397,23 +1400,29 @@ impl Viewer {
                         }
                         cx.notify();
                     }))
-                    // Left column: fixed-width frame where the canvas paints the thumbnail image.
+                    // Left column: fixed-width slot frame where the canvas paints the thumbnail image.
                     .child(
                         div()
                             .relative()
                             .flex_none()
-                            .w(item.bounds.size.width)
+                            .w(item.slot_width)
                             .h(item.bounds.size.height)
-                            // SB-T4: surface retry control after 3 consecutive failures.
+                            // SB-T4: surface retry control inside the picture's offset after 3 consecutive failures.
                             .when(failed, |el| {
+                                let retry_right = ((f32::from(item.slot_width)
+                                    - f32::from(item.bounds.size.width))
+                                    / 2.0)
+                                    .max(0.0)
+                                    + 2.0;
                                 el.child(
                                     div()
                                         .id(("thumb-retry", page))
+                                        .debug_selector(move || format!("thumb-retry-{page}"))
                                         .role(Role::Button)
                                         .aria_label(retry_word.clone())
                                         .absolute()
                                         .bottom(px(2.0))
-                                        .right(px(2.0))
+                                        .right(px(retry_right))
                                         .px_1()
                                         .py_0p5()
                                         .rounded_sm()
@@ -1448,6 +1457,7 @@ impl Viewer {
                     .child(
                         div()
                             .id(("thumb-label", page))
+                            .debug_selector(move || format!("thumb-label-{page}"))
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -2330,6 +2340,7 @@ mod tests {
         assert_eq!(visible_page_label("Page", 127, wide_w, 1.25), "127");
 
         let (_dir, view, cx) = editable_tab("narrow-rail-prefix", cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             Settings::set_preference(PreferenceEdit::SidebarWidth(220.0), cx);
             view.update(cx, |viewer, cx| {
@@ -2368,7 +2379,7 @@ mod tests {
                 .expect("page 127 should be mounted after auto-follow");
             let label_w = inline_label_width(
                 f32::from(item127.row_bounds.size.width),
-                f32::from(item127.bounds.size.width),
+                f32::from(item127.slot_width),
             );
             assert!(
                 !show_page_prefix(label_w, cx.global::<Settings>().active.scale()),
@@ -2378,19 +2389,14 @@ mod tests {
                 visible_page_label("Page", 127, label_w, cx.global::<Settings>().active.scale()),
                 "127"
             );
-            if let Some(tree_json) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&tree_json).expect("valid a11y json");
-                let nodes = parsed["nodes"].as_array().expect("nodes array");
-                let has_page_127 = nodes.iter().any(|n| {
-                    n["role"].as_str() == Some("ListItem")
-                        && n["label"].as_str() == Some("Page 127")
-                });
-                assert!(
-                    has_page_127,
-                    "narrow rail must keep full 'Page 127' accessible name: {tree_json}"
-                );
-            }
+            let nodes = crate::ui::a11y_nodes(window);
+            let has_page_127 = nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "ListItem" && n["aria"]["label"] == "Page 127");
+            assert!(
+                has_page_127,
+                "narrow rail must keep full 'Page 127' accessible name: {nodes:#?}"
+            );
         });
     }
 
@@ -2449,6 +2455,7 @@ mod tests {
         use serde_json::json;
 
         let (_dir, view, cx) = editable_tab("rail-opening-section-footer", cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             let shared = view.read(cx).shared().expect("shared").clone();
             shared.update(cx, |shared, cx| {
@@ -2497,40 +2504,31 @@ mod tests {
             assert_eq!(viewer.rail_section_title(2), Some("Appendix"));
             assert_eq!(viewer.rail_section_title(3), Some("Appendix"));
 
-            if let Some(tree_json) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&tree_json).expect("valid a11y json");
-                let nodes = parsed["nodes"].as_array().expect("nodes array");
-                let opening_badges: Vec<_> = nodes
-                    .iter()
-                    .filter(|n| {
-                        n["role"].as_str() == Some("Image")
-                            && n["label"].as_str() == Some("Opens on this page")
-                    })
-                    .collect();
-                assert_eq!(
-                    opening_badges.len(),
-                    1,
-                    "exactly one opening-page badge should render (on page 2): {tree_json}"
-                );
-                let row_desc = |label: &str| {
-                    nodes
-                        .iter()
-                        .find(|n| {
-                            n["role"].as_str() == Some("ListItem")
-                                && n["label"].as_str() == Some(label)
-                        })
-                        .and_then(|n| n["description"].as_str())
-                        .unwrap_or("")
-                        .to_owned()
-                };
-                assert!(row_desc("Page 1").contains("Preface"));
-                assert!(!row_desc("Page 1").contains("Opens on this page"));
-                assert!(row_desc("Page 2").contains("Appendix"));
-                assert!(row_desc("Page 2").contains("Opens on this page"));
-                assert!(row_desc("Page 3").contains("Appendix"));
-                assert!(!row_desc("Page 3").contains("Opens on this page"));
-            }
+            let nodes = crate::ui::a11y_nodes(window);
+            let opening_badges = nodes
+                .values()
+                .filter(|n| {
+                    n["aria"]["role"] == "Image" && n["aria"]["label"] == "Opens on this page"
+                })
+                .count();
+            assert_eq!(
+                opening_badges, 1,
+                "exactly one opening-page badge should render (on page 2): {nodes:#?}"
+            );
+            let row_desc = |label: &str| {
+                nodes
+                    .values()
+                    .find(|n| n["aria"]["role"] == "ListItem" && n["aria"]["label"] == label)
+                    .and_then(|n| n["aria"]["description"].as_str())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            assert!(row_desc("Page 1").contains("Preface"));
+            assert!(!row_desc("Page 1").contains("Opens on this page"));
+            assert!(row_desc("Page 2").contains("Appendix"));
+            assert!(row_desc("Page 2").contains("Opens on this page"));
+            assert!(row_desc("Page 3").contains("Appendix"));
+            assert!(!row_desc("Page 3").contains("Opens on this page"));
 
             viewer.rail.items[0].row_bounds.origin.y
         });
@@ -2554,12 +2552,14 @@ mod tests {
                 viewer.rail.items[0].row_bounds.origin.y, row1_top_before,
                 "footer selection bar must not shift page 1 row downward"
             );
-            if let Some(tree_json) = window.debug_a11y_tree_json() {
-                assert!(
-                    tree_json.contains("1 selected"),
-                    "selection bar should mount in footer when a page is selected: {tree_json}"
-                );
-            }
+            // The "1 selected" line is plain text; the bar's buttons are what the tree names.
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes.values().any(|n| {
+                    n["aria"]["role"] == "Button" && n["aria"]["label"] == "Deselect All"
+                }),
+                "selection bar should mount in footer when a page is selected: {nodes:#?}"
+            );
         });
     }
 
@@ -2688,6 +2688,163 @@ mod tests {
             settle(cx);
             assert_eq!(last(cx).0.origin, selected.origin, "{scale}: Escape");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn mixed_shape_pages_keep_thumbnail_labels_aligned_and_clear_of_pictures(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{layout::PageBox, shell::settings::PreferenceEdit};
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("rail-mixed-shape-labels", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::SidebarWidth(280.0), cx);
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    PageBox {
+                        view_box: [0.0, 0.0, 800.0, 600.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    },
+                    PageBox {
+                        view_box: [0.0, 0.0, 800.0, 600.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    },
+                    PageBox {
+                        view_box: [0.0, 0.0, 800.0, 600.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    },
+                    PageBox {
+                        view_box: [0.0, 0.0, 600.0, 800.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    },
+                    PageBox {
+                        view_box: [0.0, 0.0, 200.0, 800.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    },
+                ];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        for _ in 0..4 {
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+        }
+        let (slot_w, wide_bounds, portrait_bounds, narrow_bounds) = cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.rail.items.len(), 5);
+            let slot_w = viewer.rail.items[0].slot_width;
+            for item in &viewer.rail.items {
+                assert_eq!(item.slot_width, slot_w);
+            }
+            let wide = &viewer.rail.items[0];
+            let portrait = &viewer.rail.items[3];
+            let narrow = &viewer.rail.items[4];
+            assert!(
+                portrait.bounds.size.width < slot_w - px(5.0),
+                "portrait page should be narrower than landscape slot: {:?} vs {:?}",
+                portrait.bounds.size.width,
+                slot_w
+            );
+            assert!(
+                narrow.bounds.size.width < portrait.bounds.size.width - px(5.0),
+                "narrow page should be narrower than portrait page"
+            );
+            (slot_w, wide.bounds, portrait.bounds, narrow.bounds)
+        });
+        let label_1 = cx.debug_bounds("thumb-label-1").expect("label 1 bounds");
+        let label_4 = cx.debug_bounds("thumb-label-4").expect("label 4 bounds");
+        let label_5 = cx.debug_bounds("thumb-label-5").expect("label 5 bounds");
+        assert!(
+            (label_1.origin.x - label_4.origin.x).abs() < px(0.5),
+            "portrait label x ({:?}) must align with landscape label x ({:?})",
+            label_4.origin.x,
+            label_1.origin.x
+        );
+        assert!(
+            (label_1.origin.x - label_5.origin.x).abs() < px(0.5),
+            "narrow label x ({:?}) must align with landscape label x ({:?})",
+            label_5.origin.x,
+            label_1.origin.x
+        );
+        assert!(
+            (label_1.size.width - label_4.size.width).abs() < px(0.5)
+                && (label_1.size.width - label_5.size.width).abs() < px(0.5),
+            "all labels must share the same width: {label_1:?} {label_4:?} {label_5:?}"
+        );
+        assert!(
+            (wide_bounds.size.width - slot_w).abs() < px(0.5),
+            "wide page should fill slot width {slot_w:?}, got {:?}",
+            wide_bounds.size.width
+        );
+        for (page, item_bounds, label) in [
+            (1usize, wide_bounds, label_1),
+            (4usize, portrait_bounds, label_4),
+            (5usize, narrow_bounds, label_5),
+        ] {
+            assert!(
+                label.origin.x >= item_bounds.right() + px(INLINE_COL_GAP) - px(0.5),
+                "page {page} label ({:?}) overlaps picture right edge ({:?})",
+                label.origin.x,
+                item_bounds.right()
+            );
+        }
+        // Fail the portrait thumbnail 3 times so its retry control renders inside the picture's offset.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let key = viewer.rail.items[3]
+                    .key
+                    .clone()
+                    .expect("portrait thumbnail key");
+                let ledger = &mut viewer.ledger;
+                let doc = viewer.document.as_mut().unwrap();
+                for attempt in 1..=3u64 {
+                    doc.tiles.plan_with_rail(
+                        Vec::new(),
+                        vec![key.clone()],
+                        Vec::new(),
+                        Vec::new(),
+                        ledger,
+                    );
+                    assert_eq!(
+                        doc.tiles.next_rail_request(500 + attempt, ledger),
+                        Some(key.clone())
+                    );
+                    let _ = doc.tiles.delivered(500 + attempt, false, ledger);
+                }
+                assert!(doc.tiles.thumbnail_failed(&key));
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        let retry_4 = cx.debug_bounds("thumb-retry-4").expect("retry 4 bounds");
+        assert!(
+            retry_4.right() <= portrait_bounds.right() - px(1.5),
+            "retry button right ({:?}) must stay inside portrait picture right ({:?})",
+            retry_4.right(),
+            portrait_bounds.right()
+        );
+        assert!(
+            retry_4.right() < label_4.origin.x,
+            "retry button ({:?}) must not overlap label ({:?})",
+            retry_4.right(),
+            label_4.origin.x
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
