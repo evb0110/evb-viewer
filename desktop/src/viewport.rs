@@ -650,6 +650,12 @@ pub struct Viewer {
     fast_motion_tracker: FastMotionTracker,
     hand: bool,
     drag: Option<Drag>,
+    /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
+    link_tab_press: Option<(
+        crate::selection::layer::LinkTarget,
+        MouseButton,
+        Point<Pixels>,
+    )>,
     /// Recent scrollbar thumb / hand-pan release timestamp so a sub-vsync drag
     /// still gets a thumbnail stand-in on its landing frame (matches `wheel::QUIET`).
     thumb_drag_tail: Option<Instant>,
@@ -865,6 +871,7 @@ impl Viewer {
             fast_motion_tracker: FastMotionTracker::default(),
             hand: false,
             drag: None,
+            link_tab_press: None,
             thumb_drag_tail: None,
             area_armed: false,
             capture: Default::default(),
@@ -2127,6 +2134,11 @@ impl Viewer {
                 self.erase_to(event.position, &sample);
                 self.finish_eraser(cx);
             }
+            return;
+        }
+        if self.release_link_tab(event, cx) {
+            self.drag = None;
+            cx.notify();
             return;
         }
         if event.button != MouseButton::Left {
@@ -4188,6 +4200,37 @@ impl Render for Viewer {
                     .track_focus(&self.focus)
             })
             .on_key_down(cx.listener(Self::on_key))
+            // The mouse's side buttons step through the reading history of the view under them.
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.platform(
+                        crate::shell::commands::Action::Reader(
+                            crate::shell::catalog::Command::NavigateBack,
+                        ),
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.platform(
+                        crate::shell::commands::Action::Reader(
+                            crate::shell::catalog::Command::NavigateForward,
+                        ),
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .on_action(
+                cx.listener(|viewer, _: &field::NextMatch, _, cx| viewer.step_match(true, cx)),
+            )
+            .on_action(
+                cx.listener(|viewer, _: &field::PreviousMatch, _, cx| viewer.step_match(false, cx)),
+            )
             .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
                 if viewer.accepts_input() {
                     if viewer.is_combine_page() {

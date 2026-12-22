@@ -2103,7 +2103,21 @@ impl Viewer {
                             session::remove_recent(remove_path.clone(), cx);
                         }),
                     )
-                    .on_click(move |_, _, cx| session::open_recent(open_path.clone(), cx));
+                    .on_click(cx.listener({
+                        let path = open_path.clone();
+                        move |_, event: &ClickEvent, _, cx| {
+                            if event.modifiers().secondary(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                            } else {
+                                session::open_recent(path.clone(), cx);
+                            }
+                        }
+                    }))
+                    .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() {
+                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                        }
+                    }));
                 list = list.child(row);
             }
 

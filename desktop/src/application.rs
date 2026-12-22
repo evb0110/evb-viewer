@@ -222,6 +222,12 @@ struct Workspace {
 impl Global for Workspace {}
 
 #[cfg(test)]
+pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
+    let queue = &cx.global::<Workspace>().queue;
+    queue.items.iter().map(|item| item.path.clone()).collect()
+}
+
+#[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
         queue: Queue::default(),
