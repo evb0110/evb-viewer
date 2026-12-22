@@ -47,6 +47,7 @@ mod metadata;
 mod pages;
 pub use pages::{Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name};
 mod protected;
+pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
 #[cfg(test)]
 mod combine_process_tests;

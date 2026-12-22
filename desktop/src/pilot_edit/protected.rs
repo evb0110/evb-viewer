@@ -23,28 +23,42 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
-pub(super) const MAX_PASSWORD_BYTES: usize = 1024;
+pub(crate) const MAX_PASSWORD_BYTES: usize = 1024;
 
 /// A typed password. Its bytes are wiped when it is dropped; it has no `Debug` or `Display`.
 #[derive(Default)]
 pub struct Secret(String);
 
 impl Secret {
+    /// Moves an already-owned password string into a zeroized `Secret`, truncating at
+    /// `MAX_PASSWORD_BYTES` on a UTF-8 char boundary if longer.
+    pub fn from_owned(mut text: String) -> Self {
+        if text.len() > MAX_PASSWORD_BYTES {
+            let mut end = MAX_PASSWORD_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            // Zero the tail bytes before truncating.
+            // SAFETY: bytes after `end` are truncated immediately below.
+            unsafe { text.as_bytes_mut()[end..].fill(0) };
+            text.truncate(end);
+        }
+        Self(text)
+    }
+
+    #[cfg(test)]
     pub fn push(&mut self, text: &str) {
         if self.0.len() + text.len() <= MAX_PASSWORD_BYTES {
             self.0.push_str(text);
         }
     }
 
+    #[cfg(test)]
     pub fn pop(&mut self) {
         self.0.pop();
     }
 
-    pub fn clear(&mut self) {
-        wipe(&mut self.0);
-    }
-
-    /// The number of characters, for the dots the field shows.
+    #[cfg(test)]
     pub fn chars(&self) -> usize {
         self.0.chars().count()
     }
@@ -54,12 +68,13 @@ impl Secret {
     }
 
     /// Moves the typed password out, leaving this one empty.
+    #[cfg(test)]
     pub fn take(&mut self) -> Self {
         Self(std::mem::take(&mut self.0))
     }
 }
 
-fn wipe(text: &mut String) {
+pub(crate) fn wipe_string(text: &mut String) {
     // SAFETY: zero bytes are valid UTF-8, and the string is emptied right after.
     unsafe { text.as_bytes_mut().fill(0) };
     text.clear();
@@ -67,7 +82,7 @@ fn wipe(text: &mut String) {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        wipe(&mut self.0);
+        wipe_string(&mut self.0);
     }
 }
 
