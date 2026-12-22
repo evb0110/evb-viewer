@@ -2,8 +2,8 @@
 
 use super::super::Viewer;
 use super::{
-    Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneDrag, ZoneKind,
-    ZoneToolMode,
+    Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneCorner, ZoneDrag,
+    ZoneDragMode, ZoneKind, ZoneToolMode,
 };
 use crate::scan::{
     findings,
@@ -222,6 +222,37 @@ pub(super) fn zone_bounds_from_drag(start: (f64, f64), now: (f64, f64)) -> Area 
         y: y0,
         w: x1 - x0,
         h: y1 - y0,
+    }
+}
+
+/// Computes the live rectangle of an active zone drag (drawing, moving, or corner-resizing).
+pub(super) fn zone_drag_area(drag: &ZoneDrag) -> Area {
+    let unit = Area {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    match drag.mode {
+        ZoneDragMode::Draw => zone_bounds_from_drag(drag.start, drag.now),
+        ZoneDragMode::Move { original, .. } => {
+            original.moved(drag.now.0 - drag.start.0, drag.now.1 - drag.start.1, unit)
+        }
+        ZoneDragMode::Resize {
+            corner, original, ..
+        } => {
+            let dx = drag.now.0 - drag.start.0;
+            let dy = drag.now.1 - drag.start.1;
+            let (h_side, v_side) = match corner {
+                ZoneCorner::TopLeft => (Side::Left, Side::Top),
+                ZoneCorner::TopRight => (Side::Right, Side::Top),
+                ZoneCorner::BottomRight => (Side::Right, Side::Bottom),
+                ZoneCorner::BottomLeft => (Side::Left, Side::Bottom),
+            };
+            original
+                .with_side(h_side, original.side(h_side) + dx, unit)
+                .with_side(v_side, original.side(v_side) + dy, unit)
+        }
     }
 }
 
@@ -945,43 +976,139 @@ impl Viewer {
                 && p.x <= image.origin.x + image.size.width
                 && p.y >= image.origin.y
                 && p.y <= image.origin.y + image.size.height;
-            // PR-S08: select an existing manual zone or draw a new one when zone editing is active.
-            if !options.preserve_original_quality && inside_image {
+            let near_image = p.x >= image.origin.x - px(GRIP)
+                && p.x <= image.origin.x + image.size.width + px(GRIP)
+                && p.y >= image.origin.y - px(GRIP)
+                && p.y <= image.origin.y + image.size.height + px(GRIP);
+            // PR-S08 / R2.2: resize a selected zone's corner, select/move an existing zone,
+            // or draw a new one when zone editing is active.
+            if !options.preserve_original_quality && near_image {
                 let nx = f64::from(((f32::from(p.x) - ix) / iw).clamp(0.0, 1.0));
                 let ny = f64::from(((f32::from(p.y) - iy) / ih).clamp(0.0, 1.0));
                 if self.scan.zone_editing {
-                    let hit_zone = page
-                        .manual_zones
-                        .fill
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find_map(|(idx, poly)| {
-                            let (zx, zy, zw, zh) = poly.bounds()?;
-                            (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
-                                .then_some((ZoneKind::Fill, idx))
-                        })
-                        .or_else(|| {
-                            page.manual_zones.picture.iter().enumerate().rev().find_map(
-                                |(idx, zone)| {
-                                    let (zx, zy, zw, zh) = zone.polygon.bounds()?;
-                                    (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
-                                        .then_some((ZoneKind::Picture, idx))
-                                },
-                            )
-                        });
-                    if let Some(sel) = hit_zone {
-                        self.scan.selected_zone = Some(sel);
-                        if let (ZoneKind::Picture, idx) = sel
-                            && let Some(zone) = page.manual_zones.picture.get(idx)
+                    if let Some((sel_kind, sel_idx)) = self.scan.selected_zone {
+                        let sel_poly = match sel_kind {
+                            ZoneKind::Picture => {
+                                page.manual_zones.picture.get(sel_idx).map(|z| &z.polygon)
+                            }
+                            ZoneKind::Fill => page.manual_zones.fill.get(sel_idx),
+                        };
+                        if let Some(poly) = sel_poly
+                            && let Some((zx, zy, zw, zh)) = poly.bounds()
                         {
-                            self.scan.zone_layer = zone.layer;
+                            let corners = [
+                                (
+                                    ZoneCorner::TopLeft,
+                                    ix + zx as f32 * iw,
+                                    iy + zy as f32 * ih,
+                                ),
+                                (
+                                    ZoneCorner::TopRight,
+                                    ix + (zx + zw) as f32 * iw,
+                                    iy + zy as f32 * ih,
+                                ),
+                                (
+                                    ZoneCorner::BottomRight,
+                                    ix + (zx + zw) as f32 * iw,
+                                    iy + (zy + zh) as f32 * ih,
+                                ),
+                                (
+                                    ZoneCorner::BottomLeft,
+                                    ix + zx as f32 * iw,
+                                    iy + (zy + zh) as f32 * ih,
+                                ),
+                            ];
+                            if let Some((corner, _, _)) =
+                                corners.into_iter().find(|&(_, hx, hy)| {
+                                    (f32::from(p.x) - hx).abs() <= GRIP
+                                        && (f32::from(p.y) - hy).abs() <= GRIP
+                                })
+                            {
+                                self.scan.zone_drag = Some(ZoneDrag {
+                                    kind: sel_kind,
+                                    mode: ZoneDragMode::Resize {
+                                        index: sel_idx,
+                                        corner,
+                                        original: Area {
+                                            x: zx,
+                                            y: zy,
+                                            w: zw,
+                                            h: zh,
+                                        },
+                                    },
+                                    start: (nx, ny),
+                                    now: (nx, ny),
+                                    rotation: poly.rotation_degrees,
+                                });
+                                cx.notify();
+                                return true;
+                            }
                         }
-                        cx.notify();
-                        return true;
+                    }
+                    if inside_image {
+                        let hit_zone =
+                            page.manual_zones
+                                .fill
+                                .iter()
+                                .enumerate()
+                                .rev()
+                                .find_map(|(idx, poly)| {
+                                    let (zx, zy, zw, zh) = poly.bounds()?;
+                                    (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                        .then_some((
+                                            ZoneKind::Fill,
+                                            idx,
+                                            Area {
+                                                x: zx,
+                                                y: zy,
+                                                w: zw,
+                                                h: zh,
+                                            },
+                                            poly.rotation_degrees,
+                                        ))
+                                })
+                                .or_else(|| {
+                                    page.manual_zones.picture.iter().enumerate().rev().find_map(
+                                        |(idx, zone)| {
+                                            let (zx, zy, zw, zh) = zone.polygon.bounds()?;
+                                            (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                                .then_some((
+                                                    ZoneKind::Picture,
+                                                    idx,
+                                                    Area {
+                                                        x: zx,
+                                                        y: zy,
+                                                        w: zw,
+                                                        h: zh,
+                                                    },
+                                                    zone.polygon.rotation_degrees,
+                                                ))
+                                        },
+                                    )
+                                });
+                        if let Some((kind, idx, original, rotation)) = hit_zone {
+                            self.scan.selected_zone = Some((kind, idx));
+                            if kind == ZoneKind::Picture
+                                && let Some(zone) = page.manual_zones.picture.get(idx)
+                            {
+                                self.scan.zone_layer = zone.layer;
+                            }
+                            self.scan.zone_drag = Some(ZoneDrag {
+                                kind,
+                                mode: ZoneDragMode::Move {
+                                    index: idx,
+                                    original,
+                                },
+                                start: (nx, ny),
+                                now: (nx, ny),
+                                rotation,
+                            });
+                            cx.notify();
+                            return true;
+                        }
                     }
                 }
-                if self.scan.zone_mode != ZoneToolMode::Off {
+                if self.scan.zone_mode != ZoneToolMode::Off && inside_image {
                     let kind = match self.scan.zone_mode {
                         ZoneToolMode::Picture => ZoneKind::Picture,
                         ZoneToolMode::Fill => ZoneKind::Fill,
@@ -990,6 +1117,7 @@ impl Viewer {
                     self.scan.selected_zone = None;
                     self.scan.zone_drag = Some(ZoneDrag {
                         kind,
+                        mode: ZoneDragMode::Draw,
                         start: (nx, ny),
                         now: (nx, ny),
                         rotation: page.rotation_degrees,
@@ -1187,34 +1315,83 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if let Some(zone_drag) = self.scan.zone_drag.take() {
-            let area = zone_bounds_from_drag(zone_drag.start, zone_drag.now);
-            if area.w >= MIN_BOX && area.h >= MIN_BOX {
-                let poly =
-                    ZonePolygon::rectangle(area.x, area.y, area.w, area.h, zone_drag.rotation);
-                let page = self.scan.page;
-                let layer = self.scan.zone_layer;
-                let mut new_sel = None;
-                self.scan_edit(
-                    |o| {
-                        o.edit_page(page, |p| match zone_drag.kind {
-                            ZoneKind::Picture => {
-                                p.manual_zones.picture.push(PictureZone {
-                                    polygon: poly.clone(),
-                                    layer,
-                                });
-                                new_sel =
-                                    Some((ZoneKind::Picture, p.manual_zones.picture.len() - 1));
-                            }
-                            ZoneKind::Fill => {
-                                p.manual_zones.fill.push(poly.clone());
-                                new_sel = Some((ZoneKind::Fill, p.manual_zones.fill.len() - 1));
-                            }
-                        })
-                    },
-                    cx,
-                );
-                self.scan.selected_zone = new_sel;
-                self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{:?}", zone_drag.kind)}));
+            let area = zone_drag_area(&zone_drag);
+            match zone_drag.mode {
+                ZoneDragMode::Draw => {
+                    if area.w >= MIN_BOX && area.h >= MIN_BOX {
+                        let poly = ZonePolygon::rectangle(
+                            area.x,
+                            area.y,
+                            area.w,
+                            area.h,
+                            zone_drag.rotation,
+                        );
+                        let page = self.scan.page;
+                        let layer = self.scan.zone_layer;
+                        let mut new_sel = None;
+                        self.scan_edit(
+                            |o| {
+                                o.edit_page(page, |p| match zone_drag.kind {
+                                    ZoneKind::Picture => {
+                                        p.manual_zones.picture.push(PictureZone {
+                                            polygon: poly.clone(),
+                                            layer,
+                                        });
+                                        new_sel = Some((
+                                            ZoneKind::Picture,
+                                            p.manual_zones.picture.len() - 1,
+                                        ));
+                                    }
+                                    ZoneKind::Fill => {
+                                        p.manual_zones.fill.push(poly.clone());
+                                        new_sel =
+                                            Some((ZoneKind::Fill, p.manual_zones.fill.len() - 1));
+                                    }
+                                })
+                            },
+                            cx,
+                        );
+                        self.scan.selected_zone = new_sel;
+                        self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{:?}", zone_drag.kind)}));
+                    }
+                }
+                ZoneDragMode::Move { index, original }
+                | ZoneDragMode::Resize {
+                    index, original, ..
+                } => {
+                    let changed = (area.x - original.x).abs() > 1e-6
+                        || (area.y - original.y).abs() > 1e-6
+                        || (area.w - original.w).abs() > 1e-6
+                        || (area.h - original.h).abs() > 1e-6;
+                    if changed && area.w >= MIN_BOX && area.h >= MIN_BOX {
+                        let poly = ZonePolygon::rectangle(
+                            area.x,
+                            area.y,
+                            area.w,
+                            area.h,
+                            zone_drag.rotation,
+                        );
+                        let page = self.scan.page;
+                        self.scan_edit(
+                            |o| {
+                                o.edit_page(page, |p| match zone_drag.kind {
+                                    ZoneKind::Picture => {
+                                        if let Some(zone) = p.manual_zones.picture.get_mut(index) {
+                                            zone.polygon = poly.clone();
+                                        }
+                                    }
+                                    ZoneKind::Fill => {
+                                        if let Some(slot) = p.manual_zones.fill.get_mut(index) {
+                                            *slot = poly.clone();
+                                        }
+                                    }
+                                })
+                            },
+                            cx,
+                        );
+                        self.record(json!({"event": "scan-zone-updated", "page": page, "kind": format!("{:?}", zone_drag.kind), "index": index}));
+                    }
+                }
             }
             cx.notify();
             return;

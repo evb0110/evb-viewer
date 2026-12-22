@@ -3,12 +3,13 @@
 
 use super::super::Viewer;
 use super::{
-    Area, DetailKey, DetailTile, Key, PreviewViewMode, Rendered, Shown, ZoneKind, ZoneToolMode,
+    Area, DetailKey, DetailTile, Key, PreviewViewMode, Rendered, Shown, ZoneDragMode, ZoneKind,
+    ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
         BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
         paint_content_box, paint_original_overlays, paint_paper_backdrop, paint_paper_border,
-        paint_spread_cutter, projected_cleaned_content, zone_bounds_from_drag, zone_layer_key,
+        paint_spread_cutter, projected_cleaned_content, zone_drag_area, zone_layer_key,
     },
 };
 use crate::{
@@ -1708,16 +1709,35 @@ impl Viewer {
                                 || self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
                         )
                     });
+                let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
+                    self.scan
+                        .zone_drag
+                        .as_ref()
+                        .filter(|d| {
+                            d.kind == kind
+                                && matches!(
+                                    d.mode,
+                                    ZoneDragMode::Move { index, .. }
+                                        | ZoneDragMode::Resize { index, .. }
+                                        if index == idx
+                                )
+                        })
+                        .map_or(fallback, zone_drag_area)
+                };
                 let mut zones_paint: Vec<ZoneOverlay> = Vec::new();
                 for (idx, zone) in own.manual_zones.picture.iter().enumerate() {
                     if let Some((zx, zy, zw, zh)) = zone.polygon.bounds() {
                         zones_paint.push(ZoneOverlay {
-                            area: Area {
-                                x: zx,
-                                y: zy,
-                                w: zw,
-                                h: zh,
-                            },
+                            area: live_zone_area(
+                                ZoneKind::Picture,
+                                idx,
+                                Area {
+                                    x: zx,
+                                    y: zy,
+                                    w: zw,
+                                    h: zh,
+                                },
+                            ),
                             kind: ZoneKind::Picture,
                             is_eraser: zone.layer != PictureZoneLayer::Painter2,
                             selected: self.scan.selected_zone == Some((ZoneKind::Picture, idx)),
@@ -1728,12 +1748,16 @@ impl Viewer {
                 for (idx, poly) in own.manual_zones.fill.iter().enumerate() {
                     if let Some((zx, zy, zw, zh)) = poly.bounds() {
                         zones_paint.push(ZoneOverlay {
-                            area: Area {
-                                x: zx,
-                                y: zy,
-                                w: zw,
-                                h: zh,
-                            },
+                            area: live_zone_area(
+                                ZoneKind::Fill,
+                                idx,
+                                Area {
+                                    x: zx,
+                                    y: zy,
+                                    w: zw,
+                                    h: zh,
+                                },
+                            ),
                             kind: ZoneKind::Fill,
                             is_eraser: false,
                             selected: self.scan.selected_zone == Some((ZoneKind::Fill, idx)),
@@ -1741,9 +1765,14 @@ impl Viewer {
                         });
                     }
                 }
-                if let Some(drag) = &self.scan.zone_drag {
+                if let Some(drag) = self
+                    .scan
+                    .zone_drag
+                    .as_ref()
+                    .filter(|d| matches!(d.mode, ZoneDragMode::Draw))
+                {
                     zones_paint.push(ZoneOverlay {
-                        area: zone_bounds_from_drag(drag.start, drag.now),
+                        area: zone_drag_area(drag),
                         kind: drag.kind,
                         is_eraser: drag.kind == ZoneKind::Picture
                             && self.scan.zone_layer != PictureZoneLayer::Painter2,

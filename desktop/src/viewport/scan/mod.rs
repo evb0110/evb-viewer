@@ -314,9 +314,34 @@ pub(super) struct CutterDrag {
     pub(super) rotation: u16,
 }
 
-/// An in-progress manual zone rectangle drag on the Original view (PR-S08).
+/// Corner handle of a selected manual zone rectangle (`ZoneEditorOverlay.vue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZoneCorner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+/// What an active manual zone pointer drag is doing on the Original view (R2.2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ZoneDragMode {
+    Draw,
+    Move {
+        index: usize,
+        original: Area,
+    },
+    Resize {
+        index: usize,
+        corner: ZoneCorner,
+        original: Area,
+    },
+}
+
+/// An in-progress manual zone rectangle drag on the Original view (PR-S08, R2.2).
 pub(super) struct ZoneDrag {
     pub(super) kind: ZoneKind,
+    pub(super) mode: ZoneDragMode,
     pub(super) start: (f64, f64),
     pub(super) now: (f64, f64),
     pub(super) rotation: u16,
@@ -3671,6 +3696,131 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn selected_zone_handles_move_and_resize_existing_zone_and_bare_click_only_selects(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zone-move-resize", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                // 400x400 painted original starting at (100, 100) so 100 px = 0.25 normalized.
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(100.)),
+                    size(px(400.), px(400.)),
+                ));
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |p| {
+                            p.manual_zones
+                                .picture
+                                .push(crate::scan::settings::PictureZone {
+                                    polygon: crate::scan::settings::ZonePolygon::rectangle(
+                                        0.2, 0.2, 0.4, 0.4, 0,
+                                    ),
+                                    layer: PictureZoneLayer::Painter2,
+                                });
+                        })
+                    },
+                    cx,
+                );
+                let undo_before = viewer.shared().unwrap().read(cx).scan.can_undo();
+                assert!(undo_before);
+
+                // 1. Bare click inside the zone selects it without recording an extra edit.
+                let click_inside = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(260.), px(260.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&click_inside, cx));
+                assert_eq!(viewer.scan.selected_zone, Some((ZoneKind::Picture, 0)));
+                let up = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(260.), px(260.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                };
+                viewer.scan_release(&up, window, cx);
+                assert_eq!(
+                    viewer.scan_options(cx).page(1).manual_zones.picture.len(),
+                    1
+                );
+                let b0 = viewer.scan_options(cx).page(1).manual_zones.picture[0]
+                    .polygon
+                    .bounds()
+                    .unwrap();
+                assert!((b0.0 - 0.2).abs() < 1e-6 && (b0.2 - 0.4).abs() < 1e-6);
+
+                // 2. Drag the bottom-right corner handle (0.6, 0.6 -> px 340, 340) inward to (300, 260)
+                //    i.e. (-0.1, -0.2), resizing the existing zone in place to w=0.3, h=0.2.
+                let corner_press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(340.), px(340.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&corner_press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(300.), px(260.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&up, window, cx);
+                let zones = viewer.scan_options(cx).page(1).manual_zones.picture;
+                assert_eq!(zones.len(), 1, "resizing must update in place, not append");
+                let b1 = zones[0].polygon.bounds().unwrap();
+                assert!(
+                    (b1.0 - 0.2).abs() < 1e-3
+                        && (b1.1 - 0.2).abs() < 1e-3
+                        && (b1.2 - 0.3).abs() < 1e-3
+                        && (b1.3 - 0.2).abs() < 1e-3,
+                    "unexpected resized bounds: {b1:?}"
+                );
+
+                // 3. Drag inside the zone by (+40, +80) px = (+0.1, +0.2) normalized to move it.
+                let move_press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(240.), px(220.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&move_press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(280.), px(300.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&up, window, cx);
+                let zones = viewer.scan_options(cx).page(1).manual_zones.picture;
+                assert_eq!(zones.len(), 1, "moving must update in place, not append");
+                let b2 = zones[0].polygon.bounds().unwrap();
+                assert!(
+                    (b2.0 - 0.3).abs() < 1e-3
+                        && (b2.1 - 0.4).abs() < 1e-3
+                        && (b2.2 - 0.3).abs() < 1e-3
+                        && (b2.3 - 0.2).abs() < 1e-3,
+                    "unexpected moved bounds: {b2:?}"
+                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);
