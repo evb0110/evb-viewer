@@ -273,5 +273,58 @@ fn strip_evb_only_preserves_foreign_hidden_text_in_both_stream_orders() {
             !after_all.contains("FOREIGN_KEPT"),
             "evb_first={evb_first}: {after_all}"
         );
+
+        // Fill missing text (EvbOnlyIfPresent) on a mixed page: EVB removed, foreign kept in both orders.
+        let (after_missing_mixed, stripped_missing) =
+            run_strip(&pdf, StripHiddenText::EvbOnlyIfPresent);
+        assert!(
+            !after_missing_mixed.contains("OLD_EVB"),
+            "evb_first={evb_first}: {after_missing_mixed}"
+        );
+        assert!(
+            after_missing_mixed.contains("FOREIGN_KEPT"),
+            "evb_first={evb_first}: {after_missing_mixed}"
+        );
+        assert!(stripped_missing
+            .kept_fonts
+            .as_ref()
+            .is_some_and(|fonts| fonts.contains(b"F1".as_slice())));
     }
+
+    // Fill missing text (EvbOnlyIfPresent) on a foreign-only page (no EVB stream): strips foreign hidden text.
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let foreign_stream = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"q BT 3 Tr /F1 12 Tf (BROKEN_FOREIGN) Tj ET Q".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 400.into(), 250.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        "Contents" => Object::Reference(foreign_stream),
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let mut foreign_only_pdf = Vec::new();
+    doc.save_to(&mut foreign_only_pdf).unwrap();
+    let (after_foreign_only, _) = run_strip(&foreign_only_pdf, StripHiddenText::EvbOnlyIfPresent);
+    assert!(
+        !after_foreign_only.contains("BROKEN_FOREIGN"),
+        "{after_foreign_only}"
+    );
 }

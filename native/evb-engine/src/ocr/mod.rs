@@ -17,7 +17,9 @@ use evb_ocr_policy::{
     recognition::{self, Options as PolicyRecognitionOptions},
     selection::{self, Policy as PolicySupersession, Request as PolicyPageRequest, Visibility},
 };
-use evb_pdf_page_ops::ocr_job::{write_searchable_pdf, OcrPdfSession, PageVisibility};
+use evb_pdf_page_ops::ocr_job::{
+    write_searchable_pdf, OcrPdfSession, PageVisibility, StripHiddenText,
+};
 use recognize::{
     recognize_page_cpu, resume_early_print_page, ModelStore, PageCpuOutcome, PageRecognizeConfig,
 };
@@ -836,9 +838,11 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let recognized_pages = u32::try_from(accepted_pages.len())
         .map_err(|_| invalid_request("Recognized page count exceeds u32 range"))?;
 
-    let preserve_foreign_hidden = supersession_policy == PolicySupersession::ReplaceEvb;
-    let (written_page_count, sha256) =
-        write_searchable_pdf(host, &accepted_pages, preserve_foreign_hidden, |index| {
+    let (written_page_count, sha256) = write_searchable_pdf(
+        host,
+        &accepted_pages,
+        strip_hidden_mode(supersession_policy),
+        |index| {
             let page_number = accepted_pages[index];
             let checkpoint = restore_checkpoint(host, page_number)?
                 .ok_or_else(|| format!("Missing OCR checkpoint for page {page_number}"))?;
@@ -846,7 +850,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 .layer
                 .ok_or_else(|| format!("Empty OCR checkpoint layer for page {page_number}"))?;
             Ok(serde_json::to_vec(&layer)?)
-        })?;
+        },
+    )?;
 
     host.progress(requested_pages, requested_pages)?;
 
@@ -1114,8 +1119,8 @@ fn run_existing_text_selection(
     };
 
     if !repeat_hybrid.is_empty() {
-        let preserve_foreign_hidden = supersession_policy == PolicySupersession::ReplaceEvb;
-        if let Ok(increment) = pdf.strip_evb_ocr_increment(&repeat_hybrid, preserve_foreign_hidden)
+        if let Ok(increment) =
+            pdf.strip_evb_ocr_increment(&repeat_hybrid, strip_hidden_mode(supersession_policy))
         {
             if !increment.is_empty() {
                 if let Ok(repeat_boxes) =
@@ -1153,6 +1158,14 @@ fn run_existing_text_selection(
     );
 
     Ok(selection_result.pages)
+}
+
+fn strip_hidden_mode(policy: PolicySupersession) -> StripHiddenText {
+    match policy {
+        PolicySupersession::ReplaceAll => StripHiddenText::All,
+        PolicySupersession::ReplaceEvb => StripHiddenText::EvbOnly,
+        PolicySupersession::MissingOnly => StripHiddenText::EvbOnlyIfPresent,
+    }
 }
 
 fn collect_selection_models(pages: &[PolicyPageRequest]) -> (Vec<String>, Vec<String>) {

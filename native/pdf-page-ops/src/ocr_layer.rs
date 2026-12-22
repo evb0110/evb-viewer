@@ -83,10 +83,10 @@ pub(crate) struct OcrTextLayerFile<S> {
         bound(deserialize = "S: Deserialize<'de>")
     )]
     pub(crate) pages: Vec<OcrTextLayerPage<S>>,
-    /// When true (`replace-evb`), remove only EVB-marked OCR streams and keep other producers'
-    /// hidden text untouched. Defaults to false for wire compatibility (`replace-all`/`missing-only`).
+    /// Which existing hidden text streams to strip before writing the new EVB layer.
+    /// Defaults to `StripHiddenText::All` for wire compatibility.
     #[serde(default)]
-    pub(crate) preserve_foreign_hidden_text: bool,
+    pub(crate) strip_hidden_text: StripHiddenText,
 }
 
 #[derive(Deserialize)]
@@ -2225,11 +2225,7 @@ pub(crate) fn write_ocr_text_layer_path(
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let mut xref_budget = source_pdf.xref_budget();
     let mut incremental = source_pdf.take_append_base()?;
-    let strip_mode = if instructions.preserve_foreign_hidden_text {
-        StripHiddenText::EvbOnly
-    } else {
-        StripHiddenText::All
-    };
+    let strip_mode = instructions.strip_hidden_text;
     let resolver = PageTreeResolver::new(&incremental.previous_document)?;
     apply_ocr_text_layer_with_resolver(
         &mut incremental,
@@ -2347,11 +2343,7 @@ pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
     let instructions: OcrTextLayerFile<usize> =
         parse_json_sidecar_bytes(instructions, "OCR text-layer instructions")?;
     validate_ocr_text_layer(&instructions)?;
-    let strip_mode = if instructions.preserve_foreign_hidden_text {
-        StripHiddenText::EvbOnly
-    } else {
-        StripHiddenText::All
-    };
+    let strip_mode = instructions.strip_hidden_text;
     let mut font_cache = OcrFontCache::default();
     let (mut incremental, page_count) = ocr_text_layer_base(
         source,
@@ -2385,11 +2377,7 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
     let instructions: OcrTextLayerFile<usize> =
         parse_json_sidecar_bytes(instructions, "OCR text-layer instructions")?;
     validate_ocr_text_layer(&instructions)?;
-    let strip_mode = if instructions.preserve_foreign_hidden_text {
-        StripHiddenText::EvbOnly
-    } else {
-        StripHiddenText::All
-    };
+    let strip_mode = instructions.strip_hidden_text;
     let mut font_cache = OcrFontCache::default();
     let load_page = |&index: &usize| -> Result<OcrStructuredPageLayer> {
         parse_ocr_page_layer(&page_layer(index)?, &format!("{index}"))
@@ -3600,6 +3588,101 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         }
     }
 
+    #[test]
+    fn refuses_ocr_correction_when_earlier_stored_word_contains_space_or_unspaced_pair() {
+        let make_line_layer = |words: &[(&str, f64, bool)]| {
+            serde_json::to_vec(&serde_json::json!({
+                "rasterWidthPx": 400,
+                "rasterHeightPx": 250,
+                "blocks": [{"lines": [{
+                    "bbox": [20, 80, 320, 100],
+                    "direction": "ltr",
+                    "words": words.iter().map(|&(text, x, space_after)| serde_json::json!({
+                        "text": text,
+                        "bbox": [x, 80, x + 50.0, 100],
+                        "direction": "ltr",
+                        "spaceAfter": space_after,
+                    })).collect::<Vec<_>>(),
+                }]}],
+            }))
+            .unwrap()
+        };
+        let try_correct = |base: &[u8], index: usize| {
+            let payload = serde_json::json!({"ocrCorrection": {
+                "pageIndex": 0,
+                "words": [{"index": index, "before": "12", "after": "13"}],
+            }});
+            let mutations = read_native_mutations_bytes(payload.to_string().as_bytes()).unwrap();
+            let mut saved = base.to_vec();
+            append_native_mutations_to_source(
+                base,
+                base.len() as u64,
+                &mutations,
+                "D:20261213000000Z",
+                |bytes| {
+                    saved.extend_from_slice(bytes);
+                    Ok(bytes.to_vec())
+                },
+            )
+            .map(|_| saved)
+        };
+
+        // 1. One stored word containing an internal space (`New York`), followed by `12` and `12`:
+        // a whitespace-splitting client sends index 2 for the first `12`, which would otherwise
+        // silently rewrite the second `12`. Must be refused.
+        let spaced_word = write_layers(
+            &blank_target_pdf(1),
+            &[(
+                1,
+                make_line_layer(&[
+                    ("New York", 20.0, true),
+                    ("12", 176.0, true),
+                    ("12", 259.0, false),
+                ]),
+            )],
+        );
+        assert!(
+            try_correct(&spaced_word, 2).is_err(),
+            "must refuse correction when an earlier stored word contains whitespace"
+        );
+
+        // 2. Two adjacent stored words on the same line without a space between them:
+        // whitespace-splitting counts them as one token, shifting later word indices. Must be refused.
+        let unspaced_pair = write_layers(
+            &blank_target_pdf(1),
+            &[(
+                1,
+                make_line_layer(&[
+                    ("New", 20.0, false),
+                    ("York", 80.0, true),
+                    ("12", 176.0, true),
+                    ("12", 259.0, false),
+                ]),
+            )],
+        );
+        assert!(
+            try_correct(&unspaced_pair, 2).is_err(),
+            "must refuse correction when earlier adjacent words on the same line lack whitespace"
+        );
+
+        // 3. Control: normal single-token spaced words succeed and update only index 2 (first `12`).
+        let normal = write_layers(
+            &blank_target_pdf(1),
+            &[(
+                1,
+                make_line_layer(&[
+                    ("New", 20.0, true),
+                    ("York", 80.0, true),
+                    ("12", 176.0, true),
+                    ("12", 259.0, false),
+                ]),
+            )],
+        );
+        let corrected = try_correct(&normal, 2).expect("normal single-token words must succeed");
+        let lines = visibility_lines(&corrected, &[1]);
+        assert_eq!(lines[0][0].1, "New York 13 12");
+    }
+
     fn zero_word_layer() -> Vec<u8> {
         br#"{"rasterWidthPx":612,"rasterHeightPx":792,"blocks":[]}"#.to_vec()
     }
@@ -3723,7 +3806,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             &output_path,
             &OcrTextLayerFile {
                 pages: page_instructions,
-                preserve_foreign_hidden_text: false,
+                strip_hidden_text: StripHiddenText::All,
             },
         )
         .unwrap();

@@ -446,6 +446,85 @@ describe('OCR existing-text preservation policies (R6.1 and R6.2)', () => {
         expect(replaceAllText).not.toContain(foreignMarker);
     });
 
+    it('missing-only preserves foreign hidden text on a mixed EVB page, does not grow text layers across repeat runs, and still repairs legacy damaged EVB layers', async () => {
+        const baseScan = await writeScannedTextFixturePdf(join(root, 'r61-f1-scan.pdf'), SCANNED_TEXT, SCANNED_FONT);
+        const firstOcr = await runOcrEnginePdf(baseScan, [1], 'r61-f1-initial', { supersessionPolicy: 'missing-only' });
+        expect(firstOcr.report.outcome).toBe('written');
+        expect(firstOcr.output).not.toBeNull();
+
+        const foreignMarker = 'FOREIGN_KEPT_ON_MISSING_ONLY';
+        const countPageContentStreams = async (pdfPath: string) => {
+            const doc = await PDFDocument.load(await readFile(pdfPath));
+            const contentsObj = doc.getPage(0).node.Contents();
+            return contentsObj instanceof PDFArray ? contentsObj.size() : contentsObj ? 1 : 0;
+        };
+
+        for (const order of ['after', 'before'] as const) {
+            const mixedPath = await addUnmarkedHiddenLine(firstOcr.output!, foreignMarker, order, join(root, `r61-f1-${order}.pdf`));
+            const afterReplaceEvb = await runOcrEnginePdf(mixedPath, [1], `r61-f1-${order}-replace-evb`, {
+                supersessionPolicy: 'replace-evb',
+            });
+            expect(afterReplaceEvb.output).not.toBeNull();
+            const streamsAfterReplaceEvb = await countPageContentStreams(afterReplaceEvb.output!);
+
+            // First Fill missing text run on the mixed page must keep foreign hidden text.
+            const firstFill = await runOcrEnginePdf(afterReplaceEvb.output!, [1], `r61-f1-${order}-fill-1`, {
+                supersessionPolicy: 'missing-only',
+            });
+            const afterFirstPath = firstFill.output ?? afterReplaceEvb.output!;
+            const firstText = readRawPdfText(afterFirstPath);
+            expect(firstText, `${order} first missing-only keeps foreign text`).toContain(foreignMarker);
+            expect(firstText.match(/Harbor/gu)?.length, `${order} first missing-only keeps one EVB layer`).toBe(1);
+            expect(await countPageContentStreams(afterFirstPath), `${order} first missing-only stream count`).toBe(
+                streamsAfterReplaceEvb,
+            );
+
+            // Second Fill missing text run must not grow text layers or duplicate text.
+            const secondFill = await runOcrEnginePdf(afterFirstPath, [1], `r61-f1-${order}-fill-2`, {
+                supersessionPolicy: 'missing-only',
+            });
+            const afterSecondPath = secondFill.output ?? afterFirstPath;
+            const secondText = readRawPdfText(afterSecondPath);
+            expect(secondText, `${order} second missing-only keeps foreign text`).toContain(foreignMarker);
+            expect(secondText.match(/Harbor/gu)?.length, `${order} second missing-only keeps one EVB layer`).toBe(1);
+            expect(await countPageContentStreams(afterSecondPath), `${order} second missing-only stream count`).toBe(
+                streamsAfterReplaceEvb,
+            );
+        }
+
+        // Legacy damaged EVB layer (line-wide /ActualText with no foreign hidden text) is still repaired once,
+        // and a second missing-only run skips it as current-generation EVB OCR.
+        const legacyDoc = await PDFDocument.load(await readFile(baseScan));
+        const legacyPage = legacyDoc.getPage(0);
+        const font = await legacyDoc.embedFont(StandardFonts.Helvetica);
+        const fontKey = legacyPage.node.newFontDictionary(font.name, font.ref);
+        const legacyEvbStream = legacyDoc.context.register(
+            legacyDoc.context.stream(
+                `% EVB_VIEWER_OCR_LAYER_BEGIN\nq BT 3 Tr ${String(fontKey)} 12 Tf /Span << /ActualText (Legacy broken line) >> BDC 1 0 0 1 36 36 Tm (Legacy) Tj EMC ET Q\n% EVB_VIEWER_OCR_LAYER_END\n`,
+            ),
+        );
+        const baseContents = legacyPage.node.Contents();
+        const baseRefs = baseContents instanceof PDFArray ? baseContents.asArray() : baseContents ? [baseContents] : [];
+        legacyPage.node.set(PDFName.of('Contents'), legacyDoc.context.obj([legacyEvbStream, ...baseRefs]));
+        const legacyPath = join(root, 'r61-f1-legacy-evb.pdf');
+        await writeFile(legacyPath, await legacyDoc.save());
+
+        const repaired = await runOcrEnginePdf(legacyPath, [1], 'r61-f1-legacy-repair-1', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(repaired.report.outcome).toBe('written');
+        expect(repaired.output).not.toBeNull();
+        const repairedText = readRawPdfText(repaired.output!);
+        expect(repairedText).toContain('Harbor');
+        expect(repairedText).not.toContain('Legacy');
+
+        const secondLegacy = await runOcrEnginePdf(repaired.output!, [1], 'r61-f1-legacy-repair-2', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(secondLegacy.output).toBeNull();
+        expect(secondLegacy.report.outcome).toBe('no-pages-to-process');
+    });
+
     it('missing-only keeps correct foreign and EVB alphanumeric identifiers, digits-only, and ordinary prose', async () => {
         const idScan = await writeScannedTextFixturePdf(join(root, 'r62-id-scan.pdf'), 'B0I15S8', SCANNED_FONT);
 
