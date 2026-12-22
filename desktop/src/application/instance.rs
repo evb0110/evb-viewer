@@ -32,18 +32,27 @@ pub struct Instance {
     predecessor: Option<predecessor::Claim>,
     lock: File,
     stopping: Arc<AtomicBool>,
-    directory: PathBuf,
+    endpoint: PathBuf,
     ready: PathBuf,
 }
 
-fn socket_dir(id: &str) -> PathBuf {
+fn activation_path(id: &str) -> PathBuf {
     // AF_UNIX names have a short byte limit. A user's home can be very long,
     // and macOS's randomized user temporary folder is already 50+ bytes.
     #[cfg(unix)]
     let base = PathBuf::from("/tmp");
     #[cfg(windows)]
     let base = std::env::temp_dir();
-    base.join(format!("evb-next-{id}"))
+    socket_path(&base, id)
+}
+
+fn socket_path(base: &Path, id: &str) -> PathBuf {
+    let path = base.join(format!("evb-next-{id}")).join("open");
+    #[cfg(any(windows, test))]
+    if path.as_os_str().as_encoded_bytes().len() >= 108 {
+        return base.join(format!("e-{}", &id[..12])).join("o");
+    }
+    path
 }
 
 fn deadline(stream: &UnixStream) -> io::Result<()> {
@@ -106,7 +115,7 @@ fn forward(ready: &Path, paths: &[PathBuf]) -> io::Result<()> {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
-            UnixStream::connect(socket_dir(&id).join("open"))
+            UnixStream::connect(activation_path(&id))
         });
         match opened {
             Ok(stream) => break stream,
@@ -157,21 +166,23 @@ impl Instance {
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
         let id = fsio::random_hex(16);
-        let directory = socket_dir(&id);
-        builder.recursive(false).create(&directory)?;
+        let endpoint = activation_path(&id);
+        builder
+            .recursive(false)
+            .create(endpoint.parent().unwrap())?;
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
             predecessor: None,
             lock,
-            directory,
+            endpoint,
             ready,
             stopping: stopping.clone(),
         };
-        let listener = UnixListener::bind(owner.directory.join("open"))?;
+        let listener = UnixListener::bind(&owner.endpoint)?;
         // The native instance lock serializes native launches. Installed builds
         // must also exclude the outgoing client before loading any settings.
         if crate::version::product_name() != crate::version::NEXT_NAME {
-            owner.predecessor = Some(predecessor::claim(profile, &owner.directory)?);
+            owner.predecessor = Some(predecessor::claim(profile, &owner.endpoint)?);
         }
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
         thread::Builder::new()
@@ -194,10 +205,9 @@ impl Drop for Instance {
         drop(self.predecessor.take());
         self.stopping.store(true, Ordering::Release);
         let _ = fs::remove_file(&self.ready);
-        let endpoint = self.directory.join("open");
-        let _ = UnixStream::connect(&endpoint);
-        let _ = fs::remove_file(endpoint);
-        let _ = fs::remove_dir(&self.directory);
+        let _ = UnixStream::connect(&self.endpoint);
+        let _ = fs::remove_file(&self.endpoint);
+        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
         // A fork in another thread can keep the file open until exec. Release
         // the profile here, after removing the old endpoint, even in that case.
         let _ = self.lock.unlock();
@@ -208,6 +218,27 @@ impl Drop for Instance {
 mod tests {
     use super::*;
     use futures::{StreamExt, channel::mpsc, executor::block_on};
+
+    #[test]
+    fn q85_activation_socket_uses_the_old_name_until_it_exceeds_the_byte_limit() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for (name, fits) in [
+            ("a".repeat(60), true),
+            ("a".repeat(61), false),
+            ("a".repeat(90), false),
+            ("я".repeat(31), false),
+        ] {
+            let base = Path::new(&name);
+            let endpoint = socket_path(base, id);
+            let expected = if fits {
+                base.join(format!("evb-next-{id}")).join("open")
+            } else {
+                base.join("e-0123456789ab").join("o")
+            };
+            assert_eq!(endpoint, expected);
+            assert!(endpoint.as_os_str().as_encoded_bytes().len() < 108);
+        }
+    }
 
     #[test]
     fn an_oversized_invocation_delivers_only_the_distinct_count_to_the_owner() {
@@ -247,7 +278,7 @@ mod tests {
             serde_json::Value::Null,
         ] {
             let bytes = serde_json::to_vec(&payload).unwrap();
-            let mut stream = UnixStream::connect(first.directory.join("open")).unwrap();
+            let mut stream = UnixStream::connect(&first.endpoint).unwrap();
             deadline(&stream).unwrap();
             stream
                 .write_all(&(bytes.len() as u32).to_le_bytes())
