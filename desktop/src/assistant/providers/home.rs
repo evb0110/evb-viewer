@@ -34,12 +34,7 @@ pub(super) fn apply(
     env: &mut Vars,
 ) -> Result<(), Blocked> {
     let key = match instance.driver {
-        Driver::Claude => {
-            if let Some(home) = &instance.home_path {
-                set_env(env, "CLAUDE_CONFIG_DIR", home.into());
-            }
-            return Ok(());
-        }
+        Driver::Claude => "CLAUDE_CONFIG_DIR",
         Driver::Codex => "CODEX_HOME",
         Driver::Pi => "PI_CODING_AGENT_DIR",
     };
@@ -55,11 +50,20 @@ pub(super) fn apply(
         ensure_shadow(&absolute(base).map_err(|_| UNAVAILABLE)?, &shadow)?;
         shadow
     } else {
-        let Some(path) = configured.or_else(|| value(env, key).map(Path::new)) else {
+        let variable = value(env, key).map(Path::new);
+        let Some(path) = configured.or(variable) else {
             return Ok(());
         };
         let path = expand(path, shell)?;
         if path.as_os_str().is_empty() {
+            return Ok(());
+        }
+        // Setting even the default directory changes Claude's macOS Keychain
+        // identity. Only pass it explicitly if the variable was already set.
+        if instance.driver == Driver::Claude
+            && variable.is_none()
+            && absolute(&path).map_err(|_| UNAVAILABLE)? == user_home(shell)?.join(".claude")
+        {
             return Ok(());
         }
         if instance.driver == Driver::Pi {

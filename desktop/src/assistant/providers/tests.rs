@@ -116,6 +116,55 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
     let _ = Arc::strong_count(&memory);
 }
 
+fn claude_config(home: &Path, folder: Option<&str>, variable: Option<&str>) -> Option<PathBuf> {
+    let store = Store::open(home, Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![
+        ("TERM".into(), "xterm".into()),
+        ("HOME".into(), home.into()),
+    ]);
+    let mut claude = Instance::slot(Driver::Claude, "claude");
+    claude.binary_path = Some(std::env::current_exe().unwrap());
+    claude.home_path = folder.map(PathBuf::from);
+    if let Some(config) = variable {
+        claude.environment.push(EnvEntry {
+            name: "CLAUDE_CONFIG_DIR".into(),
+            value: Some(config.into()),
+            secret: false,
+            legacy_blob: false,
+        });
+    }
+    let launch = prepare(&claude, &store, &shell).unwrap();
+    value(&launch.env, "CLAUDE_CONFIG_DIR").map(PathBuf::from)
+}
+
+#[test]
+fn claude_expands_the_account_folder_before_the_instance_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        claude_config(dir.path(), Some("~/work-claude"), Some("~/other")),
+        Some(dir.path().join("work-claude"))
+    );
+}
+
+#[test]
+fn claude_expands_the_instance_variable_without_an_account_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        claude_config(dir.path(), None, Some("~/other")),
+        Some(dir.path().join("other"))
+    );
+}
+
+#[test]
+fn claude_preserves_the_native_keychain_identity_for_the_default_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(claude_config(dir.path(), Some("~/.claude"), None), None);
+    assert_eq!(
+        claude_config(dir.path(), Some("~/.claude"), Some("~/other")),
+        Some(dir.path().join(".claude"))
+    );
+}
+
 #[test]
 fn pi_uses_the_account_folder_before_the_environment() {
     let dir = tempfile::tempdir().unwrap();
