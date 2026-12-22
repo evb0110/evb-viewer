@@ -28,9 +28,48 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-/// OCR raster admission ceilings matching `PDF_RASTER_LIMIT_PRESETS.ocr`.
+/// OCR raster admission ceilings matching `PDF_RASTER_LIMIT_PRESETS.ocr` and Tesseract's `i16::MAX` box limit.
 pub const OCR_MAX_RASTER_PIXELS: u64 = 45_000_000;
-pub const OCR_MAX_RASTER_DIMENSION_PX: u32 = 40_000;
+pub const OCR_MAX_RASTER_DIMENSION_PX: u32 = 32_767;
+
+/// Scales `requested_dpi` down to the highest integer DPI >= 1 that fits both
+/// `OCR_MAX_RASTER_PIXELS` and `OCR_MAX_RASTER_DIMENSION_PX` for a page of physical
+/// size `(width_pts, height_pts)`. Returns `Some(requested_dpi)` unchanged when the
+/// page already fits, or `None` when even 1 DPI would exceed the limits.
+pub fn bounded_ocr_dpi(width_pts: f64, height_pts: f64, requested_dpi: f64) -> Option<f64> {
+    if !(width_pts.is_finite()
+        && height_pts.is_finite()
+        && requested_dpi.is_finite()
+        && width_pts > 0.0
+        && height_pts > 0.0
+        && requested_dpi > 0.0)
+    {
+        return None;
+    }
+    let fits = |dpi: f64| {
+        let w = (width_pts * dpi / 72.0).ceil().max(1.0);
+        let h = (height_pts * dpi / 72.0).ceil().max(1.0);
+        if !w.is_finite() || !h.is_finite() || w > f64::from(u32::MAX) || h > f64::from(u32::MAX) {
+            return false;
+        }
+        let w = w as u32;
+        let h = h as u32;
+        w <= OCR_MAX_RASTER_DIMENSION_PX
+            && h <= OCR_MAX_RASTER_DIMENSION_PX
+            && u64::from(w).saturating_mul(u64::from(h)) <= OCR_MAX_RASTER_PIXELS
+    };
+    if fits(requested_dpi) {
+        return Some(requested_dpi);
+    }
+    let max_edge = width_pts.max(height_pts);
+    let edge_dpi = f64::from(OCR_MAX_RASTER_DIMENSION_PX) * 72.0 / max_edge;
+    let area_dpi = (OCR_MAX_RASTER_PIXELS as f64 / (width_pts * height_pts)).sqrt() * 72.0;
+    let mut dpi = requested_dpi.min(edge_dpi).min(area_dpi).floor();
+    while dpi >= 1.0 && !fits(dpi) {
+        dpi -= 1.0;
+    }
+    (dpi >= 1.0).then_some(dpi)
+}
 #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
 const TILE_SIZE_PX: u32 = 1024;
 const DEFAULT_PDF_FONT_ASCENT: f64 = 0.8;
@@ -395,6 +434,28 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     /// Prepares one page's raster at physical `dpi`. Tries the native
     /// scan-cleanup direct raster fast path first, then falls back to a
     /// display-intent single-page slice for `evb-pdf-tile`.
+    /// Returns the largest DPI <= `requested_dpi` that fits the OCR raster pixel
+    /// and dimension limits for `page_number`, or `Ok(None)` if even 1 DPI exceeds them.
+    pub fn bounded_page_dpi(
+        &mut self,
+        page_number: u32,
+        requested_dpi: f64,
+    ) -> Result<Option<f64>> {
+        let page_raw = self
+            .viewer
+            .execute_reader_query(ReaderQuery::Page { page_number }, Some(""))?;
+        self.viewer.finish_request();
+        let page: PageQueryResponse = serde_json::from_slice(&page_raw)?;
+        let user_unit = if page.user_unit.is_finite() && page.user_unit > 0.0 {
+            page.user_unit
+        } else {
+            1.0
+        };
+        let view_w = (page.view[2] - page.view[0]) * user_unit;
+        let view_h = (page.view[3] - page.view[1]) * user_unit;
+        Ok(bounded_ocr_dpi(view_w, view_h, requested_dpi))
+    }
+
     pub fn prepare_page_raster(
         &mut self,
         page_number: u32,
@@ -770,4 +831,36 @@ pub fn write_searchable_pdf<H: Host>(
         let _ = host.remove("output");
     }
     result
+}
+
+#[cfg(test)]
+mod ocr_dpi_tests {
+    use super::*;
+
+    #[test]
+    fn scales_oversized_pages_to_fit_ocr_limits_and_refuses_hostile_sizes() {
+        // Ordinary A4 at 300 DPI fits without scaling.
+        assert_eq!(bounded_ocr_dpi(595.28, 841.89, 300.0), Some(300.0));
+
+        // A3 at 600 DPI (69.6 MP) scales down to fit <= 45 MP.
+        let a3_dpi = bounded_ocr_dpi(841.89, 1190.55, 600.0).expect("A3 scales");
+        assert!((450.0..600.0).contains(&a3_dpi), "got {a3_dpi}");
+        let a3_w = (841.89 * a3_dpi / 72.0).ceil() as u64;
+        let a3_h = (1190.55 * a3_dpi / 72.0).ceil() as u64;
+        assert!(a3_w * a3_h <= OCR_MAX_RASTER_PIXELS);
+
+        // A0 at 300 DPI (139.5 MP) scales down to fit <= 45 MP.
+        let a0_dpi = bounded_ocr_dpi(2384.0, 3370.0, 300.0).expect("A0 scales");
+        assert!((165.0..300.0).contains(&a0_dpi), "got {a0_dpi}");
+        let a0_w = (2384.0 * a0_dpi / 72.0).ceil() as u64;
+        let a0_h = (3370.0 * a0_dpi / 72.0).ceil() as u64;
+        assert!(a0_w * a0_h <= OCR_MAX_RASTER_PIXELS);
+
+        // Tall banner fits within Tesseract's 32,767 px max dimension.
+        let banner_dpi = bounded_ocr_dpi(72.0, 10_000.0, 300.0).expect("banner scales");
+        assert!((10_000.0 * banner_dpi / 72.0).ceil() as u32 <= OCR_MAX_RASTER_DIMENSION_PX);
+
+        // Hostile 5,000,000 pt page cannot fit even at 1 DPI -> None (clear TooLarge refusal).
+        assert_eq!(bounded_ocr_dpi(5_000_000.0, 5_000_000.0, 300.0), None);
+    }
 }

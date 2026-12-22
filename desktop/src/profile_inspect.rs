@@ -637,7 +637,7 @@ fn tessdata_entry(name: &str, meta: &Metadata) -> Found {
     unknown("not an OCR language model name")
 }
 
-fn is_language_code(code: &str) -> bool {
+pub(crate) fn is_language_code(code: &str) -> bool {
     !code.is_empty()
         && code
             .bytes()
@@ -729,6 +729,18 @@ fn exact_version(record: &Map<String, Value>, supported: u64) -> Result<(), Refu
         )),
         None => Err(shape("no numeric version")),
     }
+}
+
+/// Validates Stable's `settings.json` top-level object and schema version (`<= 2`).
+pub(crate) fn validate_stable_settings(value: &Value) -> Option<&Map<String, Value>> {
+    let record = value.as_object()?;
+    if let Some(version) = record.get("version") {
+        let num = version.as_f64()?;
+        if !num.is_finite() || num > 2.0 {
+            return None;
+        }
+    }
+    Some(record)
 }
 
 fn settings(value: &Value) -> Outcome {
@@ -823,6 +835,15 @@ fn completed_outputs(value: &Value) -> Outcome {
     Ok(Some(
         json!({ "entries": entries.len(), "validEntries": valid }),
     ))
+}
+
+/// Validates Stable's `assistant/providers.json` top-level object and version (`== 1`).
+pub(crate) fn validate_stable_providers(value: &Value) -> Option<&Vec<Value>> {
+    let record = value.as_object()?;
+    if record.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return None;
+    }
+    record.get("instances").and_then(Value::as_array)
 }
 
 fn providers(value: &Value) -> Outcome {

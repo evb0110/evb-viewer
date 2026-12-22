@@ -15,7 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-const MAX_PATH_COMPONENT_BYTES: usize = 255;
+pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
 
 pub enum Outcome {
     /// `witness`: the destination's witness after the write, the new baseline.

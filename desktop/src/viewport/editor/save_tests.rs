@@ -531,6 +531,7 @@ fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "contents": "Original note",
             "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
@@ -553,6 +554,7 @@ fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "text": "Original label",
             "rect": { "left": 0.1, "top": 0.3, "width": 0.3, "height": 0.08 },
@@ -754,6 +756,189 @@ fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
         });
     });
     cx.run_until_parked();
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::grant::Grant;
+    use crate::history::annotations::{Entity, Identity, Kind};
+    use crate::store::{Store, directory::DocumentDirectory};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::document::SharedDocument;
+    use gpui::AppContext as _;
+    use serde_json::json;
+
+    let dir = crate::store::testing::scratch("empty-existing-note");
+    let path = dir.join("sample.pdf");
+    fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+
+    let saved_note = Entity {
+        identity: Identity {
+            id: "saved-note-clear".into(),
+            pdf_ref: Some("pdf-note-clear".into()),
+        },
+        kind: Kind::Note,
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: Some("Reviewer".into()),
+        materialized: false,
+        fields: json!({
+            "contents": "Delete me",
+            "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
+            "color": "#ffd400",
+            "open": false,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+        image_data: None,
+    };
+    let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+    edits.import(vec![saved_note.clone()], &revision).unwrap();
+    install(cx, Some(dir.clone()), Some(store.clone()));
+    cx.update(crate::field::install);
+    let shared = cx.update(|cx| {
+        let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+        crate::workspace::session::register(&shared, cx);
+        shared
+    });
+    let (view, cx) =
+        cx.add_window_view(|window, cx| test_tab("tab-1", shared.clone(), &grant, window, cx));
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let undo_key = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    let save = Action::Reader(Command::Save);
+
+    // 1. Open existing note -> clean; delete all text -> unsaved + crash backup.
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&saved_note).unwrap();
+            viewer.edit_draft(draft, window, cx);
+            assert!(!viewer.unsaved(cx));
+        });
+    });
+    cx.simulate_keystrokes(&format!("{select_all} backspace"));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        let focus = viewer.focus_state(window, cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "");
+        assert!(
+            viewer.unsaved(cx),
+            "emptying an existing note must mark the tab unsaved"
+        );
+        assert!(focus.dirty);
+        assert!(save.state(focus).enabled);
+        assert!(shared.read(cx).unsaved());
+        assert!(crate::workspace::session::unsaved(cx));
+    });
+    let mut flushed = cx.update(|_, cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(flushed.try_recv().unwrap(), Some(true));
+    let dir_id = cx
+        .read(|cx| shared.read(cx).directory())
+        .expect("cleared existing note must write a crash draft");
+    assert!(
+        DocumentDirectory::open(&store, &dir_id)
+            .unwrap()
+            .snapshot()
+            .drafts
+            .is_some()
+    );
+
+    // 2. Undoing back to original text clears unsaved and removes the crash draft.
+    cx.simulate_keystrokes(undo_key);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Delete me");
+        assert!(!viewer.unsaved(cx));
+        assert!(!shared.read(cx).unsaved());
+    });
+    let mut flushed = cx.update(|_, cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(flushed.try_recv().unwrap(), Some(true));
+    assert!(
+        DocumentDirectory::open(&store, &dir_id)
+            .unwrap()
+            .snapshot()
+            .drafts
+            .is_none()
+    );
+
+    // 3. Clearing again and committing saves empty contents (""), undo restores "Delete me".
+    cx.simulate_keystrokes(&format!("{select_all} backspace"));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.commit_note(window, cx);
+            assert!(!viewer.editor.composing());
+            assert_eq!(viewer.editor.notice, None);
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get("saved-note-clear").unwrap().fields["contents"],
+                ""
+            );
+            assert!(viewer.unsaved(cx));
+            viewer.history(false, cx);
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get("saved-note-clear").unwrap().fields["contents"],
+                "Delete me"
+            );
+            assert!(!viewer.unsaved(cx));
+        });
+    });
+
+    // 4. Clearing and running Save commits empty contents and publishes.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&saved_note).unwrap();
+            viewer.edit_draft(draft, window, cx);
+        });
+    });
+    cx.simulate_keystrokes(&format!("{select_all} backspace"));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.run_action(save, Origin::Keyboard, window, cx);
+            assert_eq!(viewer.editor.last_publish_target, Some(None));
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get("saved-note-clear").unwrap().fields["contents"],
+                ""
+            );
+        });
+    });
+    cx.run_until_parked();
+
+    // 5. Submitting a brand-new empty sticky note still refuses with writeNote.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
+            viewer.edit_draft(fresh, window, cx);
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.composing());
+            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+        });
+    });
 
     let _ = fs::remove_dir_all(dir);
 }

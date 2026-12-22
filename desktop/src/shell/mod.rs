@@ -102,7 +102,7 @@ pub fn menus(cx: &mut App) {
             is_mac: cfg!(target_os = "macos"),
             has_window: false,
             focus: commands::Focus::default(),
-            text_field_focused: false,
+            text_edit: None,
             scan_undo: false,
             scan_redo: false,
             updates_supported: update::supported(cx),

@@ -85,7 +85,7 @@ fn an_oversized_batch_after_last_window_close_reopens_once_with_the_notice(
 
 fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        let paths = (0..69)
+        let paths = (0..261)
             .map(|i| PathBuf::from(format!("synthetic-{i}.pdf")))
             .chain([PathBuf::from("synthetic-0.pdf")])
             .collect();
@@ -98,8 +98,8 @@ fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
             .global::<Settings>()
             .active
             .strings
-            .count("errors.file.openLimit", 69)
-            .replace("{limit}", "64");
+            .count("errors.file.openLimit", 261)
+            .replace("{limit}", "256");
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 1);
         let window = windows[0].read(cx).unwrap();
@@ -1868,6 +1868,7 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     let before_focus = view.update(|window, cx| window.focused(cx));
     assert!(before_focus.is_some(), "workspace must have initial focus");
 
+    view.simulate_accessibility_activation();
     // 1. Plain F10 opens the application menu; arrows navigate; Escape closes and returns focus.
     let f10 = gpui::Keystroke::parse("f10").unwrap();
     let handled = handle
@@ -1890,12 +1891,17 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     view.run_until_parked();
     view.update(|window, cx| {
         window.draw(cx).clear(cx);
-        if let Some(tree) = window.debug_a11y_tree_json() {
-            assert!(
-                tree.contains("Open File"),
-                "Right right after F10 must open the File submenu: {tree}"
-            );
-        }
+        let tree = window.debug_a11y_tree_json().unwrap();
+        // macOS puts the application's own menu before File.
+        let first = if cfg!(target_os = "macos") {
+            "Quit"
+        } else {
+            "Open File"
+        };
+        assert!(
+            tree.contains(first),
+            "Right right after F10 must open the first submenu: {tree}"
+        );
     });
     view.simulate_keystrokes("left");
     view.run_until_parked();
@@ -3259,7 +3265,6 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
-    let store = Store::open(&root).unwrap();
     let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
     let page = crate::layout::PageBox {
         view_box: [
@@ -3278,7 +3283,9 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
             .readers
             .inert_pdf_pages(path.clone(), vec![page]);
         let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        // Keep the store unbound (`None`) so SaveTicket deterministically fails
+        // in part 1 without invoking any prebuilt `evb-engine` on the host.
+        let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
             crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
@@ -3310,10 +3317,8 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
         "R02.3: Session.quitting must stay armed while whiteboard save is in flight"
     );
 
-    // 1. If the save fails, quit cancels cleanly and the window stays open.
-    cx.update(|cx| {
-        viewer.update(cx, |v, cx| v.settle_close_for_test(false, cx));
-    });
+    // 1. Let the unbound-store SaveTicket fail naturally: quit cancels cleanly,
+    //    the window stays open, and the edits stay dirty.
     cx.run_until_parked();
     assert!(
         !cx.read(is_quitting),
@@ -3326,16 +3331,30 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     );
     assert!(cx.read(|cx| shared.read(cx).dirty()));
 
-    // 2. Retry Quit; when the whiteboard save succeeds, quit finishes and closes the workspace.
+    // 2. Retry Quit with a controlled successful publish: quit finishes and closes the workspace.
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.edits
+                .as_mut()
+                .expect("whiteboard edits")
+                .set_fake_publish_for_test();
+        });
+    });
     cx.update(quit);
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        None,
+        "whiteboard retry auto-save on quit must not show ConfirmClose"
+    );
     assert!(
         cx.read(is_quitting),
         "R02.3: Session.quitting must stay armed on retry while whiteboard save runs"
     );
-    cx.update(|cx| {
-        viewer.update(cx, |v, cx| v.settle_close_for_test(true, cx));
-    });
     cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| shared.read(cx).dirty()),
+        "R02.3: whiteboard save must clear dirty state before finishing quit"
+    );
     assert!(
         cx.read(|cx| workspaces(cx).is_empty()),
         "R02.3: quitting with an unsaved whiteboard must close the workspace after saving"
@@ -4110,10 +4129,37 @@ fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestA
     });
     assert_eq!(item.description.as_deref(), Some(description.as_str()));
 
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_window_decorations_change(
+        handle.window(),
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
+    );
+    view.update(|window, cx| {
+        Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
+        window.draw(cx).clear(cx);
+    });
+    let toast = view.debug_bounds("toast-stack").unwrap();
+    let status = view.debug_bounds("status-bar").unwrap();
+    let toolbar = view.debug_bounds("reader-toolbar").unwrap();
+    assert!(
+        toast.bottom() < status.top(),
+        "{toast:?} overlaps {status:?}"
+    );
+    assert!(
+        toast.top() > toolbar.bottom(),
+        "{toast:?} overlaps {toolbar:?}"
+    );
+
     let dismiss = item.on_dismiss.expect("the notice can be closed");
     handle
-        .update(cx, |_, window, cx| dismiss(window, cx))
+        .update(&mut view, |_, window, cx| dismiss(window, cx))
         .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("toast-stack").is_none());
+    assert_eq!(view.debug_bounds("status-bar"), Some(status));
+    assert_eq!(view.debug_bounds("reader-toolbar"), Some(toolbar));
     assert!(notice(cx).is_none(), "a closed notice stays closed");
 }
 
@@ -4443,6 +4489,199 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
         assert!(!right_viewer.read(cx).unsaved(cx));
     });
 
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Tabs of one window in order: name, and whether it asks about unsaved work.
+fn questions(handle: WorkspaceHandle, cx: &mut gpui::VisualTestContext) -> Vec<(String, bool)> {
+    handle
+        .update(cx, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            tabs.into_iter()
+                .map(|(.., viewer)| {
+                    let viewer = viewer.read(cx);
+                    let asks = viewer.dialog_kind() == Some("confirm-close");
+                    (viewer.title(cx), asks)
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+fn front_title(handle: WorkspaceHandle, cx: &mut gpui::VisualTestContext) -> String {
+    handle
+        .update(cx, |w, _, cx| w.active_viewer().unwrap().read(cx).title(cx))
+        .unwrap()
+}
+
+/// `keep.pdf`, unsaved `a.pdf`, clean `b.pdf`, unsaved `c.pdf`, with `keep.pdf` in front.
+fn unsaved_tabs(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, gpui::VisualTestContext) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let mut seeds = Vec::new();
+        for (name, unsaved) in [
+            ("keep.pdf", false),
+            ("a.pdf", true),
+            ("b.pdf", false),
+            ("c.pdf", true),
+        ] {
+            seeds.push(if unsaved {
+                seed_dirty_for_restart(root, name, false, cx).1
+            } else {
+                let path = root.join(name);
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            });
+        }
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let keep = w.agent_tabs().1[0].0.clone();
+            w.activate(&keep, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    (handle, view)
+}
+
+#[gpui::test]
+fn close_others_and_close_to_the_right_ask_about_one_tab_at_a_time(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{CloseOtherTabs, CloseTabsToRight};
+    for right in [false, true] {
+        let root = crate::store::testing::scratch("close-others-questions");
+        let (handle, mut view) = unsaved_tabs(&root, cx);
+        if right {
+            view.dispatch_action(CloseTabsToRight);
+        } else {
+            view.dispatch_action(CloseOtherTabs);
+        }
+        view.run_until_parked();
+        let tabs = |tabs: &[(&str, bool)]| -> Vec<(String, bool)> {
+            tabs.iter()
+                .map(|(name, asks)| ((*name).into(), *asks))
+                .collect()
+        };
+        assert_eq!(
+            questions(handle, &mut view),
+            tabs(&[
+                ("keep.pdf", false),
+                ("a.pdf", true),
+                ("b.pdf", false),
+                ("c.pdf", false)
+            ]),
+            "the later tabs wait for the first answer"
+        );
+        assert_eq!(front_title(handle, &mut view), "a.pdf");
+        // Cancel keeps this tab and goes on.
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(
+            questions(handle, &mut view),
+            tabs(&[("keep.pdf", false), ("a.pdf", false), ("c.pdf", true)])
+        );
+        assert_eq!(front_title(handle, &mut view), "c.pdf");
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(front_title(handle, &mut view), "c.pdf");
+        // The keyboard belongs to the tab now in front.
+        let front = handle
+            .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+            .unwrap();
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let focus = front.read(cx).focus_handle(cx);
+            assert!(focus.contains_focused(window, cx));
+        });
+        // Don't save closes the tab. A question asked on its own closes no other tab.
+        view.dispatch_action(crate::shell::commands::Close);
+        view.run_until_parked();
+        view.simulate_keystrokes("down down enter");
+        view.run_until_parked();
+        assert_eq!(
+            questions(handle, &mut view),
+            tabs(&[("keep.pdf", false), ("a.pdf", false)])
+        );
+        handle
+            .update(&mut view, |_, window, _| window.remove_window())
+            .unwrap();
+        view.run_until_parked();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn closing_the_window_or_quitting_asks_about_one_tab_at_a_time(cx: &mut gpui::TestAppContext) {
+    for quitting in [false, true] {
+        let root = crate::store::testing::scratch("close-window-questions");
+        let (handle, mut view) = unsaved_tabs(&root, cx);
+        let ask = |view: &mut gpui::VisualTestContext| {
+            if quitting {
+                view.update(|_, cx| quit(cx));
+            } else {
+                assert!(!view.simulate_close());
+            }
+            view.run_until_parked();
+        };
+        let asking = |view: &mut gpui::VisualTestContext| -> Vec<String> {
+            let tabs = questions(handle, view);
+            assert_eq!(tabs.len(), 4, "no tab closes before the last answer");
+            tabs.into_iter()
+                .filter_map(|(name, asks)| asks.then_some(name))
+                .collect()
+        };
+        ask(&mut view);
+        assert_eq!(asking(&mut view), ["a.pdf"]);
+        view.simulate_keystrokes("down down enter");
+        view.run_until_parked();
+        assert_eq!(asking(&mut view), ["c.pdf"]);
+        assert_eq!(front_title(handle, &mut view), "c.pdf");
+        // Cancel stops the whole close and forgets the first answer.
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert!(asking(&mut view).is_empty());
+        ask(&mut view);
+        assert_eq!(asking(&mut view), ["a.pdf"]);
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        handle
+            .update(&mut view, |_, window, _| window.remove_window())
+            .unwrap();
+        view.run_until_parked();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn show_in_folder_says_once_that_a_moved_file_could_not_be_shown(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reveal-moved", &["moved.pdf"], cx);
+    std::fs::rename(root.join("moved.pdf"), root.join("elsewhere.pdf")).unwrap();
+    for _ in 0..2 {
+        view.dispatch_action(crate::shell::commands::RevealInFolder);
+        view.run_until_parked();
+    }
+    let expected = view.update(|_, cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        strings
+            .text("errors.workspace.revealInFolderFailed")
+            .to_owned()
+    });
+    let notices = handle
+        .update(&mut view, |w, _, _| w.notice_texts())
+        .unwrap();
+    assert_eq!(notices, [expected]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -5094,6 +5333,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "contents": "Read only text",
             "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
@@ -5381,6 +5621,1297 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         cx.read(can_restart),
         "undoing half-typed text back to original must allow update restart again"
     );
+
+    // 5. Emptying an existing note counts as unsaved on Close, Quit, and Update Restart.
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.simulate_keystrokes(handle.window(), &format!("{select_all} backspace"));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).note_draft(cx).map(|d| d.text)),
+        Some(String::new())
+    );
+    assert!(
+        cx.read(|cx| viewer.read(cx).unsaved(cx)),
+        "emptying an existing note must mark the tab unsaved"
+    );
+    assert!(
+        !cx.read(can_restart),
+        "emptied existing note must hold update restart"
+    );
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "closing window with emptied existing note must prompt"
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            let focus = viewer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
+    assert!(cx.read(can_restart));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let stable = dir.path().join("EVB Viewer");
+    let next = dir.path().join("EVB Viewer Next");
+    let docs = dir.path().join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::create_dir_all(stable.join("tessdata")).unwrap();
+    let pdf = docs.join("guide.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(
+        stable.join("settings.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 2,
+            "theme": "dark",
+            "authorName": "Grace Hopper"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        stable.join("recentFiles.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 1,
+            "files": [{
+                "originalPath": pdf.to_string_lossy(),
+                "backend": "electron",
+                "fileName": "guide.pdf",
+                "timestamp": 1_700_000_000_000i64,
+                "fileSize": 9
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // First start: sync copies settings + recentFiles and sees tessdata/ -> ocr_pending = true.
+    let first_outcome = crate::stable_import::run_sync(&stable, &next);
+    assert_eq!(
+        first_outcome.copied,
+        vec![
+            crate::stable_import::Part::Settings,
+            crate::stable_import::Part::RecentFiles,
+        ]
+    );
+    assert!(first_outcome.ocr_pending);
+
+    let next_for_session = next.clone();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(next_for_session);
+        set_stable_import(first_outcome, cx);
+        options
+    });
+    let start_options = options.clone();
+    cx.spawn(async move |mut cx| start(start_options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    // Exactly one import toast, naming only what was actually copied (no OCR models copied).
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let open_action = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let ids = host.ids();
+        assert_eq!(
+            ids.iter()
+                .filter(|id| id.as_ref() == "stable-import-notice")
+                .count(),
+            1,
+            "must show exactly one import toast"
+        );
+        let item = host
+            .item_for_test("stable-import-notice")
+            .expect("import toast present");
+        assert_eq!(item.title.as_ref(), "Copied from EVB Viewer");
+        assert_eq!(
+            item.description.as_deref(),
+            Some("Imported settings, recent files.")
+        );
+        assert_eq!(item.actions.len(), 1);
+        assert_eq!(item.actions[0].label.as_ref(), "Open Settings");
+        item.actions[0].on_click.clone()
+    });
+
+    // Clicking "Open Settings" dismisses the toast and opens the Settings page.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            open_action(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        assert!(
+            !workspace.toasts().read(cx).contains("stable-import-notice"),
+            "Open Settings action must dismiss the import toast"
+        );
+        let has_settings = workspace
+            .agent_tabs()
+            .1
+            .iter()
+            .any(|(_, _, _, viewer)| viewer.read(cx).is_settings_page());
+        assert!(has_settings, "Open Settings action must open Settings page");
+    });
+
+    // Second start copies nothing and produces no toast.
+    let second_outcome = crate::stable_import::run_sync(&stable, &next);
+    assert!(second_outcome.copied.is_empty());
+    assert!(!second_outcome.ocr_pending);
+    cx.update(|cx| {
+        set_stable_import(second_outcome, cx);
+    });
+    cx.spawn(async move |mut cx| {
+        finish_stable_import(&mut cx);
+    })
+    .detach();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(
+            !toasts.read(cx).contains("stable-import-notice"),
+            "second start must not show any import toast"
+        );
+    });
+}
+
+#[gpui::test]
+fn stable_import_empty_summary_shows_no_toast(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        set_stable_import(crate::stable_import::SyncOutcome::default(), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let handle = workspaces(cx)[0];
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(!toasts.read(cx).contains("stable-import-notice"));
+    });
+}
+
+type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
+
+/// Helper: opens a window with two multi-page PDFs split side-by-side
+/// (Pane A left, Pane B right) with Pane A active.
+fn two_pane_pdf_split(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    WorkspaceHandle,
+    gpui::VisualTestContext,
+    SplitPane,
+    SplitPane,
+) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path_a = root.join("alpha.pdf");
+    let path_b = root.join("beta.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n%alpha\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n%beta\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_a.clone(), vec![page; 3]);
+        let rev_a = crate::engine::file_revision(&path_a).unwrap();
+        let mut edits_a = PilotEdit::new(path_a.clone(), None);
+        edits_a.import(vec![], &rev_a).unwrap();
+        let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
+        let mut seed_a = Seed::opened(Ok(opened_a));
+        seed_a.tab.shared = Some(shared_a);
+
+        let opened_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_b.clone(), vec![page; 3]);
+        let rev_b = crate::engine::file_revision(&path_b).unwrap();
+        let mut edits_b = PilotEdit::new(path_b.clone(), None);
+        edits_b.import(vec![], &rev_b).unwrap();
+        let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
+        let mut seed_b = Seed::opened(Ok(opened_b));
+        seed_b.tab.shared = Some(shared_b);
+
+        window::open(options, vec![seed_a, seed_b], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    view.run_until_parked();
+
+    let (tab_a, tab_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            (tabs[0].0.clone(), tabs[1].0.clone())
+        })
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+            w.choose_split_move_tab_for_test(&tab_b, window, cx);
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (pane_a, viewer_a, pane_b, viewer_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let a = tabs.iter().find(|(id, ..)| *id == &tab_a).unwrap();
+            let b = tabs.iter().find(|(id, ..)| *id == &tab_b).unwrap();
+            (a.1.clone(), a.3.clone(), b.1.clone(), b.3.clone())
+        })
+        .unwrap();
+    (
+        handle,
+        view,
+        (pane_a, tab_a, viewer_a),
+        (pane_b, tab_b, viewer_b),
+    )
+}
+
+/// R17.1: one shared toolbar + one shared status bar entity across split panes,
+/// observing only the active viewer. Scrolling or changing a tool in Pane A
+/// never notifies WorkspaceWindow or re-renders inactive Pane B, and notifying
+/// inactive Pane B never re-renders Pane A or the shared chrome.
+#[gpui::test]
+fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("r17-1-render-isolation");
+    let (handle, mut view, (pane_a, tab_a, viewer_a), (pane_b, tab_b, viewer_b)) =
+        two_pane_pdf_split(&root, cx);
+
+    // Geometry: Row 0 top strip -> Row 1 full-width toolbar -> Row 2 split panes -> Row 3 status bar.
+    let top_strip = view
+        .debug_bounds("workspace-top-strip")
+        .expect("Row 0 top strip");
+    let toolbar = view
+        .debug_bounds("reader-toolbar")
+        .expect("Row 1 shared toolbar");
+    let status = view
+        .debug_bounds("status-bar")
+        .expect("Row 3 shared status bar");
+    let content_a = view
+        .debug_bounds(Box::leak(format!("content-{pane_a}").into_boxed_str()))
+        .expect("Pane A content");
+    let content_b = view
+        .debug_bounds(Box::leak(format!("content-{pane_b}").into_boxed_str()))
+        .expect("Pane B content");
+    assert!(top_strip.bottom() <= toolbar.top() + gpui::px(1.));
+    assert!(toolbar.bottom() <= content_a.top() + gpui::px(1.));
+    assert!(toolbar.bottom() <= content_b.top() + gpui::px(1.));
+    assert!(content_a.bottom() <= status.top() + gpui::px(1.));
+    assert!(content_b.bottom() <= status.top() + gpui::px(1.));
+    assert!(
+        toolbar.size.width >= content_a.size.width + content_b.size.width,
+        "shared toolbar ({:?}) must span both split panes ({:?} + {:?})",
+        toolbar.size.width,
+        content_a.size.width,
+        content_b.size.width
+    );
+
+    // Track WorkspaceWindow notifications.
+    let workspace_notifies = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let _workspace_sub = {
+        let counter = workspace_notifies.clone();
+        handle
+            .update(&mut view, |_, _, cx| {
+                let entity = cx.entity();
+                cx.observe(&entity, move |_, _, _| {
+                    counter.set(counter.get() + 1);
+                })
+            })
+            .unwrap()
+    };
+
+    // Stabilize initial layout frames.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let snap = |view: &mut gpui::VisualTestContext| {
+        let wn = workspace_notifies.get();
+        let a = view.read(|cx| viewer_a.read(cx).render_count());
+        let b = view.read(|cx| viewer_b.read(cx).render_count());
+        let (tb, sb) = handle
+            .update(view, |w, _, cx| {
+                (
+                    w.chrome().toolbar_renders(cx),
+                    w.chrome().status_bar_renders(cx),
+                )
+            })
+            .unwrap();
+        (wn, a, b, tb, sb)
+    };
+
+    // 1. Scroll active Pane A: WorkspaceWindow gets 0 notifies, inactive Pane B gets 0 renders.
+    let (wn0, a0, b0, tb0, sb0) = snap(&mut view);
+    view.update(|_, cx| {
+        viewer_a.update(cx, |v, cx| v.scroll_for_test(120., cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (wn1, a1, b1, tb1, sb1) = snap(&mut view);
+    assert_eq!(wn1, wn0, "scrolling Pane A must not notify WorkspaceWindow");
+    assert!(a1 > a0, "active Pane A must render on scroll");
+    assert_eq!(
+        b1, b0,
+        "scrolling Pane A must not re-render inactive Pane B"
+    );
+    assert!(tb1 > tb0, "shared toolbar observes active Pane A");
+    assert!(sb1 > sb0, "shared status bar observes active Pane A");
+
+    // 2. Change tool / zoom in active Pane A: acts only on Pane A, 0 notifies on WorkspaceWindow,
+    //    0 renders on inactive Pane B.
+    let zoom_a_before = view.read(|cx| viewer_a.read(cx).zoom_scale_for_test());
+    let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::Zoom),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (wn2, a2, b2, tb2, sb2) = snap(&mut view);
+    assert_eq!(
+        wn2, wn1,
+        "tool/zoom change in Pane A must not notify WorkspaceWindow"
+    );
+    assert!(a2 > a1, "active Pane A must render on zoom change");
+    assert_eq!(
+        b2, b1,
+        "tool/zoom change in Pane A must not re-render inactive Pane B"
+    );
+    assert!(tb2 > tb1);
+    assert!(sb2 > sb1);
+    assert!(view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) > zoom_a_before);
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
+        zoom_b_before,
+        "Pane A toolbar action must never mutate Pane B"
+    );
+
+    // 3. Inactive Pane B notifies (e.g. background tile): Pane A and shared chrome get 0 renders.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |_, cx| cx.notify());
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (wn3, a3, b3, tb3, sb3) = snap(&mut view);
+    assert_eq!(
+        wn3, wn2,
+        "inactive Pane B notify must not notify WorkspaceWindow"
+    );
+    assert_eq!(a3, a2, "inactive Pane B notify must not re-render Pane A");
+    assert!(b3 > b2, "notified Pane B renders");
+    assert_eq!(
+        tb3, tb2,
+        "inactive Pane B notify must not re-render shared toolbar"
+    );
+    assert_eq!(
+        sb3, sb2,
+        "inactive Pane B notify must not re-render shared status bar"
+    );
+
+    // 4. Switch active pane to Pane B: SharedChrome rebinds to viewer_b, and notifying Pane A
+    //    now leaves Pane B and shared chrome untouched.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.chrome().bound_viewer(cx).map(|v| v.entity_id())
+            })
+            .unwrap(),
+        Some(viewer_b.entity_id())
+    );
+    let (_, _, b4, tb4, sb4) = snap(&mut view);
+    view.update(|_, cx| {
+        viewer_a.update(cx, |_, cx| cx.notify());
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (_, _, b5, tb5, sb5) = snap(&mut view);
+    assert_eq!(
+        b5, b4,
+        "inactive Pane A notify must not re-render active Pane B"
+    );
+    assert_eq!(tb5, tb4, "shared toolbar must unbind Pane A on switch");
+    assert_eq!(sb5, sb4, "shared status bar must unbind Pane A on switch");
+
+    let _ = tab_a;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 edge case 1: non-document tabs (Start, Settings, Combine Files) show
+/// Stable's title toolbar + No file open status bar and sit strictly between
+/// the shared bars, while a whiteboard shows the full reader toolbar.
+#[gpui::test]
+fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("r17-1-non-doc");
+    let (handle, mut view, (_, tab_a, _), (_, _, _)) = two_pane_pdf_split(&root, cx);
+
+    // Open a blank Start tab in the active pane.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::workspace::actions::NewTab), cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let toolbar = view.debug_bounds("reader-toolbar").expect("Start toolbar");
+    let status = view.debug_bounds("status-bar").expect("Start status bar");
+    let start_page = view.debug_bounds("start-page").expect("Start page shell");
+    assert!(
+        (start_page.top() - toolbar.bottom()).abs() <= gpui::px(1.),
+        "Start page must sit flush below shared toolbar (no double inset): {start_page:?} vs {toolbar:?}"
+    );
+    assert!(
+        (status.top() - start_page.bottom()).abs() <= gpui::px(1.),
+        "Start page must sit flush above shared status bar: {start_page:?} vs {status:?}"
+    );
+    let active_start = handle
+        .update(&mut view, |w, _, _| w.active_viewer().cloned().unwrap())
+        .unwrap();
+    assert!(
+        view.read(|cx| active_start
+            .read(cx)
+            .button_bounds_for_test("page-navigation")
+            .is_none()),
+        "Start tab must show Stable's no-document toolbar"
+    );
+
+    // Switch to Settings page on the same tab.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Preferences), cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let settings_page = view
+        .debug_bounds("settings-page")
+        .expect("Settings page shell");
+    assert!(
+        (settings_page.top() - toolbar.bottom()).abs() <= gpui::px(1.),
+        "Settings page must sit flush below shared toolbar: {settings_page:?} vs {toolbar:?}"
+    );
+    assert!(
+        (status.top() - settings_page.bottom()).abs() <= gpui::px(1.),
+        "Settings page must sit flush above shared status bar: {settings_page:?} vs {status:?}"
+    );
+
+    // Switch to Combine Files page.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::CombineFiles), cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let combine_page = view
+        .debug_bounds("combine-page-shell")
+        .expect("Combine Files page shell");
+    assert!(
+        (combine_page.top() - toolbar.bottom()).abs() <= gpui::px(1.),
+        "Combine page must sit flush below shared toolbar: {combine_page:?} vs {toolbar:?}"
+    );
+
+    // Open a real whiteboard PDF in a tab and verify full reader toolbar is shown.
+    let wb_path = crate::whiteboard::create_whiteboard_file(&root).expect("whiteboard file");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    handle
+        .update(&mut view, |w, window, cx| {
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf(wb_path.clone(), page);
+            w.open_document(opened, false, true, None, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let wb_viewer = handle
+        .update(&mut view, |w, _, _| w.active_viewer().cloned().unwrap())
+        .unwrap();
+    assert!(
+        view.read(|cx| wb_viewer
+            .read(cx)
+            .button_bounds_for_test("page-navigation")
+            .is_some()),
+        "Whiteboard tab must display the full reader toolbar"
+    );
+
+    // Switching back to the original PDF restores full toolbar for Pane A.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("reader-toolbar").is_some());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 edge case 2: clicking a toolbar button acts on the active pane and
+/// must not change the active pane or lose its text selection.
+#[gpui::test]
+fn r17_1_clicking_toolbar_keeps_active_pane_and_text_selection(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("r17-1-toolbar-selection");
+    let (handle, mut view, (_, tab_a, viewer_a), (_, _, viewer_b)) = two_pane_pdf_split(&root, cx);
+
+    view.update(|_, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.mount_selectable_text_for_test(cx);
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let selected_before = view.read(|cx| viewer_a.read(cx).selected_text_for_test());
+    assert!(
+        !selected_before.is_empty(),
+        "test setup must have non-empty selected text"
+    );
+
+    let zoom_in_bounds = view
+        .read(|cx| viewer_a.read(cx).button_bounds_for_test("zoom-in"))
+        .expect("zoom-in toolbar button bounds");
+    let zoom_a_before = view.read(|cx| viewer_a.read(cx).zoom_scale_for_test());
+    let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
+
+    view.simulate_click(zoom_in_bounds.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert_eq!(
+        shown(handle, &mut view).0.as_deref(),
+        Some(tab_a.as_str()),
+        "clicking toolbar button must not change active pane/tab"
+    );
+    assert!(
+        view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) > zoom_a_before,
+        "toolbar click must apply to active Pane A"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
+        zoom_b_before,
+        "toolbar click must not affect inactive Pane B"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_a.read(cx).selected_text_for_test()),
+        selected_before,
+        "clicking a toolbar button must preserve the active pane's text selection"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 edge case 3: switching panes while a page number or custom zoom is
+/// half-typed cancels the transient input and never applies it to either pane.
+#[gpui::test]
+fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("r17-1-cancel-transients");
+    let (handle, mut view, (_, tab_a, viewer_a), (_, tab_b, viewer_b)) =
+        two_pane_pdf_split(&root, cx);
+
+    // 1. Half-typed page number in Pane A, then switch to Pane B.
+    assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 1);
+    assert_eq!(view.read(|cx| viewer_b.read(cx).page_for_test()), 1);
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.open_page_editor_and_type_for_test("3", window, cx);
+        });
+    });
+    assert!(view.read(|cx| viewer_a.read(cx).page_editor_open_for_test()));
+
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        !view.read(|cx| viewer_a.read(cx).page_editor_open_for_test()),
+        "switching pane must cancel Pane A's half-typed page editor"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_a.read(cx).page_for_test()),
+        1,
+        "half-typed page must not commit to Pane A"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).page_for_test()),
+        1,
+        "half-typed page must not apply to Pane B"
+    );
+
+    // 2. Half-typed custom zoom in Pane A, then switch to Pane B.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let zoom_a_before = view.read(|cx| viewer_a.read(cx).zoom_scale_for_test());
+    let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.open_zoom_popover_and_type_for_test("275", window, cx);
+        });
+    });
+    assert!(view.read(|cx| viewer_a.read(cx).zoom_popover_open_for_test()));
+
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        !view.read(|cx| viewer_a.read(cx).zoom_popover_open_for_test()),
+        "switching pane must close Pane A's zoom popover"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()),
+        zoom_a_before,
+        "half-typed zoom must not apply to Pane A"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
+        zoom_b_before,
+        "half-typed zoom must not apply to Pane B"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 edge case 4: closing or joining the active pane while a toolbar or
+/// split menu is open closes the menu cleanly with no stale overlay.
+#[gpui::test]
+fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("r17-1-close-join-menu");
+    let (handle, mut view, (_, _, viewer_a), (pane_b, _, viewer_b)) = two_pane_pdf_split(&root, cx);
+
+    // Open toolbar App menu on active Pane A, then close Pane A's tab.
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Menu,
+                crate::shell::commands::Origin::Menu,
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+    assert!(view.read(|cx| viewer_a.read(cx).menu_open(cx)));
+
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        !view.read(|cx| viewer_a.read(cx).menu_open(cx)),
+        "closing active pane must close its open toolbar menu"
+    );
+    assert!(
+        !view.read(|cx| viewer_b.read(cx).menu_open(cx)),
+        "remaining pane must not inherit a stale menu"
+    );
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.chrome().bound_viewer(cx).map(|v| v.entity_id())
+            })
+            .unwrap(),
+        Some(viewer_b.entity_id())
+    );
+
+    // Split again, open both a toolbar menu and the split menu, then join panes.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    view.run_until_parked();
+    let split_active = handle
+        .update(&mut view, |w, _, _| w.active_viewer().cloned().unwrap())
+        .unwrap();
+    let active_pane_id = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            tabs.into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap()
+                .1
+                .clone()
+        })
+        .unwrap();
+    view.update(|window, cx| {
+        split_active.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Menu,
+                crate::shell::commands::Origin::Menu,
+                window,
+                cx,
+            );
+        });
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&active_pane_id, window, cx);
+        })
+        .unwrap();
+    assert!(view.read(|cx| split_active.read(cx).menu_open(cx)));
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap()
+    );
+
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.join_panes(&pane_b, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        !view.read(|cx| split_active.read(cx).menu_open(cx)),
+        "joining panes must dismiss any open toolbar menu"
+    );
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap(),
+        "joining panes must dismiss the split menu"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 edge case 5: Scan Cleanup open in Pane A while Pane B shows a normal
+/// PDF swaps the shared toolbar between `scan-toolbar` and `reader-toolbar`
+/// without closing Pane A's Scan Cleanup workspace.
+#[gpui::test]
+fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("r17-1-scan-split");
+    // Use uneditable SharedDocuments (`edits: None`) as `scan.rs` does so the
+    // real-thread scan detector is not spawned inside GPUI's TestScheduler.
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path_a = root.join("scan-a.pdf");
+    let path_b = root.join("doc-b.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n%scan-a\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n%doc-b\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_a.clone(), vec![page; 2]);
+        let rev_a = crate::engine::file_revision(&path_a).unwrap();
+        let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, None, cx));
+        let mut seed_a = Seed::opened(Ok(opened_a));
+        seed_a.tab.shared = Some(shared_a);
+
+        let opened_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_b.clone(), vec![page; 2]);
+        let rev_b = crate::engine::file_revision(&path_b).unwrap();
+        let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, None, cx));
+        let mut seed_b = Seed::opened(Ok(opened_b));
+        seed_b.tab.shared = Some(shared_b);
+
+        window::open(options, vec![seed_a, seed_b], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    view.run_until_parked();
+    let (tab_a, tab_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            (tabs[0].0.clone(), tabs[1].0.clone())
+        })
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+            w.choose_split_move_tab_for_test(&tab_b, window, cx);
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let (viewer_a, viewer_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let a = tabs
+                .iter()
+                .find(|(id, ..)| *id == &tab_a)
+                .unwrap()
+                .3
+                .clone();
+            let b = tabs
+                .iter()
+                .find(|(id, ..)| *id == &tab_b)
+                .unwrap()
+                .3
+                .clone();
+            (a, b)
+        })
+        .unwrap();
+
+    // Open Scan Cleanup in Pane A.
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::ScanCleanup),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(view.read(|cx| viewer_a.read(cx).scan_open_for_test()));
+    assert!(!view.read(|cx| viewer_b.read(cx).scan_open_for_test()));
+    assert!(
+        view.debug_bounds("scan-toolbar").is_some(),
+        "Scan Cleanup in active Pane A must host scan-toolbar in Row 1"
+    );
+    assert!(
+        view.debug_bounds("reader-toolbar").is_none(),
+        "Row 1 must not show duplicate reader-toolbar while Scan Cleanup is active"
+    );
+
+    // Switch to normal PDF in Pane B.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        view.debug_bounds("reader-toolbar").is_some(),
+        "switching to normal PDF Pane B must restore reader-toolbar in Row 1"
+    );
+    assert!(
+        view.debug_bounds("scan-toolbar").is_none(),
+        "scan-toolbar must leave Row 1 when normal PDF Pane B is active"
+    );
+    assert!(
+        view.read(|cx| viewer_a.read(cx).scan_open_for_test()),
+        "Pane A must keep its Scan Cleanup workspace open while inactive"
+    );
+
+    // Switch back to Pane A -> scan-toolbar returns in Row 1.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("scan-toolbar").is_some());
+    assert!(view.debug_bounds("reader-toolbar").is_none());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 edge case 6: narrow windows keep the shared toolbar full-width without
+/// clipping, fullscreen hides Row 0/1/3 and restores them on exit, and layout
+/// follows visual top-to-bottom focus order.
+#[gpui::test]
+fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("r17-1-narrow-fullscreen");
+    let (handle, mut view, (pane_a, _, _), (pane_b, _, _)) = two_pane_pdf_split(&root, cx);
+
+    for width in [480., 780., 1024.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let top = view.debug_bounds("workspace-top-strip").expect("top strip");
+        let toolbar = view.debug_bounds("reader-toolbar").expect("shared toolbar");
+        let status = view.debug_bounds("status-bar").expect("shared status bar");
+        let content_a = view
+            .debug_bounds(Box::leak(format!("content-{pane_a}").into_boxed_str()))
+            .expect("content A");
+        let content_b = view
+            .debug_bounds(Box::leak(format!("content-{pane_b}").into_boxed_str()))
+            .expect("content B");
+
+        // Full window width, zero overflow, strict vertical visual order.
+        assert!(
+            toolbar.size.width <= gpui::px(width + 1.)
+                && toolbar.size.width >= gpui::px(width - 2.),
+            "shared toolbar width {:?} must match window width {width}",
+            toolbar.size.width
+        );
+        assert!(top.bottom() <= toolbar.top() + gpui::px(1.));
+        assert!(toolbar.bottom() <= content_a.top() + gpui::px(1.));
+        assert!(toolbar.bottom() <= content_b.top() + gpui::px(1.));
+        assert!(content_a.bottom() <= status.top() + gpui::px(1.));
+    }
+
+    // The Fit group queries the window-wide reader content box even in a split.
+    for (width, fits_inline) in [(1280., false), (1282., true)] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(view.debug_bounds("fit-width").is_some(), fits_inline);
+        assert_eq!(view.debug_bounds("fit-page").is_some(), fits_inline);
+    }
+
+    // Fullscreen hides Row 0, Row 1, and Row 3; leaving restores all three.
+    view.update(|window, _| window.toggle_fullscreen());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("workspace-top-strip").is_none());
+    assert!(view.debug_bounds("reader-toolbar").is_none());
+    assert!(view.debug_bounds("status-bar").is_none());
+
+    view.update(|window, _| window.toggle_fullscreen());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("workspace-top-strip").is_some());
+    assert!(view.debug_bounds("reader-toolbar").is_some());
+    assert!(view.debug_bounds("status-bar").is_some());
+
+    // Keyboard Tab traversal stays alive across title row -> shared toolbar -> panes -> status bar.
+    let first_tab = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.focus_tab_for_test(&first_tab, window, cx);
+        })
+        .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let mut visited: Vec<gpui::FocusHandle> = Vec::new();
+    for _ in 0..8 {
+        if let Some(focused) = view.update(|window, cx| window.focused(cx))
+            && !visited.contains(&focused)
+        {
+            visited.push(focused);
+        }
+        view.simulate_keystrokes("tab");
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    assert!(
+        visited.len() >= 3,
+        "keyboard Tab must traverse multiple controls across shared chrome without getting trapped (visited {})",
+        visited.len()
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 `.cached()` invalidation audit: an inactive cached pane must still
+/// repaint whenever external state changes:
+/// 1. theme switch (light <-> dark),
+/// 2. language switch,
+/// 3. view-affecting settings (annotation colours, equal page widths),
+/// 4. an edit made in another linked view of the same document,
+/// 5. a finished page tile render or preview delivery, and
+/// 6. a tab drag passing over the inactive pane.
+#[gpui::test]
+fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+
+    let root = crate::store::testing::scratch("r17-1-cached-invalidation");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("shared.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n%shared\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        let rev = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &rev).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    view.run_until_parked();
+
+    // Open a linked split view of the same document (Pane A active, Pane B inactive).
+    let tab_a = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].0.clone())
+        .unwrap();
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let ((_pane_a, viewer_a), (pane_b, viewer_b)) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let a = tabs.iter().find(|(id, ..)| *id == &tab_a).unwrap();
+            let b = tabs.iter().find(|(id, ..)| *id != &tab_a).unwrap();
+            ((a.1.clone(), a.3.clone()), (b.1.clone(), b.3.clone()))
+        })
+        .unwrap();
+
+    // Baseline: confirm inactive Pane B stays cached (+0 renders) when Pane A scrolls.
+    let b_base = view.read(|cx| viewer_b.read(cx).render_count());
+    view.update(|_, cx| viewer_a.update(cx, |v, cx| v.scroll_for_test(40., cx)));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).render_count()),
+        b_base,
+        "sanity check: inactive Pane B must be cached before external invalidations"
+    );
+
+    // 1. Theme switch (light -> dark) must repaint inactive Pane B.
+    let b0 = view.read(|cx| viewer_b.read(cx).render_count());
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::Dark(true), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b1 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(b1 > b0, "theme switch must repaint cached inactive Pane B");
+
+    // 2. Language switch must repaint inactive Pane B.
+    view.update(|_, cx| {
+        Settings::set_preference(
+            PreferenceEdit::Locale(crate::shell::catalog::language("de")),
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b2 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b2 > b1,
+        "language switch must repaint cached inactive Pane B"
+    );
+
+    // 3. View-affecting settings: annotation colour & equal page widths.
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::DefaultAnnotationColor("#3b82f6".into()), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b3 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b3 > b2,
+        "annotation colour setting must repaint cached inactive Pane B"
+    );
+
+    assert!(!view.read(|cx| viewer_b.read(cx).equalize_widths_for_test()));
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::EqualizePageWidths(true), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b4 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b4 > b3,
+        "equalize page widths setting must repaint cached inactive Pane B"
+    );
+    assert!(
+        view.read(|cx| viewer_b.read(cx).equalize_widths_for_test()),
+        "cached inactive Pane B must adopt updated equalize_page_widths"
+    );
+
+    // 4. Edit made in active linked Pane A must project into & repaint inactive Pane B.
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).live_edits_count_for_test()),
+        0
+    );
+    view.update(|_, cx| {
+        let mut next = shared.read(cx).edits.clone().unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
+        draft.text = "Linked view edit".into();
+        next.accept_sticky(draft).unwrap();
+        shared.update(cx, |doc, cx| doc.set_edits(&tab_a, next, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b5 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b5 > b4,
+        "edit in linked Pane A must repaint cached inactive Pane B"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).live_edits_count_for_test()),
+        1,
+        "inactive Pane B must project the edit committed in Pane A"
+    );
+
+    // 5a. Preview adoption on the shared document must repaint inactive Pane B.
+    view.update(|_, cx| {
+        let shaped = shared.read(cx).edits.clone().unwrap();
+        shared.update(cx, |doc, cx| doc.adopt_previews(&shaped, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b6 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b6 > b5,
+        "preview adoption must repaint cached inactive Pane B"
+    );
+
+    // 5b. Finished page tile render on inactive Pane B repaints Pane B while
+    //     active Pane A stays cached (+0 renders).
+    // Clear the inert reader's pending ReadText so Pane B queues real page tiles.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |v, cx| v.mount_selectable_text_for_test(cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b6_tiles = view.read(|cx| viewer_b.read(cx).render_count());
+    let a_before_tile = view.read(|cx| viewer_a.read(cx).render_count());
+    let delivered =
+        view.update(|_, cx| viewer_b.update(cx, |v, cx| v.deliver_pending_tiles_for_test(cx)));
+    assert!(
+        delivered > 0,
+        "inactive Pane B must have in-flight page tiles to finish"
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b7 = view.read(|cx| viewer_b.read(cx).render_count());
+    let a_after_tile = view.read(|cx| viewer_a.read(cx).render_count());
+    assert!(
+        b7 > b6_tiles,
+        "finished page tile render must repaint cached inactive Pane B"
+    );
+    assert_eq!(
+        a_after_tile, a_before_tile,
+        "finished tile in inactive Pane B must not re-render active Pane A"
+    );
+
+    // 6. Drag passing over inactive Pane B paints the split-preview overlay over
+    //    Pane B and clears it when leaving the outer edge.
+    let from = view
+        .debug_bounds(Box::leak(format!("tab-{tab_a}").into_boxed_str()))
+        .expect("tab A bounds")
+        .center();
+    let content_b = view
+        .debug_bounds(Box::leak(format!("content-{pane_b}").into_boxed_str()))
+        .expect("Pane B content bounds");
+    let over_b_edge = gpui::point(content_b.right() - gpui::px(12.), content_b.center().y);
+    let over_b_center = content_b.center();
+    let preview_selector: &'static str =
+        Box::leak(format!("drop-preview-{pane_b}").into_boxed_str());
+
+    view.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    view.simulate_mouse_move(
+        gpui::point(from.x + gpui::px(16.), from.y),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.simulate_mouse_move(
+        over_b_edge,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let preview = view
+        .debug_bounds(preview_selector)
+        .expect("dragging over inactive Pane B edge must paint split preview overlay");
+    assert!(
+        preview.origin.x >= content_b.origin.x
+            && preview.right() <= content_b.right() + gpui::px(1.),
+        "split preview {preview:?} must lie within inactive Pane B {content_b:?}"
+    );
+
+    // Move drag into Pane B's center -> preview disappears; release without mutating layout.
+    view.simulate_mouse_move(
+        over_b_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds(preview_selector).is_none(),
+        "leaving inactive Pane B's edge must clear the split preview overlay"
+    );
+    view.simulate_mouse_up(
+        over_b_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.run_until_parked();
 
     std::fs::remove_dir_all(root).unwrap();
 }

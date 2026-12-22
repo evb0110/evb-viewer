@@ -50,7 +50,7 @@ const SECOND_BATCH: usize = 256;
 const MAX_BATCH: usize = 1024;
 const PROGRESS_STRIDE: u32 = 64;
 const RECORD_WRITER_CAPACITY: usize = 64 * 1024;
-const DJVU_TIMEOUT: Duration = Duration::from_secs(30);
+const DJVU_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn pdf_batch_size(batch_index: usize, following: bool) -> u32 {
     match batch_index {
@@ -146,6 +146,22 @@ pub struct Window {
     /// A match exists past this window.
     pub truncated: bool,
     pub page_count: u32,
+    /// What the index holds of the document. Provisional matches have none.
+    #[serde(default)]
+    pub coverage: Option<Coverage>,
+}
+
+/// The engine's account of what an index could not take.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    pub page_count: u32,
+    pub pages_scanned: u32,
+    /// A page or the whole text passed the index's size limit.
+    pub truncated: bool,
+    /// Some page's text could not be read.
+    #[serde(default)]
+    pub incomplete_text: bool,
 }
 
 /// What the worker tells its document's views.
@@ -310,6 +326,24 @@ struct Index {
 struct Worker<'a> {
     index: &'a Index,
     work: &'a Work,
+}
+
+/// `text` as the index takes it after `total_bytes` of earlier pages: past
+/// either limit the page is over budget, and the index ends there.
+fn budgeted(text: PageText, total_bytes: &mut usize) -> PageText {
+    match text {
+        PageText::Text { text, .. }
+            if text.len() > text::MAX_PAGE_TEXT_BYTES
+                || *total_bytes + text.len() > MAX_TOTAL_TEXT_BYTES =>
+        {
+            PageText::OverBudget
+        }
+        PageText::Text { text, incomplete } => {
+            *total_bytes += text.len();
+            PageText::Text { text, incomplete }
+        }
+        other => other,
+    }
 }
 
 /// Writes one `encodePdfSearchPageRecord` frame directly into a buffered writer.
@@ -654,6 +688,7 @@ impl Worker<'_> {
                 results: follow.results.clone(),
                 truncated,
                 page_count: 0,
+                coverage: None,
             },
             elapsed: follow.started.elapsed(),
             provisional: true,
@@ -675,9 +710,9 @@ impl Worker<'_> {
                 self.read_pdf(path, *pages, &mut file, &records, follow)?;
                 Some(*pages)
             }
+            // Coverage counts the whole document, also when the index ends early.
             Source::Djvu { path, revision } => {
-                self.read_djvu(path, revision, &mut file, &records, follow)?;
-                None
+                Some(self.read_djvu(path, revision, &mut file, &records, follow)?)
             }
         };
         file.flush()?;
@@ -764,17 +799,7 @@ impl Worker<'_> {
                     // The engine stops at the document's real page count.
                     return Ok(());
                 };
-                let text = match text {
-                    PageText::Text { text, .. }
-                        if total_bytes + text.len() > MAX_TOTAL_TEXT_BYTES =>
-                    {
-                        PageText::OverBudget
-                    }
-                    other => other,
-                };
-                if let PageText::Text { text, .. } = &text {
-                    total_bytes += text.len();
-                }
+                let text = budgeted(text, &mut total_bytes);
                 write_record(file, page, &text)?;
                 let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
                 if at_stride || text == PageText::OverBudget {
@@ -890,10 +915,11 @@ impl Worker<'_> {
         file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Option<Follow>,
-    ) -> Result<(), Error> {
+    ) -> Result<u32, Error> {
         let mut opened = djvu::open(path.to_owned(), revision.to_owned(), DJVU_TIMEOUT)?;
         let total = opened.document.page_count;
-        let mut result = Ok(());
+        let mut result = Ok(total);
+        let mut total_bytes = 0;
         for page in 1..=total {
             if self.cancelled() {
                 result = Err(Error::new("cancelled", "search cancelled"));
@@ -909,17 +935,21 @@ impl Worker<'_> {
                 } => djvu_page(&data["value"]),
                 _ => String::new(),
             };
-            write_record(
-                file,
-                page,
-                &PageText::Text {
+            let text = budgeted(
+                PageText::Text {
                     text,
                     incomplete: false,
                 },
-            )?;
+                &mut total_bytes,
+            );
+            write_record(file, page, &text)?;
             self.progress(page, total);
-            if (page as usize).is_multiple_of(FIRST_BATCH) || page == total {
+            let over = text == PageText::OverBudget;
+            if (page as usize).is_multiple_of(FIRST_BATCH) || page == total || over {
                 self.follow(follow, records, file)?;
+            }
+            if over {
+                break;
             }
         }
         let _ = opened.session.close();

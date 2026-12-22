@@ -21,7 +21,7 @@ const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
         scanAndOcr: text['toolbar.scanAndOcr'],
         numberPages: text['pageNumbering.numberPages'],
         prefix: text['pageNumbering.prefix'],
-        applicationMenu: text['toolbar.appMenu'],
+        moreTools: text['toolbar.moreTools'],
         view: text['menu.view'],
         window: text['menu.window'],
         recent: text['menu.openRecent'],

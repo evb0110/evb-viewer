@@ -31,6 +31,7 @@ use std::path::PathBuf;
 
 mod combine;
 mod crop;
+mod equalize;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -61,6 +62,12 @@ const ANNOTATE_MENU: &[Action] = {
         Edit,
     ]
 };
+
+const SCAN_OCR_MENU: &[Action] = &[
+    Action::Reader(Command::ScanCleanup),
+    Action::Reader(Command::Ocr),
+    Action::Reader(Command::ToggleTextReview),
+];
 
 /// What a menu row acts on, captured when the menu opened.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +121,11 @@ pub(crate) struct ChoiceRow {
 
 enum Panel {
     ClearRecent,
-    Updates,
+    Updates {
+        /// Keyboard-focused footer action (tracked by identity so phase changes
+        /// never retarget a delayed Enter onto Install).
+        selected: Option<update::DialogAction>,
+    },
     ConfirmClose {
         target: u64,
         scope: Scope,
@@ -124,10 +135,14 @@ enum Panel {
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// D49 (Next only): Make Pages the Same Size.
+    Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
         queues: Vec<String>,
+        chosen: usize,
+        footer_selected: Option<usize>,
     },
     /// M18: the password of a protected PDF.
     Password(protected::PasswordDialog),
@@ -160,8 +175,10 @@ struct PageEditor {
 
 struct ZoomPopover {
     field: Entity<Field>,
+    focus: FocusHandle,
     synced_percent: String,
     _focus: Subscription,
+    _blur: Subscription,
 }
 
 /// Where keyboard focus goes when an inline toolbar editor or popover closes.
@@ -199,12 +216,18 @@ pub(super) struct Controls {
     app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
+    /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
+    copy_notice: Option<String>,
+    /// In-flight background portioned Copy task for multi-page PDF selections.
+    copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
     /// Combine Files to PDF rendered as a page inside this tab.
     combine_page: Option<combine::CombinePage>,
+    /// Completion toast state for D49 Make Pages the Same Size.
+    equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     /// Persistent focus handle for the status-bar update control so keyboard
@@ -215,6 +238,8 @@ pub(super) struct Controls {
     /// Last measured width of this viewer pane (used by Start/Settings/Combine
     /// responsive breakpoints so split panes respond to pane width, not window width).
     pub(super) pane_width: f32,
+    #[cfg(test)]
+    pub(super) submitted_print_queue: Option<Option<String>>,
 }
 
 impl Controls {
@@ -233,13 +258,18 @@ impl Controls {
             app_menu_at: None,
             picker: false,
             error: None,
+            copy_notice: None,
+            copy_task: None,
             closing: None,
             settings_page: None,
             combine_page: None,
+            equalize_notice: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             pane_width: 0.0,
+            #[cfg(test)]
+            submitted_print_queue: None,
         }
     }
 
@@ -264,6 +294,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
@@ -279,7 +310,7 @@ impl Controls {
             || self.settings_page.is_some()
             || matches!(
                 self.dialog.as_ref().map(|d| &d.panel),
-                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_))
+                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_) | Panel::Equalize(_))
             )
     }
 
@@ -392,7 +423,7 @@ impl Viewer {
                 .controls
                 .dialog
                 .as_ref()
-                .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates))
+                .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates { .. }))
             || self.owner().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
@@ -456,6 +487,8 @@ impl Viewer {
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.recent_search = None;
@@ -466,6 +499,103 @@ impl Viewer {
         self.next_document += 1;
         self.options.file = Some(opened.path.clone());
         self.opened(self.next_document, Ok(opened), cx);
+    }
+
+    pub(super) fn copy_selection(&mut self, collapse_paragraphs: bool, cx: &mut Context<Self>) {
+        use crate::selection::{
+            copy::{collapse_paragraphs as collapse, copy_pdf_file},
+            layer::CopyPlan,
+        };
+        let Some(document) = &self.document else {
+            return;
+        };
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
+        match document.text.copy_plan() {
+            CopyPlan::Empty => {}
+            CopyPlan::Immediate(text) => {
+                let text = if collapse_paragraphs {
+                    collapse(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            CopyPlan::Partial { text, failed_pages } => {
+                let text = if collapse_paragraphs {
+                    collapse(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.controls.copy_notice = Some(format!(
+                        "{failed_pages} page(s) could not be read; the remaining text was copied."
+                    ));
+                } else {
+                    self.controls.copy_notice = Some(format!(
+                        "Could not read text from {failed_pages} selected page(s)."
+                    ));
+                }
+                cx.notify();
+            }
+            CopyPlan::Portioned(request) => {
+                let target = if matches!(document.source, Source::Pdf(_)) {
+                    self.shared()
+                        .map(|shared| (shared.read(cx).view_path(), document.revision.to_string()))
+                } else {
+                    None
+                };
+                let Some((path, revision)) = target else {
+                    self.controls.copy_notice = Some(
+                        "Some selected pages are not loaded and could not be copied.".to_owned(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                let generation = self.generation;
+                self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            copy_pdf_file(path, revision, &request, collapse_paragraphs)
+                        })
+                        .await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.controls.copy_task = None;
+                        if viewer.generation != generation {
+                            return;
+                        }
+                        match result {
+                            Ok(outcome) => {
+                                let total_pages = outcome.total_pages();
+                                if !outcome.text.is_empty() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+                                }
+                                if outcome.truncated {
+                                    viewer.controls.copy_notice = Some(
+                                        "Selection exceeded the clipboard size limit; copied the first portion."
+                                            .to_owned(),
+                                    );
+                                } else if outcome.failed_pages > 0 {
+                                    viewer.controls.copy_notice = Some(format!(
+                                        "{} of {} selected page(s) could not be read; the remaining text was copied.",
+                                        outcome.failed_pages,
+                                        total_pages,
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                viewer.controls.copy_notice = Some(error);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
     }
 
     #[cfg(test)]
@@ -545,13 +675,16 @@ impl Viewer {
     }
 
     /// Painted chrome focus state: hides transient `busy` / `saving` states for the
-    /// first 300 ms while `focus_state` still refuses conflicting commands immediately.
+    /// first 300 ms and omits `modal` so opening a dialog never greys out toolbar,
+    /// status bar, or sidebar chrome behind the modal scrim, while `focus_state`
+    /// still refuses commands immediately.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
             focus.busy = matches!(self.status, Status::Opening);
         }
+        focus.modal = false;
         focus
     }
 
@@ -564,7 +697,7 @@ impl Viewer {
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
             can_annotate: self.can_annotate(),
-            has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
+            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -630,7 +763,8 @@ impl Viewer {
     }
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
-        let focus = self.visual_focus_state(window, cx);
+        let mut focus = self.visual_focus_state(window, cx);
+        focus.modal = self.controls.dialog.is_some() || self.converting();
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {
@@ -738,10 +872,87 @@ impl Viewer {
             Panel::PrintConfirm {
                 prepared: Box::new(prepared),
                 queues,
+                chosen: 0,
+                footer_selected: None,
             },
             window,
             cx,
         );
+    }
+
+    pub(super) fn select_print_queue(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Dialog {
+            panel:
+                Panel::PrintConfirm {
+                    queues,
+                    chosen,
+                    footer_selected,
+                    ..
+                },
+            ..
+        }) = &mut self.controls.dialog
+            && index < queues.len()
+        {
+            *chosen = index;
+            *footer_selected = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn submit_print_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.controls.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::PrintConfirm { .. })
+        ) && let Some(Dialog {
+            panel:
+                Panel::PrintConfirm {
+                    prepared,
+                    queues,
+                    chosen,
+                    ..
+                },
+            previous,
+            ..
+        }) = self.controls.dialog.take()
+        {
+            window.focus(&previous, cx);
+            let queue = queues.get(chosen).cloned();
+            #[cfg(test)]
+            {
+                self.controls.submitted_print_queue = Some(queue.clone());
+            }
+            self.deliver_print(*prepared, queue, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn perform_updates_action(
+        &mut self,
+        action: update::DialogAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            update::DialogAction::Close => self.dismiss(window, cx),
+            update::DialogAction::Command(update::Command::Cancel) if update::held(cx) => {
+                // Cancel a held restart just like Escape, returning focus to
+                // the editor whose work prevented the restart.
+                self.dismiss(window, cx);
+            }
+            update::DialogAction::Command(command) => {
+                if matches!(
+                    command,
+                    update::Command::Defer | update::Command::Download | update::Command::Install
+                ) {
+                    // Dismiss on `self` before calling `update::perform`, because
+                    // `session::close_updates_dialog` cannot re-entrantly borrow
+                    // this view/window while its event handler is running.
+                    self.dismiss(window, cx);
+                }
+                update::perform(command, cx);
+                cx.notify();
+            }
+        }
     }
 
     /// Shows the window's `rows` as this view's menu at `anchor`, unless a dialog or a running
@@ -789,8 +1000,16 @@ impl Viewer {
         // This view is the one in front; its state is the one the menu shows.
         context.has_window = true;
         context.focus = self.focus_state(window, cx);
-        context.text_field_focused =
-            context.text_field_focused || window.is_action_available(&crate::field::Cut, cx);
+        context.text_edit = crate::field::focused_edit_state(window, cx)
+            .or_else(|| {
+                self.password_can_paste()
+                    .then_some(crate::field::EditState {
+                        can_cut: false,
+                        can_copy: false,
+                        can_paste: true,
+                    })
+            })
+            .or(context.text_edit);
         let focus = context.focus;
         shell::menus::build(context, &strings)
             .into_iter()
@@ -1049,7 +1268,7 @@ impl Viewer {
         self.close_menu(window, cx);
         self.close_page_editor(FocusReturn::None, window, cx);
         self.close_zoom_popover(FocusReturn::None, window, cx);
-        if matches!(panel, Panel::Updates) {
+        if matches!(panel, Panel::Updates { .. }) {
             update::clear_offer_toast(cx);
         }
         // Replacing a dialog (for example, Recents with Clear Recent) must
@@ -1082,7 +1301,7 @@ impl Viewer {
         self.controls
             .dialog
             .as_ref()
-            .is_some_and(|dialog| matches!(dialog.panel, Panel::Updates))
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::Updates { .. }))
     }
 
     pub(crate) fn open_updates_dialog(
@@ -1097,7 +1316,7 @@ impl Viewer {
         if self.controls.dialog.is_some() {
             return false;
         }
-        self.show_panel(Panel::Updates, window, cx);
+        self.show_panel(Panel::Updates { selected: None }, window, cx);
         true
     }
 
@@ -1118,12 +1337,15 @@ impl Viewer {
                     }
                 }
                 Panel::PrintConfirm { .. } => self.print_cancelled(cx),
-                Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
+                Panel::Updates { .. } if update::held(cx) => {
+                    update::perform(update::Command::Cancel, cx)
+                }
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 // Closing the dialog stops its run: nothing it made opens.
                 Panel::Optimize(dialog) => dialog.stop(),
+                Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
             cx.notify();
@@ -1292,10 +1514,16 @@ impl Viewer {
         let on_focus = cx.on_focus(&focus, window, move |_, window, cx| {
             select_field.update(cx, |field, cx| field.select_all_text(window, cx));
         });
+        let popover_focus = cx.focus_handle();
+        let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
+            viewer.close_zoom_popover(FocusReturn::None, window, cx);
+        });
         self.controls.zoom_popover = Some(ZoomPopover {
             field,
+            focus: popover_focus,
             synced_percent: percent,
             _focus: on_focus,
+            _blur: blur,
         });
         window.focus(&focus, cx);
         cx.notify();
@@ -1449,8 +1677,9 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
-            Panel::Password(_) => ("password", self.password_rows()),
+            Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
@@ -1460,6 +1689,33 @@ impl Viewer {
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
     }
 
+    /// The row of one command: its availability, checked state, shortcut and icon.
+    fn command_item(
+        &self,
+        action: Action,
+        key: &'static str,
+        state: crate::shell::commands::State,
+        pages: Targets,
+        cx: &App,
+    ) -> ui::MenuItem<Choice> {
+        let item = ui::MenuItem::new(
+            Choice::Command {
+                action,
+                target: state.target,
+                pages: Some(pages),
+            },
+            text(cx, key),
+        )
+        .disabled(!state.enabled)
+        .shortcut(action.hint())
+        .icon(shell::menu_icons::icon(action));
+        if state.selected {
+            item.checked(true)
+        } else {
+            item
+        }
+    }
+
     fn command_entries(
         &self,
         candidates: &[Action],
@@ -1467,7 +1723,7 @@ impl Viewer {
         cx: &App,
     ) -> Vec<ui::MenuEntry<Choice>> {
         let pages = self.page_targets();
-        let show_disabled = candidates == ANNOTATE_MENU;
+        let show_disabled = candidates == ANNOTATE_MENU || candidates == SCAN_OCR_MENU;
         candidates
             .iter()
             .copied()
@@ -1483,27 +1739,15 @@ impl Viewer {
                     Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
                     _ => action.descriptor().1,
                 };
-                let mut item = ui::MenuItem::new(
-                    Choice::Command {
-                        action,
-                        target: state.target,
-                        pages: Some(pages.clone()),
-                    },
-                    text(cx, key),
+                Some(
+                    self.command_item(action, key, state, pages.clone(), cx)
+                        .into(),
                 )
-                .disabled(!state.enabled)
-                .shortcut(action.hint())
-                .icon(shell::menu_icons::icon(action));
-                if state.selected {
-                    item = item.checked(true);
-                }
-                Some(item.into())
             })
             .collect()
     }
 
-    /// A toolbar dropdown (Stable's save split, zoom and task menus): `candidates` that can run
-    /// now, under the control `trigger` (its toolbar id), else at the pointer, named `label`.
+    /// A toolbar dropdown named `label`, under `trigger` (its toolbar id) or at the pointer.
     pub(super) fn open_command_menu(
         &mut self,
         candidates: &[Action],
@@ -1587,7 +1831,7 @@ impl Viewer {
     /// into the password dialog's field when open, else pastes an image into
     /// the document.
     pub(crate) fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_paste(cx) {
+        if self.password_paste(window, cx) {
             return;
         }
         self.platform(Action::PasteImage, window, cx);
@@ -1811,9 +2055,15 @@ impl Viewer {
                 } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
-                    && document.text.select_all()
                 {
-                    self.input("select-all", json!({}));
+                    let selected = if matches!(document.source, Source::Pdf(_)) {
+                        document.text.select_all_document(document.pages.len())
+                    } else {
+                        document.text.select_all()
+                    };
+                    if selected {
+                        self.input("select-all", json!({}));
+                    }
                 }
             }
             Find => self.focus_search(window, cx),
@@ -1870,12 +2120,7 @@ impl Viewer {
                 self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
             }
             Copy => {
-                if let Some(document) = &self.document {
-                    let text = document.text.copy_text();
-                    if !text.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
+                self.copy_selection(false, cx);
             }
             CopyPath => {
                 // GPUI's write has no result. Confirm the clipboard contains the requested path.
@@ -1929,6 +2174,10 @@ impl Viewer {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
+            }
+            EqualizePageSizes => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.equalize_open(targets, window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
@@ -2021,17 +2270,7 @@ impl Viewer {
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Updates => {
-                if let Some(command) = update::Command::ALL.get(index)
-                    && !(*command == update::Command::Cancel && update::held(cx))
-                {
-                    update::perform(*command, cx);
-                } else {
-                    // Cancel a held restart just like Escape, returning
-                    // focus to the editor whose work prevented the restart.
-                    self.dismiss(window, cx);
-                }
-            }
+            Panel::Updates { .. } | Panel::PrintConfirm { .. } => {}
             Panel::ClearRecent => {
                 self.dismiss(window, cx);
                 if index == 1 {
@@ -2039,20 +2278,8 @@ impl Viewer {
                 }
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
-            Panel::PrintConfirm { queues, .. } => {
-                if index == 0 || index > queues.len().max(1) {
-                    self.dismiss(window, cx);
-                } else if let Some(Dialog {
-                    panel: Panel::PrintConfirm { prepared, queues },
-                    previous,
-                    ..
-                }) = self.controls.dialog.take()
-                {
-                    window.focus(&previous, cx);
-                    self.deliver_print(*prepared, queues.get(index - 1).cloned(), window, cx);
-                }
-            }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2120,11 +2347,38 @@ impl Viewer {
         }
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
-                Panel::Updates => update::Command::ALL.len() + 1,
+                Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent => 2,
-                Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
+                Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
+                Panel::Equalize(_) => {
+                    if key == "escape" && !m.modified() && !event.is_held {
+                        let running = matches!(
+                            self.controls.dialog.as_ref().map(|d| &d.panel),
+                            Some(Panel::Equalize(eq)) if eq.is_running()
+                        );
+                        if running {
+                            if let Some(Dialog {
+                                panel: Panel::Equalize(eq),
+                                ..
+                            }) = &mut self.controls.dialog
+                            {
+                                eq.stop();
+                            }
+                            cx.notify();
+                        } else {
+                            self.dismiss(window, cx);
+                        }
+                    } else if key == "tab" && !m.control && !m.platform && !m.alt {
+                        if m.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                    return true;
+                }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
@@ -2143,6 +2397,7 @@ impl Viewer {
                         (selected + 1) % len
                     };
                     dialog.scroll.scroll_to_item(dialog.selected);
+                    window.focus(&dialog.focus, cx);
                     cx.notify();
                 }
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
@@ -2177,6 +2432,170 @@ impl Viewer {
             }
         }
         false
+    }
+
+    fn updates_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if m.control || m.platform || m.alt {
+            return true;
+        }
+        let presentation = update::dialog_presentation(cx);
+        let enabled_indices: Vec<usize> = presentation
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.disabled)
+            .map(|(index, _)| index)
+            .collect();
+        let current_action = match self.controls.dialog.as_ref().map(|d| &d.panel) {
+            Some(Panel::Updates { selected }) => *selected,
+            _ => return true,
+        };
+        let current_index = current_action.and_then(|action| {
+            presentation
+                .actions
+                .iter()
+                .position(|item| item.action == action && !item.disabled)
+        });
+        match key {
+            "escape" if !event.is_held => {
+                self.dismiss(window, cx);
+            }
+            "tab" | "left" | "right" => {
+                if !enabled_indices.is_empty() {
+                    let back = key == "left" || (key == "tab" && m.shift);
+                    let pos = current_index
+                        .and_then(|idx| enabled_indices.iter().position(|i| *i == idx));
+                    let next_pos = match (pos, back) {
+                        (None, false) => 0,
+                        (None, true) => enabled_indices.len() - 1,
+                        (Some(at), false) => (at + 1) % enabled_indices.len(),
+                        (Some(at), true) => {
+                            (at + enabled_indices.len() - 1) % enabled_indices.len()
+                        }
+                    };
+                    let next_action = presentation.actions[enabled_indices[next_pos]].action;
+                    if let Some(Dialog {
+                        panel: Panel::Updates { selected },
+                        ..
+                    }) = &mut self.controls.dialog
+                    {
+                        *selected = Some(next_action);
+                    }
+                    cx.notify();
+                }
+            }
+            "enter" if !event.is_held => {
+                let target = match (current_action, current_index) {
+                    (_, Some(idx)) => Some(presentation.actions[idx].action),
+                    (None, None) => presentation
+                        .actions
+                        .iter()
+                        .find(|item| {
+                            item.role == update::DialogButtonRole::Primary && !item.disabled
+                        })
+                        .map(|item| item.action),
+                    // Previously focused action vanished on phase change: do not auto-consent.
+                    (Some(_), None) => None,
+                };
+                if let Some(action) = target {
+                    self.perform_updates_action(action, window, cx);
+                }
+            }
+            "space" if !event.is_held => {
+                if let Some(idx) = current_index {
+                    let action = presentation.actions[idx].action;
+                    self.perform_updates_action(action, window, cx);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn print_confirm_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if m.control || m.platform || m.alt {
+            return true;
+        }
+        let Some(Dialog {
+            panel:
+                Panel::PrintConfirm {
+                    queues,
+                    chosen,
+                    footer_selected,
+                    ..
+                },
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return true;
+        };
+        let queue_len = queues.len();
+        match key {
+            "escape" if !event.is_held => {
+                self.dismiss(window, cx);
+            }
+            "up" | "down" if queue_len > 0 => {
+                let back = key == "up";
+                *chosen = if back {
+                    (*chosen + queue_len - 1) % queue_len
+                } else {
+                    (*chosen + 1) % queue_len
+                };
+                *footer_selected = None;
+                cx.notify();
+            }
+            "tab" | "left" | "right" => {
+                let back = key == "left" || (key == "tab" && m.shift);
+                *footer_selected = if queue_len > 0 && key == "tab" {
+                    match (*footer_selected, back) {
+                        (None, false) => Some(0),
+                        (Some(0), false) => Some(1),
+                        (Some(1), false) => None,
+                        (None, true) => Some(1),
+                        (Some(1), true) => Some(0),
+                        (Some(0), true) => None,
+                        _ => None,
+                    }
+                } else {
+                    match (*footer_selected, back) {
+                        (None, false) => Some(0),
+                        (None, true) => Some(1),
+                        (Some(0), _) => Some(1),
+                        (Some(1), _) => Some(0),
+                        _ => Some(0),
+                    }
+                };
+                cx.notify();
+            }
+            "enter" if !event.is_held => {
+                if *footer_selected == Some(0) {
+                    self.dismiss(window, cx);
+                } else {
+                    self.submit_print_confirm(window, cx);
+                }
+            }
+            "space" if !event.is_held => match *footer_selected {
+                Some(0) => self.dismiss(window, cx),
+                Some(1) => self.submit_print_confirm(window, cx),
+                _ => {}
+            },
+            _ => {}
+        }
+        true
     }
 }
 
@@ -2214,8 +2633,7 @@ fn menu_rows(
             } => {
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
-                    let icon = Action::from_gpui_action(action.as_ref())
-                        .map_or("", shell::menu_icons::icon);
+                    let icon = shell::menu_icons::os_action(os_action);
                     (Choice::Dispatch(Dispatch(action)), shortcut, icon)
                 } else {
                     match Action::from_gpui_action(action.as_ref()) {
@@ -2228,7 +2646,10 @@ fn menu_rows(
                             command.hint(),
                             shell::menu_icons::icon(command),
                         ),
-                        None => (Choice::Dispatch(Dispatch(action)), String::new(), ""),
+                        None => {
+                            let icon = shell::menu_icons::gpui_action(action.as_ref());
+                            (Choice::Dispatch(Dispatch(action)), String::new(), icon)
+                        }
                     }
                 };
                 let mut row = ui::MenuItem::new(choice, name)
@@ -2357,10 +2778,16 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         };
         let note = control("annotations.createNotes");
         assert_eq!(note["description"], text(cx, "annotations.placeHint"));
-        assert_eq!(note["selected"], true);
-        for button in ["zoom.handTool", "zoom.textSelect", "mobile.annotate"] {
-            assert_eq!(control(button)["selected"], false);
+        assert_eq!(note["toggled"], "True");
+        assert!(note["selected"].is_null());
+        for button in ["zoom.handTool", "zoom.textSelect"] {
+            let state = control(button);
+            assert_eq!(state["toggled"], "False", "{button} must be off");
+            assert!(state["selected"].is_null());
         }
+        let annotate = control("mobile.annotate");
+        assert_eq!(annotate["toggled"], "False");
+        assert!(annotate["selected"].is_null());
     });
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -44,6 +44,8 @@ export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, y
 
 export type Event = { "type": "progress", completed: number, total: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
+export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, };
+
 export type ExportFile = { suffix: string, offset: number, length: number, };
 
 export type ExportFormat = "jpeg" | "png" | "tiff" | "multipage-tiff" | "zip";
@@ -52,7 +54,7 @@ export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNu
 
 export type ExportPageSize = { widthPts: number, heightPts: number, };
 
-export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportPageSize>, };
+export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportPageSize>, dpiClamped?: ExportDpiLimit, };
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 

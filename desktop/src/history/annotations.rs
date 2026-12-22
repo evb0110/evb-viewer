@@ -14,7 +14,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -49,6 +49,11 @@ pub struct Entity {
     /// A shape the writer created without an object reference yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub materialized: bool,
+    /// Shared base64 bytes for an unsaved placed raster image, kept outside
+    /// `fields` so undo/redo snapshots share one `Arc<str>` by reference and
+    /// command byte accounting does not evict prior undo history.
+    #[serde(skip)]
+    pub image_data: Option<Arc<str>>,
     /// The kind's own fields, as the TypeScript entity names them.
     #[serde(flatten)]
     pub fields: Map<String, Value>,
@@ -57,13 +62,51 @@ pub struct Entity {
 const NOT_AUTHORED: [&str; 4] = ["kind", "pageIndex", "deleted", "author"];
 
 impl Entity {
+    /// Moves an inline `fields.image.dataBase64` payload into the shared
+    /// `image_data` handle so cloning and command byte estimation never copy or
+    /// charge the raster blob.
+    pub fn detach_image_data(&mut self) {
+        let Some(image) = self.fields.get_mut("image").and_then(Value::as_object_mut) else {
+            return;
+        };
+        if let Some(Value::String(data)) = image.remove("dataBase64") {
+            self.image_data = Some(Arc::from(data));
+        }
+    }
+
+    /// Returns the base64 raster bytes for an unsaved placed image, whether
+    /// held in the shared `image_data` handle or inline in `fields.image`.
+    pub fn image_data_base64(&self) -> Option<&str> {
+        self.image_data.as_deref().or_else(|| {
+            self.fields
+                .get("image")
+                .and_then(|image| image.get("dataBase64"))
+                .and_then(Value::as_str)
+        })
+    }
+
+    /// Copies the shared `image_data` handle back into `fields.image.dataBase64`
+    /// when encoding a portable on-disk draft.
+    pub fn materialize_image_data(&mut self) {
+        let Some(data) = self.image_data.as_deref() else {
+            return;
+        };
+        if let Some(image) = self.fields.get_mut("image").and_then(Value::as_object_mut) {
+            image.insert("dataBase64".into(), Value::String(data.to_owned()));
+        }
+    }
+
     /// The imported FreeText appearance belongs to the values it came
     /// with. Removing it in the command lets Undo restore it with them.
     fn patch(&mut self, fields: Map<String, Value>) {
         if self.kind == Kind::TextBox && !fields.is_empty() {
             self.fields.remove("recoveryData");
         }
+        if fields.contains_key("image") {
+            self.image_data = None;
+        }
         self.fields.extend(fields);
+        self.detach_image_data();
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -318,6 +361,14 @@ fn estimate_changes(changes: &[Change]) -> u64 {
         .sum::<u64>()
 }
 
+fn same_image_data(a: &Option<Arc<str>>, b: &Option<Arc<str>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Undo and Redo replay only the fields the command changed; every other field keeps its live value.
 fn replay_onto(live: Option<&Entity>, change: &Change, undo: bool) -> Option<Entity> {
     let target = if undo { &change.before } else { &change.after };
@@ -343,7 +394,16 @@ fn replay_onto(live: Option<&Entity>, change: &Change, undo: bool) -> Option<Ent
             }
         }
     }
-    Some(Entity::from_record(merged))
+    let mut replayed = Entity::from_record(merged);
+    replayed.image_data = if same_image_data(&before.image_data, &after.image_data) {
+        live.image_data.clone()
+    } else if undo {
+        before.image_data.clone()
+    } else {
+        after.image_data.clone()
+    };
+    replayed.detach_image_data();
+    Some(replayed)
 }
 
 /// A re-read reads bytes that hold no unsaved edit: a field still at the working baseline takes the
@@ -371,6 +431,7 @@ fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) ->
         unchanged.insert("selectedText".into());
     }
     unchanged.extend(["replies".to_owned(), "recoveryData".to_owned()]);
+    let image_unchanged = unchanged.contains("image");
     let mut merged = current.record();
     let read = parsed.record();
     for key in unchanged {
@@ -384,6 +445,12 @@ fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) ->
         }
     }
     let mut merged = Entity::from_record(merged);
+    merged.image_data = if image_unchanged {
+        parsed.image_data.clone()
+    } else {
+        current.image_data.clone()
+    };
+    merged.detach_image_data();
     if merged.kind == Kind::TextBox && merged.fingerprint() != parsed.fingerprint() {
         merged.fields.remove("recoveryData");
     }
@@ -499,7 +566,8 @@ impl AnnotationStore {
     }
 
     /// Takes an entity from outside history, such as a recovered draft.
-    pub fn import(&mut self, entity: Entity, preserve_saved_baseline: bool) {
+    pub fn import(&mut self, mut entity: Entity, preserve_saved_baseline: bool) {
+        entity.detach_image_data();
         let update_saved = entity.persisted_revision >= 0 && !preserve_saved_baseline;
         let was_clean = update_saved && !self.has_changes_since_saved_baseline();
         if self
@@ -534,13 +602,14 @@ impl AnnotationStore {
         self.saved.retain(|id, _| self.entities.contains_key(id));
     }
 
-    pub fn create(&mut self, entity: Entity) -> Result<AnnotationCommand, Error> {
+    pub fn create(&mut self, mut entity: Entity) -> Result<AnnotationCommand, Error> {
         if self.entities.contains_key(entity.id()) {
             return Err(Error::Duplicate(entity.id().to_owned()));
         }
         if entity.revision != 0 || entity.persisted_revision != -1 {
             return Err(Error::NotNew);
         }
+        entity.detach_image_data();
         Ok(self.commit(vec![Change {
             id: entity.id().to_owned(),
             before: None,
@@ -933,7 +1002,8 @@ impl AnnotationStore {
             read_revision,
             ..PageState::default()
         };
-        for entity in parsed {
+        for mut entity in parsed {
+            entity.detach_image_data();
             let id = entity.id().to_owned();
             // Revisions only grow, so a Save frontier taken before can never claim the new state.
             let revision = self.entities.get(&id).map_or(0, |live| live.revision + 1);
@@ -980,6 +1050,7 @@ impl AnnotationStore {
         let mut fingerprint_buckets: Option<HashMap<String, BTreeSet<String>>> = None;
         let mut parsed_by_id: Vec<(String, Entity)> = Vec::with_capacity(parsed.len());
         for mut entity in parsed {
+            entity.detach_image_data();
             let mut id = entity.id().to_owned();
             if !scoped.is_empty() && !self.entities.contains_key(&id) {
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {

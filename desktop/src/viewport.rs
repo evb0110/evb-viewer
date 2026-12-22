@@ -16,6 +16,7 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
+pub(crate) mod chrome;
 mod comments;
 mod context_menu;
 mod controls;
@@ -27,10 +28,12 @@ mod health;
 mod input;
 mod pages;
 mod reader;
+mod results;
 mod review;
 mod scan;
 mod scrollbar;
 mod styles;
+pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
@@ -411,7 +414,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -423,8 +426,8 @@ impl Opened {
                         Ok((component, fact))
                     })
                     .collect::<Result<_, Error>>()?;
-                view.outline = Arc::new(opened.outline);
-                (Some(view), pages, None, opened.session)
+                view.outline = opened.outline.map(Arc::new);
+                (Some(view), pages, Arc::from([]), None, opened.session)
             } else {
                 // Single owner for opening geometry: read exact page sizes,
                 // catalog (/OpenAction, /PageLabels), and start the view
@@ -438,18 +441,25 @@ impl Opened {
                     (sizes, catalog.join().ok().flatten(), session.join().ok())
                 });
                 let sizes = sizes?;
+                let viewport_pages: Arc<[u32]> = sizes
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, page)| page.has_viewport.then_some(idx as u32))
+                    .collect();
                 let pages = page_boxes_from_sizes(&sizes);
                 let session = match session {
                     Some(result) => result?,
                     None => Session::open(path.clone(), revision.clone())?,
                 };
-                (None, pages, catalog, session)
+                (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
             readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
+                viewport_pages,
                 catalog,
                 djvu,
                 session,
@@ -669,6 +679,8 @@ pub struct Viewer {
     /// medium reading speeds at 0 blurred pages and prevents mode flip-flopping.
     fast_motion_tracker: FastMotionTracker,
     hand: bool,
+    #[cfg(test)]
+    render_count: Rc<Cell<usize>>,
     drag: Option<Drag>,
     /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
     link_tab_press: Option<(
@@ -705,7 +717,6 @@ pub struct Viewer {
     busy_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
-    search_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
 }
@@ -891,6 +902,8 @@ impl Viewer {
             fast_motion_previews: Vec::new(),
             fast_motion_tracker: FastMotionTracker::default(),
             hand: false,
+            #[cfg(test)]
+            render_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
             thumb_drag_tail: None,
@@ -905,18 +918,18 @@ impl Viewer {
             busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
-            search_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
         };
         viewer.tab.id = tab_id;
+        cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
+            .detach();
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
             viewer.cancel_capture(cx);
-            if let Some(doc) = &mut viewer.document
-                && doc.text.leave_link().is_some()
-            {
-                cx.notify();
+            if let Some(doc) = &mut viewer.document {
+                let _ = doc.text.leave_link();
             }
+            cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, |viewer, window, cx| {
@@ -937,8 +950,10 @@ impl Viewer {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {
                 viewer.set_equalize_widths(equalize);
-                cx.notify();
             }
+            // Any Settings change (theme, language, scale, annotation colours,
+            // equal widths) must invalidate `.cached()` inactive panes too.
+            cx.notify();
         })
         .detach();
         cx.refresh_windows();
@@ -1214,6 +1229,7 @@ impl Viewer {
         } else {
             None
         };
+        self.reset_djvu_banner();
         self.document = Some(Document {
             grant,
             id,
@@ -1722,6 +1738,12 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
+    fn viewport_pages(&self) -> &[u32] {
+        self.document
+            .as_ref()
+            .map_or(&[], |document| document.reader.viewport_pages())
+    }
+
     fn layout_identity(&self) -> (u64, u64) {
         self.document
             .as_ref()
@@ -1937,7 +1959,9 @@ impl Viewer {
         }
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            self.tab.history.explicit_jump(key, live, count);
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
         }
         self.page = page.clamp(1, count);
         let anchor = Anchor {
@@ -2236,7 +2260,12 @@ impl Viewer {
         self.release_text(event.position, cx);
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
         if self.accepts_input() && self.scan_key(event, window, cx) {
             cx.stop_propagation();
@@ -3873,7 +3902,7 @@ impl Viewer {
                     "bookmarks": metadata.bookmarks.as_deref().map(titles),
                     "labelsDirty": edits.labels_dirty(), "dirty": edits.dirty()})
             }),
-            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
+            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.cursor().cloned()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(cx),
@@ -4020,7 +4049,7 @@ impl Viewer {
     }
 
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
-    /// across opening, search, and scan preview so fast loads never flash.
+    /// across opening, busy work and scan preview so fast loads never flash.
     pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
         let opening_active = application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
@@ -4034,8 +4063,6 @@ impl Viewer {
         self.opening_delay.active(opening_active, cx);
         let busy_active = self.raw_busy_or_saving(cx);
         self.busy_loading.active(busy_active, cx);
-        let searching = self.found().is_some_and(|f| f.searching);
-        self.search_loading.active(searching, cx);
         let scan_pending = self.scan_preview_pending();
         self.scan_loading.active(scan_pending, cx);
     }
@@ -4097,6 +4124,8 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        self.render_count.set(self.render_count.get() + 1);
         self.needs_chrome_sync = false;
         // Dismiss Presenting BEFORE building toolbar, status bar, and opening
         // overlay on the exact frame the visible tiles are ready to paint, so
@@ -4126,20 +4155,18 @@ impl Render for Viewer {
             self.area_armed
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
-        // Fullscreen is Stable's Zen mode: no toolbar and no status bar.
-        let zen = crate::shell::fullscreen(window);
-        let toolbar = (!zen).then(|| self.header(window, cx));
-        let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
+        let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
-        let djvu_banner = self.djvu_banner(cx);
+        let djvu_banner = self.djvu_banner(window, cx);
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
+            self.sidebar_bounds.remove("djvu-banner-dismiss");
         }
         let modal = self.overlay(window, cx);
         let hint = hint_text.map(|hint_text| {
@@ -4148,7 +4175,7 @@ impl Render for Viewer {
                 .role(Role::Status)
                 .aria_label(hint_text.clone())
                 .absolute()
-                .top(px(TOOLBAR + 8.0))
+                .top(px(8.0))
                 .left_0()
                 .right_0()
                 .flex()
@@ -4180,6 +4207,11 @@ impl Render for Viewer {
             .when(reading && conversion.is_none(), |area| {
                 area.track_focus(&self.focus)
             })
+            .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
+                if viewer.review_open() {
+                    viewer.clear_review_selection(false, window, cx);
+                }
+            }))
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -4193,7 +4225,9 @@ impl Render for Viewer {
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .when(!review_stacked, |el| el.h_full())
+            .when(review_stacked, |el| el.w_full())
             .overflow_hidden()
             .when(matches!(self.drag, Some(Drag::Pan(..))), |area| {
                 area.cursor(gpui::CursorStyle::ClosedHand)
@@ -4241,6 +4275,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
+                                viewer.sync_djvu_banner_width(f32::from(bounds.size.width), cx);
                                 let frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
@@ -4310,6 +4345,7 @@ impl Render for Viewer {
                         let viewer = entity.read(cx);
                         if let Some(document) = &viewer.document {
                             viewer.paint_annotations(window, cx);
+                            viewer.paint_review_highlight(window, theme, cx);
                             document.text.paint(window, &viewer.search_marks());
                             viewer.text_pointer(window, &entity);
                             if let Source::Djvu(view) = &document.source {
@@ -4378,6 +4414,7 @@ impl Render for Viewer {
                 .size_full(),
             )
             .children(opening)
+            .children(djvu_banner)
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
@@ -4442,18 +4479,6 @@ impl Render for Viewer {
                     }
                 }
             }))
-            .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
-                viewer.commit_page_editor(controls::FocusReturn::Page, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelPage, window, cx| {
-                viewer.cancel_page_editor(controls::FocusReturn::Button, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CommitZoom, window, cx| {
-                viewer.commit_zoom_custom(window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelZoom, window, cx| {
-                viewer.close_zoom_popover(controls::FocusReturn::Button, window, cx)
-            }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
             }))
@@ -4466,11 +4491,12 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .children(toolbar)
-            .children(djvu_banner)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
                     viewer.move_sidebar_drag(event, cx);
+                }
+                if viewer.review_dragging() {
+                    viewer.move_review_drag(event, cx);
                 }
             }))
             .on_mouse_up(
@@ -4479,12 +4505,16 @@ impl Render for Viewer {
                     if viewer.sidebar_dragging() {
                         viewer.finish_sidebar_drag(cx);
                     }
+                    if viewer.review_dragging() {
+                        viewer.finish_review_drag(cx);
+                    }
                 }),
             )
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
                 None => {
                     let body_entity = cx.entity();
+                    let reading_entity = cx.entity();
                     div()
                         .relative()
                         .flex()
@@ -4495,10 +4525,8 @@ impl Render for Viewer {
                             canvas(
                                 move |bounds: Bounds<Pixels>, _, cx| {
                                     body_entity.update(cx, |viewer, cx| {
-                                        viewer.record_sidebar_pane_width(
-                                            f32::from(bounds.size.width),
-                                            cx,
-                                        );
+                                        let width = f32::from(bounds.size.width);
+                                        viewer.record_sidebar_pane_width(width, cx);
                                     });
                                 },
                                 |_, _, _, _| {},
@@ -4507,25 +4535,232 @@ impl Render for Viewer {
                             .size_full(),
                         )
                         .children(sidebar_docked)
-                        .child(area)
-                        .children(review)
+                        .child(
+                            div()
+                                .id("reading-area")
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .when(review_stacked, |el| el.flex_col())
+                                .when(!review_stacked, |el| el.flex_row())
+                                .child(
+                                    canvas(
+                                        move |bounds: Bounds<Pixels>, _, cx| {
+                                            reading_entity.update(cx, |viewer, cx| {
+                                                viewer.sync_review_pane_width(
+                                                    f32::from(bounds.size.width),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .child(area)
+                                .children(review),
+                        )
                         .children(sidebar_overlay)
                 }
             })
-            .children(status_bar)
             .children(hint)
             .children(modal)
             .children(conversion)
-            .children(
-                (!zen)
-                    .then(|| self.zoom_popover_layer(window, cx))
-                    .flatten(),
-            )
-            .children(self.controls.menu_layer(cx))
+            .children(self.review_menu_layer(cx))
     }
 }
 
 impl Viewer {
+    /// Renders the window's shared toolbar bar, zoom popover, and anchored menu
+    /// layer directly against this `Viewer`'s own `Context<Viewer>` (R17.1).
+    pub(super) fn render_shared_toolbar(
+        &mut self,
+        toolbar_width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        gpui::AnyElement,
+        Option<gpui::AnyElement>,
+        Option<gpui::AnyElement>,
+    ) {
+        if self.controls.take_menu_stale() {
+            self.close_menu(window, cx);
+            self.close_page_editor(controls::FocusReturn::None, window, cx);
+            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+        }
+        self.sync_inline_editors(window, cx);
+        if self.scan_open() && self.shared().is_some() {
+            let bar = self.scan_toolbar_element(window, cx);
+            let menu = self.controls.menu_layer(cx);
+            return (bar, None, menu);
+        }
+        let bar = self.header(toolbar_width, window, cx);
+        let zoom_popover = self.zoom_popover_layer(window, cx);
+        let menu = self.controls.menu_layer(cx);
+        (bar, zoom_popover, menu)
+    }
+
+    /// Whether the shared toolbar has fixed height and no open deferred overlay,
+    /// so `WorkspaceWindow` can cache it across inactive-pane notifications.
+    pub(crate) fn toolbar_cacheable(&self, cx: &gpui::App) -> bool {
+        !self.scan_open()
+            && !self.controls.menu_open(cx)
+            && self.controls.zoom_popover_field().is_none()
+    }
+
+    /// Cancels transient toolbar state (half-typed page/zoom inputs and open
+    /// menus) without committing when switching active pane or tab (R17.1).
+    pub(super) fn cancel_toolbar_transients(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_page_editor(controls::FocusReturn::None, window, cx);
+        self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+        self.close_menu(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count(&self) -> usize {
+        self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_for_test(&self) -> usize {
+        self.page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
+        self.scroll.top = (self.scroll.top + dy).max(0.0);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_scale_for_test(&self) -> f64 {
+        self.scale(self.viewport)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn button_bounds_for_test(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.buttons
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, rect)| *rect)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_page_editor_and_type_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.open_page_editor(window, cx);
+        if let Some(field) = self.controls.page_editor_field().cloned() {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, text, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_editor_open_for_test(&self) -> bool {
+        self.controls.page_editor_field().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_zoom_popover_and_type_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.open_zoom_popover(window, cx);
+        if let Some(field) = self.controls.zoom_popover_field().cloned() {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, text, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_popover_open_for_test(&self) -> bool {
+        self.controls.zoom_popover_field().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scan_open_for_test(&self) -> bool {
+        self.scan_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mount_selectable_text_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = &mut self.document {
+            let place = doc.text.placement(1);
+            doc.text = crate::selection::tests::linked_page(serde_json::json!([]));
+            if let Some(place) = place {
+                doc.text.place(std::iter::once(place));
+            }
+            doc.text.select_all();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_text_for_test(&self) -> String {
+        self.document
+            .as_ref()
+            .map(|doc| doc.text.copy_text())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn equalize_widths_for_test(&self) -> bool {
+        self.equalize_widths
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_edits_count_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .map_or(0, |edits| edits.live().count())
+    }
+
+    /// Queues and completes pending visible page tiles through the real
+    /// `Tiles::next_request` -> `Viewer::reply` pipeline so tests can prove an
+    /// inactive `.cached()` pane repaints on finished page renders.
+    #[cfg(test)]
+    pub(crate) fn deliver_pending_tiles_for_test(&mut self, cx: &mut Context<Self>) -> usize {
+        let mut delivered = 0;
+        loop {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(doc_id) = self.document.as_mut().and_then(|doc| {
+                doc.tiles.next_request(next_id, &self.ledger)?;
+                Some(doc.id)
+            }) else {
+                break;
+            };
+            self.tile_request_id = next_id;
+            let tile = crate::engine::Tile {
+                generation: next_id,
+                width: 4,
+                height: 4,
+                pixels: vec![0xff; 4 * 4 * 4],
+                reused: false,
+            };
+            self.reply(doc_id, None, Ok(Reply::Tile(tile)), None, cx);
+            delivered += 1;
+        }
+        delivered
+    }
     /// Collect all notices this viewer wants in the window's toast stack (W15).
     pub(crate) fn collect_toasts(
         &self,
@@ -4546,8 +4781,14 @@ impl Viewer {
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
+        if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
+            items.push(equalize);
+        }
         if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
             items.push(print_warning);
+        }
+        if let Some(review) = self.review_toast(tab_id, viewer, cx) {
+            items.push(review);
         }
         items
     }
@@ -5992,6 +6233,7 @@ mod tests {
             ("failed", None, TextStatus::Unavailable, "unavailable"),
         ];
 
+        cx.simulate_accessibility_activation();
         for (label, payload, expected_status, expected_tag) in cases {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -6035,7 +6277,8 @@ mod tests {
                 cx.debug_bounds("document-status").is_none(),
                 "{label}: text-status badge must not be painted"
             );
-            if let Some(tree) = cx.update(|window, _| window.debug_a11y_tree_json()) {
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            {
                 for forbidden in [
                     "No selectable text",
                     "Partial text",
