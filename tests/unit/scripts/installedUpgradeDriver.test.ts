@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import {
     cancelFailedRestart,
     installStagedUpdate,
+    installStagedUpdateWithDirtySave,
     SETTINGS_UPDATES_ACTION,
     stageSuccessor,
+    type TA11yProbe,
 } from '@scripts/release/rehearsal/installedUpgrade';
 import type { TInstalledReader } from '@scripts/release/rehearsal/installedReader';
 import { PRIVATE_FEED_ROUTES } from '@scripts/release/rehearsal/privateFeedRoutes';
@@ -404,5 +407,218 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         const upgradeSrc = readFileSync('scripts/release/rehearsal/installedUpgrade.ts', 'utf8');
         expect(upgradeSrc).toContain('publishedNextTags: [candidate.tag, successor.tag]');
         expect(upgradeSrc).toContain('assert.equal(fallback.release.tag, candidate.tag)');
+    });
+
+    it('invokes Save changes by role and label inside ConfirmClose (never by key order) and verifies saved PDF without Held', async () => {
+        const dir = await createTestTemporaryDirectory('evb-dirty-save-restart-');
+        const sourceFile = join(dir, 'claim.pdf');
+        const writePdfWithNotes = async (notes: ReadonlyArray<{ id: string; text: string }>) => {
+            const pdf = await PDFDocument.create();
+            const page = pdf.addPage([612, 792]);
+            if (notes.length > 0) {
+                const refs = notes.map((entry) =>
+                    pdf.context.register(
+                        pdf.context.obj({
+                            Type: PDFName.of('Annot'),
+                            Subtype: PDFName.of('Text'),
+                            Rect: [40, 700, 64, 724],
+                            NM: PDFString.of(entry.id),
+                            Contents: PDFString.of(entry.text),
+                        }),
+                    ),
+                );
+                page.node.set(PDFName.of('Annots'), pdf.context.obj(refs));
+            }
+            writeFileSync(sourceFile, await pdf.save());
+        };
+        await writePdfWithNotes([{ id: 'note-1', text: '2 2 3' }]);
+        const beforeHash = createHash('sha256').update(readFileSync(sourceFile)).digest('hex');
+
+        let phase: 'idle' | 'confirm-close' | 'reopening' | 'exited' = 'idle';
+        const keyLog: string[] = [];
+        const pressedLabels: string[] = [];
+        const reader = {
+            profile: join(dir, 'profile'),
+            stage: join(dir, 'stage'),
+            keys: async (...names: string[]) => {
+                keyLog.push(...names);
+                if (names.includes('enter')) {
+                    phase = 'confirm-close';
+                }
+                return 4242;
+            },
+        } as unknown as TInstalledReader;
+
+        let inspectAfterSave = 0;
+        const probe: TA11yProbe = async (pid, mode) => {
+            if (phase === 'exited') {
+                return { pid, alive: false, dialogs: [], updaterTexts: [], invoked: false, invokedButton: null, error: null };
+            }
+            if (phase === 'reopening') {
+                inspectAfterSave += 1;
+                if (inspectAfterSave >= 2) {
+                    phase = 'exited';
+                    return { pid, alive: false, dialogs: [], updaterTexts: [], invoked: false, invokedButton: null, error: null };
+                }
+                return {
+                    pid,
+                    alive: true,
+                    dialogs: [],
+                    updaterTexts: ['Restarting to update...'],
+                    invoked: false,
+                    invokedButton: null,
+                    error: null,
+                };
+            }
+            // Intentionally place Discard changes BEFORE Save changes to prove button selection
+            // never relies on positional key order and never hits Discard changes.
+            const dialogs = [
+                {
+                    role: 'ControlType.Window',
+                    name: 'Close window with unsaved changes?',
+                    buttons: [
+                        { role: 'ControlType.Button', name: 'Discard changes', enabled: true },
+                        { role: 'ControlType.Button', name: 'Cancel', enabled: true },
+                        { role: 'ControlType.Button', name: 'Save changes', enabled: true },
+                    ],
+                },
+            ];
+            if (mode === 'press-save') {
+                pressedLabels.push('Save changes');
+                await writePdfWithNotes([
+                    { id: 'note-1', text: '2 2 3' },
+                    { id: 'note-2', text: '4' },
+                ]);
+                phase = 'reopening';
+                return {
+                    pid,
+                    alive: true,
+                    dialogs,
+                    updaterTexts: ['Preparing update...'],
+                    invoked: true,
+                    invokedButton: 'Save changes',
+                    error: null,
+                };
+            }
+            return {
+                pid,
+                alive: true,
+                dialogs,
+                updaterTexts: ['Preparing update...'],
+                invoked: false,
+                invokedButton: null,
+                error: null,
+            };
+        };
+
+        await installStagedUpdateWithDirtySave(reader, {
+            platform: 'win32',
+            pid: 4242,
+            file: sourceFile,
+            beforeFingerprint: beforeHash,
+            expectedNotes: [
+                { annotation: 'note-1', kind: 'note', text: '2 2 3' },
+                { annotation: 'note-2', kind: 'note', text: '4' },
+            ],
+            probe,
+            timeoutMs: 5_000,
+        });
+
+        expect(pressedLabels).toEqual(['Save changes']);
+        expect(keyLog).not.toContain('down');
+    });
+
+    it('fails immediately and logs dialog and updater state if Held appears after Save changes', async () => {
+        const dir = await createTestTemporaryDirectory('evb-dirty-save-held-');
+        const sourceFile = join(dir, 'claim.pdf');
+        writeFileSync(sourceFile, '%PDF-1.4\n');
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            let saved = false;
+            const reader = {
+                profile: join(dir, 'profile'),
+                stage: join(dir, 'stage'),
+                keys: async () => 4242,
+            } as unknown as TInstalledReader;
+
+            const probe: TA11yProbe = async (pid, mode) => {
+                if (saved) {
+                    return {
+                        pid,
+                        alive: true,
+                        dialogs: [
+                            { role: 'AXGroup:AXDialog', name: 'Updates', buttons: [{ role: 'AXButton', name: 'Cancel', enabled: true }] },
+                        ],
+                        updaterTexts: [
+                            'Restart postponed',
+                            'EVB Viewer stayed open because some open work could not be saved. Save your documents, then restart to update.',
+                        ],
+                        invoked: false,
+                        invokedButton: null,
+                        error: null,
+                    };
+                }
+                const dialogs = [
+                    {
+                        role: 'AXGroup:AXDialog',
+                        name: 'Close window with unsaved changes?',
+                        buttons: [
+                            { role: 'AXButton', name: 'Cancel', enabled: true },
+                            { role: 'AXButton', name: 'Save changes', enabled: true },
+                            { role: 'AXButton', name: 'Discard changes', enabled: true },
+                        ],
+                    },
+                ];
+                if (mode === 'press-save') {
+                    saved = true;
+                    return {
+                        pid,
+                        alive: true,
+                        dialogs,
+                        updaterTexts: ['Preparing update...'],
+                        invoked: true,
+                        invokedButton: 'Save changes',
+                        error: null,
+                    };
+                }
+                return {
+                    pid,
+                    alive: true,
+                    dialogs,
+                    updaterTexts: ['Preparing update...'],
+                    invoked: false,
+                    invokedButton: null,
+                    error: null,
+                };
+            };
+
+            await expect(
+                installStagedUpdateWithDirtySave(reader, {
+                    platform: 'darwin',
+                    pid: 4242,
+                    file: sourceFile,
+                    beforeFingerprint: 'before',
+                    expectedNotes: [],
+                    probe,
+                    timeoutMs: 3_000,
+                }),
+            ).rejects.toThrow(/Updater entered Held state/u);
+
+            const logged = errSpy.mock.calls.map((args) => args.join(' ')).join('\n');
+            expect(logged).toContain('Dirty-tab update restart failure diagnostics:');
+            expect(logged).toContain('EVB Viewer stayed open');
+            expect(logged).toContain('Updates');
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+
+    it('keeps composing-note cancelFailedRestart and exercises dirty-tab save-and-restart on direct platforms', () => {
+        const upgradeSrc = readFileSync('scripts/release/rehearsal/installedUpgrade.ts', 'utf8');
+        expect(upgradeSrc).toContain('cancelFailedRestart(reader, source, firstText, note.annotation)');
+        expect(upgradeSrc).toContain('installStagedUpdateWithDirtySave(reader, {');
+        expect(upgradeSrc).not.toMatch(
+            /if \(direct\) \{\s*reader\.start\(source\);\s*await opened\(reader, candidate\.version, source\);\s*await reader\.keys\('close'\);/u,
+        );
     });
 });

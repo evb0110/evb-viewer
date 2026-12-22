@@ -33,5 +33,13 @@ pixels to device pixels via `to_device_pixels(scale_factor)` before writing
 `WM_SIZE_HINTS.min_size`, matching `params.bounds` and preventing HiDPI X11
 displays from shrinking windows below their logical minimum size.
 
+**Pinch scale (EVB Viewer).** Both clients send each pinch update as the change relative to the
+previous scale, not the difference of the two, so the app's product of `1 + delta` follows the
+gesture and returns to its start. Run the command above with the filter `pinch_tests`.
+
+**X11 text aliases (EVB Viewer).** `src/linux/x11/clipboard.rs` serves the two
+`text/plain;charset=utf-8` targets it advertises from the stored `UTF8_STRING`. Run the command
+above with the filter `served_format_tests`.
+
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

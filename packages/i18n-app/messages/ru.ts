@@ -1580,6 +1580,7 @@ export default {
         agentAssistant: {
             disabledMessage: 'Включите EVB Assistant в настройках, чтобы пользоваться чатом ассистента.',
             contextUnavailable: 'Не удалось восстановить контекст этого чата в Claude. Начните новый чат, чтобы продолжить.',
+            nodeMissing: 'Для работы {provider} нужен Node.js. Установите Node.js или добавьте его в PATH, затем перезапустите EVB Viewer.',
             codexMissing: 'Codex не найден. Установите Codex на этом компьютере или укажите исполняемый файл в настройках.',
             invalidExecutable: '{provider} не распознан как поддерживаемая программа. Проверьте исполняемый файл в настройках.',
             claudeMissing:

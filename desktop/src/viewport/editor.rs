@@ -597,7 +597,8 @@ impl Viewer {
                 color,
                 opacity,
             ),
-            _ => Err(Error::new("selection", "")),
+            [] => Err(Error::new("selection-empty", "")),
+            _ => Err(Error::new("selection-spans-pages", "")),
         };
         cx.notify();
         match result {
@@ -608,9 +609,12 @@ impl Viewer {
                 self.record(json!({"event":"highlight","subtype":subtype}));
                 return Some(id);
             }
-            Err(error) if error.code == "selection" => self
+            Err(error) if error.code == "selection-spans-pages" => self
                 .editor
                 .feedback_key("errors.annotation.selectionSpansPages"),
+            Err(error) if error.code == "selection-empty" => {
+                self.editor.feedback_key("errors.annotation.create")
+            }
             Err(error) => self.editor.feedback(error.message),
         }
         None

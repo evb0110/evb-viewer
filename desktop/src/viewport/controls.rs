@@ -345,35 +345,62 @@ impl Choice {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestartState {
+    Ready,
+    Reopening,
+    Busy,
+}
+
+impl RestartState {
+    pub(crate) fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Busy, _) | (_, Self::Busy) => Self::Busy,
+            (Self::Reopening, _) | (_, Self::Reopening) => Self::Reopening,
+            (Self::Ready, Self::Ready) => Self::Ready,
+        }
+    }
+}
+
 impl Viewer {
-    pub(crate) fn can_restart(&self, cx: &App) -> bool {
-        !matches!(self.status, Status::Opening)
-            && !self.reopening()
-            && !self.controls.picker
-            && self.controls.closing.is_none()
-            && !self.editor.busy()
-            && !self.editor.composing()
-            && self.editor.image.is_none()
-            && !self.exporting()
-            && !self.converting()
-            && !self.combine_running()
-            && !matches!(self.capture, super::capture::Capture::Copying)
-            && !self.review_applying()
-            && self
+    pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
+        let busy = (!self.reopening() && matches!(self.status, Status::Opening))
+            || self.controls.picker
+            || self.controls.closing.is_some()
+            || self.editor.busy()
+            || self.editor.composing()
+            || self.editor.image.is_some()
+            || self.exporting()
+            || self.converting()
+            || self.combine_running()
+            || matches!(self.capture, super::capture::Capture::Copying)
+            || self.review_applying()
+            || self
                 .controls
                 .dialog
                 .as_ref()
-                .is_none_or(|dialog| matches!(dialog.panel, Panel::Updates))
-            && self.owner().is_none_or(|shared| {
+                .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates))
+            || self.owner().is_some_and(|shared| {
                 let doc = shared.read(cx);
-                !doc.saving
-                    && !doc.paging
-                    && !doc.correcting
-                    && !doc.ocr.active()
-                    && doc.scan.detecting.is_none()
-                    && doc.scan.run.is_none()
+                doc.saving
+                    || doc.paging
+                    || doc.correcting
+                    || doc.ocr.active()
+                    || doc.scan.detecting.is_some()
+                    || doc.scan.run.is_some()
             })
-            && !crate::assistant::runtime::working(&self.tab.id, self, cx)
+            || crate::assistant::runtime::working(&self.tab.id, self, cx);
+        if busy {
+            RestartState::Busy
+        } else if self.reopening() {
+            RestartState::Reopening
+        } else {
+            RestartState::Ready
+        }
+    }
+
+    pub(crate) fn can_restart(&self, cx: &App) -> bool {
+        self.restart_state(cx) == RestartState::Ready
     }
 
     /// Dismisses an update-restart confirmation dialog when the restart is
@@ -542,6 +569,7 @@ impl Viewer {
             can_maximize_pane: self.tab.context.can_maximize_pane,
             pane_maximized: self.tab.context.pane_maximized,
             assistant_enabled: crate::assistant::runtime::enabled(cx),
+            assistant_open: crate::assistant::panel::is_open(&self.tab.id, self, cx),
             pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
             moving: self.tab.context.moving,
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),

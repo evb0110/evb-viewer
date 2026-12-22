@@ -1559,6 +1559,7 @@ export default {
             disabledMessage: 'Attiva EVB Assistant nelle Impostazioni per usare la chat dell’assistente.',
             contextUnavailable:
                 'Non è stato possibile ripristinare il contesto di questa chat Claude. Avvia una nuova chat per continuare.',
+            nodeMissing: '{provider} richiede Node.js. Installa Node.js o aggiungilo a PATH, poi riavvia EVB Viewer.',
             codexMissing: 'Codex non trovato. Installa Codex su questo computer o scegli il suo eseguibile nelle impostazioni.',
             invalidExecutable: '{provider} non è stato riconosciuto come eseguibile supportato. Controlla il file nelle impostazioni.',
             claudeMissing:
