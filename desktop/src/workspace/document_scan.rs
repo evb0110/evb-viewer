@@ -382,7 +382,11 @@ impl SharedDocument {
             }
         }
         let profile = session::profile(cx);
-        let bytes = self.destination();
+        let bytes = if self.scan.pending_page_map.is_some() {
+            self.destination()
+        } else {
+            self.view_path()
+        };
         let read = cx.background_executor().spawn(async move {
             let sha256 = preferences::sha256(&bytes).ok();
             let saved = profile
@@ -449,7 +453,12 @@ impl SharedDocument {
         let Some(profile) = session::profile(cx) else {
             return;
         };
-        let sha256 = preferences::sha256(&self.destination()).ok();
+        let bytes = if self.scan.pending_page_map.is_some() {
+            self.destination()
+        } else {
+            self.view_path()
+        };
+        let sha256 = preferences::sha256(&bytes).ok();
         let saved = preferences::load(&profile, preferences::now_ms()).map(Some);
         self.finish_scan_load(sha256, saved, cx);
     }
@@ -840,21 +849,15 @@ mod tests {
 
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            let mut edits = PilotEdit::new(
-                pdf.clone(),
-                Some(Store::open(&dir.path().join("store")).unwrap()),
-            );
-            edits.import(vec![], &revision).unwrap();
-            cx.new(|cx| SharedDocument::new(pdf, revision.clone(), Some(edits), cx))
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), None, cx))
         });
         let map = PageMap::move_pages(3, &[0], 3).unwrap();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                doc.open_scan(3, cx);
                 doc.commit_moved(map.clone(), cx);
-            })
+                doc.prepare_scan_preferences_for_save(cx);
+            });
         });
-        cx.run_until_parked();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 assert!(doc.scan.options.page(3).excluded);
@@ -882,6 +885,10 @@ mod tests {
 
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
+                let mut edits =
+                    PilotEdit::new(pdf, Some(Store::open(&dir.path().join("store")).unwrap()));
+                edits.import(vec![], &revision).unwrap();
+                doc.edits = Some(edits);
                 let ticket = doc
                     .begin_save(Some(&saved_as), &revision, [].into(), false, cx)
                     .unwrap()
@@ -989,9 +996,12 @@ mod tests {
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
         let revision = crate::engine::file_revision(&pdf).unwrap();
-        let document = cx.new(|cx| {
-            let edits = PilotEdit::new(pdf.clone(), None);
-            SharedDocument::new(pdf.clone(), revision, Some(edits), cx)
+        let document = cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            cx.new(|cx| {
+                let edits = PilotEdit::new(pdf.clone(), None);
+                SharedDocument::new(pdf.clone(), revision, Some(edits), cx)
+            })
         });
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
         document.update(cx, |doc, cx| {
