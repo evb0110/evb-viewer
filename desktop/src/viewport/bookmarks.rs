@@ -306,6 +306,10 @@ pub(super) struct Outline {
     pub edit_mode: bool,
     /// Last explicitly activated bookmark path on the current page (for equal-page tie breaking).
     active: Option<Path>,
+    /// The row of the last modified click and the page it was made on. It carries the current
+    /// marker until the page changes (Stable's `activeItemId`), without opening or closing
+    /// any branch.
+    marked: Option<(usize, Path)>,
     /// The `(document_id, edits_generation)` produced by this panel's own `edit_outline`, so
     /// external edits (Undo/Redo, linked view, agent) can be distinguished from local ones.
     local_source_key: Option<(u64, u64)>,
@@ -315,6 +319,14 @@ pub(super) struct Outline {
 }
 
 impl Outline {
+    /// The one row drawn as current.
+    fn current_row(&self, active_paths: &BTreeSet<Path>) -> Option<Path> {
+        match &self.marked {
+            Some((_, path)) => Some(path.clone()),
+            None => active_paths.iter().max_by_key(|path| path.len()).cloned(),
+        }
+    }
+
     /// The row the keyboard is on.
     pub(super) fn cursor(&self) -> Option<&Path> {
         self.selection.cursor.as_ref()
@@ -337,6 +349,7 @@ impl Default for Outline {
             scroll: UniformListScrollHandle::new(),
             edit_mode: false,
             active: None,
+            marked: None,
             local_source_key: None,
             drag: None,
             suppress_next_click: false,
@@ -1314,6 +1327,7 @@ impl Viewer {
                 outline.selection = Selection::default();
                 outline.rename = None;
                 outline.active = None;
+                outline.marked = None;
                 outline.drag = None;
                 outline.expanded.clear();
                 outline.display = DisplayMode::default();
@@ -1323,6 +1337,11 @@ impl Viewer {
                 // and a pending rename stay with their bookmarks (SB-B6, §7 C7).
                 if let Some(cache) = outline.cache.as_ref() {
                     follow_selection(&mut outline.selection, &cache.tree, &items);
+                    outline.marked = outline.marked.take().and_then(|(page, path)| {
+                        let mut mark = Selection::single(Some(path));
+                        follow_selection(&mut mark, &cache.tree, &items);
+                        Some((page, mark.cursor?))
+                    });
                 }
                 if let Some(rename) = outline.rename.as_mut() {
                     if let Some((new_path, target)) = relocate_identity(&items, &rename.target)
@@ -1364,6 +1383,7 @@ impl Viewer {
             }
         }
 
+        outline.marked.take_if(|(on, _)| *on != page);
         let cache = outline.cache.as_mut()?;
         let active_paths = cache
             .page_index
@@ -1441,6 +1461,7 @@ impl Viewer {
                 if let Some(outline) = self.outline() {
                     match outcome.ops.first() {
                         Some(EditOp::Add { .. }) => {
+                            outline.marked = None;
                             outline.selection = Selection::single(outcome.selected.clone());
                         }
                         Some(EditOp::Rename) | None => {}
@@ -1448,6 +1469,9 @@ impl Viewer {
                             outline
                                 .selection
                                 .retarget(|path| remap_path(path, &outcome.ops));
+                            outline.marked = outline.marked.take().and_then(|(page, path)| {
+                                Some((page, remap_path(&path, &outcome.ops)?))
+                            });
                             if outline.selection.chosen.is_empty() {
                                 outline.selection = Selection::single(outcome.selected.clone());
                             } else if outcome.selected.is_some() {
@@ -1741,6 +1765,7 @@ impl Viewer {
         let toggle = modifiers.platform || modifiers.control;
         // In Edit mode a modified click only selects.
         if self.bookmark_edit_mode() && (modifiers.shift || toggle) {
+            let page = self.page;
             let shown = self.sync_outline().map(|(shown, _, _)| shown);
             if let (Some(shown), Some(outline)) = (shown, self.outline()) {
                 if modifiers.shift {
@@ -1748,12 +1773,14 @@ impl Viewer {
                 } else {
                     outline.selection.toggle(clicked.path.clone());
                 }
+                outline.marked = Some((page, clicked.path.clone()));
             }
             cx.notify();
             return;
         }
         if let Some(outline) = self.outline() {
             outline.selection = Selection::single(Some(clicked.path.clone()));
+            outline.marked = None;
         }
         self.go_to_bookmark(clicked, cx);
         cx.notify();
@@ -2581,7 +2608,7 @@ impl Viewer {
             let can_edit = edit_mode && editable;
             let root_end_active = matches!(drop_target, Some(DropDestination::RootEnd));
             // Only the current entry is marked, not the chain above it.
-            let current = active_paths.iter().max_by_key(|path| path.len()).cloned();
+            let current = sidebar.outline.current_row(&active_paths);
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
@@ -2716,7 +2743,8 @@ impl Viewer {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), |d| d.cursor_pointer())
-                                .hover(move |s| s.bg(theme.hover))
+                                // A chosen row keeps its fill under the pointer.
+                                .when(!(on && edit_mode), |d| d.hover(move |s| s.bg(theme.hover)))
                                 .when(is_dragging, |d| d.opacity(0.55))
                                 .when(is_current, |d| {
                                     d.bg(theme.selected).text_color(theme.primary).child(
@@ -4081,6 +4109,11 @@ mod tests {
         // The current page's branch is open, so the range takes the shown child.
         click(&view, "C", shift, cx);
         assert_eq!(chosen(&view, cx), ["A", "A1", "B", "C"]);
+        assert_eq!(
+            marked(&view, cx).as_deref(),
+            Some("C"),
+            "page 1 stays shown"
+        );
         click(&view, "B", shift, cx);
         assert_eq!(chosen(&view, cx), ["A", "A1", "B"], "the anchor stays");
         click(&view, "D", toggle, cx);
@@ -4088,11 +4121,28 @@ mod tests {
         click(&view, "A", toggle, cx);
         assert_eq!(chosen(&view, cx), ["A1", "B", "D"]);
         assert_eq!(page(cx), 1, "modified clicks never turn the page");
+        assert_eq!(
+            marked(&view, cx).as_deref(),
+            Some("A"),
+            "the clicked row is current"
+        );
 
         // Leaving Edit mode keeps one row.
         set_editing(&view, cx);
         assert_eq!(chosen(&view, cx), ["A"]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn marked(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let (_, active_paths, _) = viewer.sync_outline().expect("outline");
+                let outline = viewer.outline().expect("outline");
+                let path = outline.current_row(&active_paths)?;
+                let tree = &outline.cache.as_ref()?.tree;
+                Some(entry_at(tree, &path)?["title"].as_str()?.to_owned())
+            })
+        })
     }
 
     #[gpui::test]
