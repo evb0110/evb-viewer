@@ -2,7 +2,7 @@
 //! standalone glyphs, short aligned text, and not a column of crease fragments.
 
 use crate::edge_artifacts::side_edge_rails;
-use crate::mode_select::BLANK_EDGE_DIFFERENCE;
+use crate::mode_select::{BLANK_EDGE_BAND_FRACTION, BLANK_EDGE_DIFFERENCE};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
 
 /// Global coverage is intentionally not sufficient to erase a page: a short
@@ -108,6 +108,51 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
 
     // Preserve larger standalone marks and short aligned text. Isolated
     // sensor noise still lacks their scale or neighbouring baseline.
+    let inset_x = (image.width() as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+    let inset_y = (image.height() as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+    let min_horizontal_rule = (image.width() / 12).max(24);
+    let min_vertical_rule = (image.height() / 12).max(24);
+    let component_is_faint = |component: &Component| {
+        let mut luminance_sum = 0usize;
+        let mut count = 0usize;
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label {
+                    luminance_sum += usize::from(image.get(x, y));
+                    count += 1;
+                }
+            }
+        }
+        count == 0 || 4 * luminance_sum >= 3 * usize::from(paper) * count
+    };
+    // A single printed rule or underline inside the page interior exceeds the
+    // glyph width/aspect caps above, yet is genuine dark ink rather than a
+    // scanner edge bar, dust speck, or faint fold crease.
+    if components.components().iter().any(|component| {
+        let width = component.right - component.left + 1;
+        let height = component.bottom - component.top + 1;
+        let border_attached = component.left == 0
+            || component.top == 0
+            || component.right + 1 == image.width()
+            || component.bottom + 1 == image.height();
+        if border_attached {
+            return false;
+        }
+        let horizontal_rule = component.top >= inset_y
+            && component.bottom < image.height().saturating_sub(inset_y)
+            && width >= min_horizontal_rule
+            && width >= height.saturating_mul(4)
+            && component.area >= width;
+        let vertical_rule = component.left >= inset_x
+            && component.right < image.width().saturating_sub(inset_x)
+            && height >= min_vertical_rule
+            && height >= width.saturating_mul(4)
+            && component.area >= height;
+        (horizontal_rule || vertical_rule) && !component_is_faint(component)
+    }) {
+        return true;
+    }
+
     if candidates.iter().any(|component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
@@ -249,6 +294,95 @@ mod tests {
         assert!(
             is_blank_scan_candidate(&gray, None),
             "a fold crease was read as structure",
+        );
+    }
+
+    #[test]
+    fn single_interior_printed_rule_is_preserved_in_color_and_auto_cleanup() {
+        use crate::engine::render::{clean_page, clean_page_with_color, CleanupRaster};
+        use crate::io::png::RgbImage;
+        use crate::{CleanupOptions, LayoutMode, OutputMode};
+
+        // Single interior horizontal black rule in explicit Color mode with crop off.
+        let mut color = RgbImage::new(600, 800, [255, 255, 255]);
+        let mut gray = GrayImage::new(600, 800, 255);
+        for y in 360..362 {
+            for x in 80..=520 {
+                color.set(x, y, [0, 0, 0]);
+                gray.set(x, y, 0);
+            }
+        }
+        assert!(!is_blank_scan_candidate(&gray, Some(&color)));
+        for crop_content in [false, true] {
+            let color_options = CleanupOptions {
+                dpi: 150.0,
+                source_dpi: Some(150.0),
+                layout: LayoutMode::Single,
+                output_mode: OutputMode::Color,
+                crop_content,
+                match_page_size: false,
+                normalize_illumination: false,
+                despeckle: false,
+                skip_blank_pages: false,
+                ..CleanupOptions::default()
+            };
+            let color_result = clean_page_with_color(&gray, Some(&color), &color_options, 0)
+                .expect("color cleanup of single-rule page should succeed");
+            let output = &color_result.outputs[0];
+            let dark_color_pixels = output
+                .color_image
+                .as_ref()
+                .expect("color cleanup should emit an RGB raster")
+                .data()
+                .chunks_exact(3)
+                .filter(|rgb| rgb[0] < 150 && rgb[1] < 150 && rgb[2] < 150)
+                .count();
+            assert!(
+                dark_color_pixels >= 400,
+                "single horizontal printed rule disappeared in Color output (crop={crop_content}): {dark_color_pixels} dark pixels"
+            );
+        }
+
+        // Single shorter horizontal dark rule in Auto mode at 200 DPI with crop off.
+        let mut sparse_auto = GrayImage::new(850, 1100, 255);
+        fill(&mut sparse_auto, 300, 500, 550, 502, 20);
+        assert!(!is_blank_scan_candidate(&sparse_auto, None));
+        let auto_options = CleanupOptions {
+            dpi: 200.0,
+            source_dpi: Some(200.0),
+            layout: LayoutMode::Single,
+            output_mode: OutputMode::Auto,
+            crop_content: false,
+            match_page_size: false,
+            normalize_illumination: false,
+            despeckle: false,
+            skip_blank_pages: false,
+            ..CleanupOptions::default()
+        };
+        let auto_result = clean_page(&sparse_auto, &auto_options, 0)
+            .expect("auto cleanup of sparse rule page should succeed");
+        let dark_auto_pixels = match &auto_result.outputs[0].image {
+            CleanupRaster::Bilevel(binary) => binary.count_black(),
+            CleanupRaster::Gray(raster) => raster.data().iter().filter(|&&v| v < 200).count(),
+        };
+        assert!(
+            dark_auto_pixels >= 200,
+            "single horizontal printed rule disappeared in Auto output: {dark_auto_pixels} dark pixels"
+        );
+
+        // Negative controls: top/bottom scanner edge bar and faint horizontal crease stay blank.
+        let mut top_bar = GrayImage::new(600, 800, 255);
+        fill(&mut top_bar, 80, 4, 520, 7, 10);
+        assert!(
+            is_blank_scan_candidate(&top_bar, None),
+            "top scanner bar in the outer edge band must stay blank"
+        );
+
+        let mut faint_horizontal_crease = GrayImage::new(600, 800, 236);
+        fill(&mut faint_horizontal_crease, 80, 360, 520, 364, 206);
+        assert!(
+            is_blank_scan_candidate(&faint_horizontal_crease, None),
+            "faint horizontal fold crease must stay blank"
         );
     }
 }

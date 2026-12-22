@@ -669,3 +669,160 @@ fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
         "the right leaf keeps the printed rule: {right_leaf_left} {split:?}"
     );
 }
+
+#[test]
+fn manual_eraser3_wins_over_chroma_picture_ownership_in_mixed_mode() {
+    use crate::engine::render::clean_page_with_color;
+    use crate::{
+        LayoutMode, ManualZones, NormalizedZonePoint, NormalizedZonePolygon, OutputMode,
+        PictureZone, PictureZoneLayer,
+    };
+
+    let width = 850usize;
+    let height = 1100usize;
+    let mut color = RgbImage::new(width, height, [255, 255, 255]);
+    let mut gray = GrayImage::new(width, height, 255);
+    // Twelve black text lines in the upper body.
+    for line in 0..12 {
+        let top = 100 + line * 42;
+        for glyph in 0..38 {
+            let left = 90 + glyph * 16;
+            for y in top..top + 14 {
+                for x in left..left + 8 {
+                    if x < left + 2 || y < top + 2 || y >= top + 12 {
+                        color.set(x, y, [20, 20, 20]);
+                        gray.set(x, y, 20);
+                    }
+                }
+            }
+        }
+    }
+    // 36x36 red legend square at (300, 800).
+    for y in 800..836 {
+        for x in 300..336 {
+            color.set(x, y, [254, 0, 0]);
+            gray.set(x, y, 76);
+        }
+    }
+
+    let square_polygon = NormalizedZonePolygon {
+        points: vec![
+            NormalizedZonePoint {
+                x: 275.0 / width as f64,
+                y: 775.0 / height as f64,
+            },
+            NormalizedZonePoint {
+                x: 365.0 / width as f64,
+                y: 775.0 / height as f64,
+            },
+            NormalizedZonePoint {
+                x: 365.0 / width as f64,
+                y: 865.0 / height as f64,
+            },
+            NormalizedZonePoint {
+                x: 275.0 / width as f64,
+                y: 865.0 / height as f64,
+            },
+        ],
+        rotation: crate::OrthogonalRotation::None,
+    };
+
+    let render_red_and_dark = |layers: &[PictureZoneLayer]| -> (usize, usize) {
+        let options = CleanupOptions {
+            dpi: 200.0,
+            source_dpi: Some(200.0),
+            layout: LayoutMode::Single,
+            output_mode: OutputMode::Mixed,
+            crop_content: false,
+            match_page_size: false,
+            despeckle: false,
+            manual_zones: ManualZones {
+                picture: layers
+                    .iter()
+                    .map(|&layer| PictureZone {
+                        layer,
+                        polygon: square_polygon.clone(),
+                    })
+                    .collect(),
+                fill: Vec::new(),
+            },
+            ..CleanupOptions::default()
+        };
+        let result = clean_page_with_color(&gray, Some(&color), &options, 0)
+            .expect("mixed cleanup should succeed");
+        let output = &result.outputs[0];
+        let mut red = 0usize;
+        let mut dark = 0usize;
+        if let Some(rgb) = output.color_image.as_ref() {
+            for y in 800..836 {
+                for x in 300..336 {
+                    let [r, g, b] = rgb.get(x, y);
+                    if r > 180 && r > g.saturating_add(80) && r > b.saturating_add(80) {
+                        red += 1;
+                    }
+                    if r < 120 && g < 120 && b < 120 {
+                        dark += 1;
+                    }
+                }
+            }
+        } else {
+            match &output.image {
+                CleanupRaster::Bilevel(binary) => {
+                    for y in 800..836 {
+                        for x in 300..336 {
+                            if binary.get(x, y) {
+                                dark += 1;
+                            }
+                        }
+                    }
+                }
+                CleanupRaster::Gray(raster) => {
+                    for y in 800..836 {
+                        for x in 300..336 {
+                            if raster.get(x, y) < 120 {
+                                dark += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (red, dark)
+    };
+
+    let (no_zone_red, _) = render_red_and_dark(&[]);
+    assert!(
+        no_zone_red >= 800,
+        "without zones the red mark should stay chromatic: {no_zone_red}"
+    );
+
+    let (eraser3_red, eraser3_dark) = render_red_and_dark(&[PictureZoneLayer::Eraser3]);
+    assert_eq!(
+        eraser3_red, 0,
+        "Eraser3 must remove independent chroma from the Mixed picture layer"
+    );
+    assert!(
+        eraser3_dark >= 800,
+        "Eraser3 should keep the mark as dark binary ink: {eraser3_dark}"
+    );
+
+    let (painter_then_eraser3_red, _) =
+        render_red_and_dark(&[PictureZoneLayer::Painter2, PictureZoneLayer::Eraser3]);
+    assert_eq!(
+        painter_then_eraser3_red, 0,
+        "Eraser3 must still override Painter2 on an independently chromatic mark"
+    );
+
+    let (eraser1_then_painter_red, _) =
+        render_red_and_dark(&[PictureZoneLayer::Eraser1, PictureZoneLayer::Painter2]);
+    assert!(
+        eraser1_then_painter_red >= 800,
+        "Painter2 must retain priority over Eraser1: {eraser1_then_painter_red}"
+    );
+
+    let (eraser1_only_red, _) = render_red_and_dark(&[PictureZoneLayer::Eraser1]);
+    assert_eq!(
+        eraser1_only_red, 0,
+        "Eraser1 alone must also remove automatic chromatic picture ownership"
+    );
+}
