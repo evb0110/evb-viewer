@@ -65,28 +65,48 @@ fn get_dwm_interval() -> Result<Duration> {
         ..Default::default()
     };
     unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing_info) }?;
-    let interval = retrieve_duration(timing_info.qpcRefreshPeriod, *QPC_TICKS_PER_SECOND);
-    // Check for interval values that are impossibly low. A 29 microsecond
-    // interval was seen (from a qpcRefreshPeriod of 60).
-    if interval < VSYNC_INTERVAL_THRESHOLD {
-        Ok(retrieve_duration(
-            timing_info.rateRefresh.uiDenominator as u64,
-            timing_info.rateRefresh.uiNumerator as u64,
-        ))
-    } else {
-        Ok(interval)
-    }
+    Ok(refresh_interval(
+        timing_info.qpcRefreshPeriod,
+        *QPC_TICKS_PER_SECOND,
+        timing_info.rateRefresh.uiNumerator,
+        timing_info.rateRefresh.uiDenominator,
+    ))
 }
 
-#[inline]
-fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
-    let ticks_per_microsecond = ticks_per_second / 1_000_000;
-    Duration::from_micros(counts / ticks_per_microsecond)
+/// The compositor's refresh interval, from its period in ticks or else from its rate in hertz.
+fn refresh_interval(
+    period: u64,
+    ticks_per_second: u64,
+    rate_numerator: u32,
+    rate_denominator: u32,
+) -> Duration {
+    // Check for interval values that are impossibly low. A 29 microsecond
+    // interval was seen (from a qpcRefreshPeriod of 60).
+    [
+        period as f64 / ticks_per_second as f64,
+        f64::from(rate_denominator) / f64::from(rate_numerator),
+    ]
+    .into_iter()
+    .filter_map(|seconds| Duration::try_from_secs_f64(seconds).ok())
+    .find(|interval| (VSYNC_INTERVAL_THRESHOLD..Duration::from_secs(1)).contains(interval))
+    .unwrap_or(DEFAULT_VSYNC_INTERVAL)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_interval_survives_odd_compositor_answers() {
+        let interval = |period, numerator, denominator| {
+            refresh_interval(period, 10_000_000, numerator, denominator).as_micros()
+        };
+        assert_eq!(interval(166_667, 60, 1), 16_666);
+        assert_eq!(interval(60, 60, 1), 16_666);
+        assert_eq!(interval(60, 144_000, 1_000), 6_944);
+        assert_eq!(interval(0, 0, 0), DEFAULT_VSYNC_INTERVAL.as_micros());
+        assert_eq!(interval(0, 0, 1), DEFAULT_VSYNC_INTERVAL.as_micros());
+    }
 
     #[test]
     fn successful_compositor_wait_reports_native_callback() {

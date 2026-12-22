@@ -31,9 +31,15 @@ scrolls the window's height or width; Control-wheel keeps three lines so that zo
 **Grab cursors.** `src/util.rs` shows the hand for `OpenHand` and `ClosedHand`, which fell back to
 the arrow. Windows has no stock grab cursor.
 
+**No crash from the frame thread.** `src/vsync.rs` took the compositor's refresh rate in hertz for
+ticks per second and divided by zero when the refresh period was implausibly short.
+`refresh_interval_survives_odd_compositor_answers` covers it. In `src/platform.rs` a graphics
+device that five quick retries cannot recreate, as during a driver update, is tried again every
+second instead of ending the app.
+
 The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with
-`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests wheel_tests`.
+`cargo test --locked -p gpui_platform_windows --lib -- hit_test_tests pen_tests wheel_tests vsync`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
