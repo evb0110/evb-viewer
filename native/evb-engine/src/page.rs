@@ -23,7 +23,12 @@ pub(super) fn image_budget(
     // usable on small hosts and bound replay even on very large hosts.
     let memory_mb = memory_mb.unwrap_or(2048);
     let bytes = memory_mb.clamp(1024, 8192) * ((1 << 20) / 8);
-    evb_pdf_tile::ImageBudget::new(bytes, cancelled).with_cache_bytes(image_cache_bytes(memory_mb))
+    // A single direct scan can have up to 80M four-component samples,
+    // including an extra predictor byte per row. This is cumulative work.
+    // The scan never occupies that much memory, even at the smallest tier.
+    evb_pdf_tile::ImageBudget::new(bytes, cancelled)
+        .with_scan_bytes(320 << 20)
+        .with_cache_bytes(image_cache_bytes(memory_mb))
 }
 
 /// The host supplies its effective job allowance, including any low-memory
@@ -71,6 +76,11 @@ impl FileRequestIo for &Stage<'_> {
         image_budget(self.memory_mb, move || {
             cancelled.load(std::sync::atomic::Ordering::Relaxed)
         })
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn tile_scan_file(&self) -> io::Result<std::fs::File> {
+        self.host.files.tile_scan_file()
     }
 
     fn source_len(&self, index: u32) -> io::Result<u64> {
