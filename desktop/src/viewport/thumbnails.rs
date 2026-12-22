@@ -2340,6 +2340,7 @@ mod tests {
         assert_eq!(visible_page_label("Page", 127, wide_w, 1.25), "127");
 
         let (_dir, view, cx) = editable_tab("narrow-rail-prefix", cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             Settings::set_preference(PreferenceEdit::SidebarWidth(220.0), cx);
             view.update(cx, |viewer, cx| {
@@ -2388,19 +2389,14 @@ mod tests {
                 visible_page_label("Page", 127, label_w, cx.global::<Settings>().active.scale()),
                 "127"
             );
-            if let Some(tree_json) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&tree_json).expect("valid a11y json");
-                let nodes = parsed["nodes"].as_array().expect("nodes array");
-                let has_page_127 = nodes.iter().any(|n| {
-                    n["role"].as_str() == Some("ListItem")
-                        && n["label"].as_str() == Some("Page 127")
-                });
-                assert!(
-                    has_page_127,
-                    "narrow rail must keep full 'Page 127' accessible name: {tree_json}"
-                );
-            }
+            let nodes = crate::ui::a11y_nodes(window);
+            let has_page_127 = nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "ListItem" && n["aria"]["label"] == "Page 127");
+            assert!(
+                has_page_127,
+                "narrow rail must keep full 'Page 127' accessible name: {nodes:#?}"
+            );
         });
     }
 
@@ -2459,6 +2455,7 @@ mod tests {
         use serde_json::json;
 
         let (_dir, view, cx) = editable_tab("rail-opening-section-footer", cx);
+        cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             let shared = view.read(cx).shared().expect("shared").clone();
             shared.update(cx, |shared, cx| {
@@ -2507,40 +2504,31 @@ mod tests {
             assert_eq!(viewer.rail_section_title(2), Some("Appendix"));
             assert_eq!(viewer.rail_section_title(3), Some("Appendix"));
 
-            if let Some(tree_json) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&tree_json).expect("valid a11y json");
-                let nodes = parsed["nodes"].as_array().expect("nodes array");
-                let opening_badges: Vec<_> = nodes
-                    .iter()
-                    .filter(|n| {
-                        n["role"].as_str() == Some("Image")
-                            && n["label"].as_str() == Some("Opens on this page")
-                    })
-                    .collect();
-                assert_eq!(
-                    opening_badges.len(),
-                    1,
-                    "exactly one opening-page badge should render (on page 2): {tree_json}"
-                );
-                let row_desc = |label: &str| {
-                    nodes
-                        .iter()
-                        .find(|n| {
-                            n["role"].as_str() == Some("ListItem")
-                                && n["label"].as_str() == Some(label)
-                        })
-                        .and_then(|n| n["description"].as_str())
-                        .unwrap_or("")
-                        .to_owned()
-                };
-                assert!(row_desc("Page 1").contains("Preface"));
-                assert!(!row_desc("Page 1").contains("Opens on this page"));
-                assert!(row_desc("Page 2").contains("Appendix"));
-                assert!(row_desc("Page 2").contains("Opens on this page"));
-                assert!(row_desc("Page 3").contains("Appendix"));
-                assert!(!row_desc("Page 3").contains("Opens on this page"));
-            }
+            let nodes = crate::ui::a11y_nodes(window);
+            let opening_badges = nodes
+                .values()
+                .filter(|n| {
+                    n["aria"]["role"] == "Image" && n["aria"]["label"] == "Opens on this page"
+                })
+                .count();
+            assert_eq!(
+                opening_badges, 1,
+                "exactly one opening-page badge should render (on page 2): {nodes:#?}"
+            );
+            let row_desc = |label: &str| {
+                nodes
+                    .values()
+                    .find(|n| n["aria"]["role"] == "ListItem" && n["aria"]["label"] == label)
+                    .and_then(|n| n["aria"]["description"].as_str())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            assert!(row_desc("Page 1").contains("Preface"));
+            assert!(!row_desc("Page 1").contains("Opens on this page"));
+            assert!(row_desc("Page 2").contains("Appendix"));
+            assert!(row_desc("Page 2").contains("Opens on this page"));
+            assert!(row_desc("Page 3").contains("Appendix"));
+            assert!(!row_desc("Page 3").contains("Opens on this page"));
 
             viewer.rail.items[0].row_bounds.origin.y
         });
@@ -2564,12 +2552,14 @@ mod tests {
                 viewer.rail.items[0].row_bounds.origin.y, row1_top_before,
                 "footer selection bar must not shift page 1 row downward"
             );
-            if let Some(tree_json) = window.debug_a11y_tree_json() {
-                assert!(
-                    tree_json.contains("1 selected"),
-                    "selection bar should mount in footer when a page is selected: {tree_json}"
-                );
-            }
+            // The "1 selected" line is plain text; the bar's buttons are what the tree names.
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes.values().any(|n| {
+                    n["aria"]["role"] == "Button" && n["aria"]["label"] == "Deselect All"
+                }),
+                "selection bar should mount in footer when a page is selected: {nodes:#?}"
+            );
         });
     }
 

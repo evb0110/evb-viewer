@@ -1868,6 +1868,7 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     let before_focus = view.update(|window, cx| window.focused(cx));
     assert!(before_focus.is_some(), "workspace must have initial focus");
 
+    view.simulate_accessibility_activation();
     // 1. Plain F10 opens the application menu; arrows navigate; Escape closes and returns focus.
     let f10 = gpui::Keystroke::parse("f10").unwrap();
     let handled = handle
@@ -1890,12 +1891,17 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     view.run_until_parked();
     view.update(|window, cx| {
         window.draw(cx).clear(cx);
-        if let Some(tree) = window.debug_a11y_tree_json() {
-            assert!(
-                tree.contains("Open File"),
-                "Right right after F10 must open the File submenu: {tree}"
-            );
-        }
+        let tree = window.debug_a11y_tree_json().unwrap();
+        // macOS puts the application's own menu before File.
+        let first = if cfg!(target_os = "macos") {
+            "Quit"
+        } else {
+            "Open File"
+        };
+        assert!(
+            tree.contains(first),
+            "Right right after F10 must open the first submenu: {tree}"
+        );
     });
     view.simulate_keystrokes("left");
     view.run_until_parked();

@@ -6010,6 +6010,7 @@ mod tests {
             ("failed", None, TextStatus::Unavailable, "unavailable"),
         ];
 
+        cx.simulate_accessibility_activation();
         for (label, payload, expected_status, expected_tag) in cases {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -6053,7 +6054,8 @@ mod tests {
                 cx.debug_bounds("document-status").is_none(),
                 "{label}: text-status badge must not be painted"
             );
-            if let Some(tree) = cx.update(|window, _| window.debug_a11y_tree_json()) {
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            {
                 for forbidden in [
                     "No selectable text",
                     "Partial text",
