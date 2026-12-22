@@ -443,6 +443,12 @@ impl Viewer {
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
+        let palette = if cx.global::<Settings>().active.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        let muted: Hsla = rgba(palette.bg_muted).into();
         let open = !found.folded.contains(&page);
         let cursor = found.header == Some(page);
         let list_focus = self
@@ -466,7 +472,7 @@ impl Viewer {
             .border_color(gpui::transparent_black())
             .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
             .rounded(px(tokens::CONTROL_RADIUS))
-            .bg(theme.canvas)
+            .bg(muted)
             .hover(move |row| row.bg(theme.hover))
             .cursor_pointer()
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
