@@ -1700,7 +1700,6 @@ impl WorkspaceWindow {
         self.notices.iter().map(|n| n.text.clone()).collect()
     }
 
-    #[cfg(test)]
     pub(super) fn toasts(&self) -> Entity<ui::ToastHost> {
         self.toasts.clone()
     }

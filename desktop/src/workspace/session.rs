@@ -1431,8 +1431,36 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
     }
     let mut startup_notices: Vec<_> = panic_notice.into_iter().collect();
     if let Some(notice) = cx.update(crate::shell::settings::Settings::take_startup_notice) {
-        cx.update(|cx| log(json!({"event": "settings-startup-notice"}), cx));
-        startup_notices.push(notice);
+        cx.update(|cx| {
+            use crate::{shell::settings::Settings, ui};
+
+            log(json!({"event": "settings-startup-notice"}), cx);
+            let settings = cx.global::<Settings>();
+            if matches!(
+                settings.error,
+                Some("errors.settings.load" | "errors.settings.storageUnavailable")
+            ) {
+                let title = settings
+                    .active
+                    .strings
+                    .text("errors.settings.load")
+                    .to_owned();
+                if let Some(toasts) = front(cx)
+                    .and_then(|handle| handle.read(cx).ok().map(|workspace| workspace.toasts()))
+                {
+                    toasts.update(cx, |host, cx| {
+                        host.push(
+                            ui::ToastItem::new("settings-load-error", ui::ToastTone::Error, title)
+                                .description(notice)
+                                .lifetime(ui::ToastLifetime::Persistent),
+                            cx,
+                        );
+                    });
+                }
+            } else {
+                startup_notices.push(notice);
+            }
+        });
     }
     if session_restore_issue {
         cx.update(|cx| {

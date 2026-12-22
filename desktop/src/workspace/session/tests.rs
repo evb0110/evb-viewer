@@ -32,6 +32,32 @@ fn test_session(cx: &mut App) -> Options {
 }
 
 #[gpui::test]
+fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::create_dir(profile.path().join("settings.json")).unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let handle = workspaces(cx)[0];
+        let toasts = handle.read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let item = host.item_for_test("settings-load-error").unwrap();
+        assert_eq!(item.title.as_ref(), "Failed to load settings");
+        assert_eq!(
+            item.description.as_deref(),
+            Some("Access to storage is blocked. Allow access and try again."),
+        );
+    });
+}
+
+#[gpui::test]
 fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_restore(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -133,6 +133,7 @@ pub fn search_field(
         field: search.read(cx).field.clone(),
         placeholder: placeholder.into(),
         icon: Some("ph:magnifying-glass"),
+        icon_size: CONTROL_ICON_SM,
         clear_label: Some(clear_label.into()),
         on_clear: Some(Rc::new(move |window, cx| {
             clear_entity.update(cx, |s, cx| s.clear(window, cx));
@@ -161,6 +162,7 @@ pub fn text_field(
         field: field.clone(),
         placeholder: placeholder.into(),
         icon: None,
+        icon_size: CONTROL_ICON_SM,
         clear_label: None,
         on_clear: None,
         trailing: Vec::new(),
@@ -182,6 +184,7 @@ pub struct FieldFrame {
     field: Entity<Field>,
     placeholder: SharedString,
     icon: Option<&'static str>,
+    icon_size: f32,
     clear_label: Option<SharedString>,
     on_clear: Option<ClearHandler>,
     trailing: Vec<AnyElement>,
@@ -219,6 +222,11 @@ impl FieldFrame {
     /// Sets or removes the leading Phosphor icon (e.g. `Some("ph:user")` or `None`).
     pub fn icon(mut self, icon: Option<&'static str>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -341,7 +349,7 @@ impl RenderOnce for FieldFrame {
             frame = frame.child(
                 svg()
                     .path(icon)
-                    .size(px(CONTROL_ICON_SM * scale))
+                    .size(px(self.icon_size * scale))
                     .flex_none()
                     .text_color(theme.dimmed),
             );
