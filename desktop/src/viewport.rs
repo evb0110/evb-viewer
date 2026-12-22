@@ -177,6 +177,8 @@ enum Drag {
     Pan(gpui::Point<Pixels>, MouseButton),
     /// Zoom to the dragged area (#2510), from where it started.
     Area(gpui::Point<Pixels>, gpui::Point<Pixels>),
+    /// Annotation press consumed while a previous page was still visible.
+    HeldPage(MouseButton),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -776,7 +778,7 @@ pub struct Viewer {
 }
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
-/// while the page number and clicks already belong to the new page.
+/// while the page number already belongs to the new page.
 const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
 
 struct PageTurnHold {
@@ -2419,6 +2421,12 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Drag::HeldPage(button)) = self.drag {
+            if event.button == button {
+                self.drag = None;
+            }
+            return;
+        }
         let sample = evb_pointer::current();
         if self.editor.pen_down() && sample.source != self.editor.pointer {
             return;
@@ -7180,6 +7188,79 @@ mod tests {
             )]));
             document.tiles.uploaded(&key, image);
             *generation += 1;
+        }
+    }
+
+    #[gpui::test]
+    fn q75_held_turn_consumes_note_and_eraser_gestures(cx: &mut gpui::TestAppContext) {
+        use evb_pointer::{PointerSample, Source};
+        use gpui::Modifiers;
+
+        for source in [Source::Mouse, Source::Eraser] {
+            let (dir, view, cx) = tab::tests::editable_tab("held-annotation", cx);
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>().active.pen_tablet_mode = source == Source::Eraser;
+                view.update(cx, |viewer, cx| {
+                    viewer.view_mode = layout::ViewMode::Single;
+                    viewer.continuous = false;
+                    viewer.zoom = Zoom::FitHeight;
+                    viewer.arm(editor::Tool::Note, cx);
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    edits
+                        .ink(1, &[vec![[0.4, 0.5], [0.6, 0.5]]], "#123456", 2., 1.)
+                        .unwrap();
+                    viewer.commit_edits(edits, cx);
+                    viewer.jump(1);
+                });
+                window.draw(cx).clear(cx);
+                view.update(cx, |viewer, _| deliver_tiles(viewer, &mut 1000));
+                window.draw(cx).clear(cx);
+                view.update(cx, |viewer, _| viewer.jump(2));
+                window.draw(cx).clear(cx);
+            });
+            let point = cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.page_turn_hold.is_some());
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(2)
+                    .unwrap()
+                    .bounds
+                    .center()
+            });
+            PointerSample::new(source).dispatch(|| {
+                cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_move(
+                    point + gpui::point(px(8.), px(0.)),
+                    MouseButton::Left,
+                    Modifiers::none(),
+                );
+                cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
+            });
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.page_turn_hold.is_none());
+                assert!(viewer.note_draft(cx).is_none());
+                assert_eq!(viewer.editor.tool, Some(editor::Tool::Note));
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                assert_eq!(edits.live().count(), 1);
+                assert!(edits.undo());
+                assert_eq!(edits.live().count(), 0, "only the fixture ink was added");
+                assert!(!edits.can_undo());
+            });
+            PointerSample::new(source).dispatch(|| cx.simulate_click(point, Modifiers::none()));
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                if source == Source::Mouse {
+                    assert!(viewer.note_draft(cx).unwrap().sticky_note());
+                } else {
+                    assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 0);
+                }
+            });
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
