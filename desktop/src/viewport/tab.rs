@@ -1112,7 +1112,7 @@ impl Viewer {
             document.project(edits);
         }
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
-        if self.is_whiteboard() && self.editor.tool.is_none() {
+        if self.is_whiteboard(cx) && self.editor.tool.is_none() {
             self.hand = false;
             self.editor.tool = Some(super::editor::Tool::Draw);
             self.record(json!({"event": "whiteboard-draw-armed"}));
@@ -1151,7 +1151,7 @@ impl Viewer {
                     }
                 }
             }
-        } else if self.is_whiteboard() {
+        } else if self.is_whiteboard(cx) {
             // Match Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`):
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
             // on desktop viewports) instead of zooming in to Fit Width (~307%).

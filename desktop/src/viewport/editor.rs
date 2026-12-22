@@ -675,7 +675,7 @@ impl Viewer {
     }
 
     pub(super) fn keep_every_tool(&self, cx: &gpui::App) -> bool {
-        self.is_whiteboard() || cx.global::<Settings>().active.pen_tablet_mode
+        self.is_whiteboard(cx) || cx.global::<Settings>().active.pen_tablet_mode
     }
 
     pub(super) fn keep_tool_active(&self, tool: Tool, cx: &gpui::App) -> bool {

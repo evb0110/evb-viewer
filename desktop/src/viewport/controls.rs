@@ -800,7 +800,10 @@ impl Viewer {
 
     /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
     /// work asks first, and the answer comes back as a `TabEvent`.
-    pub(super) fn is_whiteboard(&self) -> bool {
+    pub(super) fn is_whiteboard(&self, cx: &App) -> bool {
+        if let Some(shared) = self.shared() {
+            return crate::whiteboard::is_whiteboard_path(&shared.read(cx).destination());
+        }
         self.document
             .as_ref()
             .is_some_and(|doc| crate::whiteboard::is_whiteboard_path(&doc.grant.path))
@@ -860,7 +863,7 @@ impl Viewer {
         // `close_answers`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard() && changes.document.is_some() && changes.note.is_none() {
+        if self.is_whiteboard(cx) && changes.document.is_some() && changes.note.is_none() {
             if self.editor.composing() {
                 self.cancel_note(window, cx);
             }
