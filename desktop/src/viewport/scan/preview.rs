@@ -8,7 +8,7 @@ use super::{
     overlays::{
         BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
         paint_content_box, paint_original_overlays, paint_paper_backdrop, paint_paper_border,
-        paint_spread_cutter, zone_bounds_from_drag, zone_layer_key,
+        paint_spread_cutter, projected_cleaned_content, zone_bounds_from_drag, zone_layer_key,
     },
 };
 use crate::{
@@ -815,6 +815,7 @@ impl Viewer {
         if self.scan.compare_original_held
             || self.scan.pending.is_some()
             || self.scan.preview_ui.pan_drag.is_some()
+            || self.scan.drag.is_some()
             || self.scan.cutter_drag.is_some()
             || self.scan.placement_drag.is_some()
         {
@@ -1856,6 +1857,7 @@ impl Viewer {
                 struct CleanedOutputPaint {
                     image: Arc<RenderImage>,
                     canvas_content: Area,
+                    crop_outline_content: Area,
                     fold_clip: (f64, f64),
                     detail_tile: Option<(Area, Arc<RenderImage>)>,
                     show_placement_anchors: bool,
@@ -1908,13 +1910,19 @@ impl Viewer {
                         .filter(|(k, _)| k.base == shown.key)
                         .and_then(|(_, tiles)| tiles.iter().find(|t| t.half == half))
                         .map(|t| (t.region, t.image.clone()));
+                    let dragging_crop_this_half =
+                        self.scan.drag.as_ref().is_some_and(|d| d.half == half);
                     paint_outputs.push(CleanedOutputPaint {
                         image: output.image.clone(),
                         canvas_content: output.canvas_content,
+                        crop_outline_content: projected_cleaned_content(
+                            output,
+                            self.scan.drag.as_ref(),
+                        ),
                         fold_clip: output.fold_clip,
                         detail_tile,
-                        show_placement_anchors,
-                        crop_focused: crop_focus == Some(half),
+                        show_placement_anchors: show_placement_anchors && !dragging_crop_this_half,
+                        crop_focused: crop_focus == Some(half) || dragging_crop_this_half,
                         active_alignment,
                     });
                 }
@@ -2046,7 +2054,7 @@ impl Viewer {
                                         paint_content_box(
                                             window,
                                             fitted_half,
-                                            item.canvas_content,
+                                            item.crop_outline_content,
                                             item.crop_focused,
                                             overlay_colors,
                                         );
@@ -2084,6 +2092,9 @@ impl Viewer {
                             if viewer.scan_cleaned_cutter_press(event, running, cx) {
                                 return;
                             }
+                            if viewer.scan_cleaned_crop_press(event, running, cx) {
+                                return;
+                            }
                             if event.click_count == 2 {
                                 viewer.scan_toggle_zoom(cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
@@ -2099,6 +2110,7 @@ impl Viewer {
                         if event.dragging()
                             && !viewer.scan_move_pan(event.position, cx)
                             && !viewer.scan_cleaned_cutter_move(event, cx)
+                            && !viewer.scan_cleaned_crop_move(event, cx)
                         {
                             viewer.scan_placement_move(event, cx);
                         }
@@ -2108,6 +2120,7 @@ impl Viewer {
                         cx.listener(|viewer, event: &MouseUpEvent, window, cx| {
                             viewer.scan_finish_pan(cx);
                             viewer.scan_cleaned_cutter_release(cx);
+                            viewer.scan_cleaned_crop_release(cx);
                             viewer.scan_placement_release(event, window, cx);
                         }),
                     )
@@ -2116,6 +2129,7 @@ impl Viewer {
                         cx.listener(|viewer, event: &MouseUpEvent, window, cx| {
                             viewer.scan_finish_pan(cx);
                             viewer.scan_cleaned_cutter_release(cx);
+                            viewer.scan_cleaned_crop_release(cx);
                             viewer.scan_placement_release(event, window, cx);
                         }),
                     )

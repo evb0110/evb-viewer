@@ -3571,4 +3571,108 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn cleaned_crop_handle_drag_updates_manual_crop_without_changing_placement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-cleaned-crop-drag", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: img.clone(),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: img,
+                        canvas_size: (400.0, 600.0),
+                        mode: OutputMode::Bw,
+                        region: Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        content: Some(Area {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.8,
+                            h: 0.8,
+                        }),
+                        canvas_content: Area {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.8,
+                            h: 0.8,
+                        },
+                        fold_clip: (0.0, 0.0),
+                    }],
+                    detected: true,
+                }));
+                viewer.scan.output_bounds = vec![(Half::Full, fitted)];
+
+                // Content outline on Cleaned is at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590.
+                // Dragging the left-middle handle inward by +32 px (10% of 320 px content width)
+                // should shift manual box left edge by +0.08 (10% of 0.8) and keep placement empty.
+                let press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(140.), px(350.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                let move_ev = gpui::MouseMoveEvent {
+                    position: point(px(172.), px(350.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::none(),
+                };
+                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
+                assert!(viewer.scan_cleaned_crop_release(cx));
+
+                let page1 = viewer.scan_options(cx).page(1);
+                let manual = page1
+                    .manual_content_boxes
+                    .get(Half::Full)
+                    .expect("expected manual crop box after Cleaned handle drag");
+                assert!(
+                    (manual.x_normalized - 0.18).abs() < 1e-3,
+                    "expected left edge ~0.18, got {}",
+                    manual.x_normalized
+                );
+                assert!(
+                    (manual.width_normalized - 0.72).abs() < 1e-3,
+                    "expected width ~0.72, got {}",
+                    manual.width_normalized
+                );
+                assert_eq!(
+                    page1.placement_overrides.get(Half::Full),
+                    None,
+                    "dragging a Cleaned crop handle must not alter placement"
+                );
+
+                // Interior press (center of sheet, away from edges) must NOT engage crop drag.
+                let interior = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(300.), px(350.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

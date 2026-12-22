@@ -470,17 +470,16 @@ pub(super) fn paint_original_overlays(
     }
 }
 
-pub(super) fn paint_content_box(
-    window: &mut Window,
+/// Screen bounds of `canvas_content` on the painted Cleaned sheet `fitted`, shared by painting
+/// and handle hit testing.
+pub(super) fn cleaned_content_bounds(
     fitted: Bounds<Pixels>,
     canvas_content: Area,
-    focused: bool,
-    colors: OverlayColors,
-) {
+) -> Bounds<Pixels> {
     let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
     let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
     if fw <= 0.0 || fh <= 0.0 {
-        return;
+        return Bounds::new(fitted.origin, size(px(0.0), px(0.0)));
     }
     let left = (ox + canvas_content.x.clamp(0.0, 1.0) as f32 * fw).clamp(ox, ox + fw);
     let top = (oy + canvas_content.y.clamp(0.0, 1.0) as f32 * fh).clamp(oy, oy + fh);
@@ -488,15 +487,40 @@ pub(super) fn paint_content_box(
         .clamp(left, ox + fw);
     let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
         .clamp(top, oy + fh);
-    paint_crop_outline(
-        window,
-        Bounds::new(
-            point(px(left), px(top)),
-            size(px(right - left), px(bottom - top)),
-        ),
-        colors.paper_ink,
-        focused,
-    );
+    Bounds::new(
+        point(px(left), px(top)),
+        size(px(right - left), px(bottom - top)),
+    )
+}
+
+/// Projects an in-progress source-space crop `drag` into Cleaned canvas coordinates so the outline
+/// tracks the pointer 1:1 during a Cleaned crop handle drag.
+pub(super) fn projected_cleaned_content(output: &Shown, drag: Option<&Drag>) -> Area {
+    let Some(drag) = drag.filter(|d| d.half == output.half) else {
+        return output.canvas_content;
+    };
+    if drag.from.w <= 1e-6 || drag.from.h <= 1e-6 {
+        return output.canvas_content;
+    }
+    Area {
+        x: output.canvas_content.x
+            + ((drag.now.x - drag.from.x) / drag.from.w) * output.canvas_content.w,
+        y: output.canvas_content.y
+            + ((drag.now.y - drag.from.y) / drag.from.h) * output.canvas_content.h,
+        w: (drag.now.w / drag.from.w) * output.canvas_content.w,
+        h: (drag.now.h / drag.from.h) * output.canvas_content.h,
+    }
+}
+
+pub(super) fn paint_content_box(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    focused: bool,
+    colors: OverlayColors,
+) {
+    let bounds = cleaned_content_bounds(fitted, canvas_content);
+    paint_crop_outline(window, bounds, colors.paper_ink, focused);
 }
 
 fn crop_grips_visible(hit_bounds: Bounds<Pixels>, mouse: Point<Pixels>, active: bool) -> bool {
@@ -1356,6 +1380,162 @@ impl Viewer {
                 cx,
             );
             self.record(json!({"event": "scan-cutter", "page": page, "x": cutter.now_x}));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Handles a left mouse press on a Cleaned sheet's crop edges or 8 handles (R2.1).
+    /// Interior presses return `false` so double-click zoom, pan, and placement keep working.
+    pub(super) fn scan_cleaned_crop_press(
+        &mut self,
+        event: &MouseDownEvent,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if running {
+            return false;
+        }
+        let options = self.scan_options(cx);
+        if !options.crop || options.preserve_original_quality || self.scan.zone_editing {
+            return false;
+        }
+        let page = options.page(self.scan.page);
+        let p = event.position;
+        let mut hit = None;
+        for output in self
+            .scan_current_preview()
+            .map_or(&[][..], |s| &s.outputs[..])
+        {
+            let shown = self.scan_current_preview().expect("iterating its outputs");
+            let Some(area) = self.scan_box(shown, output, &page) else {
+                continue;
+            };
+            let Some(&(_, fitted_half)) = self
+                .scan
+                .output_bounds
+                .iter()
+                .find(|(h, _)| *h == output.half)
+            else {
+                continue;
+            };
+            let b = cleaned_content_bounds(fitted_half, output.canvas_content);
+            if b.size.width < px(4.0) || b.size.height < px(4.0) {
+                continue;
+            }
+            let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= GRIP;
+            let (l, t, r, bt) = (b.left(), b.top(), b.right(), b.bottom());
+            if p.x < l - px(GRIP) || p.x > r + px(GRIP) || p.y < t - px(GRIP) || p.y > bt + px(GRIP)
+            {
+                continue;
+            }
+            let horizontal = if near(p.x, l) {
+                Some(Side::Left)
+            } else if near(p.x, r) {
+                Some(Side::Right)
+            } else {
+                None
+            };
+            let vertical = if near(p.y, t) {
+                Some(Side::Top)
+            } else if near(p.y, bt) {
+                Some(Side::Bottom)
+            } else {
+                None
+            };
+            let grip = match (horizontal, vertical) {
+                (Some(h), Some(v)) => Grip::Corner(h, v),
+                (Some(side), None) | (None, Some(side)) => Grip::Side(side),
+                (None, None) => continue,
+            };
+            hit = Some((output.half, grip, area));
+            break;
+        }
+        let Some((half, grip, area)) = hit else {
+            return false;
+        };
+        if event.click_count == 2 && page.manual_content_boxes.get(half).is_some() {
+            let current_page = self.scan.page;
+            self.scan_edit(
+                |o| o.edit_page(current_page, |pg| pg.manual_content_boxes.set(half, None)),
+                cx,
+            );
+            self.record(
+                json!({"event": "scan-crop-reset", "page": current_page, "half": half.id()}),
+            );
+            return true;
+        }
+        self.scan.drag = Some(Drag {
+            half,
+            grip,
+            start: p,
+            from: area,
+            now: area,
+        });
+        self.record(json!({"event": "scan-crop-start", "half": half.id(),
+            "grip": format!("{grip:?}"), "view": "cleaned"}));
+        cx.notify();
+        true
+    }
+
+    pub(super) fn scan_cleaned_crop_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(drag) = &self.scan.drag else {
+            return false;
+        };
+        let half = drag.half;
+        let grip = drag.grip;
+        let start = drag.start;
+        let from = drag.from;
+        let Some((region, canvas_content)) = self.scan_current_preview().and_then(|shown| {
+            shown
+                .outputs
+                .iter()
+                .find(|o| o.half == half)
+                .map(|o| (o.region, o.canvas_content))
+        }) else {
+            return false;
+        };
+        let Some(&(_, fitted_half)) = self.scan.output_bounds.iter().find(|(h, _)| *h == half)
+        else {
+            return false;
+        };
+        let b = cleaned_content_bounds(fitted_half, canvas_content);
+        let cw = f32::from(b.size.width).max(1.0);
+        let ch = f32::from(b.size.height).max(1.0);
+        let dx = f64::from(f32::from(event.position.x - start.x) / cw) * from.w;
+        let dy = f64::from(f32::from(event.position.y - start.y) / ch) * from.h;
+        let now = match grip {
+            Grip::Move => from.moved(dx, dy, region),
+            Grip::Side(side) => {
+                let d = if matches!(side, Side::Left | Side::Right) {
+                    dx
+                } else {
+                    dy
+                };
+                from.with_side(side, from.side(side) + d, region)
+            }
+            Grip::Corner(h, v) => {
+                from.with_side(h, from.side(h) + dx, region)
+                    .with_side(v, from.side(v) + dy, region)
+            }
+        };
+        if let Some(drag) = &mut self.scan.drag {
+            drag.now = now;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn scan_cleaned_crop_release(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.scan.drag.take() else {
+            return false;
+        };
+        if drag.now != drag.from {
+            self.scan_commit_box(drag.half, drag.now, cx);
         }
         cx.notify();
         true
