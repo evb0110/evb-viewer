@@ -35,7 +35,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
+    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription, Task,
     Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
@@ -98,7 +98,21 @@ struct Preview {
     side: PreviewSide,
     zoom: PreviewZoom,
     status: PreviewStatus,
-    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl Preview {
+    fn new(pages: Vec<u32>) -> Self {
+        Self {
+            pages,
+            at: 0,
+            layout: PreviewLayout::default(),
+            side: PreviewSide::default(),
+            zoom: PreviewZoom::default(),
+            status: PreviewStatus::Loading,
+            task: None,
+        }
+    }
 }
 
 enum State {
@@ -855,15 +869,7 @@ impl Viewer {
         }
         let first_page = pages[0];
         dialog.sync_preview_select(&pages, first_page, &strings, cx);
-        dialog.preview = Some(Preview {
-            pages,
-            at: 0,
-            layout: PreviewLayout::SideBySide,
-            side: PreviewSide::After,
-            zoom: PreviewZoom::Fit,
-            status: PreviewStatus::Loading,
-            generation: 1,
-        });
+        dialog.preview = Some(Preview::new(pages));
         self.optimize_preview(cx);
         cx.notify();
     }
@@ -1374,15 +1380,7 @@ impl Viewer {
         if let Some(pages) = auto_preview {
             let first = pages[0];
             dialog.sync_preview_select(&pages, first, &strings, cx);
-            dialog.preview = Some(Preview {
-                pages,
-                at: 0,
-                layout: PreviewLayout::SideBySide,
-                side: PreviewSide::After,
-                zoom: PreviewZoom::Fit,
-                status: PreviewStatus::Loading,
-                generation: 1,
-            });
+            dialog.preview = Some(Preview::new(pages));
             self.optimize_preview(cx);
         } else {
             dialog.preview = None;
@@ -1485,14 +1483,12 @@ impl Viewer {
         let Some(&page) = preview.pages.get(preview.at) else {
             return;
         };
-        preview.generation = preview.generation.wrapping_add(1);
-        let generation = preview.generation;
         preview.status = PreviewStatus::Loading;
-        let copy = candidate.output.path.clone();
+        let candidate = candidate.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { optimize::render_pair(&source, &copy, page) });
-        cx.spawn(async move |this, cx| {
+            .spawn(async move { optimize::render_pair(&source, &candidate.output.path, page) });
+        preview.task = Some(cx.spawn(async move |this, cx| {
             let rendered = task.await;
             let _ = this.update(cx, |viewer, cx| {
                 let event = match &rendered {
@@ -1506,8 +1502,6 @@ impl Viewer {
                 viewer.record(event);
                 if let Some((_, dialog)) = viewer.optimize_dialog()
                     && let Some(preview) = &mut dialog.preview
-                    && preview.generation == generation
-                    && preview.pages.get(preview.at) == Some(&page)
                 {
                     preview.status = match rendered {
                         Ok((before, after)) => PreviewStatus::Ready {
@@ -1521,8 +1515,7 @@ impl Viewer {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Save Copy…: a new file the reader names, then this tab opens it.
@@ -3920,6 +3913,40 @@ mod tests {
             );
         });
         assert!(cx.debug_bounds("optimize-save-error").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn replaced_optimize_preview_ignores_old_reply(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-late-preview", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.state = State::Ready(
+                    test_candidate(dir.join("missing-a.pdf"), Choice::Preset(1), 1),
+                    0,
+                );
+                viewer.optimize_toggle_preview(true, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.state = State::Ready(
+                    test_candidate(dir.join("missing-b.pdf"), Choice::Preset(2), 1),
+                    0,
+                );
+                dialog.preview = Some(Preview::new(vec![1]));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(matches!(
+                    dialog.preview.as_ref().unwrap().status,
+                    PreviewStatus::Loading
+                ));
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
