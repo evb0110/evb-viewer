@@ -202,6 +202,10 @@ pub(super) struct Controls {
     app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
+    /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
+    copy_notice: Option<String>,
+    /// In-flight background portioned Copy task for multi-page PDF selections.
+    copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
     /// Settings rendered as a page inside this tab (C8, W25).
@@ -238,6 +242,8 @@ impl Controls {
             app_menu_at: None,
             picker: false,
             error: None,
+            copy_notice: None,
+            copy_task: None,
             closing: None,
             settings_page: None,
             combine_page: None,
@@ -463,6 +469,8 @@ impl Viewer {
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.recent_search = None;
@@ -473,6 +481,103 @@ impl Viewer {
         self.next_document += 1;
         self.options.file = Some(opened.path.clone());
         self.opened(self.next_document, Ok(opened), cx);
+    }
+
+    pub(super) fn copy_selection(&mut self, collapse_paragraphs: bool, cx: &mut Context<Self>) {
+        use crate::selection::{
+            copy::{collapse_paragraphs as collapse, copy_pdf_file},
+            layer::CopyPlan,
+        };
+        let Some(document) = &self.document else {
+            return;
+        };
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
+        match document.text.copy_plan() {
+            CopyPlan::Empty => {}
+            CopyPlan::Immediate(text) => {
+                let text = if collapse_paragraphs {
+                    collapse(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            CopyPlan::Partial { text, failed_pages } => {
+                let text = if collapse_paragraphs {
+                    collapse(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.controls.copy_notice = Some(format!(
+                        "{failed_pages} page(s) could not be read; the remaining text was copied."
+                    ));
+                } else {
+                    self.controls.copy_notice = Some(format!(
+                        "Could not read text from {failed_pages} selected page(s)."
+                    ));
+                }
+                cx.notify();
+            }
+            CopyPlan::Portioned(request) => {
+                let target = if matches!(document.source, Source::Pdf(_)) {
+                    self.shared()
+                        .map(|shared| (shared.read(cx).view_path(), document.revision.to_string()))
+                } else {
+                    None
+                };
+                let Some((path, revision)) = target else {
+                    self.controls.copy_notice = Some(
+                        "Some selected pages are not loaded and could not be copied.".to_owned(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                let generation = self.generation;
+                self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            copy_pdf_file(path, revision, &request, collapse_paragraphs)
+                        })
+                        .await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.controls.copy_task = None;
+                        if viewer.generation != generation {
+                            return;
+                        }
+                        match result {
+                            Ok(outcome) => {
+                                let total_pages = outcome.total_pages();
+                                if !outcome.text.is_empty() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+                                }
+                                if outcome.truncated {
+                                    viewer.controls.copy_notice = Some(
+                                        "Selection exceeded the clipboard size limit; copied the first portion."
+                                            .to_owned(),
+                                    );
+                                } else if outcome.failed_pages > 0 {
+                                    viewer.controls.copy_notice = Some(format!(
+                                        "{} of {} selected page(s) could not be read; the remaining text was copied.",
+                                        outcome.failed_pages,
+                                        total_pages,
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                viewer.controls.copy_notice = Some(error);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
     }
 
     #[cfg(test)]
@@ -574,7 +679,7 @@ impl Viewer {
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
             can_annotate: self.can_annotate(),
-            has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
+            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -1830,9 +1935,15 @@ impl Viewer {
                 } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
-                    && document.text.select_all()
                 {
-                    self.input("select-all", json!({}));
+                    let selected = if matches!(document.source, Source::Pdf(_)) {
+                        document.text.select_all_document(document.pages.len())
+                    } else {
+                        document.text.select_all()
+                    };
+                    if selected {
+                        self.input("select-all", json!({}));
+                    }
                 }
             }
             Find => self.focus_search(window, cx),
@@ -1889,12 +2000,7 @@ impl Viewer {
                 self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
             }
             Copy => {
-                if let Some(document) = &self.document {
-                    let text = document.text.copy_text();
-                    if !text.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
+                self.copy_selection(false, cx);
             }
             CopyPath => {
                 // GPUI's write has no result. Confirm the clipboard contains the requested path.
