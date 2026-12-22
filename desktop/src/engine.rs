@@ -9,7 +9,10 @@ use std::{
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Component, Path, PathBuf},
     process::{self, Child, ChildStdin, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -893,12 +896,22 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn create() -> io::Result<Self> {
+        // The page-size and catalog jobs can start in the same clock tick.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = env::temp_dir();
+        let pid = process::id();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let path = env::temp_dir().join(format!("evb-viewer-next-{}-{nanos}", process::id()));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
+        loop {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!("evb-viewer-next-{pid}-{nanos}-{sequence}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -979,6 +992,34 @@ mod job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_jobs_get_distinct_scratch_directories() {
+        const JOBS: usize = 16;
+        let start = std::sync::Barrier::new(JOBS);
+        let jobs = thread::scope(|scope| {
+            let workers: Vec<_> = (0..JOBS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut held = Vec::new();
+                        for _ in 0..8 {
+                            start.wait();
+                            held.push(Scratch::create());
+                        }
+                        held
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect::<io::Result<Vec<_>>>()
+                .unwrap()
+        });
+        let paths: std::collections::HashSet<_> = jobs.iter().map(Scratch::path).collect();
+        assert_eq!(paths.len(), jobs.len());
+        assert!(paths.iter().all(|path| path.is_dir()));
+    }
 
     #[cfg(windows)]
     #[test]
