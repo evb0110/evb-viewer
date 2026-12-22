@@ -306,7 +306,6 @@ pub trait Workspace: Send + Sync {
         &self,
         tab: &TabView,
         pages: &[u64],
-        max_chars: usize,
         cancel: &Cancel,
     ) -> Result<Vec<(u64, String)>, String>;
     /// The engine's text-layer reply for one one-based page, at the tab's revision.
@@ -328,6 +327,8 @@ pub mod double {
         pub applied: Mutex<Vec<Command>>,
         /// The text layer every page reads as.
         pub page_data: Mutex<Option<Value>>,
+        /// Optional per-page text overrides for tests.
+        pub page_texts: Mutex<std::collections::HashMap<u64, String>>,
     }
 
     pub fn tab(id: &str, name: &str, revision: &str) -> TabView {
@@ -374,6 +375,7 @@ pub mod double {
                 interleave: Mutex::new(None),
                 applied: Mutex::new(Vec::new()),
                 page_data: Mutex::new(None),
+                page_texts: Mutex::new(std::collections::HashMap::new()),
             }
         }
     }
@@ -461,20 +463,20 @@ pub mod double {
             &self,
             tab: &TabView,
             pages: &[u64],
-            _: usize,
             _: &Cancel,
         ) -> Result<Vec<(u64, String)>, String> {
+            let overrides = self.page_texts.lock().unwrap();
             Ok(pages
                 .iter()
                 .map(|p| {
-                    (
-                        *p,
+                    let text = overrides.get(p).cloned().unwrap_or_else(|| {
                         format!(
                             "{} page {p} at {}",
                             tab.tab_id,
                             tab.revision.clone().unwrap_or_default()
-                        ),
-                    )
+                        )
+                    });
+                    (*p, text)
                 })
                 .collect())
         }

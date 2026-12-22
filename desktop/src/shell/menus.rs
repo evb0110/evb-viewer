@@ -372,7 +372,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     let mut window_items = vec![
         MenuItem::action(label("menu.minimizeWindow"), commands::Minimize)
             .disabled(!ctx.has_window),
-        MenuItem::action(label("common.close"), commands::CloseWindow).disabled(!ctx.has_window),
+        MenuItem::action(label("menu.closeWindow"), commands::CloseWindow)
+            .disabled(!ctx.has_window),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),

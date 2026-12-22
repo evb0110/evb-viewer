@@ -150,17 +150,17 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         PageTreeResolver::new(&source)?.page_count()
     };
     let print = options.is_print();
-    if print && count > PRINT_MAX_PAGES {
+    // Bound the raster job before expanding an implicit all-pages selection.
+    let requested = options
+        .page_numbers
+        .as_ref()
+        .map_or(count as usize, Vec::len);
+    if print && requested > PRINT_MAX_PAGES as usize {
         return Err(too_large(format!(
             "Printable PDF exceeds the {PRINT_MAX_PAGES}-page raster limit"
         )));
     }
     let pages = options.pages(count)?;
-    if print && pages.len() > PRINT_MAX_PAGES as usize {
-        return Err(too_large(format!(
-            "Printable PDF exceeds the {PRINT_MAX_PAGES}-page raster limit"
-        )));
-    }
     let mut geometry = std::collections::HashMap::new();
     let mut longest = 0f64;
     let mut total_print_pixels = 0u64;
@@ -320,13 +320,22 @@ mod print_tests {
     }
 
     fn run_print_job(tag: &str, pdf_bytes: &[u8], format: &str) -> (Value, Option<Vec<u8>>) {
+        run_print_selection(tag, pdf_bytes, format, None)
+    }
+
+    fn run_print_selection(
+        tag: &str,
+        pdf_bytes: &[u8],
+        format: &str,
+        pages: Option<&[u32]>,
+    ) -> (Value, Option<Vec<u8>>) {
         let dir = std::env::temp_dir().join(format!("evb-print-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let input = dir.join("input.pdf");
         let scratch = dir.join("scratch");
         fs::write(&input, pdf_bytes).unwrap();
-        let request = json!({
+        let mut request = json!({
             "inputs": [&input],
             "scratch": &scratch,
             "job": {
@@ -334,6 +343,9 @@ mod print_tests {
                 "options": { "source": "pdf", "format": format, "desktop": true, "print": true }
             }
         });
+        if let Some(pages) = pages {
+            request["job"]["options"]["pageNumbers"] = json!(pages);
+        }
         let event = serde_json::to_value(crate::run(
             &serde_json::to_vec(&request).unwrap(),
             &crate::Control::default(),
@@ -508,6 +520,37 @@ mod print_tests {
         );
         let banner_jpeg = banner_out.unwrap();
         assert_eq!(&banner_jpeg[0..2], &[0xff, 0xd8]);
+    }
+
+    #[test]
+    fn print_limits_apply_to_selected_sheets_in_a_long_document() {
+        let mut pages = vec![("/MediaBox [0 0 72 72]", ""); 149];
+        pages.push(("/MediaBox [0 0 96 132]", ""));
+        let book = build_raw_pdf("", &pages);
+        let (event, output) = run_print_selection("last-sheet", &book, "png", Some(&[150]));
+        assert_eq!(event["type"], "result", "{event}");
+        assert_eq!(
+            event["result"]["report"]["pageSizes"],
+            json!([{"widthPts": 96.0, "heightPts": 132.0}])
+        );
+        assert!(output.unwrap().starts_with(b"\x89PNG"));
+
+        let too_many: Vec<_> = (50..=150).collect();
+        let (event, _) = run_print_selection("long-selection", &book, "png", Some(&too_many));
+        assert_eq!(event["code"], "too-large", "{event}");
+    }
+
+    #[test]
+    fn twenty_one_a4_sheets_exceed_one_job_but_the_last_sheet_fits() {
+        let book = build_raw_pdf("", &[("/MediaBox [0 0 595.28 841.89]", ""); 21]);
+        let (event, _) = run_print_job("all-a4", &book, "png");
+        assert_eq!(event["code"], "too-large", "{event}");
+        let (event, _) = run_print_selection("last-a4", &book, "png", Some(&[21]));
+        assert_eq!(event["type"], "result", "{event}");
+        assert_eq!(
+            event["result"]["report"]["files"].as_array().unwrap().len(),
+            1
+        );
     }
 
     #[test]

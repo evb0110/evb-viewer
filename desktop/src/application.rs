@@ -64,7 +64,8 @@ enum Activation {
 fn file_url(value: &str) -> Option<PathBuf> {
     let url = url::Url::parse(value).ok()?;
     if url.scheme() != "file"
-        || url.host_str().is_some()
+        // A host is a network share, which only Windows opens as a path.
+        || (cfg!(not(windows)) && url.host_str().is_some())
         || url.query().is_some()
         || url.fragment().is_some()
     {
@@ -871,8 +872,19 @@ mod tests {
             path
         );
         assert!(file_url("https://example.com/a.pdf").is_none());
-        assert!(file_url("file://example.com/a.pdf").is_none());
+        assert_eq!(
+            file_url("file://server/share/a.pdf").is_some(),
+            cfg!(windows)
+        );
         assert!(file_url("file:///a.pdf?q=1").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_share_path_survives_forwarding_to_the_running_app() {
+        let path = PathBuf::from(r"\\server\share\a #1 ܫ.pdf");
+        let url = url::Url::from_file_path(&path).unwrap();
+        assert_eq!(file_url(url.as_str()), Some(path));
     }
 
     #[cfg(target_os = "macos")]
