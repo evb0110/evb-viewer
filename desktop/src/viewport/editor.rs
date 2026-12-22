@@ -16,10 +16,10 @@ use crate::{
         theme::Theme,
     },
 };
-use gpui::{Context, Entity, Focusable, Pixels, Point, Window, prelude::*, px};
+use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
 use serde_json::json;
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 type AfterNote = Box<dyn FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
 
@@ -213,6 +213,7 @@ pub(super) struct Editor {
     /// Decoded pending images, for the paint.
     pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
+    note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
     message: String,
     /// A notice from the locale catalogue, shown in place of `message`.
@@ -889,6 +890,12 @@ impl Viewer {
         };
         let number = note.page();
         let mut draft = Draft::new(note, cx);
+        if label.is_none()
+            && let Some(&(anchor, size)) = self.editor.note_placements.get(draft.note.id())
+        {
+            draft.window.anchor = Some(anchor);
+            draft.window.size = size;
+        }
         draft.label = label;
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
