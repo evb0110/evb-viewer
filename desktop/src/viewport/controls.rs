@@ -31,6 +31,7 @@ use std::path::PathBuf;
 
 mod combine;
 mod crop;
+mod equalize;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -124,6 +125,8 @@ enum Panel {
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// D49 (Next only): Make Pages the Same Size.
+    Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
@@ -199,12 +202,18 @@ pub(super) struct Controls {
     app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
+    /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
+    copy_notice: Option<String>,
+    /// In-flight background portioned Copy task for multi-page PDF selections.
+    copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
     /// Combine Files to PDF rendered as a page inside this tab.
     combine_page: Option<combine::CombinePage>,
+    /// Completion toast state for D49 Make Pages the Same Size.
+    equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     /// Persistent focus handle for the status-bar update control so keyboard
@@ -233,9 +242,12 @@ impl Controls {
             app_menu_at: None,
             picker: false,
             error: None,
+            copy_notice: None,
+            copy_task: None,
             closing: None,
             settings_page: None,
             combine_page: None,
+            equalize_notice: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
@@ -264,6 +276,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
@@ -279,7 +292,7 @@ impl Controls {
             || self.settings_page.is_some()
             || matches!(
                 self.dialog.as_ref().map(|d| &d.panel),
-                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_))
+                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_) | Panel::Equalize(_))
             )
     }
 
@@ -381,7 +394,7 @@ impl Viewer {
             || self.controls.picker
             || self.controls.closing.is_some()
             || self.editor.busy()
-            || self.editor.composing()
+            || self.has_unsaved_note(cx)
             || self.editor.image.is_some()
             || self.exporting()
             || self.converting()
@@ -456,6 +469,8 @@ impl Viewer {
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.recent_search = None;
@@ -466,6 +481,103 @@ impl Viewer {
         self.next_document += 1;
         self.options.file = Some(opened.path.clone());
         self.opened(self.next_document, Ok(opened), cx);
+    }
+
+    pub(super) fn copy_selection(&mut self, collapse_paragraphs: bool, cx: &mut Context<Self>) {
+        use crate::selection::{
+            copy::{collapse_paragraphs as collapse, copy_pdf_file},
+            layer::CopyPlan,
+        };
+        let Some(document) = &self.document else {
+            return;
+        };
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
+        match document.text.copy_plan() {
+            CopyPlan::Empty => {}
+            CopyPlan::Immediate(text) => {
+                let text = if collapse_paragraphs {
+                    collapse(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            CopyPlan::Partial { text, failed_pages } => {
+                let text = if collapse_paragraphs {
+                    collapse(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.controls.copy_notice = Some(format!(
+                        "{failed_pages} page(s) could not be read; the remaining text was copied."
+                    ));
+                } else {
+                    self.controls.copy_notice = Some(format!(
+                        "Could not read text from {failed_pages} selected page(s)."
+                    ));
+                }
+                cx.notify();
+            }
+            CopyPlan::Portioned(request) => {
+                let target = if matches!(document.source, Source::Pdf(_)) {
+                    self.shared()
+                        .map(|shared| (shared.read(cx).view_path(), document.revision.to_string()))
+                } else {
+                    None
+                };
+                let Some((path, revision)) = target else {
+                    self.controls.copy_notice = Some(
+                        "Some selected pages are not loaded and could not be copied.".to_owned(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                let generation = self.generation;
+                self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            copy_pdf_file(path, revision, &request, collapse_paragraphs)
+                        })
+                        .await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.controls.copy_task = None;
+                        if viewer.generation != generation {
+                            return;
+                        }
+                        match result {
+                            Ok(outcome) => {
+                                let total_pages = outcome.total_pages();
+                                if !outcome.text.is_empty() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+                                }
+                                if outcome.truncated {
+                                    viewer.controls.copy_notice = Some(
+                                        "Selection exceeded the clipboard size limit; copied the first portion."
+                                            .to_owned(),
+                                    );
+                                } else if outcome.failed_pages > 0 {
+                                    viewer.controls.copy_notice = Some(format!(
+                                        "{} of {} selected page(s) could not be read; the remaining text was copied.",
+                                        outcome.failed_pages,
+                                        total_pages,
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                viewer.controls.copy_notice = Some(error);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
     }
 
     #[cfg(test)]
@@ -545,13 +657,16 @@ impl Viewer {
     }
 
     /// Painted chrome focus state: hides transient `busy` / `saving` states for the
-    /// first 300 ms while `focus_state` still refuses conflicting commands immediately.
+    /// first 300 ms and omits `modal` so opening a dialog never greys out toolbar,
+    /// status bar, or sidebar chrome behind the modal scrim, while `focus_state`
+    /// still refuses commands immediately.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
             focus.busy = matches!(self.status, Status::Opening);
         }
+        focus.modal = false;
         focus
     }
 
@@ -564,7 +679,7 @@ impl Viewer {
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
             can_annotate: self.can_annotate(),
-            has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
+            has_selection: document.is_some_and(|doc| doc.text.has_selection()),
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -629,7 +744,8 @@ impl Viewer {
     }
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
-        let focus = self.visual_focus_state(window, cx);
+        let mut focus = self.visual_focus_state(window, cx);
+        focus.modal = self.controls.dialog.is_some() || self.converting();
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {
@@ -686,7 +802,9 @@ impl Viewer {
                 let edits = shared.edits.as_ref()?;
                 (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
             }),
-            note: self.note_draft(cx).map(|note| (self.tab.id.clone(), note)),
+            note: self
+                .unsaved_note_draft(cx)
+                .map(|note| (self.tab.id.clone(), note)),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
@@ -696,11 +814,10 @@ impl Viewer {
         // `close_answers`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard()
-            && changes.document.is_some()
-            && changes.note.is_none()
-            && !self.editor.composing()
-        {
+        if self.is_whiteboard() && changes.document.is_some() && changes.note.is_none() {
+            if self.editor.composing() {
+                self.cancel_note(window, cx);
+            }
             self.controls.closing = Some((scope, changes));
             self.save_guarded(protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
@@ -787,8 +904,16 @@ impl Viewer {
         // This view is the one in front; its state is the one the menu shows.
         context.has_window = true;
         context.focus = self.focus_state(window, cx);
-        context.text_field_focused =
-            context.text_field_focused || window.is_action_available(&crate::field::Cut, cx);
+        context.text_edit = crate::field::focused_edit_state(window, cx)
+            .or_else(|| {
+                self.password_can_paste()
+                    .then_some(crate::field::EditState {
+                        can_cut: false,
+                        can_copy: false,
+                        can_paste: true,
+                    })
+            })
+            .or(context.text_edit);
         let focus = context.focus;
         shell::menus::build(context, &strings)
             .into_iter()
@@ -1122,6 +1247,7 @@ impl Viewer {
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 // Closing the dialog stops its run: nothing it made opens.
                 Panel::Optimize(dialog) => dialog.stop(),
+                Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
             cx.notify();
@@ -1447,6 +1573,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
@@ -1808,9 +1935,15 @@ impl Viewer {
                 } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
-                    && document.text.select_all()
                 {
-                    self.input("select-all", json!({}));
+                    let selected = if matches!(document.source, Source::Pdf(_)) {
+                        document.text.select_all_document(document.pages.len())
+                    } else {
+                        document.text.select_all()
+                    };
+                    if selected {
+                        self.input("select-all", json!({}));
+                    }
                 }
             }
             Find => self.focus_search(window, cx),
@@ -1867,12 +2000,7 @@ impl Viewer {
                 self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
             }
             Copy => {
-                if let Some(document) = &self.document {
-                    let text = document.text.copy_text();
-                    if !text.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
+                self.copy_selection(false, cx);
             }
             CopyPath => {
                 // GPUI's write has no result. Confirm the clipboard contains the requested path.
@@ -1926,6 +2054,10 @@ impl Viewer {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
+            }
+            EqualizePageSizes => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.equalize_open(targets, window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
@@ -2050,6 +2182,7 @@ impl Viewer {
                 }
             }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2122,6 +2255,33 @@ impl Viewer {
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
+                Panel::Equalize(_) => {
+                    if key == "escape" && !m.modified() && !event.is_held {
+                        let running = matches!(
+                            self.controls.dialog.as_ref().map(|d| &d.panel),
+                            Some(Panel::Equalize(eq)) if eq.is_running()
+                        );
+                        if running {
+                            if let Some(Dialog {
+                                panel: Panel::Equalize(eq),
+                                ..
+                            }) = &mut self.controls.dialog
+                            {
+                                eq.stop();
+                            }
+                            cx.notify();
+                        } else {
+                            self.dismiss(window, cx);
+                        }
+                    } else if key == "tab" && !m.control && !m.platform && !m.alt {
+                        if m.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                    return true;
+                }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
@@ -2211,8 +2371,7 @@ fn menu_rows(
             } => {
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
-                    let icon = Action::from_gpui_action(action.as_ref())
-                        .map_or("", shell::menu_icons::icon);
+                    let icon = shell::menu_icons::os_action(os_action);
                     (Choice::Dispatch(Dispatch(action)), shortcut, icon)
                 } else {
                     match Action::from_gpui_action(action.as_ref()) {
@@ -2225,7 +2384,10 @@ fn menu_rows(
                             command.hint(),
                             shell::menu_icons::icon(command),
                         ),
-                        None => (Choice::Dispatch(Dispatch(action)), String::new(), ""),
+                        None => {
+                            let icon = shell::menu_icons::gpui_action(action.as_ref());
+                            (Choice::Dispatch(Dispatch(action)), String::new(), icon)
+                        }
                     }
                 };
                 let mut row = ui::MenuItem::new(choice, name)
@@ -2354,9 +2516,13 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         };
         let note = control("annotations.createNotes");
         assert_eq!(note["description"], text(cx, "annotations.placeHint"));
-        assert_eq!(note["selected"], true);
+        assert_eq!(note["toggled"], "True");
         for button in ["zoom.handTool", "zoom.textSelect", "mobile.annotate"] {
-            assert_eq!(control(button)["selected"], false);
+            let state = control(button);
+            assert!(
+                state["toggled"] == "False" || state["selected"] == false,
+                "{button} must be off: {state}"
+            );
         }
     });
     let _ = std::fs::remove_dir_all(dir);

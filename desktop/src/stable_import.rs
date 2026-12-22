@@ -1,0 +1,2531 @@
+//! One-time read-only import of Stable (`EVB Viewer`) user preferences into Next (`EVB Viewer Next`).
+//!
+//! Hard rules (D29):
+//! - Stable's profile is only read, never written, locked, quarantined or migrated.
+//! - Symlinks in Stable's profile are never followed.
+//! - If a Stable file changes while being read, that part is skipped and retried next start.
+//! - A per-part marker (`stable-import.json`) in Next's profile records each part independently:
+//!   missing, newer-schema or damaged parts count as `done` (never retried); transient read/write
+//!   errors or concurrent changes count as `retry` up to 3 attempts total.
+//! - Values the user has already changed in Next always win.
+//! - Fast JSON parts run synchronously before `Settings::load` / `Recent::load`; verified OCR model
+//!   copies run on a background thread so startup is never slowed down.
+
+use crate::{
+    ocr::registry,
+    profile_inspect, scan,
+    shell::{
+        catalog::LANGUAGES,
+        settings::{
+            ASSISTANT_WIDTH_DEFAULT, ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, AnnotationStyles,
+            DEFAULT_ANNOTATION_COLOR, PenPressure, PerformanceMode, SIDEBAR_WIDTH_DEFAULT,
+            SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, TabMemoryPolicy, ViewMode, ZOOMS,
+            clamp_panel_width, normalize_hex_color_opt, os_username,
+        },
+    },
+    store::{fsio, guard, installed, witness},
+    workspace::recent,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub const MARKER_FILE: &str = "stable-import.json";
+const MARKER_VERSION: u32 = 1;
+const MAX_ATTEMPTS: u32 = 3;
+const MAX_JSON_BYTES: u64 = 4 << 20;
+const MAX_AUTHOR_NAME_LENGTH: usize = 256;
+const COPY_CHUNK_BYTES: usize = 256 * 1024;
+/// Minimum free disk space to leave behind when copying OCR models into Next's profile.
+pub const OCR_FREE_HEADROOM_BYTES: u64 = 512 << 20;
+
+const SCALES: &[&str] = &["auto", "compact", "default", "comfortable", "large"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Part {
+    Settings,
+    RecentFiles,
+    AssistantProviders,
+    ScanCleanup,
+    OcrModels,
+}
+
+impl Part {
+    pub const ALL: [Self; 5] = [
+        Self::Settings,
+        Self::RecentFiles,
+        Self::AssistantProviders,
+        Self::ScanCleanup,
+        Self::OcrModels,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartStatus {
+    /// Completed (copied, unchanged, missing, unsupported/newer, damaged, or reached max attempts).
+    Done,
+    /// Failed due to a transient read/write/concurrent-change error; retry next start while attempts < 3.
+    Retry,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartRecord {
+    pub status: PartStatus,
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copied: bool,
+}
+
+impl PartRecord {
+    fn is_finished(&self) -> bool {
+        self.status == PartStatus::Done || self.attempts >= MAX_ATTEMPTS
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Marker {
+    pub version: u32,
+    pub updated_at_ms: i64,
+    pub parts: BTreeMap<Part, PartRecord>,
+}
+
+impl Marker {
+    fn new() -> Self {
+        Self {
+            version: MARKER_VERSION,
+            updated_at_ms: now_ms(),
+            parts: BTreeMap::new(),
+        }
+    }
+
+    fn part_finished(&self, part: Part) -> bool {
+        self.parts.get(&part).is_some_and(PartRecord::is_finished)
+    }
+
+    fn all_finished(&self) -> bool {
+        Part::ALL.iter().all(|part| self.part_finished(*part))
+    }
+
+    fn record_done(&mut self, part: Part, copied: bool) {
+        let attempts = self
+            .parts
+            .get(&part)
+            .map_or(0, |record| record.attempts)
+            .saturating_add(1);
+        let prev_copied = self.parts.get(&part).is_some_and(|record| record.copied);
+        self.parts.insert(
+            part,
+            PartRecord {
+                status: PartStatus::Done,
+                attempts,
+                copied: prev_copied || copied,
+            },
+        );
+        self.updated_at_ms = now_ms();
+    }
+
+    fn record_retry(&mut self, part: Part, copied: bool) {
+        let attempts = self
+            .parts
+            .get(&part)
+            .map_or(0, |record| record.attempts)
+            .saturating_add(1);
+        let prev_copied = self.parts.get(&part).is_some_and(|record| record.copied);
+        let status = if attempts >= MAX_ATTEMPTS {
+            PartStatus::Done
+        } else {
+            PartStatus::Retry
+        };
+        self.parts.insert(
+            part,
+            PartRecord {
+                status,
+                attempts,
+                copied: prev_copied || copied,
+            },
+        );
+        self.updated_at_ms = now_ms();
+    }
+}
+
+/// Result of the synchronous startup pass (settings, recent files, scan cleanup, assistant accounts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncOutcome {
+    /// Categories copied during this startup's synchronous pass.
+    pub copied: Vec<Part>,
+    /// True when OCR models remain to be checked/copied on a background thread.
+    pub ocr_pending: bool,
+    /// Stable profile directory to hand to the background OCR pass when `ocr_pending` is true.
+    pub stable_dir: Option<PathBuf>,
+}
+
+/// Final summary of what this launch actually copied (sync + background OCR combined).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub copied: Vec<Part>,
+}
+
+impl ImportSummary {
+    pub fn is_empty(&self) -> bool {
+        self.copied.is_empty()
+    }
+}
+
+/// Formats the single user-facing startup toast title and description, naming only the
+/// categories that were really copied. Returns `None` when nothing was copied.
+pub fn format_summary(
+    summary: &ImportSummary,
+    strings: &crate::shell::catalog::Strings,
+) -> Option<(String, String)> {
+    if summary.is_empty() {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut labels = Vec::new();
+    for &part in &summary.copied {
+        if !seen.insert(part) {
+            continue;
+        }
+        let key = match part {
+            Part::Settings => "stableImport.partSettings",
+            Part::RecentFiles => "stableImport.partRecentFiles",
+            Part::ScanCleanup => "stableImport.partScanCleanup",
+            Part::AssistantProviders => "stableImport.partAssistantProviders",
+            Part::OcrModels => "stableImport.partOcrModels",
+        };
+        labels.push(strings.text(key));
+    }
+    if labels.is_empty() {
+        return None;
+    }
+    let title = strings.text("stableImport.title").to_owned();
+    let description = strings
+        .text("stableImport.description")
+        .replace("{items}", &labels.join(", "));
+    Some((title, description))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepResult {
+    /// Finished cleanly (copied = true if any data was written to Next).
+    Done { copied: bool },
+    /// Transient read/write error or Stable file changed mid-read; retry next start (up to 3x).
+    Retry { copied: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
+
+enum ReadStable {
+    Missing,
+    /// Symlink, directory, special file or exceeds byte cap: terminal (not retried).
+    Unsupported,
+    /// File changed while reading or transient I/O error: retryable.
+    Retry,
+    Ok(Vec<u8>),
+}
+
+/// Reads a regular Stable file without following symlinks and detects concurrent modification.
+fn read_stable_file(path: &Path, max_bytes: u64) -> ReadStable {
+    let before = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() || meta.len() > max_bytes {
+                return ReadStable::Unsupported;
+            }
+            FileStamp::from_meta(&meta)
+        }
+        Err(error) if fsio::is_missing(&error) => return ReadStable::Missing,
+        Err(_) => return ReadStable::Retry,
+    };
+    let mut bytes = Vec::with_capacity(before.len.min(max_bytes) as usize);
+    let read_result = File::open(path).and_then(|file| {
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+    });
+    if read_result.is_err() {
+        return ReadStable::Retry;
+    }
+    if bytes.len() as u64 > max_bytes {
+        return ReadStable::Retry;
+    }
+    let after = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => FileStamp::from_meta(&meta),
+        _ => return ReadStable::Retry,
+    };
+    if after != before || bytes.len() as u64 != after.len {
+        return ReadStable::Retry;
+    }
+    ReadStable::Ok(bytes)
+}
+
+enum ReadNextJson {
+    Missing,
+    Corrupt,
+    IoError,
+    Ok(Value),
+}
+
+fn read_next_json(path: &Path) -> ReadNextJson {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if fsio::is_missing(&error) => return ReadNextJson::Missing,
+        Err(_) => return ReadNextJson::IoError,
+    };
+    if !meta.is_file() || meta.len() > MAX_JSON_BYTES {
+        return ReadNextJson::Corrupt;
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return ReadNextJson::IoError,
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) if value.is_object() => ReadNextJson::Ok(value),
+        _ => ReadNextJson::Corrupt,
+    }
+}
+
+fn load_marker(next_dir: &Path) -> io::Result<Marker> {
+    let path = next_dir.join(MARKER_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<Marker>(&bytes) {
+            Ok(marker) if marker.version == MARKER_VERSION => Ok(marker),
+            _ => Ok(Marker::new()),
+        },
+        Err(error) if fsio::is_missing(&error) => Ok(Marker::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn save_marker(next_dir: &Path, marker: &Marker) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(marker)?;
+    bytes.push(b'\n');
+    fsio::write_atomic(&next_dir.join(MARKER_FILE), &bytes)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn same_directory(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        fs::canonicalize(p)
+            .or_else(|_| std::path::absolute(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let (a, b) = (norm(a), norm(b));
+    if cfg!(any(windows, target_vendor = "apple")) {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// Resolves the shipping Stable profile directory on the current host.
+pub fn default_stable_profile() -> Option<PathBuf> {
+    guard::stable_user_data(&guard::Environment::current())
+}
+
+/// Runs the synchronous startup phase against the host's default Stable profile.
+pub fn run_sync_default(next_dir: &Path) -> SyncOutcome {
+    let Some(stable_dir) = default_stable_profile() else {
+        return SyncOutcome::default();
+    };
+    run_sync(&stable_dir, next_dir)
+}
+
+/// Runs the synchronous import phase (`settings`, `recentFiles`, `scanCleanup`, `assistantProviders`)
+/// from `stable_dir` into `next_dir`, updating `stable-import.json`.
+pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
+    if same_directory(stable_dir, next_dir) {
+        return SyncOutcome::default();
+    }
+    let mut marker = match load_marker(next_dir) {
+        Ok(marker) => marker,
+        Err(_) => return SyncOutcome::default(),
+    };
+    if marker.all_finished() {
+        return SyncOutcome::default();
+    }
+    // Check that Stable's profile root exists as a real directory (never follow a symlink).
+    match fs::symlink_metadata(stable_dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            for part in Part::ALL {
+                if !marker.part_finished(part) {
+                    marker.record_done(part, false);
+                }
+            }
+            let _ = save_marker(next_dir, &marker);
+            return SyncOutcome::default();
+        }
+        Err(error) if fsio::is_missing(&error) => {
+            for part in Part::ALL {
+                if !marker.part_finished(part) {
+                    marker.record_done(part, false);
+                }
+            }
+            let _ = save_marker(next_dir, &marker);
+            return SyncOutcome::default();
+        }
+        Err(_) => {
+            for part in Part::ALL {
+                if !marker.part_finished(part) {
+                    marker.record_retry(part, false);
+                }
+            }
+            let _ = save_marker(next_dir, &marker);
+            return SyncOutcome::default();
+        }
+    }
+
+    type SyncImporter = fn(&Path, &Path) -> StepResult;
+    let mut copied = Vec::new();
+    let sync_parts: [(Part, SyncImporter); 4] = [
+        (Part::Settings, import_settings),
+        (Part::RecentFiles, import_recent_files),
+        (Part::ScanCleanup, import_scan_cleanup),
+        (Part::AssistantProviders, import_assistant_providers),
+    ];
+
+    let mut dirty = false;
+    for (part, importer) in sync_parts {
+        if marker.part_finished(part) {
+            continue;
+        }
+        dirty = true;
+        match importer(stable_dir, next_dir) {
+            StepResult::Done { copied: did_copy } => {
+                marker.record_done(part, did_copy);
+                if did_copy {
+                    copied.push(part);
+                }
+            }
+            StepResult::Retry { copied: did_copy } => {
+                marker.record_retry(part, did_copy);
+                if did_copy {
+                    copied.push(part);
+                }
+            }
+        }
+    }
+
+    let ocr_pending = if marker.part_finished(Part::OcrModels) {
+        false
+    } else {
+        match fs::symlink_metadata(stable_dir.join("tessdata")) {
+            Ok(meta) if meta.is_dir() => true,
+            Ok(_) => {
+                marker.record_done(Part::OcrModels, false);
+                dirty = true;
+                false
+            }
+            Err(error) if fsio::is_missing(&error) => {
+                marker.record_done(Part::OcrModels, false);
+                dirty = true;
+                false
+            }
+            Err(_) => {
+                marker.record_retry(Part::OcrModels, false);
+                dirty = true;
+                false
+            }
+        }
+    };
+
+    if dirty {
+        let _ = save_marker(next_dir, &marker);
+    }
+
+    SyncOutcome {
+        copied,
+        ocr_pending,
+        stable_dir: ocr_pending.then(|| stable_dir.to_path_buf()),
+    }
+}
+
+/// Runs the background OCR model import phase, updates `stable-import.json`, and returns
+/// the combined single `ImportSummary` for the launch.
+pub fn run_ocr_background(
+    stable_dir: &Path,
+    next_dir: &Path,
+    copied_sync: Vec<Part>,
+) -> ImportSummary {
+    run_ocr_background_with_space(stable_dir, next_dir, copied_sync, |path| {
+        installed::available_space(path)
+    })
+}
+
+fn run_ocr_background_with_space(
+    stable_dir: &Path,
+    next_dir: &Path,
+    mut copied_sync: Vec<Part>,
+    available_space: impl Fn(&Path) -> io::Result<u64>,
+) -> ImportSummary {
+    let mut marker = match load_marker(next_dir) {
+        Ok(marker) => marker,
+        Err(_) => {
+            return ImportSummary {
+                copied: copied_sync,
+            };
+        }
+    };
+    if !marker.part_finished(Part::OcrModels) {
+        let step = import_ocr_models(stable_dir, next_dir, &available_space);
+        match step {
+            StepResult::Done { copied } => {
+                marker.record_done(Part::OcrModels, copied);
+                if copied {
+                    copied_sync.push(Part::OcrModels);
+                }
+            }
+            StepResult::Retry { copied } => {
+                marker.record_retry(Part::OcrModels, copied);
+                if copied {
+                    copied_sync.push(Part::OcrModels);
+                }
+            }
+        }
+        let _ = save_marker(next_dir, &marker);
+    }
+    ImportSummary {
+        copied: copied_sync,
+    }
+}
+
+// ---- Part 1: Settings (`settings.json`)
+
+fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
+    let bytes = match read_stable_file(&stable_dir.join("settings.json"), MAX_JSON_BYTES) {
+        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Retry => return StepResult::Retry { copied: false },
+        ReadStable::Ok(bytes) => bytes,
+    };
+    let parsed: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return StepResult::Done { copied: false },
+    };
+    let Some(stable) = profile_inspect::validate_stable_settings(&parsed) else {
+        return StepResult::Done { copied: false };
+    };
+
+    let next_path = next_dir.join("settings.json");
+    let mut next_value = match read_next_json(&next_path) {
+        ReadNextJson::Missing => json!({ "version": 2 }),
+        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let Some(next) = next_value.as_object_mut() else {
+        return StepResult::Done { copied: false };
+    };
+
+    let mut changed = false;
+    let mut merge_if_missing = |key: &str, value: Option<Value>, default_val: &Value| {
+        if next.contains_key(key) {
+            return;
+        }
+        if let Some(value) = value
+            && &value != default_val
+        {
+            next.insert(key.to_owned(), value);
+            changed = true;
+        }
+    };
+
+    // Locale
+    merge_if_missing(
+        "locale",
+        stable
+            .get("locale")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .and_then(|code| {
+                LANGUAGES
+                    .iter()
+                    .find(|(known, _)| known.eq_ignore_ascii_case(code))
+                    .map(|(known, _)| json!(known))
+            }),
+        &json!("en"),
+    );
+
+    // Theme
+    merge_if_missing(
+        "theme",
+        stable
+            .get("theme")
+            .and_then(Value::as_str)
+            .filter(|t| matches!(*t, "light" | "dark"))
+            .map(|t| json!(t)),
+        &json!("light"),
+    );
+
+    // UI Scale
+    merge_if_missing(
+        "uiScale",
+        stable
+            .get("uiScale")
+            .and_then(Value::as_str)
+            .filter(|s| SCALES.contains(s))
+            .map(|s| json!(s)),
+        &json!("auto"),
+    );
+
+    // Default zoom preset
+    merge_if_missing(
+        "defaultZoomPreset",
+        stable
+            .get("defaultZoomPreset")
+            .and_then(Value::as_str)
+            .filter(|z| ZOOMS.contains(z))
+            .map(|z| json!(z)),
+        &json!("fit-width"),
+    );
+
+    // Default view mode
+    merge_if_missing(
+        "defaultViewMode",
+        stable
+            .get("defaultViewMode")
+            .and_then(Value::as_str)
+            .and_then(ViewMode::from_json_str)
+            .map(|m| json!(m.as_str())),
+        &json!(ViewMode::default().as_str()),
+    );
+
+    // Booleans with Next defaults
+    let bool_fields: &[(&str, bool)] = &[
+        ("defaultContinuousScroll", true),
+        ("rememberDocumentView", false),
+        ("equalizePageWidths", false),
+        ("systemTitleBar", false),
+        ("optimizePdfOnSaveAs", false),
+        ("assistantPanelEnabled", false),
+        ("suppressUnencryptedSaveNotice", false),
+        ("penTabletMode", false),
+        ("annotationKeepActive", false),
+    ];
+    for &(key, default_bool) in bool_fields {
+        merge_if_missing(
+            key,
+            stable.get(key).and_then(Value::as_bool).map(Value::Bool),
+            &Value::Bool(default_bool),
+        );
+    }
+
+    // Default annotation colour
+    merge_if_missing(
+        "defaultAnnotationColor",
+        stable
+            .get("defaultAnnotationColor")
+            .and_then(Value::as_str)
+            .and_then(normalize_hex_color_opt)
+            .map(Value::String),
+        &json!(DEFAULT_ANNOTATION_COLOR),
+    );
+
+    // Author name (skip if empty or equal to OS username default)
+    let default_author = os_username();
+    merge_if_missing(
+        "authorName",
+        stable
+            .get("authorName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                json!(
+                    name.chars()
+                        .take(MAX_AUTHOR_NAME_LENGTH)
+                        .collect::<String>()
+                )
+            }),
+        &json!(default_author),
+    );
+
+    // Tab memory policy
+    merge_if_missing(
+        "tabMemoryPolicy",
+        stable
+            .get("tabMemoryPolicy")
+            .and_then(Value::as_str)
+            .and_then(TabMemoryPolicy::from_json_str)
+            .map(|p| json!(p.as_str())),
+        &json!(TabMemoryPolicy::default().as_str()),
+    );
+
+    // Performance mode
+    merge_if_missing(
+        "performanceMode",
+        stable
+            .get("performanceMode")
+            .and_then(Value::as_str)
+            .and_then(PerformanceMode::from_json_str)
+            .map(|m| json!(m.as_str())),
+        &json!(PerformanceMode::default().as_str()),
+    );
+
+    // Pen pressure
+    merge_if_missing(
+        "penPressure",
+        stable
+            .get("penPressure")
+            .and_then(Value::as_str)
+            .and_then(PenPressure::from_json_str)
+            .map(|p| json!(p.as_str())),
+        &json!(PenPressure::default().as_str()),
+    );
+
+    // Panel widths
+    merge_if_missing(
+        "sidebarWidth",
+        stable
+            .get("sidebarWidth")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| {
+                json!(clamp_panel_width(
+                    Some(v),
+                    SIDEBAR_WIDTH_MIN,
+                    SIDEBAR_WIDTH_MAX,
+                    SIDEBAR_WIDTH_DEFAULT,
+                ))
+            }),
+        &json!(SIDEBAR_WIDTH_DEFAULT),
+    );
+    merge_if_missing(
+        "assistantWidth",
+        stable
+            .get("assistantWidth")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| {
+                json!(clamp_panel_width(
+                    Some(v),
+                    ASSISTANT_WIDTH_MIN,
+                    ASSISTANT_WIDTH_MAX,
+                    ASSISTANT_WIDTH_DEFAULT,
+                ))
+            }),
+        &json!(ASSISTANT_WIDTH_DEFAULT),
+    );
+
+    // Per-tool annotationStyles (merged per subkey so Next's edits win)
+    if let Some(stable_styles) = stable.get("annotationStyles").and_then(Value::as_object) {
+        changed |= merge_annotation_styles(stable_styles, next);
+    }
+
+    if !changed {
+        return StepResult::Done { copied: false };
+    }
+    if next.get("version").and_then(Value::as_u64).unwrap_or(0) < 2 {
+        next.insert("version".into(), json!(2));
+    }
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&next_value) else {
+        return StepResult::Done { copied: false };
+    };
+    bytes.push(b'\n');
+    match fsio::write_atomic(&next_path, &bytes) {
+        Ok(()) => StepResult::Done { copied: true },
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+fn merge_annotation_styles(
+    stable_styles: &Map<String, Value>,
+    next_settings: &mut Map<String, Value>,
+) -> bool {
+    let defaults = AnnotationStyles::default();
+    let existing = next_settings
+        .get("annotationStyles")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut merged = existing.clone();
+    let mut changed = false;
+
+    let opt_color_keys = [
+        "highlightColor",
+        "underlineColor",
+        "strikethroughColor",
+        "squigglyColor",
+        "inkColor",
+        "shapeColor",
+    ];
+    for key in opt_color_keys {
+        if existing.contains_key(key) {
+            continue;
+        }
+        if let Some(color) = stable_styles
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(normalize_hex_color_opt)
+        {
+            merged.insert(key.to_owned(), json!(color));
+            changed = true;
+        }
+    }
+    if !existing.contains_key("shapeFillColor")
+        && let Some(color) = stable_styles
+            .get("shapeFillColor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().eq_ignore_ascii_case("transparent"))
+            .and_then(normalize_hex_color_opt)
+    {
+        merged.insert("shapeFillColor".into(), json!(color));
+        changed = true;
+    }
+    for (key, default_color) in [
+        ("noteColor", defaults.note_color.as_str()),
+        ("textColor", defaults.text_color.as_str()),
+    ] {
+        if existing.contains_key(key) {
+            continue;
+        }
+        if let Some(color) = stable_styles
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(normalize_hex_color_opt)
+            && color != default_color
+        {
+            merged.insert(key.to_owned(), json!(color));
+            changed = true;
+        }
+    }
+    let numeric_keys: &[(&str, f64, f64, f64)] = &[
+        ("highlightOpacity", defaults.highlight_opacity, 0.0, 1.0),
+        ("underlineOpacity", defaults.underline_opacity, 0.0, 1.0),
+        (
+            "strikethroughOpacity",
+            defaults.strikethrough_opacity,
+            0.0,
+            1.0,
+        ),
+        ("squigglyOpacity", defaults.squiggly_opacity, 0.0, 1.0),
+        ("inkOpacity", defaults.ink_opacity, 0.0, 1.0),
+        ("shapeOpacity", defaults.shape_opacity, 0.0, 1.0),
+        ("inkThickness", defaults.ink_thickness, 1.0, 24.0),
+        ("textSize", defaults.text_size, 8.0, 72.0),
+        ("shapeStrokeWidth", defaults.shape_stroke_width, 1.0, 10.0),
+    ];
+    for &(key, default_val, min, max) in numeric_keys {
+        if existing.contains_key(key) {
+            continue;
+        }
+        if let Some(value) = stable_styles
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            let clamped = value.clamp(min, max);
+            if (clamped - default_val).abs() > f64::EPSILON {
+                merged.insert(key.to_owned(), json!(clamped));
+                changed = true;
+            }
+        }
+    }
+
+    if changed {
+        next_settings.insert("annotationStyles".into(), Value::Object(merged));
+    }
+    changed
+}
+
+// ---- Part 2: Recent files and reading positions (`recentFiles.json`)
+
+/// The root of the removable or network volume `path` lives on (`getVolumeRoot` / #2979).
+fn volume_root(path: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return path.ancestors().last().map(Path::to_path_buf);
+    }
+    let depth = ["/run/media", "/media", "/Volumes", "/mnt"]
+        .iter()
+        .zip([5, 4, 3, 3])
+        .find_map(|(top, depth)| path.starts_with(top).then_some(depth))?;
+    let parts = path.components();
+    (parts.clone().count() > depth).then(|| parts.take(depth).collect())
+}
+
+/// `isVolumeMounted`: an empty mount point sits on its parent's device; a mounted volume sits on its own.
+fn volume_mounted(path: &Path) -> bool {
+    let Some(root) = volume_root(path) else {
+        return true;
+    };
+    let Ok(mounted) = fs::metadata(&root) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        root.parent()
+            .and_then(|parent| fs::metadata(parent).ok())
+            .is_some_and(|parent| parent.dev() != mounted.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mounted;
+        true
+    }
+}
+
+fn valid_reading_view(value: &Value) -> Option<Value> {
+    let obj = value.as_object()?;
+    let current_page = obj.get("currentPage")?.as_u64().filter(|&p| p >= 1)?;
+    let page_count = obj.get("pageCount")?.as_u64().filter(|&p| p >= 1)?;
+    if current_page > page_count {
+        return None;
+    }
+    let zoom = obj
+        .get("zoom")?
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)?;
+    let zoom_mode = obj
+        .get("zoomMode")?
+        .as_str()
+        .filter(|m| matches!(*m, "custom" | "fit-height" | "fit-width"))?;
+    let view_mode = obj
+        .get("viewMode")?
+        .as_str()
+        .filter(|m| matches!(*m, "single" | "facing" | "facing-first-single"))?;
+    let continuous_scroll = obj.get("continuousScroll")?.as_bool()?;
+    let view_rotation = obj
+        .get("viewRotation")?
+        .as_u64()
+        .filter(|r| matches!(*r, 0 | 90 | 180 | 270))?;
+    let source_size = obj.get("sourceSize")?.as_u64()?;
+    let source_modified_at_ms = obj
+        .get("sourceModifiedAtMs")?
+        .as_f64()
+        .filter(|v| v.is_finite())?;
+
+    let mut clean = json!({
+        "currentPage": current_page,
+        "pageCount": page_count,
+        "zoom": zoom,
+        "zoomMode": zoom_mode,
+        "viewMode": view_mode,
+        "continuousScroll": continuous_scroll,
+        "viewRotation": view_rotation,
+        "sourceSize": source_size,
+        "sourceModifiedAtMs": source_modified_at_ms,
+    });
+    if let Some(anchor) = obj.get("anchor").filter(|v| !v.is_null()) {
+        let anchor_obj = anchor.as_object()?;
+        let anchor_page = anchor_obj
+            .get("page")?
+            .as_u64()
+            .filter(|&p| p >= 1 && p <= page_count)?;
+        let frac = |k: &str| {
+            anchor_obj
+                .get(k)?
+                .as_f64()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        };
+        let affinity = anchor_obj
+            .get("affinity")?
+            .as_str()
+            .filter(|a| matches!(*a, "start" | "center" | "end"))?;
+        clean["anchor"] = json!({
+            "page": anchor_page,
+            "pageXFraction": frac("pageXFraction")?,
+            "pageYFraction": frac("pageYFraction")?,
+            "viewportXFraction": frac("viewportXFraction")?,
+            "viewportYFraction": frac("viewportYFraction")?,
+            "affinity": affinity,
+        });
+    }
+    Some(clean)
+}
+
+#[derive(Clone)]
+struct StableRecentEntry {
+    original_path: String,
+    timestamp: i64,
+    value: Value,
+    reading_view: Option<Value>,
+}
+
+fn parse_stable_recent_entry(raw: &Value) -> Option<StableRecentEntry> {
+    let obj = raw.as_object()?;
+    let original_path = obj.get("originalPath")?.as_str()?;
+    if !Path::new(original_path).is_absolute() {
+        return None;
+    }
+    if let Some(backend) = obj.get("backend").and_then(Value::as_str)
+        && backend != "electron"
+    {
+        return None;
+    }
+    let file_name = obj.get("fileName")?.as_str()?;
+    let timestamp = obj
+        .get("timestamp")?
+        .as_f64()
+        .filter(|t| t.is_finite())?
+        .trunc() as i64;
+    let file_size = obj.get("fileSize")?.as_u64()?;
+    let modified_at = obj
+        .get("modifiedAt")
+        .and_then(Value::as_f64)
+        .filter(|t| t.is_finite())
+        .map(|t| t.trunc() as i64);
+    let reading_view = obj.get("readingView").and_then(valid_reading_view);
+
+    let mut clean = json!({
+        "originalPath": original_path,
+        "backend": "electron",
+        "fileName": file_name,
+        "timestamp": timestamp,
+        "fileSize": file_size,
+    });
+    if let Some(modified_at) = modified_at {
+        clean["modifiedAt"] = json!(modified_at);
+    }
+    if let Some(view) = &reading_view {
+        clean["readingView"] = view.clone();
+    }
+    // Validate deserializability against Next's `recent::Entry`.
+    serde_json::from_value::<recent::Entry>(clean.clone()).ok()?;
+    Some(StableRecentEntry {
+        original_path: original_path.to_owned(),
+        timestamp,
+        value: clean,
+        reading_view,
+    })
+}
+
+fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
+    import_recent_files_with_probe(stable_dir, next_dir, |path| {
+        path.is_file() || !volume_mounted(path)
+    })
+}
+
+fn import_recent_files_with_probe(
+    stable_dir: &Path,
+    next_dir: &Path,
+    keep_path: impl Fn(&Path) -> bool,
+) -> StepResult {
+    let bytes = match read_stable_file(&stable_dir.join("recentFiles.json"), MAX_JSON_BYTES) {
+        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Retry => return StepResult::Retry { copied: false },
+        ReadStable::Ok(bytes) => bytes,
+    };
+    let parsed: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return StepResult::Done { copied: false },
+    };
+    let Some(stable_obj) = parsed.as_object() else {
+        return StepResult::Done { copied: false };
+    };
+    if stable_obj.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return StepResult::Done { copied: false };
+    }
+    let Some(stable_files) = stable_obj.get("files").and_then(Value::as_array) else {
+        return StepResult::Done { copied: false };
+    };
+
+    // Parse valid Stable entries, deduplicating by path (newest timestamp wins).
+    let mut stable_entries: Vec<StableRecentEntry> = stable_files
+        .iter()
+        .filter_map(parse_stable_recent_entry)
+        .collect();
+    stable_entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
+    let mut seen_stable = HashSet::new();
+    stable_entries.retain(|entry| seen_stable.insert(entry.original_path.clone()));
+
+    let next_path = next_dir.join("recentFiles.json");
+    let mut next_value = match read_next_json(&next_path) {
+        ReadNextJson::Missing => json!({ "version": 1, "files": [] }),
+        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let Some(next_obj) = next_value.as_object_mut() else {
+        return StepResult::Done { copied: false };
+    };
+    if next_obj
+        .get("version")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        != 1.0
+    {
+        return StepResult::Done { copied: false };
+    }
+    let mut next_files: Vec<Value> = next_obj
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut changed = false;
+    let mut next_paths = HashSet::new();
+
+    // Next's existing entries stay first; fill only a missing readingView for matching paths.
+    for entry in next_files.iter_mut().take(recent::LIMIT) {
+        let Some(path_str) = entry
+            .get("originalPath")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        next_paths.insert(path_str.clone());
+        let has_view = entry.get("readingView").is_some_and(|v| !v.is_null());
+        if !has_view
+            && let Some(stable_match) = stable_entries.iter().find(|s| s.original_path == path_str)
+            && let Some(view) = &stable_match.reading_view
+            && let Some(obj) = entry.as_object_mut()
+        {
+            obj.insert("readingView".into(), view.clone());
+            changed = true;
+        }
+    }
+
+    // Fill remaining slots up to LIMIT with Stable entries sorted newest-first by timestamp,
+    // skipping files that no longer exist on a mounted disk.
+    for entry in stable_entries {
+        if next_files.len() >= recent::LIMIT {
+            break;
+        }
+        if next_paths.contains(&entry.original_path) {
+            continue;
+        }
+        if !keep_path(Path::new(&entry.original_path)) {
+            continue;
+        }
+        next_paths.insert(entry.original_path);
+        next_files.push(entry.value);
+        changed = true;
+    }
+
+    if !changed {
+        return StepResult::Done { copied: false };
+    }
+    next_obj.insert("version".into(), json!(1));
+    next_obj.insert("files".into(), Value::Array(next_files));
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&next_value) else {
+        return StepResult::Done { copied: false };
+    };
+    bytes.push(b'\n');
+    match fsio::write_atomic(&next_path, &bytes) {
+        Ok(()) => StepResult::Done { copied: true },
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+// ---- Part 3: Scan cleanup general choices (`scan-cleanup-settings.json`, no per-document overrides)
+
+fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
+    let bytes = match read_stable_file(
+        &stable_dir.join(scan::preferences::FILE_NAME),
+        MAX_JSON_BYTES,
+    ) {
+        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Retry => return StepResult::Retry { copied: false },
+        ReadStable::Ok(bytes) => bytes,
+    };
+    let parsed: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return StepResult::Done { copied: false },
+    };
+    let Some(stable_general) = scan::preferences::decode_general(&parsed) else {
+        return StepResult::Done { copied: false };
+    };
+    let default_options = scan::settings::Options::default();
+    if stable_general == default_options {
+        return StepResult::Done { copied: false };
+    }
+    let stable_settings_val = scan::preferences::preferences_value(&stable_general);
+    let default_settings_val = scan::preferences::preferences_value(&default_options);
+    let Some(stable_settings) = stable_settings_val.as_object() else {
+        return StepResult::Done { copied: false };
+    };
+    let Some(default_settings) = default_settings_val.as_object() else {
+        return StepResult::Done { copied: false };
+    };
+
+    let next_path = scan::preferences::path(next_dir);
+    let mut next_value = match read_next_json(&next_path) {
+        ReadNextJson::Missing => json!({
+            "schemaVersion": 2,
+            "settings": {},
+            "documentOverrides": {},
+        }),
+        ReadNextJson::Ok(value) => {
+            let schema = value.get("schemaVersion").and_then(Value::as_u64);
+            if !matches!(schema, Some(1 | 2)) {
+                return StepResult::Done { copied: false };
+            }
+            value
+        }
+        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let Some(next_obj) = next_value.as_object_mut() else {
+        return StepResult::Done { copied: false };
+    };
+    let mut next_settings = next_obj
+        .get("settings")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut changed = false;
+    for (key, value) in stable_settings {
+        if next_settings.contains_key(key) {
+            continue;
+        }
+        if default_settings.get(key) != Some(value) {
+            next_settings.insert(key.clone(), value.clone());
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return StepResult::Done { copied: false };
+    }
+    next_obj.insert("schemaVersion".into(), json!(2));
+    next_obj.insert("settings".into(), Value::Object(next_settings));
+    if !next_obj
+        .get("documentOverrides")
+        .is_some_and(Value::is_object)
+    {
+        next_obj.insert("documentOverrides".into(), json!({}));
+    }
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&next_value) else {
+        return StepResult::Done { copied: false };
+    };
+    bytes.push(b'\n');
+    match fsio::write_atomic(&next_path, &bytes) {
+        Ok(()) => StepResult::Done { copied: true },
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+// ---- Part 4: Assistant accounts without secrets (`assistant/providers.json`)
+
+fn sanitize_provider_instance(raw: &Value) -> Option<(String, Value, bool)> {
+    let obj = raw.as_object()?;
+    let id = obj.get("id")?.as_str()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let driver = obj.get("driver")?.as_str()?;
+    if !matches!(driver, "codex" | "claude" | "pi") {
+        return None;
+    }
+    let display_name = obj.get("displayName")?.as_str()?;
+    let enabled = obj.get("enabled")?.as_bool()?;
+
+    let mut clean = Map::new();
+    clean.insert("id".into(), json!(id));
+    clean.insert("driver".into(), json!(driver));
+    clean.insert("displayName".into(), json!(display_name));
+    clean.insert("enabled".into(), json!(enabled));
+
+    let mut customized = !matches!((driver, id), ("codex", "codex") | ("claude", "claude"))
+        || !enabled
+        || !display_name.eq_ignore_ascii_case(driver);
+
+    for key in ["binaryPath", "homePath"] {
+        if let Some(path) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            clean.insert(key.into(), json!(path));
+            customized = true;
+        }
+    }
+
+    let launch_args_secret = obj.get("launchArgsSecret") == Some(&Value::Bool(true))
+        || obj.get("launchArgsEncrypted").is_some_and(|v| !v.is_null());
+    if launch_args_secret {
+        // Strip launchArgsEncrypted and any plaintext launchArgs when marked secret.
+        clean.insert("launchArgsSecret".into(), json!(true));
+        customized = true;
+    } else if let Some(args) = obj
+        .get("launchArgs")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        clean.insert("launchArgs".into(), json!(args));
+        customized = true;
+    }
+
+    if let Some(env_list) = obj.get("environment").and_then(Value::as_array) {
+        let mut sanitized_env = Vec::new();
+        for entry in env_list {
+            let Some(entry_obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(name) = entry_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let is_secret = entry_obj.get("secret") == Some(&Value::Bool(true))
+                || entry_obj.get("encrypted").is_some_and(|v| !v.is_null());
+            if is_secret {
+                // Keep only the variable name + secret flag; strip encrypted blob and value.
+                sanitized_env.push(json!({ "name": name, "secret": true }));
+            } else if let Some(value) = entry_obj.get("value").and_then(Value::as_str) {
+                sanitized_env.push(json!({ "name": name, "secret": false, "value": value }));
+            }
+        }
+        if !sanitized_env.is_empty() {
+            clean.insert("environment".into(), Value::Array(sanitized_env));
+            customized = true;
+        }
+    }
+
+    if let Some(models) = obj.get("customModels").and_then(Value::as_array) {
+        let mut sanitized_models = Vec::new();
+        for model in models {
+            let Some(model_obj) = model.as_object() else {
+                continue;
+            };
+            let Some(slug) = model_obj
+                .get("slug")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+            else {
+                continue;
+            };
+            let mut m = json!({ "slug": slug });
+            if let Some(name) = model_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                m["name"] = json!(name);
+            }
+            sanitized_models.push(m);
+        }
+        if !sanitized_models.is_empty() {
+            clean.insert("customModels".into(), Value::Array(sanitized_models));
+            customized = true;
+        }
+    }
+
+    if let Some(hidden) = obj.get("hiddenModels").and_then(Value::as_array) {
+        let sanitized_hidden: Vec<Value> = hidden
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .collect();
+        if !sanitized_hidden.is_empty() {
+            clean.insert("hiddenModels".into(), Value::Array(sanitized_hidden));
+            customized = true;
+        }
+    }
+
+    Some((id.to_owned(), Value::Object(clean), customized))
+}
+
+fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult {
+    let stable_path = stable_dir.join("assistant").join("providers.json");
+    let bytes = match read_stable_file(&stable_path, MAX_JSON_BYTES) {
+        ReadStable::Missing | ReadStable::Unsupported => return StepResult::Done { copied: false },
+        ReadStable::Retry => return StepResult::Retry { copied: false },
+        ReadStable::Ok(bytes) => bytes,
+    };
+    let parsed: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return StepResult::Done { copied: false },
+    };
+    let Some(stable_instances) = profile_inspect::validate_stable_providers(&parsed) else {
+        return StepResult::Done { copied: false };
+    };
+
+    let sanitized: Vec<(String, Value, bool)> = stable_instances
+        .iter()
+        .filter_map(sanitize_provider_instance)
+        .collect();
+    if !sanitized.iter().any(|(_, _, customized)| *customized) {
+        return StepResult::Done { copied: false };
+    }
+
+    let next_path = next_dir.join("assistant").join("providers.json");
+    let mut next_value = match read_next_json(&next_path) {
+        ReadNextJson::Missing => json!({ "version": 1, "instances": [] }),
+        ReadNextJson::Ok(value) => {
+            if profile_inspect::validate_stable_providers(&value).is_none() {
+                return StepResult::Done { copied: false };
+            }
+            value
+        }
+        ReadNextJson::Corrupt => return StepResult::Done { copied: false },
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let Some(next_instances) = next_value
+        .get_mut("instances")
+        .and_then(Value::as_array_mut)
+    else {
+        return StepResult::Done { copied: false };
+    };
+
+    let mut existing_ids: HashSet<String> = next_instances
+        .iter()
+        .filter_map(|inst| inst.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let mut changed = false;
+    for (id, value, customized) in sanitized {
+        if !customized || existing_ids.contains(&id) {
+            continue;
+        }
+        existing_ids.insert(id);
+        next_instances.push(value);
+        changed = true;
+    }
+
+    if !changed {
+        return StepResult::Done { copied: false };
+    }
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&next_value) else {
+        return StepResult::Done { copied: false };
+    };
+    bytes.push(b'\n');
+    match fsio::write_atomic(&next_path, &bytes) {
+        Ok(()) => StepResult::Done { copied: true },
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+// ---- Part 5: Verified OCR language models (`tessdata/*.traineddata`)
+
+enum ModelCopyOutcome {
+    Copied,
+    Skipped,
+    Retryable,
+}
+
+fn copy_verified_model(
+    src: &Path,
+    dest: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    available_space: &dyn Fn(&Path) -> io::Result<u64>,
+) -> ModelCopyOutcome {
+    let before = match fs::symlink_metadata(src) {
+        Ok(meta) => {
+            if !meta.is_file() || meta.len() != expected_bytes {
+                return ModelCopyOutcome::Skipped;
+            }
+            FileStamp::from_meta(&meta)
+        }
+        Err(error) if fsio::is_missing(&error) => return ModelCopyOutcome::Skipped,
+        Err(_) => return ModelCopyOutcome::Retryable,
+    };
+
+    // Never overwrite a model already present in Next.
+    match fs::symlink_metadata(dest) {
+        Ok(_) => return ModelCopyOutcome::Skipped,
+        Err(error) if fsio::is_missing(&error) => {}
+        Err(_) => return ModelCopyOutcome::Retryable,
+    }
+
+    let Some(parent) = dest.parent() else {
+        return ModelCopyOutcome::Skipped;
+    };
+    let required = expected_bytes.saturating_add(OCR_FREE_HEADROOM_BYTES);
+    match available_space(parent) {
+        Ok(free) if free >= required => {}
+        Ok(_) | Err(_) => return ModelCopyOutcome::Retryable,
+    }
+
+    if fsio::ensure_dir(parent).is_err() {
+        return ModelCopyOutcome::Retryable;
+    }
+
+    let mut temp_name = dest.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(format!(".{}.import.tmp", fsio::random_uuid()));
+    let temp = parent.join(temp_name);
+
+    let streamed = (|| -> Result<(u64, String), io::Error> {
+        let mut reader = File::open(src)?;
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; COPY_CHUNK_BYTES];
+        let mut total = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > expected_bytes {
+                return Err(io::Error::other("source grew past pinned size"));
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
+        }
+        writer.sync_all()?;
+        Ok((total, witness::hex(&hasher.finalize())))
+    })();
+
+    let (copied_bytes, digest) = match streamed {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = fs::remove_file(&temp);
+            return ModelCopyOutcome::Retryable;
+        }
+    };
+
+    // Detect concurrent changes in Stable while streaming.
+    let after = match fs::symlink_metadata(src) {
+        Ok(meta) if meta.is_file() => FileStamp::from_meta(&meta),
+        _ => {
+            let _ = fs::remove_file(&temp);
+            return ModelCopyOutcome::Retryable;
+        }
+    };
+    if after != before {
+        let _ = fs::remove_file(&temp);
+        return ModelCopyOutcome::Retryable;
+    }
+
+    // Wrong size or checksum mismatch on a stable file means damaged source: skip permanently.
+    if copied_bytes != expected_bytes || !digest.eq_ignore_ascii_case(expected_sha256) {
+        let _ = fs::remove_file(&temp);
+        return ModelCopyOutcome::Skipped;
+    }
+
+    // Double-check destination was not created concurrently before committing.
+    if fs::symlink_metadata(dest).is_ok() {
+        let _ = fs::remove_file(&temp);
+        return ModelCopyOutcome::Skipped;
+    }
+
+    if fsio::retry_windows(|| fs::rename(&temp, dest)).is_err() {
+        let _ = fs::remove_file(&temp);
+        return ModelCopyOutcome::Retryable;
+    }
+    let _ = fsio::sync_dir(parent);
+    ModelCopyOutcome::Copied
+}
+
+fn import_ocr_models(
+    stable_dir: &Path,
+    next_dir: &Path,
+    available_space: &dyn Fn(&Path) -> io::Result<u64>,
+) -> StepResult {
+    import_ocr_models_with_pins(stable_dir, next_dir, available_space, |code| {
+        registry::model(code).map(|m| (m.bytes, m.sha256.to_owned()))
+    })
+}
+
+fn import_ocr_models_with_pins(
+    stable_dir: &Path,
+    next_dir: &Path,
+    available_space: &dyn Fn(&Path) -> io::Result<u64>,
+    lookup_pin: impl Fn(&str) -> Option<(u64, String)>,
+) -> StepResult {
+    let stable_tess = stable_dir.join("tessdata");
+    match fs::symlink_metadata(&stable_tess) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return StepResult::Done { copied: false },
+        Err(error) if fsio::is_missing(&error) => return StepResult::Done { copied: false },
+        Err(_) => return StepResult::Retry { copied: false },
+    }
+    let mut entries = match fs::read_dir(&stable_tess) {
+        Ok(read_dir) => read_dir
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect::<Vec<_>>(),
+        Err(_) => return StepResult::Retry { copied: false },
+    };
+    entries.sort();
+
+    let next_tess = next_dir.join("tessdata");
+    let mut copied_any = false;
+    let mut retryable_any = false;
+
+    for name in entries {
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(code) = name_str.strip_suffix(".traineddata") else {
+            continue;
+        };
+        if !profile_inspect::is_language_code(code) {
+            continue;
+        }
+        let Some((expected_bytes, expected_sha256)) = lookup_pin(code) else {
+            continue;
+        };
+        let src = stable_tess.join(&name);
+        let dest = next_tess.join(&name);
+        match copy_verified_model(
+            &src,
+            &dest,
+            expected_bytes,
+            &expected_sha256,
+            available_space,
+        ) {
+            ModelCopyOutcome::Copied => copied_any = true,
+            ModelCopyOutcome::Skipped => {}
+            ModelCopyOutcome::Retryable => retryable_any = true,
+        }
+    }
+
+    if retryable_any {
+        StepResult::Retry { copied: copied_any }
+    } else {
+        StepResult::Done { copied: copied_any }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        witness::hex(&Sha256::digest(bytes))
+    }
+
+    fn write_json(path: &Path, value: &Value) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn sample_reading_view(page: u64, pages: u64) -> Value {
+        json!({
+            "currentPage": page,
+            "pageCount": pages,
+            "zoom": 1.25,
+            "zoomMode": "custom",
+            "viewMode": "facing",
+            "continuousScroll": true,
+            "viewRotation": 0,
+            "sourceSize": 1024,
+            "sourceModifiedAtMs": 1_700_000_000_000.5,
+        })
+    }
+
+    fn sample_reading_view_for(path: &Path, page: u64, pages: u64) -> Value {
+        let meta = fs::metadata(path).unwrap();
+        let modified = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as f64
+            / 1e6;
+        let mut view = sample_reading_view(page, pages);
+        view["sourceSize"] = json!(meta.len());
+        view["sourceModifiedAtMs"] = json!(modified);
+        view
+    }
+
+    #[test]
+    fn imports_full_synthetic_stable_profile_and_strips_secrets_and_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+        let docs = dir.path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        let book = docs.join("book.pdf");
+        fs::write(&book, b"%PDF-1.4\n").unwrap();
+
+        // Synthetic Stable settings.json (including excluded keys that must not copy).
+        write_json(
+            &stable.join("settings.json"),
+            &json!({
+                "version": 2,
+                "locale": "de",
+                "theme": "dark",
+                "uiScale": "comfortable",
+                "defaultZoomPreset": "125",
+                "defaultViewMode": "facing",
+                "defaultContinuousScroll": false,
+                "rememberDocumentView": true,
+                "equalizePageWidths": true,
+                "defaultAnnotationColor": "#1A2B3C",
+                "annotationStyles": {
+                    "highlightColor": "#FF00AA",
+                    "inkThickness": 3.5,
+                    "noteColor": "#f59e0b"
+                },
+                "authorName": "Ada Lovelace",
+                "assistantPanelEnabled": true,
+                "agentMcpEnabled": true,
+                "updateChannel": "nightly",
+                "skippedUpdateVersion": "0.1.999",
+                "clientDiagnosticsPreference": "granted",
+                "usageCountEnabled": false,
+                "usageCountLastSentDay": "2026-12-22",
+                "suppressDefaultViewerPrompt": true,
+                "unknownFutureKey": "ignore-me"
+            }),
+        );
+
+        // Synthetic Stable recentFiles.json with readingView matching book.pdf's on-disk version.
+        write_json(
+            &stable.join("recentFiles.json"),
+            &json!({
+                "version": 1,
+                "files": [{
+                    "originalPath": book.to_string_lossy(),
+                    "backend": "electron",
+                    "fileName": "book.pdf",
+                    "timestamp": 1_700_000_000_000i64,
+                    "fileSize": 9,
+                    "readingView": sample_reading_view_for(&book, 3, 12),
+                }]
+            }),
+        );
+
+        // Synthetic Stable scan-cleanup-settings.json with both general and per-document overrides.
+        write_json(
+            &stable.join("scan-cleanup-settings.json"),
+            &json!({
+                "schemaVersion": 2,
+                "settings": {
+                    "binarization": "sauvola",
+                    "readingOrder": "rtl",
+                    "autoDewarp": false
+                },
+                "documentOverrides": {
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+                        "layoutMode": "force-two-page",
+                        "lastUsedAtMs": 1_700_000_000_000.0
+                    }
+                }
+            }),
+        );
+
+        // Synthetic Stable assistant/providers.json with secrets that must be stripped.
+        write_json(
+            &stable.join("assistant/providers.json"),
+            &json!({
+                "version": 1,
+                "instances": [
+                    {
+                        "id": "codex",
+                        "driver": "codex",
+                        "displayName": "Codex",
+                        "enabled": true
+                    },
+                    {
+                        "id": "work-claude",
+                        "driver": "claude",
+                        "displayName": "Work Claude",
+                        "accentColor": "#336699",
+                        "enabled": true,
+                        "homePath": "~/.claude-work",
+                        "launchArgs": "--secret-token=xyz",
+                        "launchArgsSecret": true,
+                        "launchArgsEncrypted": "BASE64_ENCRYPTED_ARGS",
+                        "environment": [
+                            {"name": "PLAIN_VAR", "secret": false, "value": "visible"},
+                            {"name": "API_KEY", "secret": true, "value": "leak", "encrypted": "BASE64_SECRET"}
+                        ],
+                        "customModels": [{"slug": "claude-custom", "name": "Custom"}],
+                        "hiddenModels": ["old-model"]
+                    }
+                ]
+            }),
+        );
+
+        // Excluded files that must never be copied.
+        fs::create_dir_all(stable.join("agent-mcp")).unwrap();
+        fs::write(stable.join("agent-mcp/bearer-token"), "a".repeat(64)).unwrap();
+        write_json(&stable.join("update-health.json"), &json!({"version": 1}));
+        write_json(
+            &stable.join("workspace-checkpoint.json"),
+            &json!({"version": 1}),
+        );
+
+        let sync = run_sync(&stable, &next);
+        assert_eq!(
+            sync.copied,
+            vec![
+                Part::Settings,
+                Part::RecentFiles,
+                Part::ScanCleanup,
+                Part::AssistantProviders
+            ]
+        );
+        assert!(!sync.ocr_pending);
+
+        // Verify copied settings and exclusions.
+        let next_settings = read_json(&next.join("settings.json"));
+        assert_eq!(next_settings["locale"], "de");
+        assert_eq!(next_settings["theme"], "dark");
+        assert_eq!(next_settings["defaultAnnotationColor"], "#1a2b3c");
+        assert_eq!(
+            next_settings["annotationStyles"]["highlightColor"],
+            "#ff00aa"
+        );
+        assert_eq!(next_settings["annotationStyles"]["inkThickness"], 3.5);
+        assert!(next_settings["annotationStyles"].get("noteColor").is_none());
+        assert_eq!(next_settings["authorName"], "Ada Lovelace");
+        assert_eq!(next_settings["assistantPanelEnabled"], true);
+        for excluded in [
+            "agentMcpEnabled",
+            "updateChannel",
+            "skippedUpdateVersion",
+            "clientDiagnosticsPreference",
+            "usageCountEnabled",
+            "usageCountLastSentDay",
+            "suppressDefaultViewerPrompt",
+            "unknownFutureKey",
+        ] {
+            assert!(
+                next_settings.get(excluded).is_none(),
+                "{excluded} must not be copied"
+            );
+        }
+
+        // Verify recent file + readingView copied.
+        let next_recent = read_json(&next.join("recentFiles.json"));
+        let files = next_recent["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["originalPath"], book.to_string_lossy().as_ref());
+        assert_eq!(files[0]["readingView"]["currentPage"], 3);
+
+        // Verify scan cleanup copied general choices only, no documentOverrides.
+        let next_scan = read_json(&next.join("scan-cleanup-settings.json"));
+        assert_eq!(next_scan["settings"]["binarization"], "sauvola");
+        assert_eq!(next_scan["settings"]["readingOrder"], "rtl");
+        assert_eq!(next_scan["documentOverrides"], json!({}));
+
+        // Verify assistant providers copied without any secret blobs/values.
+        let next_providers = read_json(&next.join("assistant/providers.json"));
+        let instances = next_providers["instances"].as_array().unwrap();
+        assert_eq!(
+            instances.len(),
+            1,
+            "untouched default codex slot is skipped"
+        );
+        let work = &instances[0];
+        assert_eq!(work["id"], "work-claude");
+        assert_eq!(work["homePath"], "~/.claude-work");
+        assert_eq!(work["launchArgsSecret"], true);
+        assert!(work.get("launchArgs").is_none());
+        assert!(work.get("launchArgsEncrypted").is_none());
+        assert_eq!(
+            work["environment"],
+            json!([
+                {"name": "PLAIN_VAR", "secret": false, "value": "visible"},
+                {"name": "API_KEY", "secret": true}
+            ])
+        );
+
+        // Verify excluded files do not exist in Next.
+        assert!(!next.join("agent-mcp").exists());
+        assert!(!next.join("update-health.json").exists());
+        assert!(!next.join("workspace-checkpoint.json").exists());
+
+        // Verify Next's real loaders cleanly decode the imported files.
+        let loaded_settings = crate::shell::settings::Settings::load(Some(&next));
+        assert!(loaded_settings.active.dark);
+        assert_eq!(loaded_settings.active.author_name, "Ada Lovelace");
+        assert_eq!(loaded_settings.active.default_annotation_color, "#1a2b3c");
+        assert!(loaded_settings.active.assistant);
+        assert!(!loaded_settings.active.agent_mcp);
+
+        let loaded_recent = crate::workspace::recent::Recent::load(Some(&next), true).unwrap();
+        assert_eq!(loaded_recent.entries().len(), 1);
+        let view = crate::workspace::recent::Recent::view(loaded_recent.entries(), &book).unwrap();
+        assert_eq!(view.current_page, 3);
+
+        let loaded_scan = crate::scan::preferences::load(&next, now_ms() as f64).unwrap();
+        assert_eq!(
+            loaded_scan.preferences.binarization,
+            crate::scan::settings::Binarization::Sauvola
+        );
+        assert_eq!(
+            loaded_scan.preferences.reading_order,
+            crate::scan::settings::ReadingOrder::Rtl
+        );
+        assert!(loaded_scan.documents.is_empty());
+
+        let crate::assistant::providers::Load::Ok(loaded_providers) =
+            crate::assistant::providers::load(&next)
+        else {
+            panic!("imported providers.json must load cleanly");
+        };
+        let work_loaded = loaded_providers
+            .iter()
+            .find(|inst| inst.id == "work-claude")
+            .expect("work-claude imported");
+        assert!(work_loaded.launch_args_secret);
+        assert!(work_loaded.launch_args.is_none());
+        assert!(!work_loaded.launch_args_blob);
+        assert_eq!(work_loaded.environment.len(), 2);
+        assert_eq!(work_loaded.environment[1].name, "API_KEY");
+        assert!(work_loaded.environment[1].secret);
+        assert!(work_loaded.environment[1].value.is_none());
+        assert!(!work_loaded.environment[1].legacy_blob);
+    }
+
+    #[test]
+    fn next_user_values_always_win_and_only_missing_items_are_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+
+        // Pre-existing Next profile with user-chosen values.
+        write_json(
+            &next.join("settings.json"),
+            &json!({
+                "version": 2,
+                "theme": "light",
+                "authorName": "Next User",
+                "annotationStyles": { "highlightColor": "#00ff00" }
+            }),
+        );
+        write_json(
+            &next.join("assistant/providers.json"),
+            &json!({
+                "version": 1,
+                "instances": [{
+                    "id": "work-claude",
+                    "driver": "claude",
+                    "displayName": "Next Claude",
+                    "enabled": true
+                }]
+            }),
+        );
+        write_json(
+            &next.join("scan-cleanup-settings.json"),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "binarization": "otsu" },
+                "documentOverrides": {
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+                        "layoutMode": "force-single",
+                        "lastUsedAtMs": 1_700_000_000_000.0
+                    }
+                }
+            }),
+        );
+
+        // Stable has conflicting values plus additional unset keys.
+        write_json(
+            &stable.join("settings.json"),
+            &json!({
+                "version": 2,
+                "theme": "dark",
+                "locale": "fr",
+                "authorName": "Stable User",
+                "annotationStyles": {
+                    "highlightColor": "#ff0000",
+                    "inkThickness": 5.0
+                }
+            }),
+        );
+        write_json(
+            &stable.join("assistant/providers.json"),
+            &json!({
+                "version": 1,
+                "instances": [
+                    {"id": "work-claude", "driver": "claude", "displayName": "Stable Claude", "enabled": false},
+                    {"id": "pi-local", "driver": "pi", "displayName": "Local Pi", "enabled": true}
+                ]
+            }),
+        );
+        write_json(
+            &stable.join("scan-cleanup-settings.json"),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "binarization": "wolf", "readingOrder": "rtl" },
+                "documentOverrides": {}
+            }),
+        );
+
+        let sync = run_sync(&stable, &next);
+        assert_eq!(
+            sync.copied,
+            vec![Part::Settings, Part::ScanCleanup, Part::AssistantProviders]
+        );
+
+        let next_settings = read_json(&next.join("settings.json"));
+        assert_eq!(next_settings["theme"], "light", "Next theme must win");
+        assert_eq!(
+            next_settings["authorName"], "Next User",
+            "Next author must win"
+        );
+        assert_eq!(
+            next_settings["annotationStyles"]["highlightColor"], "#00ff00",
+            "Next highlightColor must win"
+        );
+        assert_eq!(
+            next_settings["locale"], "fr",
+            "missing locale filled from Stable"
+        );
+        assert_eq!(
+            next_settings["annotationStyles"]["inkThickness"], 5.0,
+            "missing subkey filled from Stable"
+        );
+
+        let next_providers = read_json(&next.join("assistant/providers.json"));
+        let instances = next_providers["instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 2);
+        assert_eq!(instances[0]["displayName"], "Next Claude");
+        assert_eq!(instances[1]["id"], "pi-local");
+
+        let next_scan = read_json(&next.join("scan-cleanup-settings.json"));
+        assert_eq!(next_scan["settings"]["binarization"], "otsu");
+        assert_eq!(next_scan["settings"]["readingOrder"], "rtl");
+        assert!(
+            next_scan["documentOverrides"]
+                .as_object()
+                .unwrap()
+                .contains_key("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+    }
+
+    #[test]
+    fn recent_files_keep_next_first_skip_missing_on_mounted_disk_and_keep_absent_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+        let docs = dir.path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+
+        let next_doc = docs.join("next-open.pdf");
+        let stable_newer = docs.join("stable-newer.pdf");
+        let stable_older = docs.join("stable-older.pdf");
+        let missing_local = docs.join("deleted.pdf");
+        for p in [&next_doc, &stable_newer, &stable_older] {
+            fs::write(p, b"%PDF-1.4\n").unwrap();
+        }
+        #[cfg(windows)]
+        let absent_disk = PathBuf::from(r"Z:\Books\offline.pdf");
+        #[cfg(not(windows))]
+        let absent_disk = PathBuf::from("/Volumes/evb-absent-disk/Books/offline.pdf");
+
+        write_json(
+            &next.join("recentFiles.json"),
+            &json!({
+                "version": 1,
+                "files": [{
+                    "originalPath": next_doc.to_string_lossy(),
+                    "backend": "electron",
+                    "fileName": "next-open.pdf",
+                    "timestamp": 100,
+                    "fileSize": 9
+                }]
+            }),
+        );
+        write_json(
+            &stable.join("recentFiles.json"),
+            &json!({
+                "version": 1,
+                "files": [
+                    {
+                        "originalPath": next_doc.to_string_lossy(),
+                        "backend": "electron",
+                        "fileName": "next-open.pdf",
+                        "timestamp": 500,
+                        "fileSize": 9,
+                        "readingView": sample_reading_view(4, 10)
+                    },
+                    {
+                        "originalPath": stable_older.to_string_lossy(),
+                        "backend": "electron",
+                        "fileName": "stable-older.pdf",
+                        "timestamp": 200,
+                        "fileSize": 9
+                    },
+                    {
+                        "originalPath": stable_newer.to_string_lossy(),
+                        "backend": "electron",
+                        "fileName": "stable-newer.pdf",
+                        "timestamp": 900,
+                        "fileSize": 9,
+                        "readingView": sample_reading_view(2, 5)
+                    },
+                    {
+                        "originalPath": missing_local.to_string_lossy(),
+                        "backend": "electron",
+                        "fileName": "deleted.pdf",
+                        "timestamp": 950,
+                        "fileSize": 9
+                    },
+                    {
+                        "originalPath": absent_disk.to_string_lossy(),
+                        "backend": "electron",
+                        "fileName": "offline.pdf",
+                        "timestamp": 800,
+                        "fileSize": 9,
+                        "readingView": sample_reading_view(7, 20)
+                    }
+                ]
+            }),
+        );
+
+        let sync = run_sync(&stable, &next);
+        assert_eq!(sync.copied, vec![Part::RecentFiles]);
+
+        let merged = read_json(&next.join("recentFiles.json"));
+        let files = merged["files"].as_array().unwrap();
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f["fileName"].as_str().unwrap())
+            .collect();
+        // Next entry stays first (even though timestamp 100 < 900), followed by Stable newest-first;
+        // deleted local file is skipped; absent-disk file is kept.
+        assert_eq!(
+            names,
+            vec![
+                "next-open.pdf",
+                "stable-newer.pdf",
+                "offline.pdf",
+                "stable-older.pdf"
+            ]
+        );
+        // Matching Next entry filled its missing readingView from Stable.
+        assert_eq!(files[0]["readingView"]["currentPage"], 4);
+        assert_eq!(files[1]["readingView"]["currentPage"], 2);
+        assert_eq!(files[2]["readingView"]["currentPage"], 7);
+    }
+
+    #[test]
+    fn second_start_is_idempotent_and_copies_nothing_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+
+        write_json(
+            &stable.join("settings.json"),
+            &json!({"version": 2, "theme": "dark"}),
+        );
+
+        let first = run_sync(&stable, &next);
+        assert_eq!(first.copied, vec![Part::Settings]);
+        assert_eq!(read_json(&next.join("settings.json"))["theme"], "dark");
+
+        // User changes Next back to light, and Stable gains a new preference.
+        write_json(
+            &next.join("settings.json"),
+            &json!({"version": 2, "theme": "light"}),
+        );
+        write_json(
+            &stable.join("settings.json"),
+            &json!({"version": 2, "theme": "dark", "locale": "de"}),
+        );
+
+        let second = run_sync(&stable, &next);
+        assert!(second.copied.is_empty());
+        assert!(!second.ocr_pending);
+        let after = read_json(&next.join("settings.json"));
+        assert_eq!(after["theme"], "light");
+        assert!(
+            after.get("locale").is_none(),
+            "second start must not re-import"
+        );
+    }
+
+    #[test]
+    fn stable_profile_is_never_modified_and_symlinks_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+        fs::create_dir_all(&stable).unwrap();
+
+        let real_outside = dir.path().join("outside-settings.json");
+        write_json(&real_outside, &json!({"version": 2, "theme": "dark"}));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_outside, stable.join("settings.json")).unwrap();
+
+        let valid_recent = json!({"version": 1, "files": []});
+        let recent_path = stable.join("recentFiles.json");
+        write_json(&recent_path, &valid_recent);
+        let before_bytes = fs::read(&recent_path).unwrap();
+
+        let outcome = run_sync(&stable, &next);
+        assert!(outcome.copied.is_empty());
+        #[cfg(unix)]
+        assert!(
+            !next.join("settings.json").exists(),
+            "symlinked Stable settings.json must not be followed"
+        );
+        assert_eq!(fs::read(&recent_path).unwrap(), before_bytes);
+        // No temp/lock/journal files created inside Stable.
+        let stable_names: Vec<_> = fs::read_dir(&stable)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            stable_names
+                .iter()
+                .all(|n| !n.contains(".tmp") && !n.contains("lock"))
+        );
+    }
+
+    #[test]
+    fn missing_newer_and_damaged_parts_are_done_while_retryable_errors_retry_up_to_three_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+        fs::create_dir_all(&stable).unwrap();
+
+        // Newer version settings + corrupt scan-cleanup + valid providers.
+        write_json(
+            &stable.join("settings.json"),
+            &json!({"version": 99, "theme": "dark"}),
+        );
+        fs::write(
+            stable.join("scan-cleanup-settings.json"),
+            b"{not valid json",
+        )
+        .unwrap();
+        write_json(
+            &stable.join("assistant/providers.json"),
+            &json!({
+                "version": 1,
+                "instances": [{"id": "pi-1", "driver": "pi", "displayName": "Pi", "enabled": true}]
+            }),
+        );
+
+        let outcome = run_sync(&stable, &next);
+        assert_eq!(outcome.copied, vec![Part::AssistantProviders]);
+        let marker = load_marker(&next).unwrap();
+        assert_eq!(marker.parts[&Part::Settings].status, PartStatus::Done);
+        assert_eq!(marker.parts[&Part::ScanCleanup].status, PartStatus::Done);
+        assert_eq!(marker.parts[&Part::RecentFiles].status, PartStatus::Done);
+        assert_eq!(
+            marker.parts[&Part::AssistantProviders].status,
+            PartStatus::Done
+        );
+
+        // Retry cap: 1st and 2nd transient failure stay Retry; 3rd becomes Done.
+        let mut retry_marker = Marker::new();
+        retry_marker.record_retry(Part::OcrModels, false);
+        assert_eq!(
+            retry_marker.parts[&Part::OcrModels].status,
+            PartStatus::Retry
+        );
+        assert_eq!(retry_marker.parts[&Part::OcrModels].attempts, 1);
+        retry_marker.record_retry(Part::OcrModels, false);
+        assert_eq!(
+            retry_marker.parts[&Part::OcrModels].status,
+            PartStatus::Retry
+        );
+        assert_eq!(retry_marker.parts[&Part::OcrModels].attempts, 2);
+        retry_marker.record_retry(Part::OcrModels, false);
+        assert_eq!(
+            retry_marker.parts[&Part::OcrModels].status,
+            PartStatus::Done
+        );
+        assert_eq!(retry_marker.parts[&Part::OcrModels].attempts, 3);
+        assert!(retry_marker.part_finished(Part::OcrModels));
+    }
+
+    #[test]
+    fn ocr_models_verify_sha256_respect_free_space_and_skip_corrupt_or_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        let next = dir.path().join("EVB Viewer Next");
+        let stable_tess = stable.join("tessdata");
+        let next_tess = next.join("tessdata");
+        fs::create_dir_all(&stable_tess).unwrap();
+        fs::create_dir_all(&next_tess).unwrap();
+
+        let good_bytes = vec![0x42u8; 4096];
+        let good_sha = sha256_hex(&good_bytes);
+        let corrupt_bytes = vec![0x11u8; 4096];
+        let existing_bytes = vec![0x99u8; 4096];
+
+        fs::write(stable_tess.join("eng.traineddata"), &good_bytes).unwrap();
+        fs::write(stable_tess.join("deu.traineddata"), &corrupt_bytes).unwrap();
+        fs::write(stable_tess.join("fra.traineddata"), &good_bytes).unwrap();
+        fs::write(stable_tess.join("unknown.traineddata"), &good_bytes).unwrap();
+        // Existing Next model must not be overwritten.
+        fs::write(next_tess.join("fra.traineddata"), &existing_bytes).unwrap();
+
+        let lookup = |code: &str| match code {
+            "eng" | "deu" | "fra" => Some((good_bytes.len() as u64, good_sha.clone())),
+            _ => None,
+        };
+
+        // Low disk space skips copy and returns Retry without writing anything.
+        let low_space = import_ocr_models_with_pins(&stable, &next, &|_| Ok(1024), lookup);
+        assert_eq!(low_space, StepResult::Retry { copied: false });
+        assert!(!next_tess.join("eng.traineddata").exists());
+
+        // Sufficient space copies only verified `eng`, skips corrupt `deu`, keeps existing `fra`, ignores `unknown`.
+        let ok = import_ocr_models_with_pins(
+            &stable,
+            &next,
+            &|_| Ok(OCR_FREE_HEADROOM_BYTES + 10_000_000),
+            lookup,
+        );
+        assert_eq!(ok, StepResult::Done { copied: true });
+        assert_eq!(
+            fs::read(next_tess.join("eng.traineddata")).unwrap(),
+            good_bytes
+        );
+        assert!(!next_tess.join("deu.traineddata").exists());
+        assert_eq!(
+            fs::read(next_tess.join("fra.traineddata")).unwrap(),
+            existing_bytes
+        );
+        assert!(!next_tess.join("unknown.traineddata").exists());
+        // No leftover temp files.
+        let leftover: Vec<_> = fs::read_dir(&next_tess)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftover.is_empty());
+
+        // Background OCR runner updates marker and combines with sync parts into one summary.
+        let bg_dir = tempfile::tempdir().unwrap();
+        let bg_stable = bg_dir.path().join("EVB Viewer");
+        let bg_next = bg_dir.path().join("EVB Viewer Next");
+        fs::create_dir_all(bg_stable.join("tessdata")).unwrap();
+        write_json(
+            &bg_stable.join("settings.json"),
+            &json!({"version": 2, "theme": "dark"}),
+        );
+        let sync = run_sync(&bg_stable, &bg_next);
+        assert_eq!(sync.copied, vec![Part::Settings]);
+        assert!(sync.ocr_pending);
+        let summary = run_ocr_background(&bg_stable, &bg_next, sync.copied);
+        assert!(!summary.is_empty());
+        assert_eq!(summary.copied, vec![Part::Settings]);
+        // Second start skips OCR cleanly too.
+        let second = run_sync(&bg_stable, &bg_next);
+        assert!(!second.ocr_pending);
+        assert!(second.copied.is_empty());
+        let empty = run_ocr_background_with_space(&bg_stable, &bg_next, Vec::new(), |_| Ok(0));
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn startup_import_timing_on_normal_and_large_synthetic_profiles() {
+        // Normal synthetic profile: typical settings, 5 recent files, 2 providers, 1 scan config.
+        let normal_dir = tempfile::tempdir().unwrap();
+        let stable_normal = normal_dir.path().join("EVB Viewer");
+        let next_normal = normal_dir.path().join("EVB Viewer Next");
+        let docs = normal_dir.path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        let mut normal_files = Vec::new();
+        for i in 0..5 {
+            let p = docs.join(format!("doc-{i}.pdf"));
+            fs::write(&p, b"%PDF-1.4\n").unwrap();
+            normal_files.push(json!({
+                "originalPath": p.to_string_lossy(),
+                "backend": "electron",
+                "fileName": format!("doc-{i}.pdf"),
+                "timestamp": 1_700_000_000_000i64 + i,
+                "fileSize": 9,
+                "readingView": sample_reading_view(1, 5),
+            }));
+        }
+        write_json(
+            &stable_normal.join("settings.json"),
+            &json!({"version": 2, "theme": "dark", "locale": "de", "authorName": "Reader"}),
+        );
+        write_json(
+            &stable_normal.join("recentFiles.json"),
+            &json!({"version": 1, "files": normal_files}),
+        );
+        write_json(
+            &stable_normal.join("scan-cleanup-settings.json"),
+            &json!({"schemaVersion": 2, "settings": {"binarization": "sauvola"}, "documentOverrides": {}}),
+        );
+        write_json(
+            &stable_normal.join("assistant/providers.json"),
+            &json!({"version": 1, "instances": [{"id": "pi-1", "driver": "pi", "displayName": "Pi", "enabled": true}]}),
+        );
+
+        let t0 = Instant::now();
+        let out_normal = run_sync(&stable_normal, &next_normal);
+        let normal_elapsed = t0.elapsed();
+        assert_eq!(out_normal.copied.len(), 4);
+
+        let t_second = Instant::now();
+        let second = run_sync(&stable_normal, &next_normal);
+        let second_elapsed = t_second.elapsed();
+        assert!(second.copied.is_empty());
+
+        // Large synthetic profile: 200 recent entries, 50 scan doc overrides, 25 providers with 20 env vars each.
+        let large_dir = tempfile::tempdir().unwrap();
+        let stable_large = large_dir.path().join("EVB Viewer");
+        let next_large = large_dir.path().join("EVB Viewer Next");
+        let large_docs = large_dir.path().join("docs");
+        fs::create_dir_all(&large_docs).unwrap();
+        let mut large_files = Vec::new();
+        for i in 0..200 {
+            let p = large_docs.join(format!("book-{i:03}.pdf"));
+            if i < 20 {
+                fs::write(&p, b"%PDF-1.4\n").unwrap();
+            }
+            large_files.push(json!({
+                "originalPath": p.to_string_lossy(),
+                "backend": "electron",
+                "fileName": format!("book-{i:03}.pdf"),
+                "timestamp": 1_700_000_000_000i64 + i,
+                "fileSize": 1024,
+                "readingView": sample_reading_view(1, 100),
+            }));
+        }
+        let mut doc_overrides = Map::new();
+        for i in 0..50 {
+            doc_overrides.insert(
+                format!("{i:064x}"),
+                json!({"layoutMode": "force-two-page", "lastUsedAtMs": 1_700_000_000_000.0}),
+            );
+        }
+        let instances: Vec<Value> = (0..25)
+            .map(|i| {
+                let env: Vec<Value> = (0..20)
+                    .map(|j| json!({"name": format!("VAR_{j}"), "secret": j % 2 == 0, "value": "v", "encrypted": "enc"}))
+                    .collect();
+                json!({
+                    "id": format!("acct-{i}"),
+                    "driver": "claude",
+                    "displayName": format!("Account {i}"),
+                    "enabled": true,
+                    "environment": env
+                })
+            })
+            .collect();
+        write_json(
+            &stable_large.join("settings.json"),
+            &json!({"version": 2, "theme": "dark", "locale": "de", "defaultAnnotationColor": "#112233", "authorName": "Reader"}),
+        );
+        write_json(
+            &stable_large.join("recentFiles.json"),
+            &json!({"version": 1, "files": large_files}),
+        );
+        write_json(
+            &stable_large.join("scan-cleanup-settings.json"),
+            &json!({"schemaVersion": 2, "settings": {"binarization": "wolf", "readingOrder": "rtl"}, "documentOverrides": doc_overrides}),
+        );
+        write_json(
+            &stable_large.join("assistant/providers.json"),
+            &json!({"version": 1, "instances": instances}),
+        );
+
+        let t1 = Instant::now();
+        let out_large = run_sync(&stable_large, &next_large);
+        let large_elapsed = t1.elapsed();
+        assert_eq!(out_large.copied.len(), 4);
+
+        println!(
+            "stable_import timings: normal={normal_elapsed:?}, large={large_elapsed:?}, second_start={second_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn concurrent_change_detection_and_platform_stable_profile_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, br#"{"version":2,"theme":"dark"}"#).unwrap();
+        let meta = fs::symlink_metadata(&file).unwrap();
+        let stamp_a = FileStamp::from_meta(&meta);
+        fs::write(&file, br#"{"version":2,"theme":"dark","locale":"de"}"#).unwrap();
+        let meta_b = fs::symlink_metadata(&file).unwrap();
+        let stamp_b = FileStamp::from_meta(&meta_b);
+        assert_ne!(stamp_a, stamp_b, "size change must alter FileStamp");
+
+        // Unmodified file reads cleanly; directory at file path is Unsupported (terminal).
+        assert!(matches!(
+            read_stable_file(&file, MAX_JSON_BYTES),
+            ReadStable::Ok(_)
+        ));
+        assert!(matches!(
+            read_stable_file(dir.path(), MAX_JSON_BYTES),
+            ReadStable::Unsupported
+        ));
+
+        // Synthetic platform environment resolves `<base>/EVB Viewer`.
+        let fake_home = dir.path().join("home");
+        let env = guard::Environment {
+            home: Some(fake_home.clone()),
+            var: |_| None,
+            temp: dir.path().to_path_buf(),
+        };
+        let resolved = guard::stable_user_data(&env).expect("stable profile resolved");
+        assert_eq!(
+            resolved.file_name().and_then(|n| n.to_str()),
+            Some("EVB Viewer")
+        );
+        assert!(resolved.starts_with(&fake_home));
+    }
+
+    #[test]
+    fn format_summary_names_only_copied_parts_in_english_and_german() {
+        use crate::shell::catalog::{Strings, language};
+
+        let en = Strings::new(language("en"));
+        let de = Strings::new(language("de"));
+
+        assert!(format_summary(&ImportSummary::default(), &en).is_none());
+
+        let subset = ImportSummary {
+            copied: vec![Part::Settings, Part::OcrModels, Part::Settings],
+        };
+        let (en_title, en_desc) = format_summary(&subset, &en).unwrap();
+        assert_eq!(en_title, "Copied from EVB Viewer");
+        assert_eq!(en_desc, "Imported settings, OCR models.");
+
+        let (de_title, de_desc) = format_summary(&subset, &de).unwrap();
+        assert_eq!(de_title, "Aus EVB Viewer kopiert");
+        assert_eq!(de_desc, "Übernommen: Einstellungen, OCR-Modelle.");
+
+        let all = ImportSummary {
+            copied: Part::ALL.to_vec(),
+        };
+        let (_, all_en) = format_summary(&all, &en).unwrap();
+        assert!(all_en.contains("settings"));
+        assert!(all_en.contains("recent files"));
+        assert!(all_en.contains("scan cleanup"));
+        assert!(all_en.contains("assistant accounts"));
+        assert!(all_en.contains("OCR models"));
+    }
+}

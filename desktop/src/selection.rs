@@ -10,6 +10,7 @@
 //! horizontal advances are fitted to the run, and vertical text whose extent
 //! matches full em cells uses that grid. These are selection bands, not ink
 //! bounds or a reconstruction of arbitrary PDF glyph positioning.
+pub(crate) mod copy;
 mod geometry;
 pub(crate) mod layer;
 #[cfg(test)]
@@ -112,7 +113,7 @@ pub struct Inventory {
     runs: Vec<Run>,
     incomplete: bool,
     /// Marked content by id (`p5R_mc0`): the logical UTF-8 range it holds.
-    marked: Vec<(String, Range<usize>)>,
+    marked: HashMap<String, Range<usize>>,
     /// The reply as search reads it, until the page's view box is known.
     content: Option<crate::search::text::Content>,
     /// The page's searchable text and its map onto this inventory (M16).
@@ -167,7 +168,7 @@ impl Inventory {
         let content = content.ok_or("The engine declined text extraction")?;
         let mut text = String::new();
         let mut runs = Vec::new();
-        let mut marked = Vec::new();
+        let mut marked = HashMap::new();
         let mut open: Vec<(Option<String>, usize)> = Vec::new();
         let fallback = Style::default();
         for (index, entry) in content.items.into_iter().enumerate() {
@@ -179,7 +180,7 @@ impl Inventory {
                     } else if kind == "endMarkedContent"
                         && let Some((Some(id), start)) = open.pop()
                     {
-                        marked.push((id, start..text.len()));
+                        marked.entry(id).or_insert(start..text.len());
                     }
                     continue;
                 }
@@ -311,7 +312,7 @@ impl Inventory {
 
     /// The text and selection quads of one marked-content id.
     pub fn marked(&self, id: &str) -> Option<Selection<'_>> {
-        let (_, bytes) = self.marked.iter().find(|(m, _)| m == id)?;
+        let bytes = self.marked.get(id)?;
         let start = self.utf16_at_byte(bytes.start)?;
         let end = self.utf16_at_byte(bytes.end)?;
         self.select(start, end).ok()
@@ -370,7 +371,13 @@ impl Inventory {
         let bytes = byte(utf16.start)?..byte(utf16.end)?;
         let mut quads = Vec::new();
         if !bytes.is_empty() {
-            for run in &self.runs {
+            let first = self
+                .runs
+                .partition_point(|run| run.bytes.end <= bytes.start);
+            for run in &self.runs[first..] {
+                if run.bytes.start >= bytes.end {
+                    break;
+                }
                 run.append_quads(&bytes, &mut quads)?;
             }
         }

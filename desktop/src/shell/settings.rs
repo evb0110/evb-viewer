@@ -205,7 +205,7 @@ pub fn normalize_annotation_color(raw: &str) -> String {
     }
 }
 
-fn normalize_hex_color_opt(raw: &str) -> Option<String> {
+pub(crate) fn normalize_hex_color_opt(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
     (bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit))
@@ -503,9 +503,11 @@ pub struct Preferences {
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
+    #[cfg(test)]
+    scale_override: Option<f32>,
 }
 
-fn os_username() -> String {
+pub(crate) fn os_username() -> String {
     let raw = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .or_else(|_| std::env::var("LOGNAME"))
@@ -604,11 +606,22 @@ impl Preferences {
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
+            #[cfg(test)]
+            scale_override: None,
         }
     }
 
     pub fn scale(&self) -> f32 {
+        #[cfg(test)]
+        if let Some(scale) = self.scale_override {
+            return scale;
+        }
         SCALES[self.scale].2
+    }
+
+    #[cfg(test)]
+    pub fn set_scale_override_for_test(&mut self, scale: Option<f32>) {
+        self.scale_override = scale;
     }
 
     #[allow(

@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// `SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE`.
 pub const LOW_LAYOUT_CONFIDENCE: f64 = 0.6;
 /// `SCAN_CLEANUP_MANUAL_SPLIT_MIN` / `MAX`.
-pub const MANUAL_SPLIT_MIN: f64 = 0.1;
-pub const MANUAL_SPLIT_MAX: f64 = 0.9;
+pub const MANUAL_SPLIT_MIN: f64 = 0.02;
+pub const MANUAL_SPLIT_MAX: f64 = 0.98;
 
 /// Open question about one source page (`TScanCleanupPageFinding`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -645,6 +645,14 @@ mod tests {
         assert_eq!(step_flagged_page(9, &flagged, false), Some(5));
         assert_eq!(step_flagged_page(2, &flagged, false), Some(9));
         assert_eq!(step_flagged_page(5, &[], true), None);
+    }
+
+    #[test]
+    fn manual_split_bounds_match_contract_0_02_to_0_98() {
+        assert_eq!(MANUAL_SPLIT_MIN, 0.02);
+        assert_eq!(MANUAL_SPLIT_MAX, 0.98);
+        assert_eq!(0.95_f64.clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX), 0.95);
+        assert_eq!(0.04_f64.clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX), 0.04);
     }
 
     #[test]

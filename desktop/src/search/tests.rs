@@ -386,6 +386,7 @@ fn write_record_and_pdf_line_match_expected_format_and_ignore_structure() {
         super::pdf_line(line_null).unwrap(),
         super::pdf_line(line_struct).unwrap()
     );
+    assert_eq!(super::DJVU_TIMEOUT, std::time::Duration::from_secs(120));
 }
 
 #[test]
