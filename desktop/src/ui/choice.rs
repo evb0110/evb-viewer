@@ -149,13 +149,13 @@ impl RenderOnce for Badge {
                 tokens::SPACE_3XS,
                 tokens::SPACE_SM,
                 tokens::RADIUS_XS,
-                tokens::TEXT_SIZE_BADGE,
+                tokens::FONT_SIZE_3XS,
             ),
             BadgeSize::Sm => (
                 tokens::SPACE_SM,
                 tokens::SPACE_LG,
                 tokens::RADIUS_XS,
-                tokens::TEXT_SIZE_CAPTION,
+                tokens::FONT_SIZE_2XS,
             ),
             BadgeSize::Md => (
                 tokens::SPACE_SM,
@@ -177,7 +177,11 @@ impl RenderOnce for Badge {
             .bg(bg)
             .text_color(fg)
             .text_size(s(font_size))
-            .line_height(relative(tokens::LINE_HEIGHT_SNUG))
+            .when_else(
+                matches!(self.size, BadgeSize::Xs | BadgeSize::Sm),
+                |el| el.line_height(s(tokens::CONTROL_ICON_XS)),
+                |el| el.line_height(relative(tokens::LINE_HEIGHT_XS)),
+            )
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .child(self.label)
@@ -219,6 +223,9 @@ pub enum RadioIndicator {
 pub struct RadioCard<T> {
     pub value: T,
     pub title: SharedString,
+    /// Optional inline secondary text next to `title` (e.g. `72 DPI`), rendered
+    /// muted in `TEXT_SIZE_KICKER` before any [`Badge`].
+    pub title_meta: Option<SharedString>,
     pub description: Option<SharedString>,
     pub badge: Option<Badge>,
     /// Trailing fixed-width metadata such as estimated size (`~1.2 MB`) or DPI (`300 DPI`).
@@ -234,6 +241,7 @@ impl<T> RadioCard<T> {
         Self {
             value,
             title: title.into(),
+            title_meta: None,
             description: None,
             badge: None,
             size_text: None,
@@ -241,6 +249,11 @@ impl<T> RadioCard<T> {
             disabled: false,
             disabled_reason: None,
         }
+    }
+
+    pub fn title_meta(mut self, text: impl Into<SharedString>) -> Self {
+        self.title_meta = Some(text.into());
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -292,6 +305,7 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     orientation: RadioOrientation,
     indicator: RadioIndicator,
     compact: bool,
+    spaced: bool,
     disabled: bool,
     on_change: Option<CardChangeHandler<T>>,
 }
@@ -314,6 +328,7 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             orientation: RadioOrientation::Vertical,
             indicator: RadioIndicator::Start,
             compact: false,
+            spaced: false,
             disabled: false,
             on_change: None,
         }
@@ -346,6 +361,13 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
 
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    /// Separates `Table` rows with `SPACE_3XL` (8 px) while keeping Stable's
+    /// outer-only corner rounding (`DjvuConvertDialog.vue`'s `.convert-preset-group`).
+    pub fn spaced(mut self, spaced: bool) -> Self {
+        self.spaced = spaced;
         self
     }
 
@@ -436,12 +458,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .collect();
 
         let is_table = self.variant == RadioCardVariant::Table;
-        let pad_block = if self.compact {
-            tokens::SPACE_6XL
-        } else if is_table {
-            tokens::SPACE_9XL
+        let (pad_y, pad_x) = if is_table {
+            // Stable (`AppRadioGroup.vue` `.app-radio-group--table.app-radio-group--md`):
+            // 4 px vertical, 10 px horizontal (~66 px for a 3-line card).
+            (tokens::SPACE_SM, tokens::SPACE_6XL)
+        } else if self.compact {
+            (tokens::SPACE_6XL, tokens::SPACE_6XL)
         } else {
-            tokens::SPACE_10XL
+            (tokens::SPACE_10XL, tokens::SPACE_10XL)
         };
         let dot_size = if self.compact {
             tokens::ICON_SIZE_XS
@@ -455,13 +479,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         };
 
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
+        let has_gap = !is_table || self.spaced;
         let mut list = div()
             .flex()
             .when(is_horizontal, |el| el.flex_row().flex_wrap())
             .when(!is_horizontal, |el| el.flex_col())
             .w_full()
             .min_w_0()
-            .when(!is_table, |el| el.gap(s(tokens::SPACE_3XL)));
+            .when(has_gap, |el| el.gap(s(tokens::SPACE_3XL)));
 
         let count = self.options.len();
         let all_options = self.options;
@@ -523,16 +548,21 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 .track_focus(&handle)
                 .relative()
                 .flex()
-                .items_center()
+                .when_else(is_table, |el| el.items_center(), |el| el.items_start())
                 .when(is_horizontal, |el| el.flex_1().min_w_0())
                 .when(!is_horizontal, |el| el.w_full().min_w_0())
-                .p(s(pad_block))
+                .py(s(pad_y))
+                .px(s(pad_x))
                 .gap(s(tokens::SPACE_3XL))
                 .border_1()
                 .border_color(border)
                 .bg(bg)
-                .when(is_table && !is_horizontal && ix > 0, |el| el.mt(px(-1.)))
-                .when(is_table && is_horizontal && ix > 0, |el| el.ml(px(-1.)))
+                .when(is_table && !self.spaced && !is_horizontal && ix > 0, |el| {
+                    el.mt(px(-1.))
+                })
+                .when(is_table && !self.spaced && is_horizontal && ix > 0, |el| {
+                    el.ml(px(-1.))
+                })
                 .when(is_table && !is_horizontal && ix == 0, |el| {
                     el.rounded_t(s(tokens::CONTROL_RADIUS))
                 })
@@ -650,7 +680,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 .items_center()
                 .flex_1()
                 .min_w_0()
-                .gap(s(tokens::SPACE_SM));
+                .gap(s(tokens::SPACE_LG));
 
             if let Some(icon) = opt.icon {
                 title_group = title_group.child(
@@ -682,6 +712,19 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     })
                     .child(opt.title.clone()),
             );
+
+            if let Some(meta) = &opt.title_meta {
+                title_group = title_group.child(
+                    div()
+                        .flex_none()
+                        .text_size(s(tokens::TEXT_SIZE_KICKER))
+                        .line_height(relative(tokens::LINE_HEIGHT_XS))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.muted)
+                        .whitespace_nowrap()
+                        .child(meta.clone()),
+                );
+            }
 
             if let Some(badge) = opt.badge.clone() {
                 title_group = title_group.child(badge);
@@ -716,7 +759,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         .min_w_0()
                         .whitespace_normal()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
-                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                        .line_height(relative(if is_table {
+                            tokens::LINE_HEIGHT_XS
+                        } else {
+                            tokens::LINE_HEIGHT_BODY
+                        }))
                         .text_color(theme.muted)
                         .child(desc.clone()),
                 );
@@ -1270,5 +1317,69 @@ mod tests {
         cx.simulate_click(mm.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(view.read_with(&cx, |h, _| h.unit), 1);
+    }
+
+    #[gpui::test]
+    fn spaced_radio_card_table_matches_stable_height_and_scales_at_125(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+
+        struct SpacedHost;
+        impl Render for SpacedHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(12.)).w(px(400.)).child(
+                    RadioCardGroup::new(
+                        "djvu",
+                        "Preset",
+                        vec![
+                            RadioCard::new(0usize, "Compact")
+                                .title_meta("72 DPI")
+                                .badge(Badge::new("Recommended").size(BadgeSize::Xs))
+                                .description(
+                                    "Balanced quality for reading and archiving.\nKeeps text crisp with smaller file size.",
+                                ),
+                            RadioCard::new(1usize, "Full quality")
+                                .title_meta("150 DPI")
+                                .description("Original resolution.\nLargest file size."),
+                        ],
+                        Some(0usize),
+                    )
+                    .variant(RadioCardVariant::Table)
+                    .spaced(true),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(440.), px(320.)), |_, _| SpacedHost);
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let first_100 = cx.debug_bounds("djvu-0").unwrap();
+        let second_100 = cx.debug_bounds("djvu-1").unwrap();
+        let gap_100 = f32::from(second_100.top() - first_100.bottom());
+        assert!(
+            (gap_100 - tokens::SPACE_3XL).abs() <= 1.5,
+            "spaced Table group must separate rows by SPACE_3XL (8px), got {gap_100}"
+        );
+        let h_100 = f32::from(first_100.size.height);
+        assert!(
+            (54.0..=76.0).contains(&h_100),
+            "3-line Table card should be ~66px tall at 100%, got {h_100}"
+        );
+
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.interface_size =
+                crate::shell::settings::InterfaceSize::Large;
+            window.draw(cx).clear(cx);
+        });
+        let first_125 = cx.debug_bounds("djvu-0").unwrap();
+        assert!(
+            first_125.size.height > first_100.size.height + px(8.),
+            "RadioCardGroup must scale at 125% ({first_100:?} -> {first_125:?})"
+        );
     }
 }
