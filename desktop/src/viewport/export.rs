@@ -579,7 +579,7 @@ impl Viewer {
         let viewer = cx.entity().downgrade();
         Some(
             Dialog::new(&self.focus, title)
-                .width(360.)
+                .width(440.)
                 .keyboard(false)
                 .button(DialogButton::secondary(cancel, move |_, cx| {
                     let _ = viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
