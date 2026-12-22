@@ -388,6 +388,7 @@ mod tests {
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
             // The reader moved on to another page, and the tab went to sleep in the background.
             b.update(cx, |view, cx| {
+                view.fold_page(1, true, cx);
                 view.jump(4);
                 assert!(view.release_cold(cx) && view.resume_if_cold(cx));
             });
@@ -405,6 +406,8 @@ mod tests {
                     assert_eq!((found.searching, found.results.len()), (!answered, 3));
                     assert_eq!(view.current_mark_json()["ordinal"], 501);
                     assert_eq!(view.page, 4, "waking a search must not move the page");
+                    let folded = &view.found().unwrap().folded;
+                    assert!(folded.contains(&1), "a folded page stays folded");
                 }
             });
         });
