@@ -1875,7 +1875,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.extract_pages(targets, cx);
+                    self.extract_pages(targets, None, cx);
                 }
             }
             InsertPagesBefore => {

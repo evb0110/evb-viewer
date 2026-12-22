@@ -37,6 +37,8 @@ pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     outcome: Option<ExportOutcome>,
+    /// Outcome of the most recent completed export run, for agent waiters.
+    last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
     print_warning: Option<(String, String)>,
     _task: Option<Task<()>>,
@@ -97,6 +99,19 @@ impl Viewer {
 
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
+    }
+
+    pub(super) fn clear_export_result(&mut self) {
+        self.export.last_result = None;
+    }
+
+    pub(super) fn export_result(&self) -> Option<Result<(), String>> {
+        self.export.last_result.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_export_result_for_test(&mut self, result: Option<Result<(), String>>) {
+        self.export.last_result = result;
     }
 
     /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
@@ -169,6 +184,7 @@ impl Viewer {
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
+        self.export.last_result = None;
         let request = Request {
             source,
             pages: Some(pages),
@@ -221,6 +237,12 @@ impl Viewer {
                     return;
                 }
                 let strings = &cx.global::<Settings>().active.strings;
+                viewer.export.last_result = Some(match &result {
+                    Ok(Outcome::Saved { .. }) => Ok(()),
+                    Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
+                    Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
+                    Err(message) => Err(message.clone()),
+                });
                 let (event, outcome) = match result {
                     Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => (
                         "saved",
@@ -701,6 +723,7 @@ impl Viewer {
         let response = cx.prompt_for_new_path(folder, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
+        self.export.last_result = None;
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let response = response.await;
             let _ = viewer.update_in(cx, |viewer, window, cx| {
@@ -778,6 +801,11 @@ impl Viewer {
                     }
                 }
                 let strings = &cx.global::<Settings>().active.strings;
+                viewer.export.last_result = Some(match &result {
+                    output::Outcome::Saved { .. } => Ok(()),
+                    output::Outcome::Warning(message) => Err(message.clone()),
+                    output::Outcome::Cancelled => Err("The export was cancelled.".into()),
+                });
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved { paths, omitted } => {
                         let first = paths.first().cloned();
