@@ -1243,7 +1243,7 @@ impl Viewer {
 
     pub(super) fn equalize_overlay(
         &mut self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(dialog) = self.equalize_dialog() {
