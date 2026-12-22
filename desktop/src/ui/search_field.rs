@@ -13,8 +13,9 @@
 use super::{
     tokens::{
         COMPACT_TOUCH_TARGET, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM,
-        CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_BASE, FONT_SIZE_SM, FONT_SIZE_XS,
-        OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
+        CONTROL_LINE_HEIGHT_SM, CONTROL_LINE_HEIGHT_XS, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+        FONT_SIZE_BASE, FONT_SIZE_SM, FONT_SIZE_XS, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS,
+        SPACE_6XL, SPACE_SM, TEXT_SIZE_BODY_SM,
     },
     tooltip::TooltipExt as _,
 };
@@ -219,6 +220,12 @@ impl FieldFrame {
         self
     }
 
+    /// Stable's `size="sm"` input, for rows of a settings form.
+    pub fn small(mut self) -> Self {
+        self.height = 28.0;
+        self
+    }
+
     /// Sets or removes the leading Phosphor icon (e.g. `Some("ph:user")` or `None`).
     pub fn icon(mut self, icon: Option<&'static str>) -> Self {
         self.icon = icon;
@@ -276,18 +283,24 @@ impl RenderOnce for FieldFrame {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let compact = self.height <= CONTROL_HEIGHT_XS;
-        let text_size = if compact { FONT_SIZE_XS } else { FONT_SIZE_SM };
+        let (text_size, line_height) = if self.height <= CONTROL_HEIGHT_XS {
+            (FONT_SIZE_XS, CONTROL_LINE_HEIGHT_XS)
+        } else if self.height < CONTROL_HEIGHT_SM {
+            (TEXT_SIZE_BODY_SM, CONTROL_LINE_HEIGHT_SM)
+        } else {
+            (FONT_SIZE_SM, CONTROL_LINE_HEIGHT_SM)
+        };
         let (is_empty, needs_layout) = {
             let read = self.field.read(cx);
             (
                 read.text().is_empty() && !read.is_composing(),
-                read.is_bare() && read.needs_inline_text_layout(compact, scale),
+                read.is_bare()
+                    && read.needs_inline_text_layout(text_size * scale, line_height * scale),
             )
         };
         if needs_layout {
             self.field.update(cx, |field, cx| {
-                field.set_inline_text_layout(compact, scale, cx);
+                field.set_inline_text_layout(text_size * scale, line_height * scale, cx);
             });
         }
         let focus_handle = self.field.focus_handle(cx);

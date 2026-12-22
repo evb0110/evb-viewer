@@ -28,7 +28,7 @@ pub(super) fn icon_color(driver: Driver, theme: Theme) -> Hsla {
 
 /// Adapted from Stable's `instanceInitials` (`assistantModelPicker.ts`):
 /// extracts up to two uppercase graphemes from a provider instance label.
-pub(super) fn instance_initials(label: &str) -> String {
+pub(crate) fn instance_initials(label: &str) -> String {
     let to_words = |text: &str| -> Vec<String> {
         text.split_whitespace()
             .map(|word| word.trim_matches(['\'', '\u{2019}']))
@@ -78,7 +78,8 @@ pub(super) fn instance_initials(label: &str) -> String {
 }
 
 /// Adapted from Stable's `instanceBadge` (`assistantModelPicker.ts`):
-/// shows initials when multiple enabled instances share the same driver.
+/// shows initials when the instance has an accent colour or shares its driver
+/// with another enabled instance.
 pub(crate) fn instance_badge(instance: &Instance, instances: &[Instance]) -> String {
     let shared = instances
         .iter()
@@ -86,26 +87,50 @@ pub(crate) fn instance_badge(instance: &Instance, instances: &[Instance]) -> Str
             candidate.driver == instance.driver && (!instance.enabled || candidate.enabled)
         })
         .count();
-    if shared < 2 {
+    if shared < 2 && instance.accent_color.is_none() {
         return String::new();
     }
-    let own = instance
-        .display_name
+    let label = instance.label();
+    let own = label
         .split_once(" · ")
         .map(|(_, rest)| rest)
         .filter(|rest| !rest.trim().is_empty())
-        .unwrap_or(&instance.display_name);
+        .unwrap_or(&label);
     instance_initials(own)
 }
 
-/// Renders the provider SVG mark at `size_px`, with an optional corner badge.
+/// An accent colour and the black or white that reads better on it
+/// (`assistantAccentForegroundColor`).
+pub(crate) fn accent_colors(accent: &str) -> Option<(Hsla, Hsla)> {
+    let value = u32::from_str_radix(accent.strip_prefix('#')?, 16).ok()?;
+    let linear = |shift: u32| {
+        let channel = ((value >> shift) & 0xff) as f32 / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
+    let dark_ink = (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05);
+    let ink = if dark_ink { 0x0000_00ff } else { 0xffff_ffff };
+    Some((rgba((value << 8) | 0xff).into(), rgba(ink).into()))
+}
+
+/// Renders the provider SVG mark at `size_px`, with an optional corner badge
+/// in the instance's accent colour.
 pub(crate) fn render_provider_icon(
     driver: Driver,
     badge: &str,
+    accent: Option<&str>,
     size_px: f32,
     theme: Theme,
 ) -> AnyElement {
     let color = icon_color(driver, theme);
+    let (badge_bg, badge_ink, badge_border) = match accent.and_then(accent_colors) {
+        Some((fill, ink)) => (fill, ink, fill),
+        None => (theme.chrome, theme.muted, theme.border),
+    };
     let badge_size = (size_px * 0.72).clamp(11.0, 15.0);
     let badge_font = (size_px * 0.44).clamp(7.0, 9.5);
     div()
@@ -136,9 +161,9 @@ pub(crate) fn render_provider_icon(
                     .px(px(2.0))
                     .rounded(px(tokens::RADIUS_FULL))
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.chrome)
-                    .text_color(theme.muted)
+                    .border_color(badge_border)
+                    .bg(badge_bg)
+                    .text_color(badge_ink)
                     .text_size(px(badge_font))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(badge_size - 2.0))

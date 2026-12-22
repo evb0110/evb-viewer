@@ -434,7 +434,7 @@ impl Session for Pi {
 
 /// `get_state` and `get_available_models` from Pi's RPC mode with no
 /// extension, tools or session, as Electron's probe reads them.
-pub fn probe(launch: super::Launch, cwd: &Path) -> Result<Vec<super::Model>, String> {
+pub fn probe(launch: super::Launch, cwd: &Path) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let mut args: Vec<std::ffi::OsString> = [
         "--mode",
@@ -486,8 +486,14 @@ pub fn probe(launch: super::Launch, cwd: &Path) -> Result<Vec<super::Model>, Str
     };
     let result = ask("evb-state", "get_state").and_then(|state| {
         let models = ask("evb-models", "get_available_models")?;
-        crate::assistant::models::pi(&models, &state)
-            .ok_or_else(|| "Pi returned an invalid model catalog.".to_owned())
+        let models = crate::assistant::models::pi(&models, &state)
+            .ok_or("Pi returned an invalid model catalog.")?;
+        let auth = if models.is_empty() {
+            super::account::Auth::SignedOut
+        } else {
+            super::account::Auth::SignedIn(None)
+        };
+        Ok(super::Report { models, auth })
     });
     provider.stop(Duration::ZERO);
     result

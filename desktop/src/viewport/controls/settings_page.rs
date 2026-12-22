@@ -6,6 +6,8 @@
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
 #[path = "settings_assistant.rs"]
 mod settings_assistant;
+#[path = "settings_providers.rs"]
+mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::{
@@ -239,7 +241,7 @@ pub(super) struct SettingsPage {
     pub scroll_mode: Entity<ui::Select<bool>>,
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
-    assistant: Entity<settings_assistant::AssistantSettingsState>,
+    assistant: Entity<settings_providers::AssistantSettingsState>,
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
@@ -280,8 +282,9 @@ impl SettingsPage {
         let tab_memory = ui::Select::new(tab_memory_options(cx), Some(tab_memory_val), cx);
         let performance_mode =
             ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
-        let assistant = settings_assistant::AssistantSettingsState::new(cx);
         settings_assistant::prepare_on_open(cx);
+        let scroll = ScrollHandle::new();
+        let assistant = settings_providers::AssistantSettingsState::new(scroll.clone(), window, cx);
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&assistant, |_, _, cx| {
@@ -361,7 +364,7 @@ impl SettingsPage {
             performance_mode,
             assistant,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
-            scroll: ScrollHandle::new(),
+            scroll,
             shortcuts_open: false,
             about_open: false,
             synced_language: lang_idx,
@@ -566,7 +569,10 @@ impl Viewer {
 
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_author_name(cx);
-        if self.controls.settings_page.take().is_some() {
+        if let Some(page) = self.controls.settings_page.take() {
+            // Closing the page does not blur the field being edited.
+            page.assistant
+                .update(cx, |assistant, cx| assistant.commit_all(window, cx));
             window.focus(&self.focus, cx);
             self.record(serde_json::json!({"event": "settings-page", "open": false}));
             cx.notify();
@@ -1929,17 +1935,18 @@ impl Viewer {
         }
 
         // 7. EVB Assistant & External MCP
+        let assistant_layout = settings_assistant::AssistantSectionLayout {
+            theme,
+            scale,
+            editable,
+            main_width: layout.main_width,
+            two_col,
+            display_font,
+        };
         sections.extend(settings_assistant::render_sections(
             &page.assistant,
             &query,
-            settings_assistant::AssistantSectionLayout {
-                theme,
-                scale,
-                editable,
-                main_width: layout.main_width,
-                two_col,
-                display_font,
-            },
+            assistant_layout,
             cx,
         ));
 
@@ -2137,7 +2144,17 @@ impl Viewer {
             .child(bands.vertical_scrollbar(&page.scroll))
             .into_any_element();
 
-        self.start_shell(StartRailSection::Settings, main, window, cx)
+        let modal = settings_assistant::render_modal(&page.assistant, assistant_layout, cx);
+        let shell = self.start_shell(StartRailSection::Settings, main, window, cx);
+        match modal {
+            Some(modal) => div()
+                .absolute()
+                .inset_0()
+                .child(shell)
+                .child(modal)
+                .into_any_element(),
+            None => shell,
+        }
     }
 }
 
@@ -2359,6 +2376,37 @@ mod tests {
             })
         });
         assert_eq!(saved(cx), "Ada\u{4f60}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_provider_setting_keeps_the_keyboard_there(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("provider-focus", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| {
+            crate::assistant::runtime::install_with(
+                Some(profile.path().to_owned()),
+                false,
+                Vec::new(),
+                cx,
+            )
+        });
+        open_on_empty_tab(&view, cx);
+        cx.simulate_input("codex");
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("settings-display-name").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input("X");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let names: Vec<String> = cx.update(|_, cx| {
+            let assistant = cx.global::<crate::assistant::runtime::Assistant>();
+            let list = assistant.instances.as_ref().unwrap();
+            list.iter().map(|i| i.label()).collect()
+        });
+        assert!(names[0].contains('X'), "{names:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

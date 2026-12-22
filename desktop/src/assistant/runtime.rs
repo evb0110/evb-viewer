@@ -12,7 +12,10 @@ use super::{
     chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
     models::{self, Choice, Model},
-    providers::{self, Instance},
+    providers::{
+        self, Instance,
+        account::{self, Auth, Status},
+    },
     scope::Scopes,
     secrets, server,
     shell_environment::ShellEnvironment,
@@ -84,9 +87,16 @@ pub struct Assistant {
     /// Whether each secret field of an instance has a usable value, read
     /// when the panel opens or a selection changes, never per frame.
     pub secrets: HashMap<String, Vec<(String, secrets::Secret)>>,
+    /// The same for the launch arguments of an instance that keeps them secret.
+    pub launch_args: HashMap<String, secrets::Secret>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
+    /// The version and login each instance last reported.
+    pub statuses: HashMap<String, Status>,
+    /// The last catalog run of an instance; an earlier one is dropped.
+    probes: HashMap<String, u64>,
+    next_probe: u64,
     /// Persisted default model, effort and speed per instance (W38).
     pub choices: HashMap<String, Choice>,
     /// Per-tab model, effort and speed choices so switching in one tab leaves others intact (§7 C9).
@@ -281,6 +291,9 @@ pub fn install_with(
         bridge: Arc::new(Bridge::new(jobs.clone())),
         jobs,
         catalogs: HashMap::new(),
+        statuses: HashMap::new(),
+        probes: HashMap::new(),
+        next_probe: 0,
         choices: stored_prefs.choices,
         tab_choices: HashMap::new(),
         favorites: stored_prefs.favorites,
@@ -293,6 +306,7 @@ pub fn install_with(
         instances_error: None,
         selected: None,
         secrets: HashMap::new(),
+        launch_args: HashMap::new(),
         panels: HashMap::new(),
         applied: (false, false),
         started: false,
@@ -773,116 +787,121 @@ pub fn refresh_secrets(instance: &str, cx: &mut App) {
         .map(|e| {
             (
                 e.name.clone(),
-                store.get(&instance.id, &format!("env:{}", e.name), e.legacy_blob),
+                store.get(
+                    &instance.id,
+                    &providers::store::env_field(&e.name),
+                    e.legacy_blob,
+                ),
             )
         })
         .collect();
+    let arguments = instance.launch_args_secret.then(|| {
+        store.get(
+            &instance.id,
+            providers::store::LAUNCH_ARGS,
+            instance.launch_args_blob,
+        )
+    });
+    match arguments {
+        Some(secret) => assistant.launch_args.insert(instance.id.clone(), secret),
+        None => assistant.launch_args.remove(&instance.id),
+    };
     assistant.secrets.insert(instance.id.clone(), secrets);
 }
 
-/// Stores a value for a secret field: explicit reauthorization. A
-/// conversation started before keeps its process.
-pub fn store_secret(
-    instance: &str,
-    name: &str,
-    value: &str,
-    cx: &mut App,
-) -> Result<(), secrets::Failure> {
+/// Stores a value for a secret variable: explicit reauthorization. As with
+/// any change of what it was started with, the instance's processes stop.
+pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Result<(), String> {
+    let values = vec![(providers::store::env_field(name), value.to_owned())];
+    edit_instance(instance, values, |_| {}, cx)
+}
+
+/// Deletes the value of a secret variable: it stays revoked until a new one
+/// is stored.
+pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), String> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    store(&profile).set(instance, &format!("env:{name}"), value)?;
-    refresh_secrets(instance, cx);
-    Ok(())
+    let result = store(&profile).revoke(instance, &providers::store::env_field(name));
+    saved(instance, true, result.map_err(Into::into), cx)
 }
 
-/// Deletes a secret field: it stays revoked until a new value is stored.
-pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), secrets::Failure> {
-    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
-        return Ok(());
-    };
-    store(&profile).revoke(instance, &format!("env:{name}"))?;
-    refresh_secrets(instance, cx);
-    Ok(())
-}
-
-/// Persists updated environment entries for one provider instance in
-/// `<profile>/assistant/providers.json` while preserving all other fields
-/// (such as binary path, launch arguments, custom models, and account folders).
-/// Secret values are never written to JSON; callers store them via `store_secret`.
-pub fn save_instance_environment(
-    instance: &Instance,
-    entries: Vec<providers::EnvEntry>,
+/// Changes one instance in Next's own `providers.json`; `values` are new
+/// values of its secret fields. The error is ready to show.
+pub fn edit_instance(
+    id: &str,
+    values: providers::store::Values,
+    change: impl FnOnce(&mut Instance),
     cx: &mut App,
 ) -> Result<(), String> {
-    let profile = cx.global::<Assistant>().profile.clone();
-    if let Some(profile) = profile {
-        let dir = profile.join("assistant");
-        let path = dir.join("providers.json");
-        let mut root: serde_json::Value = match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("providers.json: {e}"))?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::json!({ "version": 1, "instances": [] })
-            }
-            Err(err) => return Err(format!("providers.json: {err}")),
-        };
-        let Some(obj) = root.as_object_mut() else {
-            return Err("providers.json root must be an object".into());
-        };
-        obj.entry("version").or_insert_with(|| serde_json::json!(1));
-        let instances = obj
-            .entry("instances")
-            .or_insert_with(|| serde_json::json!([]))
-            .as_array_mut()
-            .ok_or_else(|| "providers.json instances must be an array".to_owned())?;
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
+        return Ok(());
+    };
+    let result = providers::store::edit(&profile, &store(&profile), id, &values, change);
+    let restart = match &result {
+        Ok((before, after)) => !values.is_empty() || !before.starts_like(after),
+        Err(_) => false,
+    };
+    saved(id, restart, result.map(|_| ()), cx)
+}
 
-        let serialized_env: Vec<serde_json::Value> = entries
-            .iter()
-            .map(|entry| {
-                let mut map = serde_json::Map::new();
-                map.insert("name".into(), serde_json::Value::String(entry.name.clone()));
-                map.insert("secret".into(), serde_json::Value::Bool(entry.secret));
-                if !entry.secret
-                    && let Some(val) = &entry.value
-                {
-                    map.insert("value".into(), serde_json::Value::String(val.clone()));
-                }
-                serde_json::Value::Object(map)
-            })
-            .collect();
+/// Adds an instance.
+pub fn add_instance(
+    instance: Instance,
+    values: providers::store::Values,
+    cx: &mut App,
+) -> Result<(), String> {
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
+        return Ok(());
+    };
+    let id = instance.id.clone();
+    let result = providers::store::add(&profile, &store(&profile), instance, &values);
+    saved(&id, true, result, cx)
+}
 
-        if let Some(existing) = instances
-            .iter_mut()
-            .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(instance.id.as_str()))
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            existing.insert(
-                "environment".into(),
-                serde_json::Value::Array(serialized_env),
-            );
-        } else {
-            instances.push(serde_json::json!({
-                "id": instance.id,
-                "driver": instance.driver.id(),
-                "displayName": instance.display_name,
-                "enabled": instance.enabled,
-                "environment": serialized_env,
-            }));
+/// Deletes an instance with its secrets, or resets a default slot.
+pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), String> {
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
+        return Ok(());
+    };
+    let result = providers::store::remove(&profile, &store(&profile), id);
+    saved(id, true, result, cx)
+}
+
+/// Follows the file after an edit (`syncInstances`): an instance that would
+/// start differently, or is gone, stops its processes and running turns, and
+/// its models are read again.
+fn saved(
+    id: &str,
+    restart: bool,
+    result: Result<(), providers::store::Refused>,
+    cx: &mut App,
+) -> Result<(), String> {
+    load_instances(cx);
+    refresh_secrets(id, cx);
+    let assistant = cx.global_mut::<Assistant>();
+    let instance = assistant
+        .instances
+        .iter()
+        .flatten()
+        .find(|i| i.id == id)
+        .cloned();
+    if restart {
+        assistant.catalogs.remove(id);
+        assistant.probes.remove(id);
+        assistant.statuses.remove(id);
+        if let Some(chats) = assistant.chats.as_mut() {
+            chats.retire_instance(id, instance.is_none());
         }
-
-        std::fs::create_dir_all(&dir).map_err(|e| format!("providers.json: {e}"))?;
-        let bytes = serde_json::to_vec_pretty(&root).map_err(|e| format!("providers.json: {e}"))?;
-        crate::store::fsio::write_atomic(&path, &bytes)
-            .map_err(|e| format!("providers.json: {e}"))?;
-        load_instances(cx);
-        refresh_secrets(&instance.id, cx);
-    } else if let Some(list) = cx.global_mut::<Assistant>().instances.as_mut()
-        && let Some(item) = list.iter_mut().find(|i| i.id == instance.id)
-    {
-        item.environment = entries;
+        if assistant.applied.0
+            && let Some(instance) = instance.filter(|i| i.enabled)
+        {
+            probe(&instance, cx);
+        }
+        trace(cx);
     }
     cx.refresh_windows();
-    Ok(())
+    result.map_err(|refused| refused.render(&cx.global::<Settings>().active.strings))
 }
 
 /// The provider instances, read from `providers.json` once per panel use.
@@ -1019,7 +1038,7 @@ fn persist_preferences(assistant: &Assistant) {
 }
 
 /// Reads the instance's model catalog unless it is known or being read.
-/// Only the user's opening of the model choice calls this.
+/// Only the user's opening of the model choice or of Settings calls this.
 pub fn probe(instance: &Instance, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let Some(profile) = assistant.profile.clone() else {
@@ -1034,6 +1053,9 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     assistant
         .catalogs
         .insert(instance.id.clone(), Catalog::Checking);
+    assistant.next_probe += 1;
+    let run = assistant.next_probe;
+    assistant.probes.insert(instance.id.clone(), run);
     let shell = assistant.shell.clone();
     let jobs = assistant.jobs.clone();
     let instance = instance.clone();
@@ -1041,21 +1063,43 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     std::thread::spawn(move || {
         let cwd = profile.join("assistant").join("cwd");
         let _ = std::fs::create_dir_all(&cwd);
+        let mut status = Status {
+            version: None,
+            auth: Auth::Unknown,
+            home: None,
+            checked: Instant::now(),
+        };
+        let driver = instance.driver;
         let result = match providers::prepare(&instance, &store(&profile), &shell) {
-            Ok(launch) => providers::probe(instance.driver, launch, &cwd),
+            Ok(launch) => {
+                status.version = account::version(driver, &launch, &cwd);
+                status.home = account::home(driver, &launch);
+                providers::probe(driver, launch, &cwd)
+            }
             Err(providers::Blocked::MissingNode) => {
                 Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
             }
-            Err(providers::Blocked::Home(key)) => Err(strings.text(key).to_owned()),
+            Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
+        };
+        status.checked = Instant::now();
+        status.auth = match &result {
+            Ok(report) => report.auth.clone(),
+            Err(error) if account::is_signed_out(driver, error) => Auth::SignedOut,
+            Err(_) => Auth::Unknown,
         };
         let id = instance.id;
         let _ = jobs.unbounded_send(Box::new(move |cx: &mut App| {
             let catalog = match result {
-                Ok(models) => Catalog::Ready(models),
+                Ok(report) => Catalog::Ready(report.models),
                 Err(error) => Catalog::Failed(super::sanitize(&error)),
             };
-            cx.global_mut::<Assistant>().catalogs.insert(id, catalog);
+            let assistant = cx.global_mut::<Assistant>();
+            if assistant.probes.get(&id) != Some(&run) {
+                return;
+            }
+            assistant.statuses.insert(id.clone(), status);
+            assistant.catalogs.insert(id, catalog);
             trace(cx);
             cx.refresh_windows();
         }));
