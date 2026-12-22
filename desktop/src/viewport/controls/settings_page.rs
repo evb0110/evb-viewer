@@ -2799,6 +2799,10 @@ mod tests {
         ];
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
+            assert!(
+                !strings.text("settings.aboutDescription").contains("Sentry"),
+                "{code}"
+            );
             for key in keys {
                 let text = strings.text(key);
                 assert!(
