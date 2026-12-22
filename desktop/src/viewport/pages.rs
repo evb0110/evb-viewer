@@ -58,6 +58,17 @@ impl Selection {
         self.anchor = Some(page);
     }
 
+    /// Selects exactly the pages `first..=last`, or none.
+    pub fn set_range(&mut self, range: Option<(u32, u32)>) {
+        let pages: BTreeSet<usize> = range
+            .map(|(first, last)| (first as usize..=last as usize).collect())
+            .unwrap_or_default();
+        if pages != self.pages {
+            self.anchor = pages.first().copied();
+            self.pages = pages;
+        }
+    }
+
     /// Selects every page `1..=count` (SB-T9).
     pub fn select_all(&mut self, count: usize) {
         self.pages = (1..=count).collect();

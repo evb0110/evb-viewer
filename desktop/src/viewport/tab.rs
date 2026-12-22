@@ -1857,7 +1857,7 @@ impl Viewer {
         let summary = self.sidebar_summary(panel, &strings);
         let header = self.sidebar_header(panel, summary, theme, &strings, cx);
         let pages = (panel == Panel::Pages).then(|| {
-            self.sync_sidebar_numbering(cx);
+            self.sync_sidebar_numbering(window, cx);
             (
                 self.rail_element(cx),
                 self.number_pages_footer(numbering_open, cx),
