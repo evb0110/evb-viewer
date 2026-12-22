@@ -451,15 +451,24 @@ impl Field {
         field
     }
 
-    /// Updates scale and text alignment of an inline numeric field in place.
+    /// Updates scale, density, and text alignment of an inline numeric field in place.
     pub(crate) fn set_inline_number_layout(
         &mut self,
         centered: bool,
+        compact: bool,
         scale: f32,
         cx: &mut Context<Self>,
     ) {
-        let font_size = tokens::TEXT_SIZE_BODY_SM * scale;
-        let line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::TEXT_SIZE_BODY_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
         let align = if centered {
             TextAlign::Center
         } else {
@@ -477,9 +486,22 @@ impl Field {
         }
     }
 
-    pub(crate) fn needs_inline_number_layout(&self, centered: bool, scale: f32) -> bool {
-        let font_size = tokens::TEXT_SIZE_BODY_SM * scale;
-        let line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
+    pub(crate) fn needs_inline_number_layout(
+        &self,
+        centered: bool,
+        compact: bool,
+        scale: f32,
+    ) -> bool {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::TEXT_SIZE_BODY_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
         let align = if centered {
             TextAlign::Center
         } else {
@@ -1352,7 +1374,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode != Mode::Pending && !self.read_only
+        self.mode != Mode::Pending && !self.read_only && !self.disabled
     }
 
     fn text_for_range(
@@ -1421,7 +1443,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.mode == Mode::Pending || self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         let range = range_utf16
@@ -1449,7 +1471,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.mode == Mode::Pending || self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         let range = range_utf16
