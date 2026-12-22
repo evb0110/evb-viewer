@@ -670,6 +670,10 @@ impl PageTicket {
             inherit_text_identity: false,
         };
         let before = expected.unwrap_or(1);
+        // A cancel that arrived after the engine finished still leaves the document as it was.
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "Cancelled"));
+        }
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
                 kept.extend([before, committed.id]);
