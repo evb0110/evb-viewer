@@ -365,7 +365,7 @@ impl SharedDocument {
         if let Some(edits) = &self.edits {
             self.working = None;
             if let Err(error) = edits.retire(discarded) {
-                eprintln!(
+                stderr_line!(
                     "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
                 );
             }
@@ -386,7 +386,7 @@ impl SharedDocument {
             self.working = None;
             self.directory = None;
             if let Err(error) = edits.retire(true) {
-                eprintln!(
+                stderr_line!(
                     "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"
                 );
             }
@@ -721,7 +721,7 @@ impl SharedDocument {
             if let Some(profile) = session::profile(cx)
                 && let Err(error) = crate::store::kept_notices::remember(&profile, &original, &kept)
             {
-                eprintln!(
+                stderr_line!(
                     "evb-viewer-next: could not persist kept-original notice for {}: {error}",
                     original.display()
                 );

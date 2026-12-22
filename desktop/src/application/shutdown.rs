@@ -151,7 +151,7 @@ pub fn install(cx: &mut App) {
         Phases {
             preservation: Box::new(preservation),
             cleanup: Box::new(cleanup),
-            log: Box::new(|line| eprintln!("evb-viewer-next: {line}")),
+            log: Box::new(|line| stderr_line!("evb-viewer-next: {line}")),
         },
         exit,
     );
@@ -200,7 +200,7 @@ pub fn install(cx: &mut App) {
     .detach();
     #[cfg(unix)]
     if let Err(error) = signals::install() {
-        eprintln!("evb-viewer-next: cannot handle termination signals: {error}");
+        stderr_line!("evb-viewer-next: cannot handle termination signals: {error}");
     }
     #[cfg(windows)]
     end_session::install();
@@ -232,7 +232,7 @@ pub fn relaunch(cx: &mut App) {
 /// Callable from any thread.
 fn system_shutdown() {
     if let Some(owner) = OWNER.get() {
-        eprintln!("evb-viewer-next: the system ends the session; preserving it before exit");
+        stderr_line!("evb-viewer-next: the system ends the session; preserving it before exit");
         owner.coordinator.request_system_shutdown();
     }
 }
@@ -241,4 +241,64 @@ fn system_shutdown() {
 pub fn quit_cancelled() {
     #[cfg(target_os = "macos")]
     gpui_platform_macos::cancel_termination();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
+    use std::{io, process::Command};
+
+    const CHILD: &str = "EVB_TEST_SHUTDOWN_BROKEN_STDERR";
+    if std::env::var_os(CHILD).is_none() {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application::shutdown::sighup_requests_preservation_with_a_broken_stderr_pipe",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let (requests, mut receiver) = mpsc::unbounded();
+    OWNER
+        .set(Owner {
+            coordinator: Coordinator::new(
+                Clocks::BASE,
+                Phases {
+                    preservation: Box::new(preservation),
+                    cleanup: Box::new(|_| Vec::new()),
+                    log: Box::new(|_| {}),
+                },
+                |_| {},
+            ),
+            requests,
+            preserved: (Mutex::new(false), Condvar::new()),
+        })
+        .ok()
+        .unwrap();
+    signals::install().unwrap();
+    let (observed, preserved) = std_mpsc::channel();
+    thread::spawn(move || {
+        if let Some(Request::Preserve(done)) = futures::executor::block_on(receiver.next()) {
+            done.send(true).unwrap();
+            observed.send(()).unwrap();
+        }
+    });
+
+    // SAFETY: the child has installed its SIGHUP handler.
+    assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
+    preserved
+        .recv_timeout(Clocks::BASE.step)
+        .expect("SIGHUP must request preservation");
 }

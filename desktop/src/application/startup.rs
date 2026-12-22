@@ -14,7 +14,7 @@ impl From<io::Error> for Failure {
 impl Failure {
     pub(crate) fn report(self, log: Option<&Path>) {
         let Self(error, strings) = self;
-        eprintln!("evb-viewer-next: {error}");
+        stderr_line!("evb-viewer-next: {error}");
         show(&strings, log.and_then(Trace::open).as_deref());
     }
 }
@@ -22,7 +22,7 @@ impl Failure {
 pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
     let title = strings.text("errors.runtime.startupTitle");
     let description = strings.text("errors.runtime.startupDescription");
-    eprintln!("{title}. {description}");
+    stderr_line!("{title}. {description}");
     if let Some(log) = log {
         log.record(serde_json::json!({
             "event": "startup-failed", "title": title, "description": description,

@@ -81,6 +81,7 @@ async fn check(cx: &mut AsyncApp, mark: &mut impl FnMut(Value), cycles: u32) -> 
     Ok(())
 }
 
+#[allow(clippy::print_stderr)]
 pub fn run(log: PathBuf, cycles: u32) {
     let Ok(mut file) = File::create(&log) else {
         eprintln!("evb-viewer-next: cannot write {}", log.display());

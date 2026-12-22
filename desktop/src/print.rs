@@ -49,6 +49,7 @@ impl Request {
     }
 }
 
+#[allow(clippy::print_stderr)]
 pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let Some(request) = parse(args) else {
         eprintln!("{USAGE}");

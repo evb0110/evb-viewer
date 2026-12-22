@@ -99,7 +99,7 @@ pub(super) fn install() {
                 description.hInstance = instance;
                 description.lpszClassName = class.as_ptr();
                 if RegisterClassW(&description) == 0 {
-                    eprintln!(
+                    stderr_line!(
                         "evb-viewer-next: cannot handle session end: {}",
                         std::io::Error::last_os_error()
                     );
@@ -121,7 +121,7 @@ pub(super) fn install() {
                     std::ptr::null(),
                 );
                 if window.is_null() {
-                    eprintln!(
+                    stderr_line!(
                         "evb-viewer-next: cannot handle session end: {}",
                         std::io::Error::last_os_error()
                     );
@@ -135,6 +135,6 @@ pub(super) fn install() {
             }
         });
     if let Err(error) = spawned {
-        eprintln!("evb-viewer-next: cannot handle session end: {error}");
+        stderr_line!("evb-viewer-next: cannot handle session end: {error}");
     }
 }

@@ -178,7 +178,7 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
         }
         let dir = documents.join(&id);
         if let Err(error) = document(&dir) {
-            eprintln!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
+            stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
             refused.insert(id.clone());
         }
         if dir.join(MANIFEST_NAME).try_exists()? {

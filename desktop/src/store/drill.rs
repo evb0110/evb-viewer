@@ -40,7 +40,7 @@ pub fn fault() -> Option<&'static str> {
 /// Ends the process at `point` when the drill names it: a crash, with no cleanup.
 pub fn crash_at(point: &str) {
     if fault() == Some(point) {
-        eprintln!("evb-viewer-next: fault {point}");
+        stderr_line!("evb-viewer-next: fault {point}");
         std::process::abort();
     }
 }

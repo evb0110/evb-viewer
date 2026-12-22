@@ -152,7 +152,7 @@ impl Recent {
             }
             Err(error) if installed => return Err(error),
             Err(error) => {
-                eprintln!("evb-viewer-next: cannot read recent files list: {error}");
+                stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
                 (serde_json::json!({"version": 1, "files": []}), false)
             }
         };

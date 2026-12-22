@@ -119,6 +119,7 @@ impl Log {
     }
 }
 
+#[allow(clippy::print_stderr)]
 pub fn run(file: PathBuf, log: PathBuf) -> Result<(), Error> {
     let mut log = Log(File::create(&log)?);
     // Scratch for the check alone, beside nothing the application uses.

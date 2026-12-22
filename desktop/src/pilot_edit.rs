@@ -903,7 +903,7 @@ impl PilotEdit {
             return;
         }
         if let Err(error) = slot.keep_copy(room) {
-            eprintln!("evb-viewer-next: no private copy of the open file: {error}");
+            stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
         }
         if copied() {
             return;
@@ -921,7 +921,7 @@ impl PilotEdit {
             && directory.snapshot().current.is_none()
             && let Err(error) = directory.describe_opened(content, pages.as_deref())
         {
-            eprintln!("evb-viewer-next: cannot describe the open file: {error}");
+            stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
     }
 

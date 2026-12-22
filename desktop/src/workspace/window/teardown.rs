@@ -124,7 +124,7 @@ pub(crate) async fn run(path: PathBuf, cycles: u32, cx: &mut AsyncApp) {
     match check(path, cycles, cx).await {
         Ok(()) => record(json!({"event":"done"}), cx),
         Err(error) => {
-            eprintln!("Reader teardown failed: {error}");
+            stderr_line!("Reader teardown failed: {error}");
             record(json!({"event":"failed", "error":error}), cx);
         }
     }

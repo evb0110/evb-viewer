@@ -96,7 +96,7 @@ impl Writer {
                             }
                             let result = store.write(&window, &stored);
                             if let Err(error) = &result {
-                                eprintln!(
+                                stderr_line!(
                                     "evb-viewer-next: cannot write a workspace checkpoint: {error}"
                                 );
                             }
@@ -116,7 +116,7 @@ impl Writer {
                         Job::Remove { window, tag } => {
                             let _closed = shut.lock().unwrap();
                             if let Err(error) = store.remove(&window) {
-                                eprintln!(
+                                stderr_line!(
                                     "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
                                 );
                             }
@@ -391,7 +391,9 @@ fn inspected(documents: usize, cx: &mut App) {
         let task = cx.background_executor().spawn(async move { write() });
         cx.spawn(async move |cx| match task.await {
             Ok(()) => cx.update(|cx| publish_inspection(documents, cx)),
-            Err(error) => eprintln!("evb-viewer-next: cannot confirm profile activation: {error}"),
+            Err(error) => {
+                stderr_line!("evb-viewer-next: cannot confirm profile activation: {error}")
+            }
         })
         .detach();
     } else {
@@ -485,7 +487,7 @@ pub fn retire_checkpoint(window: &str, cx: &App) {
         let mut closed = writer.closed.lock().unwrap();
         closed.insert(window.to_owned());
         if let Err(error) = writer.checkpoints.remove(window) {
-            eprintln!("evb-viewer-next: cannot remove a closed window's checkpoint: {error}");
+            stderr_line!("evb-viewer-next: cannot remove a closed window's checkpoint: {error}");
         }
     }
 }
@@ -1376,7 +1378,7 @@ pub async fn start(
             Err(error) => {
                 empty_start = false;
                 session_restore_issue = true;
-                eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
+                stderr_line!("evb-viewer-next: the previous session cannot be read: {error}");
                 cx.update(|cx| {
                     log(
                         json!({"event": "claim-failed", "error": error.to_string()}),
@@ -1504,7 +1506,7 @@ pub async fn start(
             match recovery {
                 Ok(kept) => startup_notices.extend(kept.iter().map(|file| file.notice(strings))),
                 Err(error) => {
-                    eprintln!("evb-viewer-next: export recovery: {error}");
+                    stderr_line!("evb-viewer-next: export recovery: {error}");
                     startup_notices
                         .push(strings.text("errors.export.restoredOnNextStart").to_owned());
                 }
@@ -1519,7 +1521,7 @@ pub async fn start(
                     && let Err(error) =
                         crate::store::kept_notices::remember(profile, original, kept)
                 {
-                    eprintln!(
+                    stderr_line!(
                         "evb-viewer-next: could not persist kept-original notice for {}: {error}",
                         original.display()
                     );
@@ -1662,7 +1664,7 @@ fn restore_windows(
         marked.workspace.restoring = true;
         if let Err(error) = checkpoints.write(&id, &marked) {
             durable = false;
-            eprintln!("evb-viewer-next: cannot write a restored window's checkpoint: {error}");
+            stderr_line!("evb-viewer-next: cannot write a restored window's checkpoint: {error}");
         }
         windows.push(window::open_restored(
             options.clone(),
@@ -1679,7 +1681,7 @@ fn restore_windows(
     }
     for owner in claim.taken {
         if let Err(error) = checkpoints.remove(&owner) {
-            eprintln!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
+            stderr_line!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
         }
     }
     windows
