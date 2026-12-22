@@ -295,7 +295,7 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY * scale;
         field.line_height = 20.0 * scale;
         field.align = align;
-        field.font_family = Some(tokens::FONT_MONO[0]);
+        field.font_family = Some(crate::ui::mono_font(cx));
         field
     }
 
@@ -311,6 +311,7 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
         field.line_height = 20.0 * scale;
         field.align = TextAlign::Center;
+        field.font_family = Some(crate::ui::mono_font(cx));
         field
     }
 
