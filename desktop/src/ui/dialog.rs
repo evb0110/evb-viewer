@@ -697,7 +697,6 @@ impl RenderOnce for Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(scrim_pad))
             .bg(theme.scrim)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.prevent_default();
