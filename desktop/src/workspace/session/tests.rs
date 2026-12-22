@@ -2985,6 +2985,46 @@ fn window_of(
 }
 
 #[gpui::test]
+fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-replaced-file", &["document.pdf"], cx);
+    let path = root.join("document.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let show = |pages, view: &mut gpui::VisualTestContext| {
+        gpui::TestAppContext::update(view, |cx| {
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; pages]);
+            present(opened, false, cx);
+        });
+        view.run_until_parked();
+        handle
+            .update(view, |workspace, _, cx| {
+                let (active, tabs) = workspace.agent_tabs();
+                let active = tabs.iter().find(|tab| Some(tab.0) == active).unwrap();
+                (tabs.len(), active.3.read(cx).agent_tab(cx).page_count)
+            })
+            .unwrap()
+    };
+    assert_eq!(show(1, &mut view), (1, Some(1)));
+
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, b"%PDF-1.5\n").unwrap();
+    std::fs::rename(&path, root.join("displaced.pdf")).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(
+        show(2, &mut view),
+        (2, Some(2)),
+        "open the replacement's pages"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("strip-drop", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::NewPaneRight);
