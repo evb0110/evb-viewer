@@ -53,6 +53,7 @@ const MAX_CUSTOM_PT: f64 = 14_400.0;
 const A4_PORTRAIT: (f64, f64) = (595.28, 841.89);
 /// Standard US Letter portrait dimensions in points.
 const LETTER_PORTRAIT: (f64, f64) = (612.0, 792.0);
+
 /// Points per inch.
 const PT_PER_INCH: f64 = 72.0;
 /// Points per millimetre.
@@ -154,6 +155,16 @@ fn format_unit_number(value_pt: f64, unit: SizeUnit, decimal_comma: bool) -> Str
     } else {
         raw
     }
+}
+
+/// The number a field shows for a length in points, rounded to the unit.
+fn shown_number(pt: Option<f64>, unit: SizeUnit) -> Option<f64> {
+    parse_decimal(&format_unit_number(pt?, unit, false))
+}
+
+/// A length in points a page can have.
+fn admitted(pt: Option<f64>) -> Option<f64> {
+    pt.filter(|pt| (1.0..=MAX_CUSTOM_PT).contains(pt))
 }
 
 pub(crate) fn format_size_in_unit(
@@ -329,6 +340,10 @@ pub(in crate::viewport) struct EqualizeDialog {
     target_locale_marker: String,
     unit: SizeUnit,
     dimensions: [Entity<NumberField>; 2],
+    /// Custom width and height in points, `None` while the field holds no number.
+    custom_pt: [Option<f64>; 2],
+    /// What the two fields show for them, rounded: only another number is an edit.
+    shown: [Option<f64>; 2],
     state: State,
     /// Localized catalog key for the last failure, if any.
     error_key: Option<&'static str>,
@@ -709,14 +724,16 @@ impl EqualizeDialog {
         let locale = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
         let unit = SizeUnit::default_for_locale(locale);
         let decimal_comma = uses_decimal_comma(locale);
+        let custom_pt = [Some(most_common.0), Some(most_common.1)];
+        let shown = custom_pt.map(|pt| shown_number(pt, unit));
         let dimensions = [
-            (most_common.0, "equalizeSizes.customWidth"),
-            (most_common.1, "equalizeSizes.customHeight"),
+            (shown[0], "equalizeSizes.customWidth"),
+            (shown[1], "equalizeSizes.customHeight"),
         ]
-        .map(|(pt, key)| {
+        .map(|(value, key)| {
             NumberField::new(
                 NumberFieldConfig::default().precision(6).allow_empty(true),
-                parse_decimal(&format_unit_number(pt, unit, decimal_comma)),
+                value,
                 text(cx, key),
                 cx,
             )
@@ -731,14 +748,18 @@ impl EqualizeDialog {
 
         let mut subscriptions = dimensions
             .iter()
-            .map(|number| {
+            .enumerate()
+            .map(|(side, number)| {
                 let field = number.read(cx).field().clone();
-                cx.observe(&field, |viewer, _, cx| {
+                cx.observe(&field, move |viewer, field, cx| {
+                    let value = parse_decimal(field.read(cx).text());
                     if let Some(dialog) = viewer.equalize_dialog()
-                        && dialog.target == TargetChoice::Custom
+                        && dialog.shown[side] != value
                     {
+                        dialog.shown[side] = value;
+                        dialog.custom_pt[side] = value.map(|v| dialog.unit.to_points(v));
                         dialog.error_key = None;
-                        dialog.reclassify(cx);
+                        dialog.reclassify();
                         cx.notify();
                     }
                 })
@@ -756,7 +777,7 @@ impl EqualizeDialog {
                 };
                 dialog.target = event.0;
                 dialog.error_key = None;
-                dialog.reclassify(cx);
+                dialog.reclassify();
                 cx.notify();
             },
         );
@@ -774,6 +795,8 @@ impl EqualizeDialog {
             target_locale_marker,
             unit,
             dimensions,
+            custom_pt,
+            shown,
             state: State::Choosing,
             error_key: None,
             _subscriptions: subscriptions,
@@ -809,16 +832,12 @@ impl EqualizeDialog {
         }
     }
 
-    fn target_size(&self, cx: &App) -> Option<(f64, f64)> {
-        let [w, h] = self
-            .dimensions
-            .each_ref()
-            .map(|number| number.read(cx).field().read(cx).text());
-        target_size_for(self.target, self.most_common, self.unit, w, h)
+    fn target_size(&self) -> Option<(f64, f64)> {
+        target_size_for(self.target, self.most_common, self.custom_pt)
     }
 
-    fn reclassify(&mut self, cx: &App) {
-        let Some((tw, th)) = self.target_size(cx) else {
+    fn reclassify(&mut self) {
+        let Some((tw, th)) = self.target_size() else {
             return;
         };
         let mut categories = build_categories(&self.buckets, tw, th);
@@ -835,19 +854,16 @@ impl EqualizeDialog {
         if self.unit == next {
             return;
         }
-        let current_pt = self.target_size(cx).unwrap_or(self.most_common);
         self.unit = next;
-        let decimal_comma = active_decimal_comma(cx);
-        for (number, pt) in self.dimensions.iter().zip([current_pt.0, current_pt.1]) {
-            let value = parse_decimal(&format_unit_number(pt, next, decimal_comma));
+        self.shown = self.custom_pt.map(|pt| shown_number(pt, next));
+        for (number, value) in self.dimensions.iter().zip(self.shown) {
             number.update(cx, |number, cx| number.set_value(value, Some(window), cx));
         }
         self.refresh_target_options(cx);
-        self.reclassify(cx);
     }
 
-    fn build_instructions(&self, cx: &App) -> Option<Vec<EqualizePage>> {
-        let (target_w, target_h) = self.target_size(cx)?;
+    fn build_instructions(&self) -> Option<Vec<EqualizePage>> {
+        let (target_w, target_h) = self.target_size()?;
         Some(build_instructions_from_categories(
             &self.buckets,
             &self.categories,
@@ -856,8 +872,8 @@ impl EqualizeDialog {
         ))
     }
 
-    fn apply_page_count(&self, cx: &App) -> usize {
-        if self.target_size(cx).is_none() {
+    fn apply_page_count(&self) -> usize {
+        if self.target_size().is_none() {
             return 0;
         }
         self.categories
@@ -888,9 +904,7 @@ impl EqualizeDialog {
 pub(crate) fn target_size_for(
     target: TargetChoice,
     most_common: (f64, f64),
-    unit: SizeUnit,
-    custom_w: &str,
-    custom_h: &str,
+    custom_pt: [Option<f64>; 2],
 ) -> Option<(f64, f64)> {
     let landscape = Orientation::of(most_common.0, most_common.1) == Orientation::Landscape;
     match target {
@@ -905,19 +919,7 @@ pub(crate) fn target_size_for(
         } else {
             LETTER_PORTRAIT
         }),
-        TargetChoice::Custom => {
-            let w_val = parse_decimal(custom_w)?;
-            let h_val = parse_decimal(custom_h)?;
-            let w_pt = unit.to_points(w_val);
-            let h_pt = unit.to_points(h_val);
-            (w_pt.is_finite()
-                && h_pt.is_finite()
-                && w_pt >= 1.0
-                && h_pt >= 1.0
-                && w_pt <= MAX_CUSTOM_PT
-                && h_pt <= MAX_CUSTOM_PT)
-                .then_some((w_pt, h_pt))
-        }
+        TargetChoice::Custom => Some((admitted(custom_pt[0])?, admitted(custom_pt[1])?)),
     }
 }
 
@@ -1066,7 +1068,7 @@ impl Viewer {
             if dialog.is_running() {
                 return;
             }
-            let Some(instructions) = dialog.build_instructions(cx) else {
+            let Some(instructions) = dialog.build_instructions() else {
                 dialog.error_key = Some("equalizeSizes.invalidTarget");
                 cx.notify();
                 return;
@@ -1334,8 +1336,8 @@ impl Viewer {
         } else {
             tokens::LIGHT
         };
-        let apply_count = eq.apply_page_count(cx);
-        let target_valid = eq.target_size(cx).is_some();
+        let apply_count = eq.apply_page_count();
+        let target_valid = eq.target_size().is_some();
 
         let mut body = div().flex().flex_col().gap(pad(tokens::SPACE_6XL));
 
@@ -1442,13 +1444,9 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .gap(pad(tokens::SPACE_6XL))
-                    .children(eq.dimensions.iter().zip(dimensions).map(
-                        |(number, (id, key, pt))| {
+                    .children(eq.dimensions.iter().zip(eq.custom_pt).zip(dimensions).map(
+                        |((number, custom), (id, key, pt))| {
                             let label = text(cx, key);
-                            let valid = parse_decimal(number.read(cx).field().read(cx).text())
-                                .is_some_and(|value| {
-                                    (1.0..=MAX_CUSTOM_PT).contains(&unit.to_points(value))
-                                });
                             div()
                                 .flex_1()
                                 .min_w_0()
@@ -1465,7 +1463,7 @@ impl Viewer {
                                     ui::number_field(number, id, label, "", "", cx)
                                         .steppers(false)
                                         .placeholder(format_unit_number(pt, unit, decimal_comma))
-                                        .invalid(!valid),
+                                        .invalid(admitted(custom).is_none()),
                                 )
                         },
                     )),
@@ -1841,12 +1839,57 @@ mod tests {
                         .find(|cat| cat.kind == GroupKind::SameShape)
                         .unwrap();
                     assert!(same_shape.expanded);
-                    let instructions = dialog.build_instructions(cx).unwrap();
+                    let instructions = dialog.build_instructions().unwrap();
                     assert_eq!(instructions.len(), 1);
                     assert_eq!(instructions[0].page_index, 2);
                 }
             });
         });
+    }
+
+    #[gpui::test]
+    fn changing_units_never_changes_a_custom_target(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("equalize-custom", cx);
+        let height = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                let action = Action::EqualizePageSizes;
+                viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                let dialog = viewer.equalize_dialog().unwrap();
+                dialog.target = TargetChoice::Custom;
+                dialog.set_unit(SizeUnit::Pt, window, cx);
+                dialog.most_common.1
+            })
+        });
+        for typed in ["612.25", "1.01"] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let width = &viewer.equalize_dialog().unwrap().dimensions[0];
+                    let field = width.read(cx).field().clone();
+                    field.update(cx, |field, cx| {
+                        field.clear_text(cx);
+                        field.replace_text_in_range(None, typed, window, cx);
+                    });
+                });
+            });
+            for unit in [SizeUnit::In, SizeUnit::Mm, SizeUnit::Pt] {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let dialog = viewer.equalize_dialog().unwrap();
+                        dialog.set_unit(unit, window, cx);
+                    });
+                });
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, _| {
+                        let target = viewer.equalize_dialog().unwrap().target_size();
+                        assert_eq!(target, Some((typed.parse().unwrap(), height)), "{unit:?}");
+                    });
+                });
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1869,17 +1912,19 @@ mod tests {
         let (w, h) = target_size_for(
             TargetChoice::Custom,
             A4_PORTRAIT,
-            SizeUnit::Mm,
-            "210,0",
-            "297,0",
+            ["210,0", "297,0"].map(|typed| Some(SizeUnit::Mm.to_points(parse_decimal(typed)?))),
         )
         .unwrap();
         assert!((w - 595.28).abs() < 0.1);
         assert!((h - 841.89).abs() < 0.1);
 
         // 8,5 x 11 in -> 612 x 792 pt
-        let (lw, lh) =
-            target_size_for(TargetChoice::Custom, A4_PORTRAIT, SizeUnit::In, "8,5", "11").unwrap();
+        let (lw, lh) = target_size_for(
+            TargetChoice::Custom,
+            A4_PORTRAIT,
+            ["8,5", "11"].map(|typed| Some(SizeUnit::In.to_points(parse_decimal(typed)?))),
+        )
+        .unwrap();
         assert!((lw - 612.0).abs() < 0.01);
         assert!((lh - 792.0).abs() < 0.01);
     }
@@ -1952,7 +1997,7 @@ mod tests {
         assert_eq!(cats_same[0].kind, GroupKind::MatchesTarget);
         assert!(build_instructions_from_categories(&buckets, &cats_same, mc.0, mc.1).is_empty());
 
-        let (a4_w, a4_h) = target_size_for(TargetChoice::A4, mc, SizeUnit::Mm, "", "").unwrap();
+        let (a4_w, a4_h) = target_size_for(TargetChoice::A4, mc, [None; 2]).unwrap();
         let cats_a4 = build_categories(&buckets, a4_w, a4_h);
         assert_eq!(cats_a4.len(), 1);
         assert_eq!(cats_a4[0].kind, GroupKind::SlightlyDifferent);
