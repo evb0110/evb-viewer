@@ -8,6 +8,7 @@
 //! its own records. `DirCheckpoints` keeps the BASE layout, one directory
 //! per key under `engine-checkpoints`.
 use super::scratch::{OWNER_FILE, lock_owner, private_dir, release};
+use crate::store::witness;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -148,6 +149,29 @@ impl DirCheckpoints {
         }
     }
 
+    fn lock(dir: &Path) -> io::Result<Option<File>> {
+        let Some(owner) = lock_owner(dir)? else {
+            return Ok(None);
+        };
+        // The previous job can unlink an owner between our open and lock.
+        // A lock on that old file gives no claim to the new directory.
+        let held = witness::stat(&owner)?;
+        let current = witness::path_stat(&dir.join(OWNER_FILE))?;
+        Ok(current
+            .is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino))
+            .then_some(owner))
+    }
+
+    /// Discard the contents and unlink the owner while still holding it.
+    /// After release a new job can own the same path. Only remove empty
+    /// directories then, so its owner and files can never be deleted.
+    fn discard(dir: &Path, owner: File) -> io::Result<()> {
+        let result = Self::clear(dir).and_then(|()| fs::remove_file(dir.join(OWNER_FILE)));
+        release(owner);
+        result?;
+        fs::remove_dir(dir)
+    }
+
     /// Removes everything in `dir` except its owner file.
     fn clear(dir: &Path) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
@@ -173,7 +197,7 @@ impl CheckpointStore for DirCheckpoints {
         let dir = self.root.join(&identity.key);
         private_dir(&self.root)?;
         private_dir(&dir)?;
-        let Some(owner) = lock_owner(&dir)? else {
+        let Some(owner) = Self::lock(&dir)? else {
             return Ok(None);
         };
         let previous = fs::read(dir.join(RECORD_FILE))
@@ -205,12 +229,9 @@ impl CheckpointStore for DirCheckpoints {
             }
             return;
         }
-        let _ = Self::clear(&slot.dir);
-        // Windows keeps a directory with an open handle in it.
         if let Some(owner) = slot.owner.take() {
-            release(owner);
+            let _ = Self::discard(&slot.dir, owner);
         }
-        let _ = fs::remove_dir_all(&slot.dir);
         let _ = fs::remove_dir(&self.root);
     }
 
@@ -227,18 +248,16 @@ impl CheckpointStore for DirCheckpoints {
             if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
+            let Ok(Some(owner)) = Self::lock(&dir) else {
+                continue;
+            };
             let touched = fs::metadata(dir.join(RECORD_FILE))
                 .or_else(|_| fs::metadata(&dir))
                 .and_then(|metadata| metadata.modified());
             let young = touched.is_ok_and(|time| time.elapsed().is_ok_and(|age| age < max_age));
             if young {
-                continue;
-            }
-            let Ok(Some(owner)) = lock_owner(&dir) else {
-                continue;
-            };
-            release(owner);
-            if fs::remove_dir_all(&dir).is_ok() {
+                release(owner);
+            } else if Self::discard(&dir, owner).is_ok() {
                 removed += 1;
             }
         }

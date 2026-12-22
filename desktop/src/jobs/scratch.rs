@@ -85,14 +85,20 @@ impl OwnedScratch {
         );
         let path = root.join(name);
         fs::create_dir(&path)?;
-        // The owner file exists and is locked before anything else is in
-        // the directory, so the sweep never sees it unowned.
-        match lock_owner(&path) {
-            Ok(Some(owner)) => Ok(Self {
+        // The sweep recognises scratch by OWNER_FILE. Publish that name
+        // only once its lock is held, including on another instance's startup.
+        let publish = || -> io::Result<File> {
+            let pending = path.join(".evb-owner.tmp");
+            let owner = File::create_new(&pending)?;
+            owner.try_lock()?;
+            fs::rename(pending, path.join(OWNER_FILE))?;
+            Ok(owner)
+        };
+        match publish() {
+            Ok(owner) => Ok(Self {
                 path,
                 owner: Some(owner),
             }),
-            Ok(None) => Err(io::Error::other("a fresh scratch is already locked")),
             Err(error) => {
                 let _ = fs::remove_dir_all(&path);
                 Err(error)
