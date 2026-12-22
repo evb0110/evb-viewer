@@ -418,7 +418,7 @@ impl Field {
         self.goal_x = None;
         self.typing = false;
         self.layout = None;
-        self.selecting = false;
+        self.drag = DragMode::None;
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();
         cx.notify();
@@ -593,7 +593,7 @@ impl Field {
         }
         self.disabled = disabled;
         if disabled {
-            self.selecting = false;
+            self.drag = DragMode::None;
         }
         self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         if disabled
