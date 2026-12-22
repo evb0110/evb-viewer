@@ -1163,8 +1163,8 @@ impl Viewer {
         let bounds_view = view;
 
         ui::Dialog::new(&dialog.focus, strings.text("crop.dialogTitle").to_owned())
-            .description(strings.text("crop.dialogDescription").to_owned())
             .width(tokens::MODAL_MAX_WIDTH)
+            .scrollbar_gutter(false)
             .keyboard(false)
             .close_ring(false)
             .selected(selected_button)
