@@ -290,7 +290,6 @@ impl From<f32> for MenuLayout {
     }
 }
 
-/// A row was chosen. Emitted before [`MenuClosed`].
 impl MenuAnchor {
     fn placement(self, scale: f32) -> (Point<Pixels>, Anchor) {
         let gap = px(SIDE_OFFSET * scale);
@@ -305,6 +304,7 @@ impl MenuAnchor {
     }
 }
 
+/// A row was chosen. Emitted before [`MenuClosed`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuChosen<T>(pub T);
 
