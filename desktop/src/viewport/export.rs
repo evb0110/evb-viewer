@@ -552,7 +552,11 @@ impl Viewer {
 
     /// Floating view-only pill banner anchored near top-center of the DjVu document viewport
     /// matching Stable's `DjvuBanner.vue` (B5 / Track K).
-    pub(super) fn djvu_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn djvu_banner(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.djvu_banner_visible() {
             return None;
         }
@@ -575,7 +579,7 @@ impl Viewer {
                 inset: false,
             })
             .collect();
-        let page_width = self.page_width(cx);
+        let page_width = self.page_width(window, cx);
         let narrow = page_width > 0.0 && page_width <= DJVU_BANNER_NARROW_WIDTH * scale;
 
         let hint = active.strings.text("djvu.bannerHint").to_owned();

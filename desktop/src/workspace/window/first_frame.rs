@@ -17,11 +17,30 @@ use std::cell::RefCell;
 /// Every element's bounds, sorted.
 type Outlines = Vec<[f32; 4]>;
 
-/// What one frame shows: its elements, and the zoom and page in the toolbar.
+/// What one frame shows: its elements, the zoom and page in the toolbar, and the page area those are
+/// for beside the measured one.
 #[derive(Clone, Default)]
 struct Frame {
     outlines: Outlines,
     place: String,
+    areas: [(f64, f64); 2],
+}
+
+impl Frame {
+    fn new(outlines: Outlines, workspace: &WorkspaceWindow, cx: &App) -> Self {
+        let (place, areas) = place(workspace, cx);
+        Self {
+            outlines,
+            place,
+            areas,
+        }
+    }
+
+    /// Whether the toolbar's zoom is for exactly the area the pages got.
+    fn fits(&self) -> bool {
+        let [shown, measured] = self.areas;
+        (shown.0 - measured.0).abs() < 0.01 && (shown.1 - measured.1).abs() < 0.01
+    }
 }
 
 const PAGE: PageBox = PageBox {
@@ -57,20 +76,21 @@ pub(super) fn record(workspace: &Entity<WorkspaceWindow>, window: &mut Window, c
     if FRAMES.with_borrow(Option::is_some) {
         let workspace = workspace.clone();
         window.defer(cx, move |window, cx| {
-            let frame = Frame {
-                outlines: outlines(window),
-                place: place(workspace.read(cx), cx),
-            };
+            let frame = Frame::new(outlines(window), workspace.read(cx), cx);
             FRAMES.with_borrow_mut(|frames| frames.iter_mut().for_each(|f| f.push(frame.clone())));
         });
     }
 }
 
-fn place(workspace: &WorkspaceWindow, cx: &App) -> String {
-    workspace
-        .active_viewer()
-        .map(|viewer| viewer.read(cx).drawn_place(cx).0)
-        .unwrap_or_default()
+fn place(workspace: &WorkspaceWindow, cx: &App) -> (String, [(f64, f64); 2]) {
+    let Some(viewer) = workspace.active_viewer() else {
+        return Default::default();
+    };
+    let (place, shown, measured) = viewer.read(cx).drawn_place();
+    if place.is_empty() || place.starts_with('–') {
+        return (place, Default::default());
+    }
+    (place, [shown, measured])
 }
 
 fn outlines(window: &Window) -> Outlines {
@@ -193,15 +213,11 @@ impl Rig {
             let frame = self.view.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
-                Frame {
-                    outlines: outlines(window),
-                    place: String::new(),
-                }
+                outlines(window)
             });
-            let frame = self.view.read(|cx| Frame {
-                place: place(handle.read(cx).unwrap(), cx),
-                ..frame
-            });
+            let frame = self
+                .view
+                .read(|cx| Frame::new(frame, handle.read(cx).unwrap(), cx));
             self.view.run_until_parked();
             if frame.place == last.place
                 && missing(&frame, &last).is_empty()
@@ -214,22 +230,6 @@ impl Rig {
         panic!("the window never settles");
     }
 
-    /// The page area the toolbar's zoom is for is the one the pages have.
-    fn check_page_area(&self, name: &str) {
-        self.view.read(|cx| {
-            let workspace = self.handle.read(cx).unwrap();
-            let viewer = workspace.active_viewer().unwrap().read(cx);
-            let (label, shown, measured) = viewer.drawn_place(cx);
-            assert!(
-                label.is_empty()
-                    || label.starts_with("–")
-                    || (shown.0 - measured.0).abs() <= 1. && (shown.1 - measured.1).abs() <= 1.,
-                "{name} at {}: {shown:?} is not the measured {measured:?}",
-                self.width
-            );
-        });
-    }
-
     /// Makes one change and compares every frame it draws with the state before and after.
     fn check(&mut self, name: &str, change: impl FnOnce(&mut Self)) {
         let from = self.width;
@@ -239,8 +239,18 @@ impl Rig {
         self.view.run_until_parked();
         let frames = FRAMES.take().unwrap();
         let after = self.settle();
-        self.check_page_area(name);
-        for (index, frame) in frames.iter().enumerate() {
+        let full_screen = self.view.update(|window, _| shell::fullscreen(window));
+        for (index, frame) in frames.iter().chain([&after]).enumerate() {
+            // A full screen has no toolbar.
+            if !full_screen && !frame.fits() {
+                self.wrong.push(format!(
+                    "{name} at {from} to {}, frame {}: the toolbar is for {:?}, the pages have {:?}",
+                    self.width,
+                    index + 1,
+                    frame.areas[0],
+                    frame.areas[1],
+                ));
+            }
             let mut early = missing(frame, &after);
             let mut late = missing(&after, frame);
             if early.is_empty() && late.is_empty() && frame.place == after.place
@@ -300,8 +310,11 @@ impl Rig {
     }
 
     fn resize(&mut self, width: f32) {
-        self.width = width;
-        self.view.simulate_resize(size(px(width), px(800.)));
+        // A window has whole device pixels.
+        self.width = self
+            .view
+            .update(|window, _| f32::from(window.pixel_snap(px(width))));
+        self.view.simulate_resize(size(px(self.width), px(800.)));
     }
 
     /// The window's widths up and down again.
@@ -312,6 +325,45 @@ impl Rig {
         for width in widths.into_iter().chain(widths.into_iter().rev()) {
             self.check(&format!("resize with {state}"), |rig| rig.resize(width));
         }
+    }
+
+    fn divider(&mut self) -> Point<Pixels> {
+        self.handle
+            .update(&mut self.view, |w, _, _| {
+                let Node::Split { id, .. } = &w.model.layout else {
+                    panic!("the window is not split");
+                };
+                w.split_divider_center_for_test(id)
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Drags the divider from where it is through `stops` and drops it.
+    fn drag_divider(&mut self, stops: impl IntoIterator<Item = f32>) {
+        let mut at = self.divider();
+        self.settle();
+        self.view
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        for x in stops {
+            at.x = px(x);
+            self.check("drag the divider", |rig| {
+                rig.view
+                    .simulate_mouse_move(at, MouseButton::Left, Modifiers::none())
+            });
+        }
+        self.view
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    }
+
+    fn finish(self) {
+        std::fs::remove_dir_all(&self.root).unwrap();
+        assert!(
+            self.wrong.is_empty(),
+            "{} wrong frames:\n{}",
+            self.wrong.len(),
+            self.wrong.join("\n")
+        );
     }
 
     fn whiteboard(&mut self, start: impl FnOnce(&mut Self)) {
@@ -421,35 +473,11 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.sweep("a split");
     rig.resize(1400.);
     rig.settle();
-    let split = rig
-        .view
-        .read(|cx| match &rig.handle.read(cx).unwrap().model.layout {
-            Node::Split { id, .. } => id.clone(),
-            Node::Leaf { .. } => panic!("the window is not split"),
-        });
     for sidebar_open in [false, true] {
         if sidebar_open {
             rig.viewer_action(sidebar);
         }
-        let mut at = rig
-            .handle
-            .update(&mut rig.view, |w, _, _| {
-                w.split_divider_center_for_test(&split)
-            })
-            .unwrap()
-            .unwrap();
-        rig.settle();
-        rig.view
-            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-        for x in [600., 460., 330., 800., 1000.] {
-            at.x = px(x);
-            rig.check("drag the divider", |rig| {
-                rig.view
-                    .simulate_mouse_move(at, MouseButton::Left, Modifiers::none())
-            });
-        }
-        rig.view
-            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        rig.drag_divider([600., 460., 330., 800., 1000.]);
         rig.sweep("an uneven split");
     }
     rig.resize(1100.);
@@ -532,14 +560,46 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
             .update(|_, cx| shared.update(cx, |document, cx| document.set_edits(&pdf, clean, cx)));
     }
 
-    std::fs::remove_dir_all(&rig.root).unwrap();
-    assert!(
-        rig.wrong.is_empty(),
-        "{} wrong frames:\n{}",
-        rig.wrong.len(),
-        rig.wrong.join("\n")
-    );
     for (cause, count) in UNFIXED.iter().zip(rig.known) {
         assert!(count > 0, "fixed, so take it off the list: {}", cause.0);
     }
+    rig.finish();
+}
+
+/// The toolbar fits the pages to the area it computes before the layout. That area is the measured
+/// one to the pixel, so a change of one pixel counts and the pages are fitted once.
+#[gpui::test]
+fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("page-area"), cx);
+    for scale in [1., 1.25, 1.5, 2.] {
+        rig.view.simulate_scale_factor_change(scale);
+        for start in [480., 1100.] {
+            for step in 0..12 {
+                rig.check("one pixel wider", |rig| rig.resize(start + step as f32));
+            }
+        }
+        for panel in [Command::ToggleSidebar, Command::ToggleTextReview] {
+            rig.viewer_action(Action::Reader(panel));
+            for step in 0..6 {
+                let panel = format!("one pixel wider with {panel:?}");
+                rig.check(&panel, |rig| rig.resize(1101. + step as f32));
+                rig.check(&panel, |rig| rig.resize(701. + step as f32));
+            }
+            rig.viewer_action(Action::Reader(panel));
+        }
+        for split in [Action::SplitRight, Action::SplitDown] {
+            rig.resize(1200.);
+            rig.run(split);
+            if split == Action::SplitRight {
+                rig.drag_divider([348., 349., 350.5, 351., 477., 611., 733.]);
+            }
+            for step in 0..6 {
+                rig.check("one pixel wider with a split", |rig| {
+                    rig.resize(1200. + step as f32)
+                });
+            }
+            rig.close_front();
+        }
+    }
+    rig.finish();
 }

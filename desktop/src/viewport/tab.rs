@@ -1714,18 +1714,27 @@ impl Viewer {
         }
     }
 
-    /// The width beside a docked sidebar, for the pages and the text review.
-    pub(super) fn reading_width(&self, cx: &gpui::App) -> f32 {
+    /// The widths of a docked sidebar and its resize sash.
+    pub(super) fn docked_widths(&self, cx: &gpui::App) -> [f32; 2] {
         let pane = f32::from(self.pane.width);
         let Some(sidebar) = self.tab.sidebar.as_ref().filter(|sidebar| sidebar.open) else {
-            return pane;
+            return [0.0; 2];
         };
         if sidebar_is_overlay(pane) {
-            return pane;
+            return [0.0; 2];
         }
         let active = &cx.global::<Settings>().active;
         let logical = sidebar.live_width.unwrap_or(active.sidebar_width as f32);
-        pane - docked_sidebar_width(logical, pane, active.scale()) - SIDEBAR_SASH_WIDTH
+        [
+            docked_sidebar_width(logical, pane, active.scale()),
+            SIDEBAR_SASH_WIDTH,
+        ]
+    }
+
+    /// The width beside a docked sidebar, for the pages and the text review.
+    pub(super) fn reading_width(&self, cx: &gpui::App) -> f32 {
+        let [sidebar, sash] = self.docked_widths(cx);
+        f32::from(self.pane.width) - sidebar - sash
     }
 
     pub(super) fn sidebar_dragging(&self) -> bool {

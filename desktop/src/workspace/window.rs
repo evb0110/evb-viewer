@@ -461,13 +461,14 @@ fn pane_title_row_reserve_end(
     }
 }
 
-/// The length a split shares between its two sides, and the first side's share of `length`.
-fn split_share(ratio: f64, length: f32) -> (f64, f32) {
-    let available = f64::from(length - SASH).max(0.0);
-    (
-        available,
-        Node::clamp_ratio_for_size(ratio, available) as f32,
-    )
+/// The length a split shares between its two sides, and the length each side gets. The layout puts
+/// edges on device pixels, so the lengths are whole ones.
+fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
+    let available = f64::from(f32::from(length) - SASH).max(0.0);
+    let share = Node::clamp_ratio_for_size(ratio, available) as f32;
+    let first = window.pixel_snap(length * share);
+    let second = length - first - window.pixel_snap(px(SASH));
+    (available, first, second.max(px(0.)))
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -3610,7 +3611,7 @@ impl WorkspaceWindow {
     fn top_strips_element(
         &self,
         node: &Node,
-        width: f32,
+        width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3632,8 +3633,7 @@ impl WorkspaceWindow {
                 ..
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
-                let (_, share) = split_share(*ratio, width);
-                let first_width = width * share;
+                let (_, first_width, second_width) = split_lengths(*ratio, width, window);
                 div()
                     .flex()
                     .flex_row()
@@ -3641,14 +3641,15 @@ impl WorkspaceWindow {
                     .min_w_0()
                     .child(
                         div()
-                            .w(relative(share))
+                            .flex_none()
+                            .w(first_width)
                             .min_w_0()
                             .child(self.top_strips_element(first, first_width, window, cx)),
                     )
                     .child(div().flex_none().w(px(SASH)).bg(theme.border))
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
-                        width - first_width - SASH,
+                        second_width,
                         window,
                         cx,
                     )))
@@ -4255,7 +4256,7 @@ impl WorkspaceWindow {
         let pane_id = pane.id.clone();
         let capture_pane_id = pane.id.clone();
         if lower_strip.is_some() {
-            size.height -= px((chrome::ROW * settings_scale).round());
+            size.height -= window.pixel_snap(px((chrome::ROW * settings_scale).round()));
         }
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
@@ -4544,14 +4545,15 @@ impl WorkspaceWindow {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
                 let horizontal = *orientation == Orientation::Horizontal;
                 let axis = if horizontal { size.width } else { size.height };
-                let (available_size, share) = split_share(*ratio, f32::from(axis));
+                let (available_size, first_length, second_length) =
+                    split_lengths(*ratio, axis, window);
                 let (mut first_size, mut second_size) = (size, size);
                 if horizontal {
-                    first_size.width = axis * share;
-                    second_size.width = axis - first_size.width - px(SASH);
+                    first_size.width = first_length;
+                    second_size.width = second_length;
                 } else {
-                    first_size.height = axis * share;
-                    second_size.height = axis - first_size.height - px(SASH);
+                    first_size.height = first_length;
+                    second_size.height = second_length;
                 }
                 let entity = cx.entity();
                 let split = id.clone();
@@ -4569,8 +4571,9 @@ impl WorkspaceWindow {
                 .absolute()
                 .size_full();
                 let first = div()
-                    .when(horizontal, |d| d.w(relative(share)).h_full())
-                    .when(!horizontal, |d| d.h(relative(share)).w_full())
+                    .flex_none()
+                    .when(horizontal, |d| d.w(first_length).h_full())
+                    .when(!horizontal, |d| d.h(first_length).w_full())
                     .min_w_0()
                     .min_h_0()
                     .child(self.node_element(first, first_size, window, cx));
@@ -4709,9 +4712,13 @@ impl Render for WorkspaceWindow {
             } else {
                 0.
             });
-            body.height -= px(strip.round()
-                + (tokens::TOOLBAR_ROW_HEIGHT * scale).round()
-                + (tokens::STATUSBAR_HEIGHT * scale).round());
+            for bar in [
+                strip,
+                tokens::TOOLBAR_ROW_HEIGHT * scale,
+                tokens::STATUSBAR_HEIGHT * scale,
+            ] {
+                body.height -= window.pixel_snap(px(bar.round()));
+            }
         }
         let top_strip = (!zen).then(|| {
             let drawn = self.frame.drawn(window);
@@ -4737,12 +4744,12 @@ impl Render for WorkspaceWindow {
                 .flex_none()
                 .w_full()
                 .min_w_0()
-                .child(div().flex_1().min_w_0().child(self.top_strips_element(
-                    &layout,
-                    f32::from(body.width),
-                    window,
-                    cx,
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.top_strips_element(&layout, body.width, window, cx)),
+                )
                 .children(assistant_stub)
         });
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
