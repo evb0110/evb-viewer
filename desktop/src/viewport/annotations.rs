@@ -225,10 +225,24 @@ impl Document {
 
     /// Topmost live annotation under a window pixel position, covering the fixed screen-size
     /// sticky-note pin across every zoom level.
+    #[cfg(test)]
     pub(super) fn entity_at(&self, position: Point<Pixels>) -> Option<&Entity> {
+        self.entity_at_with_selection(position, &[])
+    }
+
+    /// Topmost live annotation under a window pixel position, accounting for which shapes
+    /// are currently selected (unselected unfilled rectangles/circles and all lines/strokes
+    /// only match on their stroke, leaving empty interiors open for text selection).
+    pub(super) fn entity_at_with_selection(
+        &self,
+        position: Point<Pixels>,
+        selected: &[String],
+    ) -> Option<&Entity> {
         let edits = self.edits.as_ref()?;
         let (page_index, at) = self.marker_at(position)?;
         let page = self.pages[page_index as usize];
+        let placement = self.text.placement(page_index as usize + 1)?;
+        let placed = Placed { placement, page };
         let slop = self.annotation_slop(page_index as usize + 1);
         let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
@@ -242,6 +256,12 @@ impl Document {
                     serde_json::from_value::<Vec<Rect>>(entity.fields["quadPoints"].clone())
                         .is_ok_and(|lines| lines.iter().any(|line| line.contains(at)))
                 }
+                Kind::Shape => placed.hits_shape(
+                    entity,
+                    position,
+                    at,
+                    selected.iter().any(|id| id == &entity.identity.id),
+                ),
                 _ => Frame::of(entity, page).is_some_and(|frame| frame.contains(at, slop)),
             })
             .last()
@@ -373,7 +393,7 @@ impl Viewer {
             if self.hand {
                 doc.note_entity_at(position)
             } else {
-                doc.entity_at(position)
+                doc.entity_at_with_selection(position, &self.editor.selected)
             }
             .map(|entity| (entity.identity.id.clone(), entity.kind))
         };
@@ -438,7 +458,7 @@ impl Viewer {
         let hit = if self.hand {
             doc.note_entity_at(position)
         } else {
-            doc.entity_at(position)
+            doc.entity_at_with_selection(position, &self.editor.selected)
         };
         let Some(entity) = hit else {
             if !self.hand {

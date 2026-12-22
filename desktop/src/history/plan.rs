@@ -352,11 +352,10 @@ pub fn build(dirty: &[&Entity], entities: &[&Entity]) -> Plan {
     }
 }
 
-pub const ANNOTATION_ID_BYTES: usize = 2_048;
-pub const CHUNK_ITEMS: usize = 4_096;
-pub const CHUNK_BYTES: usize = 256 * 1024;
-/// Up to 100,000 records in each of the five creation families.
-pub const SAVE_ITEMS: usize = 5 * 100_000;
+pub use crate::pilot_edit::kinds::limits::{
+    ANNOTATION_ID_BYTES, IDENTITY_CHUNK_BYTES as CHUNK_BYTES, IDENTITY_CHUNK_ITEMS as CHUNK_ITEMS,
+    IDENTITY_SAVE_ITEMS as SAVE_ITEMS,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {

@@ -684,8 +684,9 @@ pub struct Viewer {
     /// First layout in prepaint populated a previously-zero `viewport`, so one
     /// follow-up render is needed for the toolbar zoom label to leave `"–"`.
     needs_chrome_sync: bool,
-    /// Shared 300 ms reveal-delay trackers so fast loads never flash indicators.
+    /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
+    busy_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
     search_loading: DelayedLoading,
@@ -885,6 +886,7 @@ impl Viewer {
             export: Default::default(),
             needs_chrome_sync: false,
             opening_delay: DelayedLoading::default(),
+            busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
@@ -3849,7 +3851,7 @@ impl Viewer {
 
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
     /// across opening, search, and scan preview so fast loads never flash.
-    fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
         let opening_active = application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
             || (matches!(self.status, Status::Presenting)
@@ -3860,6 +3862,8 @@ impl Viewer {
                     .as_ref()
                     .is_some_and(|doc| !doc.source.unavailable(self.page)));
         self.opening_delay.active(opening_active, cx);
+        let busy_active = self.raw_busy_or_saving(cx);
+        self.busy_loading.active(busy_active, cx);
         let searching = self.found().is_some_and(|f| f.searching);
         self.search_loading.active(searching, cx);
         let scan_pending = self.scan_preview_pending();

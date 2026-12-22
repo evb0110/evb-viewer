@@ -43,7 +43,97 @@ fn touches([a, b]: [Position; 2], c: Position, d: Position, reach: f32) -> bool 
         || point_distance(d, a, b) <= reach
 }
 
+fn point_in_polygon(p: Position, vertices: &[Position]) -> bool {
+    if vertices.len() < 3 {
+        return false;
+    }
+    let (px, py) = (f32::from(p.x), f32::from(p.y));
+    let mut inside = false;
+    let mut j = vertices.len() - 1;
+    for i in 0..vertices.len() {
+        let (xi, yi) = (f32::from(vertices[i].x), f32::from(vertices[i].y));
+        let (xj, yj) = (f32::from(vertices[j].x), f32::from(vertices[j].y));
+        if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
 impl Placed {
+    fn touches_shape_stroke(
+        &self,
+        entity: &Entity,
+        mut test: impl FnMut(Position, Position) -> bool,
+    ) -> bool {
+        let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
+        let closed = matches!(tool, "rectangle" | "circle")
+            || entity
+                .fields
+                .get("pdfSubtype")
+                .and_then(serde_json::Value::as_str)
+                == Some("Polygon");
+        self.shape_paths(entity)
+            .iter()
+            .any(|path| match path.as_slice() {
+                [] => false,
+                [p] => test(*p, *p),
+                [first, .., last] => {
+                    path.windows(2).any(|edge| test(edge[0], edge[1]))
+                        || (closed && test(*first, *last))
+                }
+            })
+    }
+
+    /// Click and hover hit-test for shapes, reusing the eraser's stroke-distance check.
+    /// Matches Stable (`pdf-viewer.css:405-411`, `--annotation-hit-width: max(14px, strokeWidth + 10px)`):
+    /// - Filled rectangles, circles, and polygons match their interior as well as their stroke.
+    /// - Selected rectangles and circles match their bounding box so dragging inside moves them.
+    /// - Unselected unfilled rectangles/circles and all lines, arrows, and freehand strokes
+    ///   match only their stroke within a small pixel tolerance, leaving the empty interior free
+    ///   for text selection.
+    pub(super) fn hits_shape(
+        &self,
+        entity: &Entity,
+        position: Position,
+        at: [f64; 2],
+        selected: bool,
+    ) -> bool {
+        let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
+        let figure = matches!(tool, "rectangle" | "circle");
+        let has_fill = super::kinds::rgb(entity.fields.get("fill")).is_some();
+        if figure
+            && (selected || has_fill)
+            && let Some(rect) = rect_field(entity, "rect")
+            && (if tool == "rectangle" || selected {
+                rect.contains(at)
+            } else {
+                let x = 2. * (at[0] - rect.left) / rect.width - 1.;
+                let y = 2. * (at[1] - rect.top) / rect.height - 1.;
+                x * x + y * y <= 1.
+            })
+        {
+            return true;
+        }
+        if !figure
+            && has_fill
+            && entity
+                .fields
+                .get("pdfSubtype")
+                .and_then(serde_json::Value::as_str)
+                == Some("Polygon")
+            && self
+                .shape_paths(entity)
+                .iter()
+                .any(|path| point_in_polygon(position, path))
+        {
+            return true;
+        }
+        let reach = (self.shape_width(entity) * 0.5 + 5.).max(7.);
+        self.touches_shape_stroke(entity, |a, b| point_distance(position, a, b) <= reach)
+    }
+
     fn swept(&self, entity: &Entity, sweep: &[[f64; 2]]) -> bool {
         let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
         let figure = matches!(tool, "rectangle" | "circle");
@@ -62,25 +152,10 @@ impl Placed {
             return true;
         }
         let reach = RADIUS + self.shape_width(entity) * 0.5;
-        let closed = figure
-            || entity
-                .fields
-                .get("pdfSubtype")
-                .and_then(serde_json::Value::as_str)
-                == Some("Polygon");
-        self.shape_paths(entity).iter().any(|path| {
-            sweep.windows(2).any(|pair| {
-                let leg = [self.window(pair[0]), self.window(pair[1])];
-                match path.as_slice() {
-                    [] => false,
-                    [p] => touches(leg, *p, *p, reach),
-                    [first, .., last] => {
-                        path.windows(2)
-                            .any(|edge| touches(leg, edge[0], edge[1], reach))
-                            || (closed && touches(leg, *first, *last, reach))
-                    }
-                }
-            })
+        self.touches_shape_stroke(entity, |c, d| {
+            sweep
+                .windows(2)
+                .any(|pair| touches([self.window(pair[0]), self.window(pair[1])], c, d, reach))
         })
     }
 }
