@@ -1730,15 +1730,7 @@ impl Viewer {
                                     .gap_1()
                                     .child(
                                         div().text_xs().text_color(theme.muted).truncate().child(
-                                            match opening_page {
-                                                Some(p) => format!(
-                                                    "{}: {p}",
-                                                    strings.text("pageNumbering.openingPage")
-                                                ),
-                                                None => strings
-                                                    .text("pageNumbering.openingPage")
-                                                    .to_owned(),
-                                            },
+                                            strings.text("pageNumbering.openingPage").to_owned(),
                                         ),
                                     )
                                     .when(opening_page.is_some(), |row| {
