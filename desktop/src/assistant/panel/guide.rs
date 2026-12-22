@@ -17,7 +17,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 
-const COPY_BUTTON_WIDTH: f32 = 88.0;
+const COPY_BUTTON_WIDTH: f32 = 116.0;
 
 pub(crate) struct OpenGuide {
     pub(super) focus: FocusHandle,
