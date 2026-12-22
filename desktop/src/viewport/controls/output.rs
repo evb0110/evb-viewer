@@ -1231,7 +1231,8 @@ impl Viewer {
             djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
         let djvu_ready = !djvu || (!d.djvu_info_loading && d.djvu_info.is_some());
         let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
-        let show_range_error = (!print || d.range_touched) && d.range_has_syntax_error(cx);
+        let show_range_error = d.range_has_syntax_error(cx)
+            && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window));
 
         let scale = settings.active.scale();
         let pad = |value: f32| px(value * scale);
@@ -1514,7 +1515,7 @@ impl Viewer {
             .flex_none()
             .gap(pad(tokens::SPACE_3XL))
             .when(djvu, |el| {
-                el.pt(pad(tokens::SPACE_12XL))
+                el.pt(pad(tokens::SPACE_SM))
                     .border_t_1()
                     .border_color(theme.border)
             })
@@ -1916,6 +1917,13 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("output-error").is_none());
         assert!(cx.debug_bounds("print-summary").is_some());
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("output-error").is_some(),
+            "invalid range after blur"
+        );
+        cx.simulate_click(field.center(), Modifiers::none());
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(
