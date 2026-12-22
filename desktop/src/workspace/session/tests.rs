@@ -1885,6 +1885,20 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
         .unwrap();
     assert!(is_open, "application menu must be open after F10");
 
+    // F10 marks the first row ("File"), so Right opens its submenu without pressing Down first.
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        if let Some(tree) = window.debug_a11y_tree_json() {
+            assert!(
+                tree.contains("Open File"),
+                "Right right after F10 must open the File submenu: {tree}"
+            );
+        }
+    });
+    view.simulate_keystrokes("left");
+    view.run_until_parked();
     view.simulate_keystrokes("down");
     view.run_until_parked();
     view.simulate_keystrokes("escape");
