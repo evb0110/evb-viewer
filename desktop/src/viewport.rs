@@ -7192,11 +7192,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn q75_held_turn_consumes_note_and_eraser_gestures(cx: &mut gpui::TestAppContext) {
+    fn q75_held_turn_consumes_annotation_and_text_gestures(cx: &mut gpui::TestAppContext) {
+        use crate::selection::{layer::PageData, tests::inventory_partial};
         use evb_pointer::{PointerSample, Source};
         use gpui::Modifiers;
 
-        for source in [Source::Mouse, Source::Eraser] {
+        for (source, tool) in [
+            (Source::Mouse, Some(editor::Tool::Note)),
+            (Source::Eraser, Some(editor::Tool::Note)),
+            (Source::Mouse, None),
+        ] {
             let (dir, view, cx) = tab::tests::editable_tab("held-annotation", cx);
             cx.update(|window, cx| {
                 cx.global_mut::<Settings>().active.pen_tablet_mode = source == Source::Eraser;
@@ -7204,7 +7209,9 @@ mod tests {
                     viewer.view_mode = layout::ViewMode::Single;
                     viewer.continuous = false;
                     viewer.zoom = Zoom::FitHeight;
-                    viewer.arm(editor::Tool::Note, cx);
+                    if let Some(tool) = tool {
+                        viewer.arm(tool, cx);
+                    }
                     let (_, mut edits) = viewer.edit_snapshot().unwrap();
                     edits
                         .ink(1, &[vec![[0.4, 0.5], [0.6, 0.5]]], "#123456", 2., 1.)
@@ -7218,43 +7225,52 @@ mod tests {
                 view.update(cx, |viewer, _| viewer.jump(2));
                 window.draw(cx).clear(cx);
             });
-            let point = cx.read(|cx| {
-                let viewer = view.read(cx);
-                assert!(viewer.page_turn_hold.is_some());
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .text
-                    .placement(2)
-                    .unwrap()
-                    .bounds
-                    .center()
+            let [start, end] = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    assert!(viewer.page_turn_hold.is_some());
+                    let text = &mut viewer.document.as_mut().unwrap().text;
+                    let placement = text.placement(2).unwrap();
+                    if tool.is_some() {
+                        let start = placement.bounds.center();
+                        return [start, start + point(px(8.), px(0.))];
+                    }
+                    *text = Default::default();
+                    text.place(std::iter::once(placement));
+                    assert!(text.request(1, 2).is_some());
+                    assert_eq!(
+                        text.receive(1, 1, Some(PageData::Text(inventory_partial()))),
+                        Some(2)
+                    );
+                    let [a, _, _, d, x, y] = placement.matrix;
+                    [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
+                })
             });
-            PointerSample::new(source).dispatch(|| {
-                cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
-                cx.simulate_mouse_move(
-                    point + gpui::point(px(8.), px(0.)),
-                    MouseButton::Left,
-                    Modifiers::none(),
-                );
-                cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
-            });
+            let gesture = |cx: &mut gpui::VisualTestContext| {
+                PointerSample::new(source).dispatch(|| {
+                    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+                    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+                    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+                });
+            };
+            gesture(cx);
             cx.read(|cx| {
                 let viewer = view.read(cx);
                 assert!(viewer.page_turn_hold.is_none());
                 assert!(viewer.note_draft(cx).is_none());
-                assert_eq!(viewer.editor.tool, Some(editor::Tool::Note));
+                assert_eq!(viewer.editor.tool, tool);
+                assert!(!viewer.document.as_ref().unwrap().text.has_selection());
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
                 assert_eq!(edits.live().count(), 1);
                 assert!(edits.undo());
                 assert_eq!(edits.live().count(), 0, "only the fixture ink was added");
                 assert!(!edits.can_undo());
             });
-            PointerSample::new(source).dispatch(|| cx.simulate_click(point, Modifiers::none()));
+            gesture(cx);
             cx.read(|cx| {
                 let viewer = view.read(cx);
-                if source == Source::Mouse {
+                if tool.is_none() {
+                    assert!(viewer.document.as_ref().unwrap().text.has_selection());
+                } else if source == Source::Mouse {
                     assert!(viewer.note_draft(cx).unwrap().sticky_note());
                 } else {
                     assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 0);

@@ -21,7 +21,7 @@ pub(super) enum Axis {
     Horizontal,
 }
 
-pub(super) struct Bar {
+struct Bar {
     viewport: f64,
     track: f64,
     range: f64,
@@ -94,7 +94,7 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scrollbar_at(&self, position: Point<Pixels>) -> Option<(Axis, Bar, f64)> {
+    pub(super) fn scrollbar_down(&mut self, position: Point<Pixels>) -> bool {
         let x = f64::from(f32::from(position.x) - self.origin.0);
         let y = f64::from(f32::from(position.y) - self.origin.1);
         for (axis, along, across, edge) in [
@@ -110,25 +110,18 @@ impl Viewer {
             if !(0.0..bar.track).contains(&along) {
                 continue;
             }
-            return Some((axis, bar, along));
-        }
-        None
-    }
-
-    pub(super) fn scrollbar_down(&mut self, position: Point<Pixels>) -> bool {
-        let Some((axis, bar, along)) = self.scrollbar_at(position) else {
-            return false;
-        };
-        let delta = bar.page_delta(along);
-        if delta == 0.0 {
-            self.drag = Some(Drag::Thumb(axis, along - bar.top));
-        } else {
-            match axis {
-                Axis::Vertical => self.scroll_by(0.0, delta),
-                Axis::Horizontal => self.scroll_by(delta, 0.0),
+            let delta = bar.page_delta(along);
+            if delta == 0.0 {
+                self.drag = Some(Drag::Thumb(axis, along - bar.top));
+            } else {
+                match axis {
+                    Axis::Vertical => self.scroll_by(0.0, delta),
+                    Axis::Horizontal => self.scroll_by(delta, 0.0),
+                }
             }
+            return true;
         }
-        true
+        false
     }
 
     pub(super) fn drag_thumb(&mut self, position: Point<Pixels>, axis: Axis, grab: f64) {

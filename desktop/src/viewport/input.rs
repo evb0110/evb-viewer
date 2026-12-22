@@ -1,5 +1,5 @@
 use super::*;
-use crate::{history::annotations::Kind, pilot_edit::kinds, selection::layer::LinkTarget};
+use crate::selection::layer::LinkTarget;
 use evb_pointer::Source as Pointer;
 
 #[cfg(test)]
@@ -13,14 +13,6 @@ pub(super) struct PointHit {
     pub annotation: Option<String>,
     pub selected_text: bool,
     pub link: Option<LinkTarget>,
-}
-
-fn canvas_modifier(event: &MouseDownEvent) -> bool {
-    if cfg!(target_os = "macos") {
-        event.modifiers.platform
-    } else {
-        event.modifiers.control
-    }
 }
 
 impl Viewer {
@@ -150,63 +142,27 @@ impl Viewer {
         true
     }
 
-    fn annotation_press_during_hold(
-        &self,
+    fn consume_held_page_press(
+        &mut self,
         event: &MouseDownEvent,
-        erase: bool,
-        draw: bool,
-        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> bool {
-        let Some(doc) = &self.document else {
-            return false;
-        };
-        let position = event.position;
-        if self.capture.active() || doc.text.pdf_point(position).is_none() {
-            return false;
-        }
-        if erase {
-            return self.can_annotate() && !self.editor.blocked();
-        }
-        if event.button != MouseButton::Left || self.scrollbar_at(position).is_some() {
-            return false;
-        }
-
-        use editor::Tool;
-        let tool = self.editor.tool;
-        if !select && !self.editor.busy() && matches!(tool, Some(Tool::Note | Tool::Text)) {
-            return true;
-        }
-        if (self.editor.image.is_some() || (!draw && !self.area_armed && !self.hand))
-            && self.frame_target(position).is_some()
+        if self.page_turn_hold.is_none()
+            || self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.text.pdf_point(event.position))
+                .is_none()
         {
-            return true;
-        }
-        if self.area_armed || canvas_modifier(event) {
             return false;
         }
-        if self.hand {
-            return !tool.is_some_and(Tool::markup)
-                && self.can_annotate()
-                && !self.editor.blocked()
-                && doc.note_entity_at(position).is_some();
-        }
-        if tool.is_some_and(Tool::markup)
-            || (!select && matches!(tool, Some(Tool::Draw | Tool::Shape(_))))
-        {
-            return true;
-        }
-        self.can_annotate()
-            && !self.editor.blocked()
-            && !(event.modifiers.shift && tool.is_none())
-            && doc
-                .entity_at_with_selection(position, &self.editor.selected)
-                .is_some_and(|entity| {
-                    entity.kind == Kind::Note
-                        || kinds::movable(entity)
-                        || (entity.kind == Kind::TextMarkup
-                            && (self.editor.selected.contains(&entity.identity.id)
-                                || event.click_count == 2))
-                })
+        self.clear_page_turn_hold();
+        self.link_tab_press = None;
+        self.drag = Some(Drag::HeldPage(event.button));
+        window.prevent_default();
+        cx.notify();
+        true
     }
 
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
@@ -224,6 +180,12 @@ impl Viewer {
                 {
                     return;
                 }
+                if let Some(Drag::HeldPage(button)) = viewer.drag {
+                    if event.button != button {
+                        return;
+                    }
+                    viewer.drag = None;
+                }
                 let tablet = cx.global::<Settings>().active.pen_tablet_mode;
                 let draw = tablet
                     && source == Pointer::Pen
@@ -232,32 +194,23 @@ impl Viewer {
                         Some(editor::Tool::Draw | editor::Tool::Shape(_))
                     );
                 // Xwayland can report the pen barrel as a middle click.
-                let erase = (tablet && source == Pointer::Eraser)
-                    || (draw && matches!(event.button, MouseButton::Right | MouseButton::Middle));
-                let modifier = canvas_modifier(event);
-                let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
-                if let Some(Drag::HeldPage(button)) = viewer.drag {
-                    if event.button != button {
+                if (tablet && source == Pointer::Eraser)
+                    || (draw && matches!(event.button, MouseButton::Right | MouseButton::Middle))
+                {
+                    if viewer.consume_held_page_press(event, window, cx) {
                         return;
                     }
-                    viewer.drag = None;
-                }
-                if viewer.page_turn_hold.is_some()
-                    && viewer.annotation_press_during_hold(event, erase, draw, select)
-                {
-                    viewer.clear_page_turn_hold();
-                    viewer.drag = Some(Drag::HeldPage(event.button));
-                    window.prevent_default();
-                    cx.notify();
-                    return;
-                }
-                if erase {
                     window.prevent_default();
                     window.focus(&viewer.focus, cx);
                     viewer.begin_eraser(event.position, event.button, &sample);
                     cx.notify();
                     return;
                 }
+                let modifier = if cfg!(target_os = "macos") {
+                    event.modifiers.platform
+                } else {
+                    event.modifiers.control
+                };
                 let opens_tab = event.button == MouseButton::Middle
                     || (event.button == MouseButton::Left
                         && modifier
@@ -313,6 +266,10 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
+                if !viewer.hand && viewer.consume_held_page_press(event, window, cx) {
+                    return;
+                }
+                let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
                 if !select && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
                     // The reader's focusable ancestor receives this mouse-down

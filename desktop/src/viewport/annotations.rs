@@ -303,32 +303,33 @@ impl Viewer {
         true
     }
 
-    pub(super) fn frame_target(&self, position: Point<Pixels>) -> Option<(&Entity, Grip)> {
-        let doc = self.document.as_ref()?;
+    /// The selected frame owns its handles, including a Shift-press
+    /// to preserve image proportions instead of toggling selection.
+    pub(super) fn frame_pointer(&mut self, position: Point<Pixels>) -> bool {
+        let Some(doc) = &self.document else {
+            return false;
+        };
         let placing = self.editor.image.is_some();
         let entity = if let Some(draft) = &self.editor.image {
             draft
         } else {
             if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
-                return None;
+                return false;
             }
-            doc.edits
-                .as_ref()?
-                .get(&self.editor.selected[0])
-                .filter(|e| kinds::resizable(e))?
+            let Some(selected) = doc
+                .edits
+                .as_ref()
+                .and_then(|edits| edits.get(&self.editor.selected[0]))
+                .filter(|e| kinds::resizable(e))
+            else {
+                return false;
+            };
+            selected
         };
         let grip = grip_at(doc, entity, position, placing);
-        (placing || grip != Grip::Move).then_some((entity, grip))
-    }
-
-    /// The selected frame owns its handles, including a Shift-press
-    /// to preserve image proportions instead of toggling selection.
-    pub(super) fn frame_pointer(&mut self, position: Point<Pixels>) -> bool {
-        let Some((entity, grip)) = self.frame_target(position) else {
+        if grip == Grip::Move && !placing {
             return false;
-        };
-        let doc = self.document.as_ref().unwrap();
-        let placing = self.editor.image.is_some();
+        }
         let page_index = entity.page_index;
         let Some(pdf) = doc.text.pdf_point_on(page_index as usize + 1, position) else {
             return placing;
