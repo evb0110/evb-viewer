@@ -10,6 +10,7 @@ mod provider_icon;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod work;
 
 pub use picker::PickerState;
 
@@ -344,8 +345,11 @@ pub fn mount(
     let conversation = key
         .as_ref()
         .and_then(|(key, _)| assistant.chats.as_ref().and_then(|c| c.get(key)));
+    let busy = conversation.is_some_and(|c| c.busy());
     let instance_id = runtime::selected_for(&owner, cx).unwrap_or_default();
-    let has_messages = conversation.is_some_and(|c| !c.messages.is_empty());
+    let has_messages = conversation.is_some_and(|c| {
+        !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
+    });
     let conversation_status = conversation.map(|c| c.status.clone());
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
@@ -379,16 +383,16 @@ pub fn mount(
 
     let messages = timeline::render_timeline(
         &owner,
-        target.clone(),
+        Some(target.clone()),
         key.as_ref().map(|(k, _)| k),
         has_document,
         state.file_name.as_deref(),
-        conversation,
         &scroll,
         panel_copied,
         empty_presets,
         &strings,
         theme,
+        window,
         cx,
     );
 

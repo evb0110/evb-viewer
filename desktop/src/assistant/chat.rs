@@ -94,6 +94,35 @@ impl Notice {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkItemKind {
+    Tool,
+    #[allow(dead_code)] // Constructed once Track A adds reasoning events and in unit tests.
+    Reasoning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkItemStatus {
+    Streaming,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkItem {
+    pub id: u64,
+    pub turn: u64,
+    /// Index into `Conversation::messages` before which this work item started,
+    /// so the timeline interleaves work groups in chronological order.
+    pub before_message: usize,
+    pub kind: WorkItemKind,
+    pub status: WorkItemStatus,
+    pub tool_name: Option<String>,
+    pub detail: Option<String>,
+    pub text: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Message {
     pub role: Role,
@@ -106,6 +135,8 @@ pub struct Message {
     pub item_id: Option<String>,
     /// True once a completed message or subsequent tool/turn boundary seals this item.
     pub finalized: bool,
+    /// Turn that produced this message, when known.
+    pub turn: Option<u64>,
     /// Completed Markdown blocks sealed once as immutable `Arc<str>` slices so
     /// streaming deltas and repaints never recopy earlier paragraphs.
     committed_blocks: Vec<Arc<str>>,
@@ -129,6 +160,7 @@ impl PartialEq for Message {
             && self.images == other.images
             && self.item_id == other.item_id
             && self.finalized == other.finalized
+            && self.turn == other.turn
     }
 }
 
@@ -153,6 +185,7 @@ impl Message {
             images: Vec::new(),
             item_id: None,
             finalized: true,
+            turn: None,
             committed_blocks: Vec::new(),
             committed_len: 0,
             scanned_len: 0,
@@ -166,7 +199,25 @@ impl Message {
         msg
     }
 
-    pub(crate) fn streaming(item_id: Option<String>, text: String, finalized: bool) -> Self {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        role: Role,
+        text: impl Into<String>,
+        notice: Option<Notice>,
+        turn: Option<u64>,
+    ) -> Self {
+        let mut msg = Self::says(role, text.into());
+        msg.notice = notice;
+        msg.turn = turn;
+        msg
+    }
+
+    pub(crate) fn streaming(
+        item_id: Option<String>,
+        text: String,
+        finalized: bool,
+        turn: Option<u64>,
+    ) -> Self {
         let mut msg = Self {
             role: Role::Assistant,
             text: String::new(),
@@ -174,6 +225,7 @@ impl Message {
             images: Vec::new(),
             item_id,
             finalized: false,
+            turn,
             committed_blocks: Vec::new(),
             committed_len: 0,
             scanned_len: 0,
@@ -338,6 +390,10 @@ pub struct Conversation {
     pub tool: Option<String>,
     /// Ordered tool names invoked in this conversation (W39).
     pub tool_history: Vec<String>,
+    /// Structured tool and reasoning steps for collapsible work groups.
+    pub work_items: Vec<WorkItem>,
+    /// When the active turn started, for the live `Working for {seconds}s` timer.
+    pub turn_started_at: Option<std::time::Instant>,
     /// The provider's own id to resume after its process ends.
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
@@ -346,6 +402,7 @@ pub struct Conversation {
     session_key: String,
     generation: u64,
     turn: Option<u64>,
+    next_work_id: u64,
     process: Shared,
     /// Set when the current turn is stopped or steered before it was sent:
     /// its start then submits nothing, as Electron's start does.
@@ -358,6 +415,19 @@ impl Conversation {
             self.status,
             Status::Starting | Status::Streaming | Status::Stopping
         )
+    }
+
+    pub fn active_turn(&self) -> Option<u64> {
+        self.turn
+    }
+
+    pub fn session_key(&self) -> &str {
+        &self.session_key
+    }
+
+    pub fn elapsed_turn_seconds(&self) -> u64 {
+        self.turn_started_at
+            .map_or(0, |started| started.elapsed().as_secs())
     }
 
     /// The transcript lines of a steer still waiting for its turn.
@@ -422,6 +492,11 @@ impl Chats {
         self.conversations.get(key)
     }
 
+    #[cfg(test)]
+    pub fn open_for_test(&mut self, key: &Key, driver: Driver) -> &mut Conversation {
+        self.open(key, driver)
+    }
+
     fn open(&mut self, key: &Key, driver: Driver) -> &mut Conversation {
         self.conversations
             .entry(key.clone())
@@ -431,6 +506,8 @@ impl Chats {
                 status: Status::Idle,
                 tool: None,
                 tool_history: Vec::new(),
+                work_items: Vec::new(),
+                turn_started_at: None,
                 resumable: None,
                 started_with: None,
                 queued: None,
@@ -442,6 +519,7 @@ impl Chats {
                 ),
                 generation: 0,
                 turn: None,
+                next_work_id: 1,
                 process: Arc::default(),
                 cancel: Arc::default(),
             })
@@ -543,9 +621,13 @@ impl Chats {
                 outgoing.images.iter().map(|i| i.name.clone()).collect(),
             )]
         });
+        let turn = scopes.next_turn();
+        conversation.turn = Some(turn);
+        conversation.turn_started_at = Some(std::time::Instant::now());
         for (text, images) in lines {
             conversation.messages.push(Message {
                 images,
+                turn: Some(turn),
                 ..Message::says(Role::User, text)
             });
         }
@@ -558,8 +640,6 @@ impl Chats {
         {
             thread::spawn(move || old.stop());
         }
-        let turn = scopes.next_turn();
-        conversation.turn = Some(turn);
         scopes.bind(Binding {
             session: conversation.session_key.clone(),
             turn,
@@ -756,19 +836,25 @@ impl Chats {
         if conversation.generation != tagged.generation {
             return false;
         }
-        let end_turn = |c: &mut Conversation, scopes: &Scopes| {
+        let end_turn = |c: &mut Conversation, scopes: &Scopes, work_status: WorkItemStatus| {
             if let Some(turn) = c.turn.take() {
                 scopes.unbind(&c.session_key, turn);
             }
+            c.turn_started_at = None;
             c.tool = None;
             for message in &mut c.messages {
                 message.finalize();
+            }
+            for item in &mut c.work_items {
+                if item.status == WorkItemStatus::Streaming {
+                    item.status = work_status;
+                }
             }
         };
         let provider = conversation.driver.label();
         match tagged.event {
             Err(notice) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
             }
@@ -793,9 +879,12 @@ impl Chats {
                 if let Some(existing) = target {
                     existing.append_delta(&text);
                 } else {
-                    conversation
-                        .messages
-                        .push(Message::streaming(item_id, text, false));
+                    conversation.messages.push(Message::streaming(
+                        item_id,
+                        text,
+                        false,
+                        conversation.turn,
+                    ));
                 }
             }
             Ok(Event::Message { item_id, text }) => {
@@ -811,9 +900,12 @@ impl Chats {
                 if let Some(existing) = target {
                     existing.replace_finalized(text);
                 } else {
-                    conversation
-                        .messages
-                        .push(Message::streaming(item_id, text, true));
+                    conversation.messages.push(Message::streaming(
+                        item_id,
+                        text,
+                        true,
+                        conversation.turn,
+                    ));
                 }
             }
             Ok(Event::Tool(name)) => {
@@ -822,23 +914,50 @@ impl Chats {
                 {
                     last.finalize();
                 }
+                for item in &mut conversation.work_items {
+                    if item.status == WorkItemStatus::Streaming {
+                        item.status = WorkItemStatus::Completed;
+                    }
+                }
+                let id = conversation.next_work_id;
+                conversation.next_work_id += 1;
+                conversation.work_items.push(WorkItem {
+                    id,
+                    turn: conversation.turn.unwrap_or(0),
+                    before_message: conversation.messages.len(),
+                    kind: WorkItemKind::Tool,
+                    status: WorkItemStatus::Streaming,
+                    tool_name: Some(name.clone()),
+                    detail: None,
+                    text: String::new(),
+                });
                 conversation.tool = Some(name.clone());
                 conversation.tool_history.push(name);
             }
-            Ok(Event::ToolDone) => conversation.tool = None,
+            Ok(Event::ToolDone) => {
+                conversation.tool = None;
+                if let Some(item) = conversation
+                    .work_items
+                    .iter_mut()
+                    .rev()
+                    .find(|item| item.status == WorkItemStatus::Streaming)
+                {
+                    item.status = WorkItemStatus::Completed;
+                }
+            }
             Ok(Event::Done) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;
             }
             Ok(Event::Interrupted) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
             }
             Ok(Event::Failed(detail)) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Idle;
                 conversation.messages.push(Message::notice(Notice::new(
                     "dialogs.agentAssistant.providerReported",
@@ -846,7 +965,7 @@ impl Chats {
                 )));
             }
             Ok(Event::Exited(reason)) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.process.lock().unwrap().take();
                 // The next message starts a new process, resuming when it can.
                 if conversation.status != Status::Idle || conversation.driver == Driver::Pi {

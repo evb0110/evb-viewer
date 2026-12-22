@@ -748,7 +748,12 @@ fn streaming_message_seals_committed_blocks_without_copying_prior_paragraphs() {
     use crate::assistant::chat::Message;
     use std::sync::Arc;
 
-    let mut msg = Message::streaming(Some("item-1".into()), "First paragraph.".into(), false);
+    let mut msg = Message::streaming(
+        Some("item-1".into()),
+        "First paragraph.".into(),
+        false,
+        Some(1),
+    );
     assert!(msg.committed_blocks().is_empty());
     assert_eq!(msg.streaming_tail().as_deref(), Some("First paragraph."));
 

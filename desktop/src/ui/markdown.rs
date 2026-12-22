@@ -2,18 +2,14 @@
 //! with Next's tokens, safe external link routing via Track A's
 //! `selection::external_url`, and localized per-block code Copy actions.
 
-use crate::shell::{
-    settings::Settings,
-    theme::{KeyboardControl, Theme},
-};
+use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::tokens;
 use gpui::{
-    App, ClickEvent, ClipboardItem, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, div, prelude::FluentBuilder as _, px, rems,
+    App, ClickEvent, ClipboardItem, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StyleRefinement, Styled as _, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_component::{
-    Icon, Sizable as _, Size,
     highlighter::HighlightTheme,
     text::{TextView, TextViewStyle},
 };
@@ -125,46 +121,39 @@ pub fn markdown(
                 .items_center()
                 .gap(px(tokens::SPACE_LG))
                 .when_some(lang, |row, lang| {
-                    row.child(div().text_xs().text_color(theme.muted).child(lang))
+                    row.child(
+                        div()
+                            .text_size(px(tokens::TEXT_SIZE_MICRO))
+                            .text_color(theme.muted)
+                            .child(lang),
+                    )
                 })
                 .child(
                     div()
-                        .id(SharedString::from(format!(
-                            "markdown-copy-code-{view_key}-{block_key}"
-                        )))
+                        .flex_none()
                         .debug_selector(|| "markdown-copy-code".to_owned())
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(label.clone())
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_SM))
-                        .px(px(tokens::SPACE_LG))
-                        .py(px(tokens::SPACE_3XS))
-                        .rounded(px(tokens::RADIUS_SM))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.chrome)
-                        .text_xs()
-                        .text_color(theme.text)
-                        .hover(move |s| s.bg(theme.hover))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            if let Some(handler) = &handler {
-                                handler(block_key, code.clone(), cx);
-                            } else {
-                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                            }
-                        })
                         .child(
-                            Icon::empty()
-                                .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
-                                .path(icon),
-                        )
-                        .child(label),
+                            crate::ui::IconButton::new(
+                                SharedString::from(format!(
+                                    "markdown-copy-code-{view_key}-{block_key}"
+                                )),
+                                icon,
+                                label,
+                            )
+                            .size(px(tokens::CONTROL_HEIGHT_XS))
+                            .icon_size(px(tokens::ICON_SIZE_XS))
+                            .radius(px(tokens::RADIUS_SM))
+                            .icon_color(theme.muted)
+                            .hover_bg(theme.hover)
+                            .hover_fg(theme.text)
+                            .on_click(move |_: &ClickEvent, _, cx| {
+                                if let Some(handler) = &handler {
+                                    handler(block_key, code.clone(), cx);
+                                } else {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                                }
+                            }),
+                        ),
                 )
         })
 }
@@ -274,5 +263,58 @@ mod tests {
         visual.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+    }
+
+    #[gpui::test]
+    fn code_block_copy_button_is_icon_only_and_keeps_fixed_bounds_on_toggle(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let copied_key: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+        let sink = copied_key.clone();
+        let (host, visual) = cx.add_window_view(move |_, _| Host {
+            source: SharedString::from("```rust\nlet answer = 42;\n```\n"),
+            copied_block: None,
+            on_copy: Some(Arc::new(move |key, _, _| {
+                *sink.lock().unwrap() = Some(key);
+            })),
+        });
+
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let before = visual
+            .debug_bounds("markdown-copy-code")
+            .expect("code block copy button should render");
+        assert!(
+            (f32::from(before.size.width) - tokens::CONTROL_HEIGHT_XS).abs() <= 0.5
+                && (f32::from(before.size.height) - tokens::CONTROL_HEIGHT_XS).abs() <= 0.5,
+            "code copy control should be fixed icon-only square, got {before:?}"
+        );
+
+        visual.simulate_click(before.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        let key = copied_key
+            .lock()
+            .unwrap()
+            .expect("clicking code copy should report block key");
+
+        visual.update(|window, cx| {
+            host.update(cx, |this, cx| {
+                this.copied_block = Some(key);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let after = visual
+            .debug_bounds("markdown-copy-code")
+            .expect("copied button should remain rendered");
+        assert_eq!(
+            after, before,
+            "toggling copy/check icon must not reflow the code block header"
+        );
     }
 }
