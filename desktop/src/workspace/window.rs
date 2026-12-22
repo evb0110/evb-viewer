@@ -2222,36 +2222,15 @@ impl WorkspaceWindow {
                 self.reopen_closed_tab(window, cx);
             }
             Action::NewWhiteboard => {
-                let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
-                match crate::whiteboard::create_whiteboard_file(&root) {
-                    Ok(path) => {
-                        let has_doc = self.active_viewer().is_some_and(|v| {
-                            let v = v.read(cx);
-                            !v.vacant()
-                                && !v.is_settings_page()
-                                && !v.is_combine_page()
-                                && !v.is_task_manager_page()
-                        });
-                        if has_doc {
-                            self.split(Direction::Right, false, window, cx);
-                        }
-                        self.open_prepared(path.clone(), false, None, window, cx);
-                        session::log(
-                            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
-                        let message = cx
-                            .global::<Settings>()
-                            .active
-                            .strings
-                            .text("errors.file.open")
-                            .to_owned();
-                        self.add_notices(vec![format!("{message} ({error})")], cx);
-                    }
-                }
+                let has_doc = self.active_viewer().is_some_and(|v| {
+                    let v = v.read(cx);
+                    !v.vacant()
+                        && !v.is_settings_page()
+                        && !v.is_combine_page()
+                        && !v.is_task_manager_page()
+                });
+                let split = has_doc.then(|| (self.model.active_pane.clone(), Direction::Right));
+                self.new_whiteboard(split, window, cx);
             }
             Action::TaskManager => {
                 if let Some(tab) = self
@@ -2402,6 +2381,61 @@ impl WorkspaceWindow {
             Action::Quit => session::quit(cx),
             _ => {}
         }
+    }
+
+    /// Makes a whiteboard and opens it in the tab in front, or in a new pane beside `split`. The
+    /// new pane waits until the file is open, so it never shows an empty page first.
+    fn new_whiteboard(
+        &mut self,
+        split: Option<(String, Direction)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
+        let path = match crate::whiteboard::create_whiteboard_file(&root) {
+            Ok(path) => path,
+            Err(error) => {
+                stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
+                let message = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.file.open")
+                    .to_owned();
+                self.add_notices(vec![format!("{message} ({error})")], cx);
+                return;
+            }
+        };
+        session::log(
+            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
+            cx,
+        );
+        let Some((target, direction)) = split else {
+            self.open_prepared(path, false, None, window, cx);
+            return;
+        };
+        let readers = cx.global::<session::Session>().readers.clone();
+        let file = path.clone();
+        let opening = cx
+            .background_executor()
+            .spawn(async move { Opened::open(file, None, readers, None) });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update_in(cx, |workspace, window, cx| {
+                let mut seed = match opened {
+                    Ok(opened) => Seed::opened(Ok(opened)),
+                    // The tab opens it again and reports the error itself.
+                    Err(_) => Seed::of(TabSeed {
+                        path: Some(path),
+                        ..TabSeed::default()
+                    }),
+                };
+                seed.pane = workspace.model.split_pane(&target, direction);
+                let id = workspace.add(seed, false, window, cx);
+                workspace.activate(&id, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn split(
@@ -2606,42 +2640,7 @@ impl WorkspaceWindow {
                 .detach();
             }
             SplitChoice::NewWhiteboard => {
-                let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
-                match crate::whiteboard::create_whiteboard_file(&root) {
-                    Ok(path) => {
-                        let Some(new_pane) = self.model.split_pane(&pane_id, self.split_direction)
-                        else {
-                            return;
-                        };
-                        let id = self.add(
-                            Seed {
-                                pane: Some(new_pane),
-                                ..Seed::of(TabSeed {
-                                    path: Some(path.clone()),
-                                    ..TabSeed::default()
-                                })
-                            },
-                            false,
-                            window,
-                            cx,
-                        );
-                        self.activate(&id, window, cx);
-                        session::log(
-                            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
-                        let message = cx
-                            .global::<Settings>()
-                            .active
-                            .strings
-                            .text("errors.file.open")
-                            .to_owned();
-                        self.add_notices(vec![format!("{message} ({error})")], cx);
-                    }
-                }
+                self.new_whiteboard(Some((pane_id, self.split_direction)), window, cx);
             }
             SplitChoice::MoveTab(tab_id) => {
                 if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {

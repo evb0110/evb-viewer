@@ -30,9 +30,6 @@ const UNFIXED: &[Unfixed] = &[
         "the tab strip scrolls to the shown tab a frame late",
         |_, b| b[1] + b[3] <= 41.,
     ),
-    ("a new whiteboard shows an empty pane first", |name, _| {
-        ["new whiteboard", "split with whiteboard"].contains(&name)
-    }),
     ("the zoom label comes a frame late", |name, _| {
         ["PDF to DjVu", "resize with a split"].contains(&name)
     }),
