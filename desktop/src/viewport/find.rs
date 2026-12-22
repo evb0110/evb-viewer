@@ -22,7 +22,7 @@ use futures::StreamExt;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
     MouseButton, ParentElement, Role, ScrollStrategy, Styled, StyledText, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    Window, div, prelude::*, px, svg, uniform_list,
 };
 use serde_json::json;
 use std::time::Instant;
@@ -138,13 +138,21 @@ mod tests {
         assert_eq!(&text[matched], "café كتاب");
     }
     /// A DjVu match low on a tall page comes into view from the same page,
-    /// another page and a turned one, continuous or one page at a time.
+    /// another page and a turned one, continuous or one page at a time, and
+    /// from either side of a page zoomed wider than the view.
     #[gpui::test]
     fn a_djvu_match_far_down_a_page_is_scrolled_into_view(cx: &mut gpui::TestAppContext) {
         use crate::engine::{DjvuDocument, DjvuPageSize};
         use serde_json::json;
         use std::collections::BTreeSet;
-        for (continuous, rotation) in [(true, 0), (false, 0), (true, 180), (false, 90)] {
+        for (continuous, rotation, wide) in [
+            (true, 0, false),
+            (false, 0, false),
+            (true, 180, false),
+            (false, 90, false),
+            (true, 0, true),
+            (false, 0, true),
+        ] {
             let (dir, view, cx) = super::super::tab::tests::editable_tab("djvu-reveal", cx);
             // Upright 1200x3000; the raw pixels and their zones are turned.
             let raw = if rotation == 90 {
@@ -157,6 +165,8 @@ mod tests {
             let (foot, head): ([f64; 4], [f64; 4]) = match rotation {
                 90 => ([20., 500., 80., 700.], [2900., 500., 2960., 700.]),
                 180 => ([500., 2920., 700., 2980.], [500., 40., 700., 100.]),
+                // Wide: the words sit at opposite edges of the page.
+                _ if wide => ([1100., 20., 1180., 80.], [20., 2900., 100., 2960.]),
                 _ => ([500., 20., 700., 80.], [500., 2900., 700., 2960.]),
             };
             let zone = |r: [f64; 4]| {
@@ -183,6 +193,9 @@ mod tests {
                     document.pages = pages;
                     document.pages_generation += 1;
                     viewer.continuous = continuous;
+                    if wide {
+                        viewer.zoom = super::super::Zoom::Manual(4.);
+                    }
                     viewer.toggle_sidebar(window, cx);
                     viewer.run_search("", cx);
                     let found = viewer.found_mut().unwrap();
@@ -245,7 +258,14 @@ mod tests {
                     let viewer = view.read(cx);
                     let mark = viewer.current_mark_json();
                     let rect: [f64; 4] = serde_json::from_value(mark["rect"].clone()).unwrap();
-                    let top = f64::from(viewer.origin.1);
+                    let (left, top) = (f64::from(viewer.origin.0), f64::from(viewer.origin.1));
+                    assert!(
+                        rect[0] >= left && rect[2] <= left + viewer.viewport.0,
+                        "wide {wide} step {step}: {rect:?} beside {left}+{}",
+                        viewer.viewport.0
+                    );
+                    // A page that fits is never moved sideways.
+                    assert!(wide || viewer.scroll.left == 0., "{}", viewer.scroll.left);
                     assert!(
                         rect[1] >= top && rect[3] <= top + viewer.viewport.1,
                         "continuous {continuous} rotation {rotation} step {step}: {rect:?} \
@@ -673,6 +693,23 @@ mod tests {
             viewer.show_sidebar_panel(Panel::Search, window, cx);
             assert_eq!(viewer.tab.sidebar.as_ref().unwrap().panel, Panel::Search);
         });
+    }
+
+    #[test]
+    fn search_panel_uses_phosphor_carets_and_stable_word_symbol() {
+        let source = include_str!("find.rs");
+        assert!(
+            source.contains("\"ph:caret-up\"") && source.contains("\"ph:caret-down\""),
+            "Search Previous/Next buttons must use Phosphor caret icons matching DocumentSearchBar.vue"
+        );
+        assert!(
+            !source.contains('\u{25b2}') && !source.contains('\u{25bc}'),
+            "Search Previous/Next buttons must not use filled Unicode triangle glyphs"
+        );
+        assert!(
+            source.contains("(\"search-word\", \"search.wholeWord\", \"W\")"),
+            "Whole word toggle must use Stable's \"W\" symbol"
+        );
     }
 
     #[gpui::test]
@@ -1484,13 +1521,14 @@ impl Viewer {
             _ => return false,
         };
         let mut moved = false;
-        if let Some((fraction, top, bottom)) = located {
-            let area_top = f64::from(self.origin.1);
-            let area_bottom = area_top + self.viewport.1;
-            if top < area_top || bottom > area_bottom {
-                moved = true;
+        if let Some((fraction, [x0, top, x1, bottom])) = located {
+            let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
+            let number = self.geometry_page(page);
+            let geometry = self.layout(self.viewport, self.scale_factor);
+            let mut scroll = self.scroll;
+            if top < area_top || bottom > area_top + self.viewport.1 {
                 let anchor = Anchor {
-                    page: self.geometry_page(page),
+                    page: number,
                     page_x_fraction: 0.5,
                     page_y_fraction: fraction,
                     viewport_x_fraction: 0.5,
@@ -1499,8 +1537,14 @@ impl Viewer {
                     row_gap_fraction: None,
                     pointer_y: None,
                 };
-                let geometry = self.layout(self.viewport, self.scale_factor);
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
+            }
+            // The match's place in the content, which scrolling leaves alone.
+            let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
+            scroll.left = geometry.reveal_left(scroll, number, across);
+            if scroll != self.scroll {
+                moved = true;
+                self.scroll = scroll;
                 self.geometry = Some(geometry);
                 self.rested = false;
             }
@@ -1560,7 +1604,7 @@ impl Viewer {
         let focuses = &sidebar.focuses;
         let has_matches = found.is_some_and(|f| !f.results.is_empty());
         let button =
-            |id: &'static str, label: String, glyph: &'static str, handle: Option<&FocusHandle>| {
+            |id: &'static str, label: String, content: AnyElement, handle: Option<&FocusHandle>| {
                 div()
                     .id(id)
                     .role(Role::Button)
@@ -1569,26 +1613,39 @@ impl Viewer {
                     .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
                     .tooltip(crate::ui::tooltip(label, ""))
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
                     .focus(move |s| s.border_color(theme.primary))
-                    .child(glyph)
+                    .child(content)
             };
         let step = |forward: bool, cx: &mut Context<Self>| {
-            let (id, key, glyph, handle) = if forward {
-                ("search-next", "search.nextMatchLabel", "▼", &focuses.next)
+            let (id, key, icon, handle) = if forward {
+                (
+                    "search-next",
+                    "search.nextMatchLabel",
+                    "ph:caret-down",
+                    &focuses.next,
+                )
             } else {
                 (
                     "search-previous",
                     "search.previousMatchLabel",
-                    "▲",
+                    "ph:caret-up",
                     &focuses.previous,
                 )
             };
             let handle = handle.clone();
+            let glyph = svg()
+                .path(icon)
+                .size(px(14. * scale))
+                .text_color(theme.text)
+                .into_any_element();
             button(
                 id,
                 strings.text(key).to_owned(),
@@ -1612,7 +1669,7 @@ impl Viewer {
         };
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
-            ("search-word", "search.wholeWord", "ab"),
+            ("search-word", "search.wholeWord", "W"),
             ("search-regex", "search.regex", ".*"),
         ];
         let flags = found.map_or([false; 3], |f| {
@@ -1626,7 +1683,7 @@ impl Viewer {
                     button(
                         id,
                         strings.text(key).to_owned(),
-                        glyph,
+                        glyph.into_any_element(),
                         Some(&focuses.options[index]),
                     )
                     .aria_toggled(if on {
@@ -1718,6 +1775,70 @@ impl Viewer {
                 )
             }
         };
+        let empty_hint: Option<(&'static str, String)> = match found {
+            None => Some((
+                "ph:magnifying-glass",
+                strings.text("searchResults.enterSearchHint").to_owned(),
+            )),
+            Some(f) if f.query.text.is_empty() => Some((
+                "ph:magnifying-glass",
+                strings.text("searchResults.enterSearchHint").to_owned(),
+            )),
+            Some(f) if f.error.is_none() && !f.searching && f.results.is_empty() => Some((
+                "ph:magnifying-glass",
+                strings.text("searchResults.noResultsHint").to_owned(),
+            )),
+            _ => None,
+        };
+        let status_view = if let Some((icon, hint)) = empty_hint {
+            div()
+                .id("search-status")
+                .role(Role::Status)
+                .aria_label(status.clone())
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .pt_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .flex_none()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.strong)
+                        .child(
+                            svg()
+                                .path(icon)
+                                .size(px(14. * scale))
+                                .flex_none()
+                                .text_color(theme.muted),
+                        )
+                        .child(status),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(hint),
+                )
+        } else {
+            div()
+                .id("search-status")
+                .role(Role::Status)
+                .aria_label(status.clone())
+                .text_sm()
+                .text_color(theme.muted)
+                .flex_none()
+                .whitespace_normal()
+                .line_clamp(6)
+                .text_ellipsis()
+                .child(status)
+        };
         let mut panel = div()
             .flex()
             .flex_col()
@@ -1725,19 +1846,7 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .child(controls)
-            .child(
-                div()
-                    .id("search-status")
-                    .role(Role::Status)
-                    .aria_label(status.clone())
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .flex_none()
-                    .whitespace_normal()
-                    .line_clamp(6)
-                    .text_ellipsis()
-                    .child(status),
-            );
+            .child(status_view);
         let shown = found.is_some_and(|f| !f.results.is_empty());
         let entity = cx.entity();
         panel = panel.on_children_prepainted(move |bounds, _, cx| {

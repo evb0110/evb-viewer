@@ -62,16 +62,17 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
         cx.simulate_mouse_down(p, Left, Modifiers::none());
         cx.simulate_mouse_move(q, Left, Modifiers::none());
         cx.simulate_mouse_up(q, Left, Modifiers::none());
-        let button = cx
-            .read(|cx| {
-                view.read(cx)
-                    .style_buttons
-                    .iter()
-                    .find(|(id, _)| *id == "style-turn-right")
-                    .map(|(_, rect)| rect.center())
-            })
-            .unwrap();
-        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        let grip = image_control(&view, cx, "image-rotate").center();
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        // Drag just short of a quarter turn. Shift snaps it to exactly 90 degrees.
+        let end = q + point(px(90.), px(-4.));
+        cx.simulate_mouse_down(grip, Left, shift);
+        cx.simulate_mouse_move(end, Left, shift);
+        cx.simulate_mouse_up(end, Left, shift);
         clean(&view, cx);
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
@@ -92,6 +93,75 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
         assert!(edits.undo() && !edits.dirty());
         assert_eq!(edits.live().count(), 0);
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn image_control(
+    view: &Entity<Viewer>,
+    cx: &VisualTestContext,
+    name: &str,
+) -> gpui::Bounds<Pixels> {
+    cx.read(|cx| {
+        view.read(cx)
+            .edit_buttons
+            .iter()
+            .find_map(|(id, bounds)| (*id == name).then_some(*bounds))
+            .unwrap_or_else(|| panic!("missing on-page control {name}"))
+    })
+}
+
+#[gpui::test]
+fn image_actions_follow_the_picture_flip_above_it_and_commit_only_on_apply(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("image-actions", cx);
+    cx.simulate_accessibility_activation();
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(160, 80, image::Rgba([4, 56, 78, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    for action in ["image-cancel", "image-apply"] {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+                viewer.jump(1);
+                viewer.place_image(png.clone(), cx);
+            })
+        });
+        cx.run_until_parked();
+        let center = at(&view, cx, 0.5, 0.5);
+        assert!(image_control(&view, cx, "image-cancel").top() > center.y);
+        let bottom = at(&view, cx, 0.90, 0.96);
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.simulate_mouse_move(bottom, Left, Modifiers::none());
+        cx.simulate_mouse_up(bottom, Left, Modifiers::none());
+        cx.run_until_parked();
+        let grip = image_control(&view, cx, "image-rotate");
+        let control = image_control(&view, cx, action);
+        let pane = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+        assert!(
+            control.bottom() < grip.top(),
+            "bar did not flip above the grip"
+        );
+        assert!(pane.contains(&control.origin) && pane.contains(&control.bottom_right()));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            for name in ["Rotate image", "Apply to Page", "Cancel"] {
+                assert!(tree.contains(name), "missing image action {name}");
+            }
+        });
+        clean(&view, cx);
+        cx.simulate_click(control.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.image.is_none());
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), usize::from(action == "image-apply"));
+        });
+    }
     let _ = fs::remove_dir_all(dir);
 }
 

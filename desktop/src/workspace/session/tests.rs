@@ -2619,6 +2619,8 @@ fn window_of(
 
 #[gpui::test]
 fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) {
+    // Each dropped path is probed on its own thread, which may finish mid-test.
+    cx.executor().allow_parking();
     let (root, handle, mut view) = window_of("strip-drop", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::NewPaneRight);
     view.run_until_parked();
@@ -3308,6 +3310,420 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
             UpdateCommand::Cancel
         ],
         "Held (!update::accepting): SETTINGS_UPDATES_ACTION must trigger Cancel"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Flow 8: closing a tab, closing a window, or quitting across two windows with
+/// a half-typed note draft must never silently cancel or lose the user's text:
+/// - Cancel keeps the window/tab open and preserves the open draft text.
+/// - Save changes commits the note text into the document edits, starts Save,
+///   and finishes closing/quitting once Save publishes; if Save or commit fails,
+///   the app stays open with a visible error toast and the text preserved.
+/// - Don't save explicitly discards and closes.
+#[gpui::test]
+fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_quit(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("confirm-close-half-note");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let make_doc_with_note = |name: &str,
+                              text: &str,
+                              committed: bool,
+                              cx: &mut gpui::App|
+     -> (Entity<SharedDocument>, String, Seed) {
+        let path = root.join(name);
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = text.into();
+        let note_id = note.id().to_owned();
+        if committed {
+            edits.accept_sticky(note.clone()).unwrap();
+        }
+        let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        if !committed {
+            seed.tab.note = Some(note);
+        }
+        (shared, note_id, seed)
+    };
+
+    // 1. Two windows: Window 1 has a committed unsaved edit; Window 2 has a half-typed note.
+    let (shared1, shared2, note2_id) = cx.update(|cx| {
+        let options = test_session(cx);
+        let (shared1, _, seed1) = make_doc_with_note("win1.pdf", "Committed edit", true, cx);
+        let (shared2, note2_id, seed2) =
+            make_doc_with_note("win2.pdf", "Half-typed note", false, cx);
+        window::open(options.clone(), vec![seed1], None, cx);
+        window::open(options, vec![seed2], None, cx);
+        (shared1, shared2, note2_id)
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    assert_eq!(handles.len(), 2);
+    let win1 = handles[0];
+    let win2 = handles[1];
+    let viewer1 = win1
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let viewer2 = win2
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    // Cancel during Quit keeps both windows and preserves Window 2's half-typed draft.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer1.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(win1.window(), "escape");
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 2);
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Half-typed note".into()),
+        "Cancel must preserve the half-typed note text"
+    );
+
+    // Quit -> Save changes on Window 1 -> publish -> prompts Window 2 -> Save changes on Window 2.
+    // Quit -> Don't save on Window 1 -> Quit advances to prompt Window 2's half-typed note.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer1.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(win1.window(), "down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "Quit must advance to prompt Window 2's half-typed note"
+    );
+    // Choose "Save changes" on Window 2 -> commits note text and starts Save.
+    // On this inert PDF (no evb-engine), Save fails asynchronously; verify the
+    // app stays open, keeps the committed note text, and shows a visible error toast.
+    cx.simulate_keystrokes(win2.window(), "down enter");
+    cx.run_until_parked();
+
+    assert!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).is_none()),
+        "Save changes must commit Window 2's open note draft instead of leaving it open"
+    );
+    let committed = cx.read(|cx| {
+        shared2
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .get(&note2_id)
+            .and_then(crate::pilot_edit::NoteDraft::editing)
+            .map(|n| n.text)
+    });
+    assert_eq!(
+        committed,
+        Some("Half-typed note".to_owned()),
+        "committed note text must be present in Window 2's edits for Save"
+    );
+    assert_eq!(
+        cx.read(workspaces).len(),
+        2,
+        "failed Save must keep both windows open instead of quitting or losing edits"
+    );
+    let has_error_toast = cx.read(|cx| {
+        viewer2
+            .read(cx)
+            .collect_toasts("tab-2", &viewer2, cx)
+            .iter()
+            .any(|t| t.tone == crate::ui::ToastTone::Error)
+    });
+    assert!(
+        has_error_toast,
+        "failed Save must surface a visible error toast"
+    );
+    let _ = shared1;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Flow 8 (tab close): closing a tab with a half-typed note commits the draft on
+/// Save changes and preserves it on Cancel.
+#[gpui::test]
+fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("confirm-close-tab-note");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("tab-close.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let (tab_shared, tab_note_id) = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = "Tab close note".into();
+        let note_id = note.id().to_owned();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        seed.tab.note = Some(note);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+        (shared, note_id)
+    });
+    cx.run_until_parked();
+    let tab_win = cx.read(|cx| workspaces(cx)[0]);
+    let tab_viewer = tab_win
+        .update(cx, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            tabs.into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap()
+                .3
+                .clone()
+        })
+        .unwrap();
+    tab_win
+        .update(cx, |_, window, cx| {
+            tab_viewer.update(cx, |v, cx| {
+                v.run_action(
+                    crate::shell::commands::Action::Close,
+                    crate::shell::commands::Origin::Platform,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| tab_viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(tab_win.window(), "down enter");
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| tab_viewer.read(cx).note_draft(cx).is_none()),
+        "closing a tab with Save changes must commit the open draft"
+    );
+    assert_eq!(
+        cx.read(|cx| {
+            tab_shared
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .get(&tab_note_id)
+                .and_then(crate::pilot_edit::NoteDraft::editing)
+                .map(|n| n.text)
+        }),
+        Some("Tab close note".to_owned()),
+        "closing a tab with Save changes must commit the half-typed note"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Flow 8 (window close, Don't save, and composing commit error toast):
+/// closing a window commits a half-typed note on Save changes, explicitly
+/// discards on Don't save, and a commit error while composing surfaces a toast.
+#[gpui::test]
+fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("confirm-close-window-note");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let make_seed = |name: &str, text: &str, cx: &mut gpui::App| {
+        let path = root.join(name);
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = text.into();
+        let note_id = note.id().to_owned();
+        let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        seed.tab.note = Some(note);
+        (shared, note_id, seed)
+    };
+    let (win_save_shared, win_save_note_id) = cx.update(|cx| {
+        let options = test_session(cx);
+        let (shared, note_id, seed_save) = make_seed("win-close.pdf", "Window close note", cx);
+        let (_, _, seed_discard) = make_seed("discard.pdf", "Discard me", cx);
+        let (_, _, seed_err) = make_seed("err-note.pdf", "Draft text", cx);
+        window::open(options.clone(), vec![seed_save], None, cx);
+        window::open(options.clone(), vec![seed_discard], None, cx);
+        window::open(options, vec![seed_err], None, cx);
+        (shared, note_id)
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    assert_eq!(handles.len(), 3);
+    let (win_save, discard_win, err_win) = (handles[0], handles[1], handles[2]);
+    let win_save_viewer = win_save
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let discard_viewer = discard_win
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let err_viewer = err_win
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    // 1. Window close -> Save changes commits the half-typed note.
+    win_save
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| win_save_viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(win_save.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| {
+            win_save_shared
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .get(&win_save_note_id)
+                .and_then(crate::pilot_edit::NoteDraft::editing)
+                .map(|n| n.text)
+        }),
+        Some("Window close note".to_owned()),
+        "closing a window with Save changes must commit the half-typed note"
+    );
+
+    // 2. Window close -> Don't save explicitly discards and closes.
+    let windows_before = cx.read(workspaces).len();
+    discard_win
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| discard_viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(discard_win.window(), "down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(workspaces).len(),
+        windows_before - 1,
+        "Don't save on window close must explicitly discard the half-typed note and close"
+    );
+
+    // 3. A commit error while composing still surfaces as a visible error toast.
+    cx.update(|cx| {
+        err_viewer.update(cx, |v, _| {
+            v.set_editor_feedback_for_test("Could not save note");
+        });
+    });
+    let composing_toast = cx.read(|cx| {
+        err_viewer
+            .read(cx)
+            .collect_toasts("tab-err", &err_viewer, cx)
+            .iter()
+            .any(|t| {
+                t.tone == crate::ui::ToastTone::Error && t.title.contains("Could not save note")
+            })
+    });
+    assert!(
+        composing_toast,
+        "note commit error while composing must surface a visible error toast"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Choosing "Save changes" in ConfirmClose when only an empty untouched note
+/// popup is open on a clean document cancels the empty draft and finishes closing.
+#[gpui::test]
+fn confirm_close_save_with_empty_note_on_clean_doc_closes_tab(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("confirm-close-empty-note");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("empty-note.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let note = crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        seed.tab.note = Some(note);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            tabs.into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap()
+                .3
+                .clone()
+        })
+        .unwrap();
+
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.run_action(
+                    crate::shell::commands::Action::Close,
+                    crate::shell::commands::Origin::Platform,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+
+    let remaining = handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap();
+    assert_eq!(
+        remaining, 1,
+        "clean document with empty note draft must finish closing on Save changes"
     );
 
     std::fs::remove_dir_all(root).unwrap();

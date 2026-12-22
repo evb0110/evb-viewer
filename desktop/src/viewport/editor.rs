@@ -831,12 +831,9 @@ impl Viewer {
         }
     }
 
-    /// Escape closes the note editor and keeps what was typed, as the predecessor's note window
-    /// (`PdfAnnotationNoteWindow.vue`) closes on Escape with its text kept: a changed draft is added
-    /// as Ctrl+Enter adds it, and one with nothing new in it closes as Cancel does.
-    pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn draft_is_empty_or_unchanged(&self, cx: &gpui::App) -> bool {
         let Some(draft) = &self.editor.draft else {
-            return;
+            return true;
         };
         let saved = self
             .document
@@ -846,10 +843,57 @@ impl Viewer {
             .map(|note| note.text)
             .unwrap_or_default();
         let text = draft.field.read(cx).text();
-        if text.trim().is_empty() || text == saved {
+        text.trim().is_empty() || text == saved
+    }
+
+    /// Escape closes the note editor and keeps what was typed, as the predecessor's note window
+    /// (`PdfAnnotationNoteWindow.vue`) closes on Escape with its text kept: a changed draft is added
+    /// as Ctrl+Enter adds it, and one with nothing new in it closes as Cancel does.
+    pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.draft.is_none() {
+            return;
+        }
+        if self.draft_is_empty_or_unchanged(cx) {
             self.cancel_note(window, cx)
         } else {
             self.commit_note(window, cx)
+        }
+    }
+
+    /// Commits any open changed note draft (cancelling an empty/unchanged draft)
+    /// and saves the document before completing `scope`.
+    pub(super) fn save_and_close(
+        &mut self,
+        scope: crate::workspace::close::Scope,
+        changes: crate::workspace::close::Changes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.composing() {
+            if self.draft_is_empty_or_unchanged(cx) {
+                self.cancel_note(window, cx);
+            } else {
+                self.controls.closing = Some((scope, changes));
+                self.commit_note(window, cx);
+                // Async FreeText appearance generation finishes in `finish_note`
+                // and calls `save_for_close` or `settle_close(false)` there.
+                if self.editor.busy {
+                    return;
+                }
+                if self.editor.composing() {
+                    self.settle_close(false, cx);
+                    return;
+                }
+                self.save_for_close(window, cx);
+                return;
+            }
+        }
+        let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
+        if dirty {
+            self.controls.closing = Some((scope, changes));
+            self.save_for_close(window, cx);
+        } else {
+            cx.emit(super::TabEvent::Discarded { scope, changes });
         }
     }
 
@@ -937,11 +981,13 @@ impl Viewer {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
                 let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                    viewer.settle_close(false, cx);
                     return;
                 };
                 // A linked view can take the composition while the engine shapes
                 // its appearance. Only the field that still owns it may commit.
                 if viewer.editor.draft.as_ref().map(|draft| &draft.field) != Some(&field) {
+                    viewer.settle_close(false, cx);
                     return;
                 }
                 viewer.editor.busy = false;
@@ -958,6 +1004,9 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         window.focus(&viewer.focus, cx);
                         viewer.record(json!({"event":"note-added","page":number}));
+                        if viewer.controls.closing.is_some() {
+                            viewer.save_for_close(window, cx);
+                        }
                     }
                     Err(error) => {
                         viewer.editor.feedback(error.message);
@@ -966,6 +1015,7 @@ impl Viewer {
                         viewer.record(
                             json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
                         );
+                        viewer.settle_close(false, cx);
                     }
                 }
                 cx.notify();
@@ -996,6 +1046,11 @@ impl Viewer {
             shared.update(cx, |shared, _| shared.saving = false);
         }
         self.settle_close(published, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_editor_feedback_for_test(&mut self, message: impl Into<String>) {
+        self.editor.feedback(message);
     }
 
     /// The `save` command: the edits into the current destination through the store. A document with no

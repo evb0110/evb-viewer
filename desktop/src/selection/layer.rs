@@ -896,7 +896,7 @@ impl Layer {
     }
 
     /// Where a match lies on its placed page: see [`quads_fraction`].
-    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, f64, f64)> {
+    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, [f64; 4])> {
         let page = self.pages.get(&mark.page)?;
         quads_fraction(page.placement, &self.mark_quads(mark)?)
     }
@@ -1238,13 +1238,14 @@ pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f
 }
 
 /// The vertical centre of `quads` on their page, from 0 at the top to 1,
-/// and their top and bottom in window coordinates.
-pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, f64, f64)> {
-    let [_, top, _, bottom] = window_rect(placement, quads)?;
+/// and their bounding box in window coordinates.
+pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
+    let rect = window_rect(placement, quads)?;
+    let [_, top, _, bottom] = rect;
     let bounds = placement.bounds;
     let height = f64::from(f32::from(bounds.size.height));
     let fraction = ((top + bottom) / 2.0 - f64::from(f32::from(bounds.top()))) / height;
-    (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), top, bottom))
+    (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), rect))
 }
 
 fn note_bytes(note: &Note) -> usize {
