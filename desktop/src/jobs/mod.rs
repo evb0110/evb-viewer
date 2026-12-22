@@ -524,14 +524,17 @@ impl Supervisor {
         }
         let result = loop {
             let Ok(update) = rx.recv() else {
-                break Err(None);
+                break Err(Some(Error::new("protocol", "job ended without a report")));
             };
             match update.report {
                 Report::Started { .. } => {}
                 Report::Progress { completed, total } => progress(completed, total),
                 Report::Completed { output, report } => break Ok((output, report)),
                 Report::Failed { error, .. } => break Err(Some(error)),
-                Report::Cancelled => break Err(None),
+                Report::Cancelled => {
+                    stop.lock().0 = true;
+                    break Err(None);
+                }
             }
         };
         stop.lock().1 = None;
@@ -540,14 +543,14 @@ impl Supervisor {
     }
 }
 
-/// A caller's stop for the jobs it runs with `Supervisor::run`, one at a time. Once asked, it
-/// cancels the job running now and every later one. Clones share it.
+/// Shared cancellation for jobs run one at a time through `Supervisor::run`. A stop request
+/// cancels the current job, and cancellation stops any later jobs using the same handle.
 #[derive(Clone, Default)]
 pub struct Stop {
     slot: Arc<Mutex<StopSlot>>,
 }
 
-/// Whether a stop was asked for, and the job running now.
+/// Whether work has been stopped, and the job running now.
 type StopSlot = (bool, Option<(Supervisor, JobId)>);
 
 impl Stop {
