@@ -1363,6 +1363,7 @@ export default {
         dialogDescription:
             "Kies welke pagina's en welke indeling worden afgedrukt voordat het systeemvenster voor afdrukken wordt geopend.",
         action: 'Afdrukken...',
+        printerLabel: 'Printer',
         scopeLabel: "Pagina's",
         scopeAll: "Alle pagina's ({count})",
         scopeCurrent: 'Huidige pagina ({page})',

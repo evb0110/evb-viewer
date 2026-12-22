@@ -1361,6 +1361,7 @@ export default {
         title: 'Stampa',
         dialogDescription: 'Scegli quali pagine e quale layout stampare prima di aprire la finestra di stampa del sistema.',
         action: 'Stampa...',
+        printerLabel: 'Stampante',
         scopeLabel: 'Pagine',
         scopeAll: 'Tutte le pagine ({count})',
         scopeCurrent: 'Pagina corrente ({page})',

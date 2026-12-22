@@ -121,7 +121,11 @@ pub(crate) struct ChoiceRow {
 
 enum Panel {
     ClearRecent,
-    Updates,
+    Updates {
+        /// Keyboard-focused footer action (tracked by identity so phase changes
+        /// never retarget a delayed Enter onto Install).
+        selected: Option<update::DialogAction>,
+    },
     ConfirmClose {
         target: u64,
         scope: Scope,
@@ -137,6 +141,8 @@ enum Panel {
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
         queues: Vec<String>,
+        chosen: usize,
+        footer_selected: Option<usize>,
     },
     /// M18: the password of a protected PDF.
     Password(protected::PasswordDialog),
@@ -230,6 +236,8 @@ pub(super) struct Controls {
     /// Last measured width of this viewer pane (used by Start/Settings/Combine
     /// responsive breakpoints so split panes respond to pane width, not window width).
     pub(super) pane_width: f32,
+    #[cfg(test)]
+    pub(super) submitted_print_queue: Option<Option<String>>,
 }
 
 impl Controls {
@@ -258,6 +266,8 @@ impl Controls {
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             pane_width: 0.0,
+            #[cfg(test)]
+            submitted_print_queue: None,
         }
     }
 
@@ -411,7 +421,7 @@ impl Viewer {
                 .controls
                 .dialog
                 .as_ref()
-                .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates))
+                .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates { .. }))
             || self.owner().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
@@ -859,10 +869,87 @@ impl Viewer {
             Panel::PrintConfirm {
                 prepared: Box::new(prepared),
                 queues,
+                chosen: 0,
+                footer_selected: None,
             },
             window,
             cx,
         );
+    }
+
+    pub(super) fn select_print_queue(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Dialog {
+            panel:
+                Panel::PrintConfirm {
+                    queues,
+                    chosen,
+                    footer_selected,
+                    ..
+                },
+            ..
+        }) = &mut self.controls.dialog
+            && index < queues.len()
+        {
+            *chosen = index;
+            *footer_selected = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn submit_print_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.controls.dialog.as_ref().map(|d| &d.panel),
+            Some(Panel::PrintConfirm { .. })
+        ) && let Some(Dialog {
+            panel:
+                Panel::PrintConfirm {
+                    prepared,
+                    queues,
+                    chosen,
+                    ..
+                },
+            previous,
+            ..
+        }) = self.controls.dialog.take()
+        {
+            window.focus(&previous, cx);
+            let queue = queues.get(chosen).cloned();
+            #[cfg(test)]
+            {
+                self.controls.submitted_print_queue = Some(queue.clone());
+            }
+            self.deliver_print(*prepared, queue, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn perform_updates_action(
+        &mut self,
+        action: update::DialogAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            update::DialogAction::Close => self.dismiss(window, cx),
+            update::DialogAction::Command(update::Command::Cancel) if update::held(cx) => {
+                // Cancel a held restart just like Escape, returning focus to
+                // the editor whose work prevented the restart.
+                self.dismiss(window, cx);
+            }
+            update::DialogAction::Command(command) => {
+                if matches!(
+                    command,
+                    update::Command::Defer | update::Command::Download | update::Command::Install
+                ) {
+                    // Dismiss on `self` before calling `update::perform`, because
+                    // `session::close_updates_dialog` cannot re-entrantly borrow
+                    // this view/window while its event handler is running.
+                    self.dismiss(window, cx);
+                }
+                update::perform(command, cx);
+                cx.notify();
+            }
+        }
     }
 
     /// Shows the window's `rows` as this view's menu at `anchor`, unless a dialog or a running
@@ -1178,7 +1265,7 @@ impl Viewer {
         self.close_menu(window, cx);
         self.close_page_editor(FocusReturn::None, window, cx);
         self.close_zoom_popover(FocusReturn::None, window, cx);
-        if matches!(panel, Panel::Updates) {
+        if matches!(panel, Panel::Updates { .. }) {
             update::clear_offer_toast(cx);
         }
         // Replacing a dialog (for example, Recents with Clear Recent) must
@@ -1211,7 +1298,7 @@ impl Viewer {
         self.controls
             .dialog
             .as_ref()
-            .is_some_and(|dialog| matches!(dialog.panel, Panel::Updates))
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::Updates { .. }))
     }
 
     pub(crate) fn open_updates_dialog(
@@ -1226,7 +1313,7 @@ impl Viewer {
         if self.controls.dialog.is_some() {
             return false;
         }
-        self.show_panel(Panel::Updates, window, cx);
+        self.show_panel(Panel::Updates { selected: None }, window, cx);
         true
     }
 
@@ -1247,7 +1334,9 @@ impl Viewer {
                     }
                 }
                 Panel::PrintConfirm { .. } => self.print_cancelled(cx),
-                Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
+                Panel::Updates { .. } if update::held(cx) => {
+                    update::perform(update::Command::Cancel, cx)
+                }
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
@@ -2155,17 +2244,7 @@ impl Viewer {
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Updates => {
-                if let Some(command) = update::Command::ALL.get(index)
-                    && !(*command == update::Command::Cancel && update::held(cx))
-                {
-                    update::perform(*command, cx);
-                } else {
-                    // Cancel a held restart just like Escape, returning
-                    // focus to the editor whose work prevented the restart.
-                    self.dismiss(window, cx);
-                }
-            }
+            Panel::Updates { .. } | Panel::PrintConfirm { .. } => {}
             Panel::ClearRecent => {
                 self.dismiss(window, cx);
                 if index == 1 {
@@ -2173,19 +2252,6 @@ impl Viewer {
                 }
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
-            Panel::PrintConfirm { queues, .. } => {
-                if index == 0 || index > queues.len().max(1) {
-                    self.dismiss(window, cx);
-                } else if let Some(Dialog {
-                    panel: Panel::PrintConfirm { prepared, queues },
-                    previous,
-                    ..
-                }) = self.controls.dialog.take()
-                {
-                    window.focus(&previous, cx);
-                    self.deliver_print(*prepared, queues.get(index - 1).cloned(), window, cx);
-                }
-            }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
@@ -2255,9 +2321,9 @@ impl Viewer {
         }
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
-                Panel::Updates => update::Command::ALL.len() + 1,
+                Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent => 2,
-                Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
+                Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
@@ -2339,6 +2405,170 @@ impl Viewer {
             }
         }
         false
+    }
+
+    fn updates_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if m.control || m.platform || m.alt {
+            return true;
+        }
+        let presentation = update::dialog_presentation(cx);
+        let enabled_indices: Vec<usize> = presentation
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.disabled)
+            .map(|(index, _)| index)
+            .collect();
+        let current_action = match self.controls.dialog.as_ref().map(|d| &d.panel) {
+            Some(Panel::Updates { selected }) => *selected,
+            _ => return true,
+        };
+        let current_index = current_action.and_then(|action| {
+            presentation
+                .actions
+                .iter()
+                .position(|item| item.action == action && !item.disabled)
+        });
+        match key {
+            "escape" if !event.is_held => {
+                self.dismiss(window, cx);
+            }
+            "tab" | "left" | "right" => {
+                if !enabled_indices.is_empty() {
+                    let back = key == "left" || (key == "tab" && m.shift);
+                    let pos = current_index
+                        .and_then(|idx| enabled_indices.iter().position(|i| *i == idx));
+                    let next_pos = match (pos, back) {
+                        (None, false) => 0,
+                        (None, true) => enabled_indices.len() - 1,
+                        (Some(at), false) => (at + 1) % enabled_indices.len(),
+                        (Some(at), true) => {
+                            (at + enabled_indices.len() - 1) % enabled_indices.len()
+                        }
+                    };
+                    let next_action = presentation.actions[enabled_indices[next_pos]].action;
+                    if let Some(Dialog {
+                        panel: Panel::Updates { selected },
+                        ..
+                    }) = &mut self.controls.dialog
+                    {
+                        *selected = Some(next_action);
+                    }
+                    cx.notify();
+                }
+            }
+            "enter" if !event.is_held => {
+                let target = match (current_action, current_index) {
+                    (_, Some(idx)) => Some(presentation.actions[idx].action),
+                    (None, None) => presentation
+                        .actions
+                        .iter()
+                        .find(|item| {
+                            item.role == update::DialogButtonRole::Primary && !item.disabled
+                        })
+                        .map(|item| item.action),
+                    // Previously focused action vanished on phase change: do not auto-consent.
+                    (Some(_), None) => None,
+                };
+                if let Some(action) = target {
+                    self.perform_updates_action(action, window, cx);
+                }
+            }
+            "space" if !event.is_held => {
+                if let Some(idx) = current_index {
+                    let action = presentation.actions[idx].action;
+                    self.perform_updates_action(action, window, cx);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn print_confirm_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if m.control || m.platform || m.alt {
+            return true;
+        }
+        let Some(Dialog {
+            panel:
+                Panel::PrintConfirm {
+                    queues,
+                    chosen,
+                    footer_selected,
+                    ..
+                },
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return true;
+        };
+        let queue_len = queues.len();
+        match key {
+            "escape" if !event.is_held => {
+                self.dismiss(window, cx);
+            }
+            "up" | "down" if queue_len > 0 => {
+                let back = key == "up";
+                *chosen = if back {
+                    (*chosen + queue_len - 1) % queue_len
+                } else {
+                    (*chosen + 1) % queue_len
+                };
+                *footer_selected = None;
+                cx.notify();
+            }
+            "tab" | "left" | "right" => {
+                let back = key == "left" || (key == "tab" && m.shift);
+                *footer_selected = if queue_len > 0 && key == "tab" {
+                    match (*footer_selected, back) {
+                        (None, false) => Some(0),
+                        (Some(0), false) => Some(1),
+                        (Some(1), false) => None,
+                        (None, true) => Some(1),
+                        (Some(1), true) => Some(0),
+                        (Some(0), true) => None,
+                        _ => None,
+                    }
+                } else {
+                    match (*footer_selected, back) {
+                        (None, false) => Some(0),
+                        (None, true) => Some(1),
+                        (Some(0), _) => Some(1),
+                        (Some(1), _) => Some(0),
+                        _ => Some(0),
+                    }
+                };
+                cx.notify();
+            }
+            "enter" if !event.is_held => {
+                if *footer_selected == Some(0) {
+                    self.dismiss(window, cx);
+                } else {
+                    self.submit_print_confirm(window, cx);
+                }
+            }
+            "space" if !event.is_held => match *footer_selected {
+                Some(0) => self.dismiss(window, cx),
+                Some(1) => self.submit_print_confirm(window, cx),
+                _ => {}
+            },
+            _ => {}
+        }
+        true
     }
 }
 

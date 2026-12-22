@@ -1370,6 +1370,7 @@ export default {
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',
         action: 'Drucken...',
+        printerLabel: 'Drucker',
         scopeLabel: 'Seiten',
         scopeAll: 'Alle Seiten ({count})',
         scopeCurrent: 'Aktuelle Seite ({page})',

@@ -5,7 +5,7 @@ use crate::application::update;
 use crate::engine::XfaForm;
 use crate::shell::{
     commands::Focus,
-    icons, reveal, status,
+    icons, reveal,
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
@@ -16,23 +16,6 @@ use gpui::{
     svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
-
-fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-    let status = update::panel_status(cx)?;
-    let row = match status.percent {
-        Some(value) => status::progress(id, status.text.clone(), Some((value.into(), 100.))),
-        None => status::outcome(id, status.text.clone(), status.error),
-    };
-    Some(
-        row.text_color(if status.error {
-            theme.warning
-        } else {
-            theme.text
-        })
-        .whitespace_normal()
-        .child(status.text),
-    )
-}
 
 fn diagnostic_id(action: Action) -> &'static str {
     match action {
@@ -2738,60 +2721,6 @@ impl Viewer {
         if matches!(dialog.panel, Panel::MoreTools(_)) {
             return Some(self.more_tools_overlay(dialog, window, cx));
         }
-        let (title, rows) = match &dialog.panel {
-            Panel::Updates => {
-                let mut rows = update::Command::ALL
-                    .into_iter()
-                    .map(|command| (text(cx, command.label(cx)), command.value(cx)))
-                    .collect::<Vec<_>>();
-                rows.push((text(cx, "common.close"), "Esc".to_owned()));
-                ("settings.updates", rows)
-            }
-            Panel::ClearRecent => (
-                "emptyState.clearHistoryConfirmTitle",
-                vec![
-                    (text(cx, "common.cancel"), "Esc".to_owned()),
-                    (
-                        text(cx, "emptyState.clearHistoryConfirmAction"),
-                        String::new(),
-                    ),
-                ],
-            ),
-            Panel::PrintConfirm { queues, .. } => {
-                let mut rows = vec![(text(cx, "common.cancel"), "Esc".to_owned())];
-                if queues.is_empty() {
-                    rows.push((text(cx, "print.action"), String::new()));
-                } else {
-                    rows.extend(queues.iter().map(|queue| (queue.clone(), String::new())));
-                }
-                ("print.title", rows)
-            }
-            Panel::ConfirmClose { .. } => (
-                "tabs.confirmCloseWindowDirtyTitle",
-                vec![
-                    (text(cx, "common.cancel"), "Esc".to_owned()),
-                    (text(cx, "status.saveChanges"), String::new()),
-                    (text(cx, "tabs.discardChanges"), String::new()),
-                ],
-            ),
-            Panel::Ocr(_)
-            | Panel::Crop(_)
-            | Panel::Equalize(_)
-            | Panel::Output(_)
-            | Panel::Password(_)
-            | Panel::Unprotected(_)
-            | Panel::Optimize(_)
-            | Panel::MoreTools(_) => {
-                unreachable!("rendered above")
-            }
-        };
-        let (title, description_override) = match &dialog.panel {
-            Panel::ConfirmClose { scope, .. } => {
-                let (t, d) = self.confirm_close_copy(*scope, cx);
-                (t, Some(d))
-            }
-            _ => (text(cx, title), None),
-        };
         let entity = cx.entity();
         let dismiss = {
             let entity = entity.clone();
@@ -2799,41 +2728,214 @@ impl Viewer {
                 entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             }
         };
-        let row = |index: usize| {
+        let track_bounds = {
             let entity = entity.clone();
-            move |window: &mut Window, cx: &mut App| {
-                entity.update(cx, |viewer, cx| viewer.activate_row(index, 1, window, cx))
+            // The diagnostic log names the open dialog's bounds (M24 fit checks).
+            move |bounds, cx: &mut App| {
+                entity.update(cx, |viewer, _| {
+                    viewer.sidebar_bounds.insert("reader-dialog", bounds);
+                })
             }
         };
-        // The view's keys drive the selection (`shell_key`), so the Close question keeps E018's
-        // deferred Undo and Redo.
-        let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
-            .when(
-                matches!(dialog.panel, Panel::PrintConfirm { .. }),
-                |modal| modal.panel_layout(),
-            )
-            .keyboard(false)
-            .on_dismiss(text(cx, "common.close"), dismiss)
-            .on_bounds({
-                let entity = entity.clone();
-                // The diagnostic log names the open dialog's bounds (M24 fit checks).
-                move |bounds, cx| {
-                    entity.update(cx, |viewer, _| {
-                        viewer.sidebar_bounds.insert("reader-dialog", bounds);
-                    })
-                }
-            });
         match &dialog.panel {
-            // A question: Stable's AppModal with its description and footer buttons.
+            Panel::Updates { selected } => {
+                let presentation = update::dialog_presentation(cx);
+                let selected_index = (*selected).and_then(|action| {
+                    presentation
+                        .actions
+                        .iter()
+                        .position(|item| item.action == action && !item.disabled)
+                });
+                let mut body = div()
+                    .id("update-dialog-body")
+                    .debug_selector(|| "update-dialog-body".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_9XL * scale))
+                    // Reserve space for two lines of text plus the progress bar so phase
+                    // transitions never shift dialog geometry.
+                    .min_h(px(56. * scale))
+                    .child(
+                        div()
+                            .id("update-dialog-status")
+                            .debug_selector(|| "update-dialog-status".into())
+                            .role(if presentation.error {
+                                Role::Alert
+                            } else {
+                                Role::Status
+                            })
+                            .aria_label(SharedString::from(presentation.description.clone()))
+                            .text_size(px(tokens::FONT_SIZE_SM * scale))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(if presentation.error {
+                                theme.warning
+                            } else {
+                                theme.muted
+                            })
+                            .whitespace_normal()
+                            .child(presentation.description.clone()),
+                    );
+                if let Some(progress) = presentation.progress {
+                    let fraction = progress.map(|p| f32::from(p) / 100.0);
+                    body = body.child(
+                        crate::ui::ProgressBar::new(
+                            "update-dialog-progress",
+                            presentation.title.clone(),
+                        )
+                        .value(fraction),
+                    );
+                }
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, presentation.title)
+                    .keyboard(false)
+                    .selected(selected_index)
+                    .on_dismiss(text(cx, "common.close"), dismiss)
+                    .on_bounds(track_bounds)
+                    .child(body);
+                for item in presentation.actions {
+                    let action = item.action;
+                    let on_press = {
+                        let entity = entity.clone();
+                        move |window: &mut Window, cx: &mut App| {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.perform_updates_action(action, window, cx)
+                            });
+                        }
+                    };
+                    let button = match item.role {
+                        update::DialogButtonRole::Primary => {
+                            crate::ui::DialogButton::primary(item.label, on_press)
+                        }
+                        update::DialogButtonRole::Secondary => {
+                            crate::ui::DialogButton::secondary(item.label, on_press)
+                        }
+                        update::DialogButtonRole::Ghost => {
+                            crate::ui::DialogButton::ghost(item.label, on_press)
+                        }
+                    }
+                    .disabled(item.disabled);
+                    modal = modal.button(button);
+                }
+                Some(modal.into_any_element())
+            }
+            Panel::PrintConfirm {
+                prepared,
+                queues,
+                chosen,
+                footer_selected,
+            } => {
+                let dismiss_footer = dismiss.clone();
+                let submit_print = {
+                    let entity = entity.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        entity.update(cx, |viewer, cx| viewer.submit_print_confirm(window, cx))
+                    }
+                };
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, text(cx, "print.title"))
+                    .keyboard(false)
+                    .close_ring(queues.is_empty())
+                    .selected(*footer_selected)
+                    .on_dismiss(text(cx, "common.close"), dismiss)
+                    .on_bounds(track_bounds);
+                if prepared.omitted > 0 || !prepared.warnings.is_empty() {
+                    let (title_text, warning) =
+                        super::super::export::print_warning_copy(prepared, cx);
+                    modal = modal.child(
+                        div()
+                            .id("print-warning")
+                            .debug_selector(|| "print-warning".into())
+                            .role(Role::Alert)
+                            .aria_label(SharedString::from(format!("{title_text}: {warning}")))
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .gap(px(tokens::SPACE_SM * scale))
+                            .p(px(tokens::SPACE_6XL * scale))
+                            .rounded(px(tokens::CONTROL_RADIUS * scale))
+                            .border_1()
+                            .border_color(theme.warning.opacity(0.4))
+                            .bg(theme.warning.opacity(0.08))
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(theme.warning)
+                            .whitespace_normal()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title_text),
+                            )
+                            .child(warning),
+                    );
+                }
+                if !queues.is_empty() {
+                    let chosen = (*chosen).min(queues.len() - 1);
+                    let active = footer_selected.is_none().then_some(chosen);
+                    let mut group = crate::ui::RadioGroup::new(
+                        "print-queue-group",
+                        text(cx, "print.printerLabel"),
+                        active,
+                    );
+                    for (index, queue) in queues.iter().enumerate() {
+                        let entity = entity.clone();
+                        group = group.option(crate::ui::ChoiceRow::new(
+                            ("print-queue", index),
+                            queue.clone(),
+                            index == chosen,
+                            move |_, cx| {
+                                entity.update(cx, |viewer, cx| viewer.select_print_queue(index, cx))
+                            },
+                        ));
+                    }
+                    modal = modal.child(group);
+                }
+                modal = modal
+                    .button(crate::ui::DialogButton::ghost(
+                        text(cx, "common.cancel"),
+                        dismiss_footer,
+                    ))
+                    .button(
+                        crate::ui::DialogButton::primary(text(cx, "print.title"), submit_print)
+                            .icon("ph:printer"),
+                    );
+                Some(modal.into_any_element())
+            }
             Panel::ConfirmClose { .. } | Panel::ClearRecent => {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
-                modal =
-                    modal
-                        .description(description_override.unwrap_or_else(|| {
-                            text(cx, "emptyState.clearHistoryConfirmDescription")
-                        }))
-                        .selected(Some(dialog.selected));
-                for (index, (label, _)) in rows.into_iter().enumerate() {
+                let (title, description, rows) = match &dialog.panel {
+                    Panel::ConfirmClose { scope, .. } => {
+                        let (t, d) = self.confirm_close_copy(*scope, cx);
+                        (
+                            t,
+                            d,
+                            vec![
+                                text(cx, "common.cancel"),
+                                text(cx, "status.saveChanges"),
+                                text(cx, "tabs.discardChanges"),
+                            ],
+                        )
+                    }
+                    Panel::ClearRecent => (
+                        text(cx, "emptyState.clearHistoryConfirmTitle"),
+                        text(cx, "emptyState.clearHistoryConfirmDescription"),
+                        vec![
+                            text(cx, "common.cancel"),
+                            text(cx, "emptyState.clearHistoryConfirmAction"),
+                        ],
+                    ),
+                    _ => unreachable!(),
+                };
+                let row = |index: usize| {
+                    let entity = entity.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        entity.update(cx, |viewer, cx| viewer.activate_row(index, 1, window, cx))
+                    }
+                };
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
+                    .keyboard(false)
+                    .description(description)
+                    .selected(Some(dialog.selected))
+                    .on_dismiss(text(cx, "common.close"), dismiss)
+                    .on_bounds(track_bounds);
+                for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear, index) {
                         (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) | (false, 2) => {
@@ -2843,128 +2945,18 @@ impl Viewer {
                     };
                     modal = modal.button(button);
                 }
-                return Some(modal.into_any_element());
+                Some(modal.into_any_element())
             }
-            _ => {}
-        }
-        if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
-            && (prepared.omitted > 0 || !prepared.warnings.is_empty())
-        {
-            let (title_text, warning) = super::super::export::print_warning_copy(prepared, cx);
-            modal = modal.child(
-                div()
-                    .id("print-warning")
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(format!("{title_text}: {warning}")))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_color(theme.warning)
-                    .whitespace_normal()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title_text),
-                    )
-                    .child(warning),
-            );
-        }
-        if matches!(dialog.panel, Panel::Updates) {
-            // Reserve two lines so a check result does not move its own button.
-            let mut status_box = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .min_h(px(48. * scale))
-                .children(update_message("update-dialog-status", theme, cx));
-            if let Some(percent) = update::progress(cx) {
-                let fill = match percent {
-                    Some(p) => gpui::relative((f32::from(p) / 100.0).clamp(0.0, 1.0)),
-                    None => gpui::relative(0.35),
-                };
-                status_box = status_box.child(
-                    div()
-                        .id("update-dialog-progress")
-                        .role(Role::Status)
-                        .aria_label(text(cx, "settings.updates"))
-                        .w_full()
-                        .h(px(6. * scale))
-                        .rounded_full()
-                        .bg(theme.border)
-                        .overflow_hidden()
-                        .child(div().h_full().w(fill).bg(theme.primary)),
-                );
+            Panel::Ocr(_)
+            | Panel::Crop(_)
+            | Panel::Output(_)
+            | Panel::Password(_)
+            | Panel::Unprotected(_)
+            | Panel::Optimize(_)
+            | Panel::MoreTools(_) => {
+                unreachable!("rendered above")
             }
-            modal = modal.child(status_box);
         }
-        // A list of choices (Updates, the print queues): rows the keys walk, inside the dialog.
-        let mut list = div()
-            .id("commands")
-            .role(Role::Group)
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .track_scroll(&dialog.scroll);
-        for (index, (label, value)) in rows.into_iter().enumerate() {
-            let selected = index == dialog.selected;
-            let disabled = matches!(dialog.panel, Panel::Updates)
-                && update::Command::ALL
-                    .get(index)
-                    .is_some_and(|command| !command.enabled(cx));
-            let row = div()
-                .id(("choice", index))
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("{label} {value}")))
-                .aria_selected(selected)
-                .when(disabled, |s| {
-                    s.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .aria_description(text(cx, "scanCleanup.settingsBadges.values.disabled"))
-                })
-                .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                .flex()
-                .flex_none()
-                .justify_between()
-                .items_center()
-                .rounded_md()
-                .px_2()
-                .py_2()
-                .gap_3()
-                .when(!disabled, |s| {
-                    s.cursor_pointer().hover(move |s| s.bg(theme.selected))
-                })
-                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .child(div().min_w_0().whitespace_normal().child(label))
-                .child(
-                    div()
-                        .text_color(theme.primary)
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(value),
-                )
-                .when(!disabled, |s| {
-                    s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.activate_row(index, 1, window, cx)
-                    }))
-                })
-                .when(!disabled && window.is_a11y_active(), |s| {
-                    // GPUI's default Click hits the centre of the row,
-                    // which may be outside this scrollable dialog.
-                    let focus = dialog.focus.clone();
-                    let activate = cx.listener(move |viewer, _: &(), window, cx| {
-                        if focus.is_focused(window) {
-                            viewer.activate_row(index, 1, window, cx);
-                        }
-                    });
-                    s.on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
-                        activate(&(), window, cx)
-                    })
-                });
-            list = list.child(row);
-        }
-        Some(modal.child(list).into_any_element())
     }
     pub(super) fn confirm_close_copy(
         &self,
@@ -4355,6 +4347,262 @@ mod tests {
                     "successful markup must clear error toast"
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn updates_dialog_uses_progress_bar_footer_buttons_and_preserves_geometry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{Command as UpdateCommand, StateSummary, test_support};
+        use gpui::Modifiers;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("updates-modal", cx);
+        cx.update(|window, cx| {
+            test_support::install_mock(StateSummary::Checking, cx);
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Checking: ProgressBar present, reader-dialog bounds tracked, Cancel + Close buttons.
+        let checking_body = cx
+            .debug_bounds("update-dialog-body")
+            .expect("body rendered");
+        let checking_bar = cx
+            .debug_bounds("update-dialog-progress")
+            .expect("indeterminate progress bar rendered");
+        assert_eq!(checking_bar.size.height, px(tokens::RANGE_TRACK_HEIGHT));
+        assert!(cx.debug_bounds("dialog-button-0").is_some()); // Cancel
+        assert!(cx.debug_bounds("dialog-button-1").is_some()); // Close
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).sidebar_bounds.contains_key("reader-dialog"),
+                "reader-dialog bounds must be tracked"
+            );
+        });
+
+        // Clicking Close during Checking closes the dialog WITHOUT cancelling the check.
+        let close_btn = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(close_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!view.read(cx).updates_dialog_open());
+            assert_eq!(test_support::summary(cx), StateSummary::Checking);
+            assert!(test_support::performed(cx).is_empty());
+        });
+
+        // 2. Reopen during Downloading: indeterminate -> determinate keeps body height constant.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 0,
+                },
+                cx,
+            );
+            test_support::set_download_progress_seen(false, cx);
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dl_prep_body = cx.debug_bounds("update-dialog-body").unwrap();
+        assert_eq!(
+            dl_prep_body.size.height, checking_body.size.height,
+            "switching from Checking to Downloading (preparing) must not shift dialog height"
+        );
+        assert!(cx.debug_bounds("update-dialog-progress").is_some());
+
+        cx.update(|_, cx| {
+            test_support::set_download_progress_seen(true, cx);
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 50,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dl_half_body = cx.debug_bounds("update-dialog-body").unwrap();
+        let dl_bar = cx.debug_bounds("update-dialog-progress").unwrap();
+        let dl_fill = cx.debug_bounds("update-dialog-progress-fill").unwrap();
+        assert_eq!(
+            dl_half_body.size.height, dl_prep_body.size.height,
+            "switching from indeterminate to determinate must not shift dialog height"
+        );
+        assert!(
+            (f32::from(dl_fill.size.width) - f32::from(dl_bar.size.width) * 0.5).abs() < 1.0,
+            "determinate fill must reflect 50%"
+        );
+
+        // Clicking Cancel during Downloading invokes Command::Cancel.
+        let cancel_btn = cx.debug_bounds("dialog-button-0").unwrap();
+        cx.simulate_click(cancel_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(test_support::performed(cx), vec![UpdateCommand::Cancel]);
+            assert_eq!(test_support::summary(cx), StateSummary::Idle);
+        });
+
+        // 3. Available: 3 footer buttons (Defer, Skip, Download), no progress bar; Tab+Enter works.
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("update-dialog-progress").is_none());
+        assert!(cx.debug_bounds("dialog-button-0").is_some());
+        assert!(cx.debug_bounds("dialog-button-1").is_some());
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        assert!(cx.debug_bounds("dialog-button-3").is_none());
+        // Tab selects button 0 (Defer), Enter invokes Defer and closes dialog.
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                test_support::performed(cx),
+                vec![UpdateCommand::Cancel, UpdateCommand::Defer]
+            );
+            assert!(!view.read(cx).updates_dialog_open());
+        });
+
+        // 4. Ready: Enter directly triggers primary Install button.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                test_support::performed(cx),
+                vec![
+                    UpdateCommand::Cancel,
+                    UpdateCommand::Defer,
+                    UpdateCommand::Install
+                ]
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn print_confirm_selects_radio_queues_with_pointer_and_keys_before_submitting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-confirm-ui", cx);
+        let queues = vec![
+            "Office Laser".to_owned(),
+            "PDF Printer".to_owned(),
+            "Color Inkjet".to_owned(),
+        ];
+
+        // Open PrintConfirm with a warning and 3 CUPS queues.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let prepared = crate::output::Prepared::for_test(
+                    1,
+                    vec![crate::output::Warning {
+                        page: 1,
+                        code: "annotation-appearance-omitted".into(),
+                        reason: None,
+                    }],
+                );
+                viewer.confirm_print(prepared, queues.clone(), window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Warning alert renders above the radio queue list, footer has Cancel + Print.
+        let warning_bounds = cx.debug_bounds("print-warning").expect("warning rendered");
+        let q0_before = cx.debug_bounds("print-queue-0").expect("queue 0 rendered");
+        let q1_before = cx.debug_bounds("print-queue-1").expect("queue 1 rendered");
+        let q2_before = cx.debug_bounds("print-queue-2").expect("queue 2 rendered");
+        assert!(
+            warning_bounds.bottom() <= q0_before.top(),
+            "warning must sit above the queue list"
+        );
+        let cancel_btn = cx.debug_bounds("dialog-button-0").expect("Cancel button");
+        let print_btn = cx.debug_bounds("dialog-button-1").expect("Print button");
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        assert!(q2_before.bottom() <= print_btn.top());
+
+        // Single-clicking queue 1 selects it WITHOUT closing or printing, and without layout shift.
+        cx.simulate_click(q1_before.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).controls.dialog_kind().is_some(),
+                "clicking a printer radio must not immediately print or close the dialog"
+            );
+            assert!(view.read(cx).controls.submitted_print_queue.is_none());
+        });
+        assert_eq!(cx.debug_bounds("print-queue-0").unwrap(), q0_before);
+        assert_eq!(cx.debug_bounds("print-queue-1").unwrap(), q1_before);
+        assert_eq!(cx.debug_bounds("print-queue-2").unwrap(), q2_before);
+
+        // Arrow Down moves chosen from 1 -> 2 without layout shift; Enter submits queue 2.
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("print-queue-0").unwrap(), q0_before);
+        assert_eq!(cx.debug_bounds("print-queue-1").unwrap(), q1_before);
+        assert_eq!(cx.debug_bounds("print-queue-2").unwrap(), q2_before);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(view.read(cx).controls.dialog_kind().is_none());
+            assert_eq!(
+                view.read(cx).controls.submitted_print_queue.as_ref(),
+                Some(&Some("Color Inkjet".to_owned()))
+            );
+        });
+
+        // Reopen, select queue 1, click Cancel -> cancels print without submitting.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.controls.submitted_print_queue = None;
+                let prepared = crate::output::Prepared::for_test(0, Vec::new());
+                viewer.confirm_print(prepared, queues.clone(), window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("print-warning").is_none());
+        let cancel_btn = cx.debug_bounds("dialog-button-0").unwrap_or(cancel_btn);
+        cx.simulate_click(cancel_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(view.read(cx).controls.dialog_kind().is_none());
+            assert!(view.read(cx).controls.submitted_print_queue.is_none());
+            let toast = view
+                .read(cx)
+                .export_toast("tab-1", &view, cx)
+                .expect("cancelled print toast");
+            assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1365,6 +1365,7 @@ export default {
         title: 'Imprimer',
         dialogDescription: 'Choisissez les pages et la disposition à imprimer avant d’ouvrir la boîte de dialogue d’impression du système.',
         action: 'Imprimer...',
+        printerLabel: 'Imprimante',
         scopeLabel: 'Pages',
         scopeAll: 'Toutes les pages ({count})',
         scopeCurrent: 'Page actuelle ({page})',
