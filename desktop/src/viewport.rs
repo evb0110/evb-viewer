@@ -1221,6 +1221,7 @@ impl Viewer {
         } else {
             None
         };
+        self.reset_djvu_banner();
         self.document = Some(Document {
             grant,
             id,
@@ -4153,9 +4154,10 @@ impl Render for Viewer {
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
-        let djvu_banner = self.djvu_banner(cx);
+        let djvu_banner = self.djvu_banner(window, cx);
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
+            self.sidebar_bounds.remove("djvu-banner-dismiss");
         }
         let modal = self.overlay(window, cx);
         let hint = hint_text.map(|hint_text| {
@@ -4264,6 +4266,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
+                                viewer.sync_djvu_banner_width(f32::from(bounds.size.width), cx);
                                 let frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
@@ -4402,6 +4405,7 @@ impl Render for Viewer {
                 .size_full(),
             )
             .children(opening)
+            .children(djvu_banner)
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
@@ -4491,7 +4495,6 @@ impl Render for Viewer {
             .bg(theme.chrome)
             .text_color(theme.text)
             .children(toolbar)
-            .children(djvu_banner)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
                     viewer.move_sidebar_drag(event, cx);
