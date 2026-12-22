@@ -815,6 +815,8 @@ impl Viewer {
                         if viewer.review.applying {
                             return;
                         }
+                        let active_changed = viewer.review.active != Some(index);
+                        viewer.review.active = Some(index);
                         let text = field.read(cx).text().to_owned();
                         let changed = viewer
                             .review_draft(&page, cx)
@@ -822,9 +824,11 @@ impl Viewer {
                             .get(index)
                             .is_some_and(|p| p.text != text);
                         if !changed {
+                            if active_changed {
+                                cx.notify();
+                            }
                             return;
                         }
-                        viewer.review.active = Some(index);
                         viewer.review_edit(&page, cx, |draft| {
                             let direction = draft.paragraphs[index].direction;
                             draft.edit(index, text, direction);
