@@ -211,6 +211,8 @@ pub struct Field {
     font_size: f32,
     line_height: f32,
     visible_lines: usize,
+    min_visible_lines: usize,
+    max_visible_lines: Option<usize>,
     align: TextAlign,
     font_family: Option<&'static str>,
 }
@@ -292,7 +294,15 @@ impl Field {
     }
 
     pub fn composer(width: f32, cx: &mut Context<Self>) -> Self {
-        Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width)
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width);
+        field.bare = true;
+        field.font_size = tokens::TEXT_SIZE_BODY;
+        field.line_height = (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round();
+        field.visible_lines = 2;
+        field.min_visible_lines = 2;
+        field.max_visible_lines = Some(8);
+        field.font_family = Some(crate::ui::FONT);
+        field
     }
 
     /// The draft may already have text after an edit, a crash or a tab move.
@@ -483,6 +493,11 @@ impl Field {
                 Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => 1,
                 _ => VISIBLE_LINES,
             },
+            min_visible_lines: match mode {
+                Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => 1,
+                _ => VISIBLE_LINES,
+            },
+            max_visible_lines: None,
             align: TextAlign::Left,
             font_family: None,
         }
@@ -531,7 +546,9 @@ impl Field {
             bare: self.bare,
             font_size: self.font_size,
             line_height: self.line_height,
-            visible_lines: self.visible_lines,
+            visible_lines: self.min_visible_lines,
+            min_visible_lines: self.min_visible_lines,
+            max_visible_lines: self.max_visible_lines,
             ink: self.ink,
             align: self.align,
             font_family: self.font_family,
@@ -881,14 +898,22 @@ impl Field {
         }
     }
 
+    fn effective_visible_lines(&self, line_count: usize) -> usize {
+        match self.max_visible_lines {
+            Some(max) => line_count.clamp(self.min_visible_lines, max),
+            None => self.visible_lines,
+        }
+    }
+
     /// Scroll only far enough to keep the caret visible. The input method
     /// can query new text before its first paint, so use the same calculation
     /// for both sets of coordinates.
     fn first_visible(&self, layout: &Layout<Piece>) -> usize {
+        let visible_lines = self.effective_visible_lines(layout.lines.len());
         let caret = layout.line_for(self.head, self.affinity);
         self.first_line.clamp(
-            (caret + 1).saturating_sub(self.visible_lines),
-            caret.min(layout.lines.len().saturating_sub(self.visible_lines)),
+            (caret + 1).saturating_sub(visible_lines),
+            caret.min(layout.lines.len().saturating_sub(visible_lines)),
         )
     }
 
@@ -905,7 +930,7 @@ impl Field {
     }
 
     fn horizontal_scroll(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>) -> f32 {
-        if !self.bare || self.inline_label() {
+        if !self.bare || self.inline_label() || self.mode == Mode::Composer {
             return 0.0;
         }
         let visible = f32::from(bounds.size.width).max(1.0);
@@ -1740,7 +1765,12 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        style.size.height = px(field.line_height * field.visible_lines as f32).into();
+        let visible_lines = if field.max_visible_lines.is_some() {
+            field.effective_visible_lines(field.layout(window).lines.len())
+        } else {
+            field.visible_lines
+        };
+        style.size.height = px(field.line_height * visible_lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1797,7 +1827,8 @@ impl Element for FieldElement {
             cx,
         );
         let line_top = |line| bounds.top() + px(line_y(line, self.first_line, line_height));
-        let visible = self.first_line..self.first_line + field.visible_lines;
+        let visible_lines = field.effective_visible_lines(layout.lines.len());
+        let visible = self.first_line..self.first_line + visible_lines;
         for (line, left, right) in layout.selection_rects(&selection) {
             if !visible.contains(&line) {
                 continue;
@@ -1815,7 +1846,7 @@ impl Element for FieldElement {
             .iter()
             .enumerate()
             .skip(self.first_line)
-            .take(field.visible_lines)
+            .take(visible_lines)
         {
             for run in &line.runs {
                 for part in &run.payload.parts {

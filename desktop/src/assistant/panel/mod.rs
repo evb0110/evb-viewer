@@ -6,9 +6,12 @@ mod composer;
 mod guide;
 mod header;
 mod picker;
+mod provider_icon;
 #[cfg(test)]
 mod tests;
 mod timeline;
+
+pub use picker::PickerState;
 
 use super::{
     attachments::Attachment,
@@ -68,6 +71,10 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     }
     let width = cx.global::<Settings>().active.assistant_width as f32;
     let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
+    let search_label = text(cx, "assistant.searchModels");
+    let picker_search = cx.new(|cx| Field::inline_search("", search_label, cx));
+    let popover = crate::ui::Popover::new(cx);
+    let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
         open: false,
         field,
@@ -75,7 +82,10 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
         images: Vec::new(),
         error: None,
-        picker: false,
+        popover,
+        picker_search,
+        picker_state,
+        expanded_image: None,
         instance: None,
         copied: None,
     };
@@ -104,11 +114,23 @@ pub(super) fn set_open(
     if open {
         runtime::load_instances(cx);
     }
-    let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
+    let Some((field, popover)) = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .map(|panel| {
+            panel.open = open;
+            if !open {
+                panel.expanded_image = None;
+            }
+            (panel.field.clone(), panel.popover.clone())
+        })
+    else {
         return;
     };
-    panel.open = open;
-    let field = panel.field.clone();
+    if !open {
+        popover.update(cx, |p, cx| p.close(false, window, cx));
+    }
     let focus = if open {
         Some(field.read(cx).focus_handle(cx))
     } else {
@@ -324,7 +346,8 @@ pub fn mount(
     let instance_name = Some(&instance_id)
         .and_then(|id| assistant.instances.as_ref()?.iter().find(|i| &i.id == id))
         .map(|i| i.display_name.clone());
-    let busy = conversation.is_some_and(|c| c.busy());
+    let has_messages = conversation.is_some_and(|c| !c.messages.is_empty());
+    let conversation_status = conversation.map(|c| c.status.clone());
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
         .get(&instance_id)
@@ -339,22 +362,30 @@ pub fn mount(
     let field = panel.field.clone();
     let scroll = panel.scroll.clone();
     let panel_copied = panel.copied;
+    let popover_entity = panel.popover.clone();
+    let expanded_image = panel.expanded_image;
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
         .images
         .iter()
         .map(|i| (i.attachment.id, i.attachment.name.clone(), i.thumb.clone()))
         .collect();
     let composer_error = panel.error.clone();
-    let picker_open = panel.picker;
     let target = std::rc::Rc::new(target);
+
+    let presets_disabled =
+        !has_document || selected_instance(&owner, cx).is_none_or(|inst| !inst.enabled);
+    let empty_presets = (has_document && !has_messages)
+        .then(|| composer::render_presets(target.clone(), presets_disabled, theme, cx));
 
     let messages = timeline::render_timeline(
         &owner,
+        key.as_ref().map(|(k, _)| k),
         has_document,
         state.file_name.as_deref(),
         conversation,
         &scroll,
         panel_copied,
+        empty_presets,
         &strings,
         theme,
         cx,
@@ -373,6 +404,7 @@ pub fn mount(
         cx,
     );
     let tools_el = header::render_tools(&owner, target.clone(), instance_name, &buttons, theme, cx);
+    let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
     let drag_state = window.use_state(cx, |_, _| None::<(f32, f32, f32)>);
@@ -386,13 +418,15 @@ pub fn mount(
         &owner,
         target,
         has_document,
-        busy,
+        has_messages,
+        conversation_status.as_ref(),
         field,
+        popover_entity,
         buttons[2].clone(),
         pasted,
         composer_error,
-        picker_open,
         theme,
+        window,
         cx,
     );
 
@@ -485,6 +519,24 @@ pub fn mount(
                     .bg(theme.chrome)
                     .text_color(theme.text)
                     .on_action(move |_: &ClosePanel, window, cx| {
+                        let had_lightbox = cx
+                            .global::<Assistant>()
+                            .panels
+                            .get(&owner)
+                            .is_some_and(|p| p.expanded_image.is_some());
+                        if had_lightbox {
+                            composer::close_image_preview(&owner, cx);
+                            return;
+                        }
+                        let had_popover = cx
+                            .global::<Assistant>()
+                            .panels
+                            .get(&owner)
+                            .is_some_and(|p| p.popover.read(cx).is_open());
+                        if had_popover {
+                            picker::close_picker(&owner, true, window, cx);
+                            return;
+                        }
                         set_open(&owner, Some(&action_viewer), false, window, cx)
                     })
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
@@ -495,6 +547,7 @@ pub fn mount(
                     .child(messages)
                     .child(composer_el),
             )
+            .when_some(lightbox_el, |el, overlay| el.child(overlay))
             .into_any_element(),
         px(panel_width + 4.0),
     ))

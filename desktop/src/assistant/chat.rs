@@ -94,7 +94,7 @@ impl Notice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Message {
     pub role: Role,
     pub text: String,
@@ -106,29 +106,86 @@ pub struct Message {
     pub item_id: Option<String>,
     /// True once a completed message or subsequent tool/turn boundary seals this item.
     pub finalized: bool,
+    /// Completed Markdown blocks sealed once as immutable `Arc<str>` slices so
+    /// streaming deltas and repaints never recopy earlier paragraphs.
+    committed_blocks: Vec<Arc<str>>,
+    /// Byte offset in `text` already sealed into `committed_blocks`.
+    committed_len: usize,
+    /// Byte offset in `text` already scanned for line/fence boundaries.
+    scanned_len: usize,
+    /// Open fenced code block marker `(char, run_len)` if the active tail is fenced.
+    open_fence: Option<(char, usize)>,
+    /// Cached `Arc<str>` for the active streaming tail (invalidated only when `text` grows).
+    tail_cache: std::cell::OnceCell<Arc<str>>,
+    /// Cached `Arc<str>` for plain text (user messages), allocated at most once.
+    shared_cache: std::cell::OnceCell<Arc<str>>,
+}
+
+impl PartialEq for Message {
+    fn eq(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.text == other.text
+            && self.notice == other.notice
+            && self.images == other.images
+            && self.item_id == other.item_id
+            && self.finalized == other.finalized
+    }
+}
+
+fn fence_run(line: &str) -> Option<(char, usize, &str)> {
+    let stripped = line.strip_suffix('\r').unwrap_or(line);
+    let indent = stripped.bytes().take_while(|&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &stripped[indent..];
+    let marker = rest.chars().next().filter(|&c| c == '`' || c == '~')?;
+    let count = rest.bytes().take_while(|&b| b == marker as u8).count();
+    (count >= 3).then_some((marker, count, &rest[count..]))
 }
 
 impl Message {
     fn says(role: Role, text: String) -> Self {
-        Self {
+        let mut msg = Self {
             role,
             text,
             notice: None,
             images: Vec::new(),
             item_id: None,
             finalized: true,
+            committed_blocks: Vec::new(),
+            committed_len: 0,
+            scanned_len: 0,
+            open_fence: None,
+            tail_cache: std::cell::OnceCell::new(),
+            shared_cache: std::cell::OnceCell::new(),
+        };
+        if msg.role == Role::Assistant {
+            msg.finalize();
         }
+        msg
     }
 
-    fn streaming(item_id: Option<String>, text: String, finalized: bool) -> Self {
-        Self {
+    pub(crate) fn streaming(item_id: Option<String>, text: String, finalized: bool) -> Self {
+        let mut msg = Self {
             role: Role::Assistant,
-            text,
+            text: String::new(),
             notice: None,
             images: Vec::new(),
             item_id,
-            finalized,
+            finalized: false,
+            committed_blocks: Vec::new(),
+            committed_len: 0,
+            scanned_len: 0,
+            open_fence: None,
+            tail_cache: std::cell::OnceCell::new(),
+            shared_cache: std::cell::OnceCell::new(),
+        };
+        msg.append_delta(&text);
+        if finalized {
+            msg.finalize();
         }
+        msg
     }
 
     fn notice(notice: Notice) -> Self {
@@ -136,6 +193,109 @@ impl Message {
             notice: Some(notice.clone()),
             ..Self::says(Role::Notice, notice.english())
         }
+    }
+
+    /// Appends a streamed chunk in O(chunk.len()), sealing completed top-level
+    /// Markdown blocks once so rendering never recopies earlier paragraphs.
+    pub(crate) fn append_delta(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.text.push_str(delta);
+        self.tail_cache = std::cell::OnceCell::new();
+        self.shared_cache = std::cell::OnceCell::new();
+        self.scan_completed_blocks();
+    }
+
+    /// Replaces the text with the provider's finalized message without
+    /// discarding already-sealed blocks when the content is unchanged.
+    pub(crate) fn replace_finalized(&mut self, text: String) {
+        if self.text == text {
+            self.finalize();
+            return;
+        }
+        self.text = text;
+        self.committed_blocks.clear();
+        self.committed_len = 0;
+        self.scanned_len = 0;
+        self.open_fence = None;
+        self.tail_cache = std::cell::OnceCell::new();
+        self.shared_cache = std::cell::OnceCell::new();
+        self.scan_completed_blocks();
+        self.finalize();
+    }
+
+    /// Seals any remaining uncommitted tail once so subsequent renders perform
+    /// zero string copies.
+    pub(crate) fn finalize(&mut self) {
+        self.finalized = true;
+        if self.committed_len < self.text.len() {
+            let tail = self.text[self.committed_len..].trim_matches(['\r', '\n']);
+            if !tail.is_empty() {
+                self.committed_blocks.push(Arc::from(tail));
+            }
+            self.committed_len = self.text.len();
+            self.scanned_len = self.text.len();
+            self.open_fence = None;
+            self.tail_cache = std::cell::OnceCell::new();
+        }
+    }
+
+    fn scan_completed_blocks(&mut self) {
+        let bytes = self.text.as_bytes();
+        while let Some(rel_nl) = bytes[self.scanned_len..].iter().position(|&b| b == b'\n') {
+            let line_start = self.scanned_len;
+            let line_end = line_start + rel_nl;
+            let next_start = line_end + 1;
+            let line = &self.text[line_start..line_end];
+
+            if let Some((marker, count)) = self.open_fence {
+                if let Some((close_marker, close_count, after)) = fence_run(line)
+                    && close_marker == marker
+                    && close_count >= count
+                    && after.trim().is_empty()
+                {
+                    self.open_fence = None;
+                }
+            } else if let Some((marker, count, after)) = fence_run(line) {
+                if marker != '`' || !after.contains('`') {
+                    self.open_fence = Some((marker, count));
+                }
+            } else if line.trim().is_empty() {
+                let block = self.text[self.committed_len..line_start].trim_matches(['\r', '\n']);
+                if !block.is_empty() {
+                    self.committed_blocks.push(Arc::from(block));
+                }
+                self.committed_len = next_start;
+            }
+            self.scanned_len = next_start;
+        }
+    }
+
+    /// Immutable completed Markdown blocks sealed during streaming or finalization.
+    pub fn committed_blocks(&self) -> &[Arc<str>] {
+        &self.committed_blocks
+    }
+
+    /// The active uncommitted tail while streaming, cached per delta so
+    /// hover/resize repaints allocate nothing.
+    pub fn streaming_tail(&self) -> Option<Arc<str>> {
+        if self.committed_len >= self.text.len() {
+            return None;
+        }
+        let tail = self.text[self.committed_len..].trim_start_matches(['\r', '\n']);
+        if tail.is_empty() {
+            return None;
+        }
+        Some(Arc::clone(self.tail_cache.get_or_init(|| Arc::from(tail))))
+    }
+
+    /// Cached shared full text (used for plain user messages without per-frame cloning).
+    pub fn shared_text(&self) -> Arc<str> {
+        Arc::clone(
+            self.shared_cache
+                .get_or_init(|| Arc::from(self.text.as_str())),
+        )
     }
 }
 
@@ -602,7 +762,7 @@ impl Chats {
             }
             c.tool = None;
             for message in &mut c.messages {
-                message.finalized = true;
+                message.finalize();
             }
         };
         let provider = conversation.driver.label();
@@ -631,7 +791,7 @@ impl Chats {
                         }),
                     };
                 if let Some(existing) = target {
-                    existing.text.push_str(&text);
+                    existing.append_delta(&text);
                 } else {
                     conversation
                         .messages
@@ -649,8 +809,7 @@ impl Chats {
                         }),
                     };
                 if let Some(existing) = target {
-                    existing.text = text;
-                    existing.finalized = true;
+                    existing.replace_finalized(text);
                 } else {
                     conversation
                         .messages
@@ -661,7 +820,7 @@ impl Chats {
                 if let Some(last) = conversation.messages.last_mut()
                     && last.role == Role::Assistant
                 {
-                    last.finalized = true;
+                    last.finalize();
                 }
                 conversation.tool = Some(name.clone());
                 conversation.tool_history.push(name);

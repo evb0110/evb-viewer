@@ -96,8 +96,16 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
 
 #[test]
 fn presets_carry_electrons_workflows() {
-    for (_, _, prompt) in PRESETS {
+    use gpui::AssetSource;
+    for (_, _, icon, prompt) in PRESETS {
         assert!(workflow(prompt).len() > 900, "{prompt}");
+        assert!(
+            crate::ui::Assets
+                .load(icon)
+                .unwrap()
+                .is_some_and(|svg| svg.starts_with(b"<svg")),
+            "missing preset icon {icon}"
+        );
     }
     assert!(
         workflow("evb_rebuild_verified_bookmarks").starts_with("Build or correct PDF bookmarks")
@@ -590,4 +598,421 @@ fn control_focus_ring_does_not_shift_bounds(cx: &mut gpui::TestAppContext) {
             "focusing preset button shifted control {idx}: before={a:?} after={b:?}"
         );
     }
+}
+
+#[test]
+fn provider_initials_and_badge_match_stable() {
+    use super::provider_icon::{icon_path, instance_badge, instance_initials};
+    use crate::assistant::providers::{Driver, Instance};
+    use gpui::AssetSource;
+
+    for driver in Driver::ALL {
+        let path = icon_path(driver);
+        assert!(
+            crate::ui::Assets
+                .load(path)
+                .unwrap()
+                .is_some_and(|svg| svg.starts_with(b"<svg")),
+            "missing provider SVG {path}"
+        );
+    }
+    assert_eq!(instance_initials("Work Account"), "WA");
+    assert_eq!(instance_initials("PersonalCodex"), "PC");
+    assert_eq!(instance_initials("Alpha"), "AL");
+    assert_eq!(instance_initials("~/personal"), "PE");
+
+    let mk = |id: &str, driver: Driver, name: &str, enabled: bool| Instance {
+        id: id.into(),
+        driver,
+        display_name: name.into(),
+        enabled,
+        binary_path: None,
+        home_path: None,
+        launch_args: None,
+        launch_args_secret: false,
+        launch_args_blob: false,
+        environment: Vec::new(),
+        custom_models: Vec::new(),
+        hidden_models: Vec::new(),
+    };
+    let single = vec![
+        mk("codex", Driver::Codex, "Codex", true),
+        mk("claude", Driver::Claude, "Claude", true),
+    ];
+    assert_eq!(instance_badge(&single[0], &single), "");
+    assert_eq!(instance_badge(&single[1], &single), "");
+
+    let multi = vec![
+        mk("codex", Driver::Codex, "Codex", true),
+        mk("codex-work", Driver::Codex, "Codex · Work", true),
+    ];
+    assert_eq!(instance_badge(&multi[0], &multi), "CO");
+    assert_eq!(instance_badge(&multi[1], &multi), "WO");
+}
+
+#[test]
+fn model_search_ranking_and_jump_shortcuts_match_stable() {
+    use super::picker::{
+        PickerItem, model_jump_index, model_jump_label, model_picker_key, rank_model_search,
+    };
+    use crate::assistant::providers::{Driver, Instance};
+
+    let mk_inst = |id: &str, driver: Driver, name: &str| Instance {
+        id: id.into(),
+        driver,
+        display_name: name.into(),
+        enabled: true,
+        binary_path: None,
+        home_path: None,
+        launch_args: None,
+        launch_args_secret: false,
+        launch_args_blob: false,
+        environment: Vec::new(),
+        custom_models: Vec::new(),
+        hidden_models: Vec::new(),
+    };
+    let codex = mk_inst("codex", Driver::Codex, "Codex");
+    let claude = mk_inst("claude", Driver::Claude, "Claude");
+    let items = vec![
+        PickerItem {
+            key: model_picker_key("codex", "gpt-6-luna"),
+            instance: codex.clone(),
+            model: models::Model {
+                id: "gpt-6-luna".into(),
+                label: "GPT-6-Luna".into(),
+                ..Default::default()
+            },
+            is_favorite: false,
+            badge: String::new(),
+        },
+        PickerItem {
+            key: model_picker_key("codex", "gpt-6-astra"),
+            instance: codex,
+            model: models::Model {
+                id: "gpt-6-astra".into(),
+                label: "GPT-6-Astra".into(),
+                ..Default::default()
+            },
+            is_favorite: true,
+            badge: String::new(),
+        },
+        PickerItem {
+            key: model_picker_key("claude", "claude-opus-5-6"),
+            instance: claude,
+            model: models::Model {
+                id: "claude-opus-5-6".into(),
+                label: "Claude Opus 5.6".into(),
+                ..Default::default()
+            },
+            is_favorite: false,
+            badge: String::new(),
+        },
+    ];
+
+    // Exact match beats favorite boost.
+    let exact = rank_model_search(&items, "GPT-6-Luna");
+    assert_eq!(exact[0].model.id, "gpt-6-luna");
+
+    // Prefix match favors favorite over non-favorite.
+    let prefix = rank_model_search(&items, "gpt-6");
+    assert_eq!(prefix[0].model.id, "gpt-6-astra");
+    assert_eq!(prefix[1].model.id, "gpt-6-luna");
+
+    // Cross-provider search matches provider + model tokens.
+    let cross = rank_model_search(&items, "claude opus");
+    assert_eq!(cross.len(), 1);
+    assert_eq!(cross[0].model.id, "claude-opus-5-6");
+
+    // Fuzzy subsequence matches >= 3 char tokens.
+    let fuzzy = rank_model_search(&items, "ast");
+    assert_eq!(fuzzy[0].model.id, "gpt-6-astra");
+
+    // Jump shortcut labels cover rows 0..=8 only.
+    assert!(model_jump_label(0).is_some());
+    assert!(model_jump_label(8).is_some());
+    assert!(model_jump_label(9).is_none());
+    let key = if cfg!(target_os = "macos") {
+        gpui::Keystroke::parse("cmd-3").unwrap()
+    } else {
+        gpui::Keystroke::parse("ctrl-3").unwrap()
+    };
+    assert_eq!(model_jump_index(&key), Some(2));
+    assert_eq!(
+        model_jump_index(&gpui::Keystroke::parse("alt-3").unwrap()),
+        None
+    );
+}
+
+#[test]
+fn streaming_message_seals_committed_blocks_without_copying_prior_paragraphs() {
+    use crate::assistant::chat::Message;
+    use std::sync::Arc;
+
+    let mut msg = Message::streaming(Some("item-1".into()), "First paragraph.".into(), false);
+    assert!(msg.committed_blocks().is_empty());
+    assert_eq!(msg.streaming_tail().as_deref(), Some("First paragraph."));
+
+    // Blank line seals paragraph 1 into an immutable Arc<str>.
+    msg.append_delta("\n\nSecond ");
+    assert_eq!(msg.committed_blocks().len(), 1);
+    assert_eq!(&*msg.committed_blocks()[0], "First paragraph.");
+    let first_block = Arc::clone(&msg.committed_blocks()[0]);
+
+    // Subsequent chunks in paragraph 2 and inside a fenced code block containing a blank line
+    // must NOT copy or reallocate paragraph 1, and must NOT split the open fence.
+    msg.append_delta("paragraph.\n\n```rust\nfn main() {\n\n    println!(\"hi\");\n}\n```\n\nTail");
+    assert!(
+        Arc::ptr_eq(&first_block, &msg.committed_blocks()[0]),
+        "streaming later chunks must never copy earlier committed blocks"
+    );
+    assert_eq!(msg.committed_blocks().len(), 3);
+    assert_eq!(&*msg.committed_blocks()[1], "Second paragraph.");
+    assert!(msg.committed_blocks()[2].contains("fn main()"));
+    assert!(msg.committed_blocks()[2].contains("println!"));
+    assert_eq!(msg.streaming_tail().as_deref(), Some("Tail"));
+
+    // Finalizing with identical text preserves every already-sealed block pointer.
+    let full = msg.text.clone();
+    msg.replace_finalized(full);
+    assert!(msg.finalized);
+    assert!(Arc::ptr_eq(&first_block, &msg.committed_blocks()[0]));
+    assert_eq!(msg.committed_blocks().len(), 4);
+    assert_eq!(&*msg.committed_blocks()[3], "Tail");
+    assert!(msg.streaming_tail().is_none());
+}
+
+#[gpui::test]
+fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::{
+        composer::{close_image_preview, open_image_preview, step_image_preview},
+        picker::{close_picker, open_picker, pick_model},
+    };
+    use crate::assistant::{
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = crate::viewport::Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let viewer_options = options.clone();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        crate::ui::install(cx);
+        let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        crate::workspace::session::install(None, None, recent, options, (1100., 760.), cx);
+        runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![
+            Instance {
+                id: "codex".into(),
+                driver: Driver::Codex,
+                display_name: "Codex".into(),
+                enabled: true,
+                binary_path: None,
+                home_path: None,
+                launch_args: None,
+                launch_args_secret: false,
+                launch_args_blob: false,
+                environment: Vec::new(),
+                custom_models: Vec::new(),
+                hidden_models: Vec::new(),
+            },
+            Instance {
+                id: "claude".into(),
+                driver: Driver::Claude,
+                display_name: "Claude".into(),
+                enabled: true,
+                binary_path: None,
+                home_path: None,
+                launch_args: None,
+                launch_args_secret: false,
+                launch_args_blob: false,
+                environment: Vec::new(),
+                custom_models: Vec::new(),
+                hidden_models: Vec::new(),
+            },
+        ]);
+        assistant.selected = Some("codex".into());
+        assistant.catalogs.insert(
+            "codex".into(),
+            Catalog::Ready(vec![
+                models::Model {
+                    id: "gpt-6-astra".into(),
+                    label: "GPT-6-Astra".into(),
+                    is_default: true,
+                    efforts: Some(vec![
+                        models::Effort {
+                            id: "low".into(),
+                            label: "Low".into(),
+                            is_default: false,
+                        },
+                        models::Effort {
+                            id: "medium".into(),
+                            label: "Medium".into(),
+                            is_default: true,
+                        },
+                        models::Effort {
+                            id: "high".into(),
+                            label: "High".into(),
+                            is_default: false,
+                        },
+                    ]),
+                    default_effort: Some("medium".into()),
+                    tiers: vec!["priority".into()],
+                    ..Default::default()
+                },
+                models::Model {
+                    id: "gpt-5-legacy".into(),
+                    label: "GPT-5-Legacy".into(),
+                    is_legacy: true,
+                    ..Default::default()
+                },
+            ]),
+        );
+        assistant.catalogs.insert(
+            "claude".into(),
+            Catalog::Ready(vec![models::Model {
+                id: "claude-opus-5-6".into(),
+                label: "Claude Opus 5.6".into(),
+                is_default: true,
+                efforts: Some(vec![models::Effort {
+                    id: "high".into(),
+                    label: "High".into(),
+                    is_default: true,
+                }]),
+                default_effort: Some("high".into()),
+                tiers: vec!["fast".into()],
+                ..Default::default()
+            }]),
+        );
+    });
+
+    struct PickerHost {
+        viewer: Entity<Viewer>,
+    }
+    impl gpui::Render for PickerHost {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let mounted = mount(
+                Some("tab-picker".into()),
+                Some(self.viewer.clone()),
+                window,
+                cx,
+            );
+            div()
+                .size_full()
+                .flex()
+                .justify_end()
+                .when_some(mounted, |d, (el, _)| d.child(el))
+        }
+    }
+
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let viewer = cx.new(|cx| {
+            Viewer::tab(
+                viewer_options,
+                crate::viewport::TabSeed {
+                    tab_id: Some("tab-picker".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        PickerHost { viewer }
+    });
+
+    let owner = DocumentTab {
+        tab: "tab-picker".into(),
+        document: None,
+    };
+
+    visual.update(|window, cx| {
+        ensure(&owner, cx);
+        set_open(&owner, None, true, window, cx);
+        window.draw(cx).clear(cx);
+
+        // Open picker via shared ui::Popover: popover stays open after frame draw.
+        open_picker(&owner, window, cx);
+        window.draw(cx).clear(cx);
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .popover
+                .read(cx)
+                .is_open()
+        );
+
+        // Picking a model on another provider switches instance, resolves effort, and keeps picker open.
+        pick_model(&owner, "claude", "claude-opus-5-6", true, window, cx);
+        window.draw(cx).clear(cx);
+        assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("claude"));
+        assert_eq!(
+            runtime::choice_for(&owner, "claude", cx).model.as_deref(),
+            Some("claude-opus-5-6")
+        );
+        assert_eq!(
+            runtime::choice_for(&owner, "claude", cx).effort.as_deref(),
+            Some("high")
+        );
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .popover
+                .read(cx)
+                .is_open()
+        );
+
+        close_picker(&owner, true, window, cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .popover
+                .read(cx)
+                .is_open()
+        );
+
+        // Image lightbox opens, steps circularly across multiple attachments, and closes cleanly.
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let clip =
+            gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
+        cx.write_to_clipboard(clip.clone());
+        assert!(paste_image(&owner, cx));
+        cx.write_to_clipboard(clip);
+        assert!(paste_image(&owner, cx));
+        open_image_preview(&owner, 0, cx);
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner].expanded_image,
+            Some(0)
+        );
+        window.draw(cx).clear(cx);
+        step_image_preview(&owner, 1, cx);
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner].expanded_image,
+            Some(1)
+        );
+        step_image_preview(&owner, 1, cx);
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner].expanded_image,
+            Some(0)
+        );
+        close_image_preview(&owner, cx);
+        assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
+    });
 }

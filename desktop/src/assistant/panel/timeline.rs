@@ -2,12 +2,13 @@
 use super::{secret_control, text};
 use crate::{
     assistant::{
-        chat::{Conversation, DocumentTab, Role, Status},
+        chat::{Conversation, DocumentTab, Key, Message, Role, Status},
         runtime::{Assistant, CopiedTarget},
     },
     shell::{catalog::Strings, theme::Theme},
 };
 use gpui::{AnyElement, App, Role as A11y, ScrollHandle, SharedString, div, prelude::*};
+use std::sync::Arc;
 
 pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) -> String {
     if matches!(status, Status::Stopping) {
@@ -36,7 +37,18 @@ pub(super) fn copy_transcript_text(
 pub(super) fn render_markdown(
     owner: &DocumentTab,
     message_index: usize,
-    body: &str,
+    body: impl Into<SharedString>,
+    copied: Option<CopiedTarget>,
+    cx: &App,
+) -> AnyElement {
+    render_markdown_block(owner, message_index, 0, body.into(), copied, cx)
+}
+
+fn render_markdown_block(
+    owner: &DocumentTab,
+    message_index: usize,
+    block_index: usize,
+    body: SharedString,
     copied: Option<CopiedTarget>,
     cx: &App,
 ) -> AnyElement {
@@ -58,8 +70,11 @@ pub(super) fn render_markdown(
         copied_code: text(cx, "assistant.copyMessageCopied").into(),
     };
     crate::ui::markdown(
-        ("assistant-markdown", message_index),
-        body.to_owned(),
+        (
+            "assistant-markdown",
+            message_index.wrapping_mul(1024).wrapping_add(block_index),
+        ),
+        body,
         labels,
         copied_block,
         Some(on_copy),
@@ -68,14 +83,89 @@ pub(super) fn render_markdown(
     .into_any_element()
 }
 
+/// Renders an assistant message using its sealed `Arc<str>` blocks + active tail
+/// so streamed deltas and repaints never copy earlier paragraphs.
+fn render_assistant_message(
+    owner: &DocumentTab,
+    message_index: usize,
+    message: &Message,
+    copied: Option<CopiedTarget>,
+    cx: &App,
+) -> AnyElement {
+    let committed = message.committed_blocks();
+    let tail = message.streaming_tail();
+    let total = committed.len() + usize::from(tail.is_some());
+    if total <= 1 {
+        let slice = committed
+            .first()
+            .cloned()
+            .or(tail)
+            .unwrap_or_else(|| Arc::from(""));
+        return render_markdown_block(
+            owner,
+            message_index,
+            0,
+            SharedString::from(slice),
+            copied,
+            cx,
+        );
+    }
+    let mut stack = div().flex().flex_col().gap_1().min_w_0();
+    for (block_idx, block) in committed.iter().enumerate() {
+        stack = stack.child(render_markdown_block(
+            owner,
+            message_index,
+            block_idx,
+            SharedString::from(Arc::clone(block)),
+            copied,
+            cx,
+        ));
+    }
+    if let Some(tail) = tail {
+        stack = stack.child(render_markdown_block(
+            owner,
+            message_index,
+            committed.len(),
+            SharedString::from(tail),
+            copied,
+            cx,
+        ));
+    }
+    stack.into_any_element()
+}
+
+fn copy_message_by_index(owner: &DocumentTab, key: Option<Key>, index: usize, cx: &mut App) {
+    let content = key
+        .as_ref()
+        .and_then(|key| cx.global::<Assistant>().chats.as_ref()?.get(key))
+        .and_then(|chat| chat.messages.get(index))
+        .map(|msg| {
+            msg.notice.as_ref().map_or_else(
+                || msg.text.clone(),
+                |notice| {
+                    notice.render(
+                        &cx.global::<crate::shell::settings::Settings>()
+                            .active
+                            .strings,
+                    )
+                },
+            )
+        });
+    if let Some(content) = content {
+        copy_transcript_text(owner, CopiedTarget::Message(index), content, cx);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_timeline(
     owner: &DocumentTab,
+    key: Option<&Key>,
     has_document: bool,
     file_name: Option<&str>,
     conversation: Option<&Conversation>,
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
+    empty_presets: Option<AnyElement>,
     strings: &Strings,
     theme: Theme,
     cx: &App,
@@ -108,20 +198,31 @@ pub(super) fn render_timeline(
                     text(cx, "assistant.emptyWorkspaceDescription"),
                 )
             };
-            messages = messages
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(body),
-                );
+            messages = messages.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .py_6()
+                    .px_2()
+                    .text_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(body),
+                    )
+                    .when_some(empty_presets, |el, presets| el.child(presets)),
+            );
         }
         Some(conversation) => {
             for (index, message) in conversation.messages.iter().enumerate() {
@@ -130,23 +231,31 @@ pub(super) fn render_timeline(
                     Role::Assistant => (text(cx, "assistant.roleAssistant"), theme.text),
                     Role::Notice => (String::new(), theme.warning),
                 };
-                let body = message
-                    .notice
-                    .as_ref()
-                    .map_or_else(|| message.text.clone(), |n| n.render(strings));
+                let notice_body = message.notice.as_ref().map(|n| n.render(strings));
+                let has_text = notice_body
+                    .as_deref()
+                    .map_or_else(|| !message.text.trim().is_empty(), |t| !t.trim().is_empty());
                 let images = message.images.join(", ");
-                let mut spoken = if who.is_empty() {
-                    body.clone()
+                // Avoid copying the entire streaming answer into an accessibility string on every delta.
+                let spoken: SharedString = if !message.finalized && message.role == Role::Assistant
+                {
+                    SharedString::from(who.clone())
                 } else {
-                    format!("{who}: {body}")
+                    let body_ref = notice_body.as_deref().unwrap_or(&message.text);
+                    let mut label = if who.is_empty() {
+                        body_ref.to_owned()
+                    } else {
+                        format!("{who}: {body_ref}")
+                    };
+                    if !images.is_empty() {
+                        label = format!(
+                            "{label} · {}: {images}",
+                            text(cx, "assistant.imageAttachments")
+                        );
+                    }
+                    SharedString::from(label)
                 };
-                if !images.is_empty() {
-                    spoken = format!(
-                        "{spoken} · {}: {images}",
-                        text(cx, "assistant.imageAttachments")
-                    );
-                }
-                let can_copy = !matches!(message.role, Role::Notice) && !body.trim().is_empty();
+                let can_copy = !matches!(message.role, Role::Notice) && has_text;
                 let is_copied = panel_copied == Some(CopiedTarget::Message(index));
                 let copy_label = if is_copied {
                     text(cx, "assistant.copyMessageCopied")
@@ -154,22 +263,26 @@ pub(super) fn render_timeline(
                     text(cx, "assistant.copyMessage")
                 };
                 let copy_owner = owner.clone();
-                let copy_body = body.clone();
+                let copy_key = key.cloned();
                 let rendered_body = if message.role == Role::Assistant {
-                    render_markdown(owner, index, &body, panel_copied, cx)
+                    render_assistant_message(owner, index, message, panel_copied, cx)
                 } else {
+                    let shared: SharedString = match notice_body {
+                        Some(rendered) => SharedString::from(rendered),
+                        None => SharedString::from(message.shared_text()),
+                    };
                     div()
                         .text_sm()
                         .text_color(color)
                         .whitespace_normal()
-                        .child(body)
+                        .child(shared)
                         .into_any_element()
                 };
                 messages = messages.child(
                     div()
                         .id(("assistant-message", index))
                         .role(A11y::ListItem)
-                        .aria_label(SharedString::from(spoken))
+                        .aria_label(spoken)
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -187,10 +300,10 @@ pub(super) fn render_timeline(
                                             copy_label.clone(),
                                             theme,
                                             move |_, cx| {
-                                                copy_transcript_text(
+                                                copy_message_by_index(
                                                     &copy_owner,
-                                                    CopiedTarget::Message(index),
-                                                    copy_body.clone(),
+                                                    copy_key.clone(),
+                                                    index,
                                                     cx,
                                                 );
                                             },

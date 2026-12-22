@@ -43,8 +43,14 @@ pub struct Panel {
     pub images: Vec<super::panel::Pasted>,
     /// The composer's last refusal, shown until the next change.
     pub error: Option<String>,
-    /// Whether the model choice is unfolded.
-    pub picker: bool,
+    /// Shared anchored popover owning the model picker's open/focus state.
+    pub popover: Entity<crate::ui::Popover>,
+    /// Single-line search input inside the model picker.
+    pub picker_search: Entity<Field>,
+    /// Tab, highlight, and legacy-expansion state inside the model picker.
+    pub picker_state: super::panel::PickerState,
+    /// Index into `images` when the full-window image lightbox is open.
+    pub expanded_image: Option<usize>,
     /// The provider instance this tab shows; `None` follows the default.
     pub instance: Option<String>,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
@@ -587,7 +593,7 @@ pub fn trace(cx: &App) {
         .iter()
         .filter(|(_, p)| p.open)
         .map(|(owner, p)| serde_json::json!({"tab": owner.tab, "images": p.images.iter().map(|i| &i.attachment.name).collect::<Vec<_>>(),
-            "error": p.error.is_some(), "picker": p.picker}))
+            "error": p.error.is_some(), "picker": p.popover.read(cx).is_open()}))
         .collect();
     crate::workspace::session::log(
         serde_json::json!({"event": "assistant", "conversations": conversations, "catalogs": catalogs,
@@ -909,6 +915,19 @@ pub fn probe(instance: &Instance, cx: &mut App) {
         }));
     });
     trace(cx);
+}
+
+/// Probes every enabled provider instance whose catalog is not yet ready or checking.
+pub fn probe_enabled(cx: &mut App) {
+    let enabled: Vec<Instance> = cx
+        .global::<Assistant>()
+        .instances
+        .as_ref()
+        .map(|all| all.iter().filter(|i| i.enabled).cloned().collect())
+        .unwrap_or_default();
+    for instance in enabled {
+        probe(&instance, cx);
+    }
 }
 
 fn environment(assistant: &Assistant, profile: PathBuf) -> Arc<Environment> {

@@ -1,40 +1,50 @@
-//! Composer input, presets, pasted image attachments, and send/stop dispatch.
-use super::{
-    Pasted, SendMessage, Target, control, focus_composer, key_of, picker, secret_control,
-    selected_instance, text,
-};
+//! Composer input, preset chips, pasted image attachments + lightbox, and
+//! send/stop dispatch matching Stable's `AssistantComposer.vue` and
+//! `AgentAssistantPanel.vue`.
+use super::{Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, text};
 use crate::{
     assistant::{
         attachments,
-        chat::{DocumentTab, Outgoing},
+        chat::{DocumentTab, Outgoing, Status},
         mcp,
         runtime::{self, Assistant},
     },
     field::Field,
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{Popover, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Role as A11y, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    Role as A11y, SharedString, Window, deferred, div, prelude::*, px, rgba, svg,
 };
 use std::rc::Rc;
+
+const THUMBNAIL_SIZE: f32 = 64.0;
+const LIGHTBOX_PRIORITY: usize = 150;
 
 /// Electron's presets (`assistantPresets.ts`) and the MCP prompt carrying
 /// each one's workflow: the captured `promptTexts` are byte-identical to
 /// `resolveAssistantPresetInstructions` at the pin.
-pub(super) const PRESETS: [(&str, &str, &str); 3] = [
+pub(super) const PRESETS: [(&str, &str, &str, &str); 3] = [
     (
         "add-bookmarks",
         "assistant.presetAddBookmarks",
+        "ph:bookmark",
         "evb_rebuild_verified_bookmarks",
     ),
     (
         "number-pages",
         "assistant.presetNumberPages",
+        "ph:hash",
         "evb_number_pages_from_printed_pages",
     ),
     (
         "check-ocr-readiness",
         "assistant.presetCheckOcr",
+        "ph:text-aa",
         "evb_check_document_prep",
     ),
 ];
@@ -48,10 +58,10 @@ pub(super) fn workflow(prompt: &str) -> &'static str {
 }
 
 /// Content width inside the composer field for a panel of `panel_width` px:
-/// subtracts the panel border, two 8 px composer insets, and the field's own
-/// 6 px horizontal padding.
+/// subtracts the panel border (1 px), composer outer horizontal margins (24 px),
+/// composer card borders (2 px), and inner input horizontal padding (24 px).
 pub(super) fn composer_field_width(panel_width: f32) -> f32 {
-    (panel_width - 1. - 16. - 12.).max(1.)
+    (panel_width - 1. - 24. - 2. - 24.).max(1.)
 }
 
 pub(super) fn sync_composer_width(field: &Entity<Field>, panel_width: f32, cx: &mut App) {
@@ -115,7 +125,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
     if message.is_empty() && images.is_empty() {
         return;
     }
-    let Some(instance) = selected_instance(&target.owner, cx) else {
+    let Some(instance) = selected_instance(&target.owner, cx).filter(|i| i.enabled) else {
         return;
     };
     let outgoing = Outgoing {
@@ -128,6 +138,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         field.update(cx, |field, cx| field.clear_text(cx));
         if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
             panel.images.clear();
+            panel.expanded_image = None;
             panel.error = None;
         }
         runtime::trace(cx);
@@ -144,7 +155,7 @@ pub(super) fn send_preset(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(instance) = selected_instance(&target.owner, cx) else {
+    let Some(instance) = selected_instance(&target.owner, cx).filter(|i| i.enabled) else {
         return;
     };
     let outgoing = Outgoing {
@@ -212,10 +223,43 @@ pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
 pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx: &mut App) {
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
         panel.images.retain(|i| i.attachment.id != id);
+        if let Some(idx) = panel.expanded_image
+            && idx >= panel.images.len()
+        {
+            panel.expanded_image = panel.images.len().checked_sub(1);
+        }
         panel.error = None;
     }
     focus_composer(owner, window, cx);
     runtime::trace(cx);
+    cx.refresh_windows();
+}
+
+pub(super) fn open_image_preview(owner: &DocumentTab, index: usize, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
+        && index < panel.images.len()
+    {
+        panel.expanded_image = Some(index);
+    }
+    cx.refresh_windows();
+}
+
+pub(super) fn close_image_preview(owner: &DocumentTab, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.expanded_image = None;
+    }
+    cx.refresh_windows();
+}
+
+pub(super) fn step_image_preview(owner: &DocumentTab, step: isize, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
+        && let Some(current) = panel.expanded_image
+        && !panel.images.is_empty()
+    {
+        let len = panel.images.len() as isize;
+        let next = (current as isize + step).rem_euclid(len) as usize;
+        panel.expanded_image = Some(next);
+    }
     cx.refresh_windows();
 }
 
@@ -229,156 +273,390 @@ pub(super) fn stop(target: &Target, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Renders Stable's compact outline preset icon chips (`Add bookmarks`,
+/// `Number pages`, `Check OCR readiness`).
+pub(super) fn render_presets(
+    target: Rc<Target>,
+    disabled: bool,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let mut row = div()
+        .id("assistant-presets")
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(tokens::SPACE_SM));
+    for (index, (_, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
+        let label = text(cx, label_key);
+        let preset_target = target.clone();
+        let key_target = target.clone();
+        let sent = label.clone();
+        let key_sent = label.clone();
+        let prompt = *prompt;
+        row = row.child(
+            div()
+                .id(("assistant-preset", index))
+                .role(A11y::Button)
+                .aria_label(SharedString::from(label.clone()))
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM))
+                .px(px(tokens::SPACE_3XL))
+                .py(px(tokens::SPACE_SM))
+                .rounded(px(tokens::RADIUS_SM))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.chrome)
+                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                .text_color(theme.text)
+                .when(disabled, |el| {
+                    el.opacity(tokens::OPACITY_DISABLED).cursor_default()
+                })
+                .when(!disabled, |el| {
+                    el.keyboard_control(theme)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.hover))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            send_preset(&preset_target, sent.clone(), prompt, window, cx);
+                        })
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                send_preset(&key_target, key_sent.clone(), prompt, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                })
+                .child(
+                    svg()
+                        .path(*icon)
+                        .size(px(tokens::ICON_SIZE_XS))
+                        .flex_none()
+                        .text_color(theme.muted),
+                )
+                .child(label),
+        );
+    }
+    row.into_any_element()
+}
+
+fn provider_disabled_reason(owner: &DocumentTab, has_document: bool, cx: &App) -> Option<String> {
+    if !has_document {
+        return Some(text(cx, "assistant.noDocumentDescription"));
+    }
+    let Some(instance) = selected_instance(owner, cx) else {
+        return Some(text(cx, "assistant.instanceMissing"));
+    };
+    if !instance.enabled {
+        return Some(text(cx, "assistant.instanceDisabled"));
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_composer(
     owner: &DocumentTab,
     target: Rc<Target>,
     has_document: bool,
-    busy: bool,
+    has_messages: bool,
+    status: Option<&Status>,
     field: Entity<Field>,
+    popover_entity: Entity<Popover>,
     action_focus: FocusHandle,
     pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)>,
     composer_error: Option<String>,
-    picker_open: bool,
     theme: Theme,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
-    let act_target = target.clone();
-    let draft_empty = field.read(cx).entry().is_none_or(|t| t.trim().is_empty());
+    let dark = cx.global::<Settings>().active.dark;
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
+
+    let busy = status
+        .is_some_and(|s| matches!(s, Status::Starting | Status::Streaming | Status::Stopping));
+    let stopping = status.is_some_and(|s| matches!(s, Status::Stopping));
+
+    let field_read = field.read(cx);
+    let draft_empty = field_read.entry().is_none_or(|t| t.trim().is_empty());
+    let field_empty = field_read.text().is_empty() && !field_read.is_composing();
+    let field_focused = field_read.focus_handle(cx).is_focused(window);
+    let field_focus_handle = field_read.focus_handle(cx);
+
+    let provider_reason = provider_disabled_reason(owner, has_document, cx);
+    let send_disabled_reason = provider_reason
+        .clone()
+        .or_else(|| (draft_empty && pasted.is_empty()).then(|| text(cx, "assistant.emptyDraft")));
+
     // While a turn runs, an empty composer stops it and a draft steers it.
-    let action = if busy && draft_empty && pasted.is_empty() {
-        control(
-            "assistant-stop",
-            text(cx, "assistant.stop"),
-            &action_focus,
-            theme,
-            div()
-                .text_sm()
-                .child(text(cx, "assistant.stop"))
-                .into_any_element(),
-            move |_, cx| stop(&act_target, cx),
-        )
+    let show_stop = busy && draft_empty && pasted.is_empty();
+    let action_disabled = if show_stop {
+        stopping
     } else {
-        let key = if busy {
-            "assistant.sendSteer"
-        } else {
-            "assistant.send"
-        };
-        control(
-            "assistant-send",
-            text(cx, key),
-            &action_focus,
-            theme,
-            div().text_sm().child(text(cx, key)).into_any_element(),
-            move |window, cx| send(&act_target, window, cx),
-        )
+        send_disabled_reason.is_some()
     };
+    let action_icon = if show_stop { "ph:stop" } else { "ph:arrow-up" };
+    let action_label = if show_stop {
+        text(cx, "assistant.stop")
+    } else {
+        send_disabled_reason.clone().unwrap_or_else(|| {
+            text(
+                cx,
+                if busy {
+                    "assistant.sendSteer"
+                } else {
+                    "assistant.send"
+                },
+            )
+        })
+    };
+    let action_bg = if show_stop {
+        theme.error
+    } else {
+        theme.primary
+    };
+
+    let act_target = target.clone();
+    let key_target = target.clone();
+    let action_button = div()
+        .id(if show_stop {
+            "assistant-stop"
+        } else {
+            "assistant-send"
+        })
+        .debug_selector(move || {
+            if show_stop {
+                "assistant-stop".to_owned()
+            } else {
+                "assistant-send".to_owned()
+            }
+        })
+        .role(A11y::Button)
+        .aria_label(SharedString::from(action_label.clone()))
+        .track_focus(&action_focus)
+        .flex_none()
+        .size(px(tokens::CONTROL_HEIGHT_SM))
+        .rounded(px(tokens::RADIUS_FULL))
+        .bg(action_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(action_disabled, |el| {
+            el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                .cursor_default()
+        })
+        .when(!action_disabled, |el| {
+            el.keyboard_control(theme)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    if show_stop {
+                        stop(&act_target, cx);
+                    } else {
+                        send(&act_target, window, cx);
+                    }
+                })
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        if show_stop {
+                            stop(&key_target, cx);
+                        } else {
+                            send(&key_target, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+        })
+        .child(
+            svg()
+                .path(action_icon)
+                .size(px(tokens::ICON_SIZE_MD))
+                .text_color(primary_fg),
+        )
+        .app_tooltip(SharedString::from(action_label), "");
+
     let placeholder = if has_document {
         text(cx, "assistant.documentPlaceholder")
     } else {
         text(cx, "assistant.workspacePlaceholder")
     };
-    let send_target = target.clone();
-    let paste_owner = owner.clone();
-    let mut chips = div()
+
+    let mut thumbs = div()
         .id("assistant-images")
         .role(A11y::List)
         .aria_label(SharedString::from(text(cx, "assistant.imageAttachments")))
         .flex()
         .flex_wrap()
-        .gap_1();
+        .gap(px(tokens::SPACE_3XL))
+        .px(px(tokens::SPACE_12XL))
+        .pt(px(tokens::SPACE_9XL));
+
     for (index, (id, name, thumb)) in pasted.iter().cloned().enumerate() {
+        let preview_owner = owner.clone();
+        let preview_key_owner = owner.clone();
         let remove_owner = owner.clone();
-        chips = chips.child(
+        let remove_key_owner = owner.clone();
+        let preview_label = text(cx, "assistant.previewImage").replace("{name}", &name);
+        let remove_label = text(cx, "assistant.removeImageAttachment").replace("{name}", &name);
+        thumbs = thumbs.child(
             div()
                 .id(("assistant-image", index))
                 .role(A11y::ListItem)
-                .aria_label(SharedString::from(name.clone()))
-                .flex()
-                .items_center()
-                .gap_1()
-                .p_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
+                .relative()
+                .size(px(THUMBNAIL_SIZE))
                 .child(
-                    gpui::img(thumb)
-                        .size(px(32.))
-                        .object_fit(gpui::ObjectFit::Cover),
+                    div()
+                        .id(("assistant-image-preview", index))
+                        .role(A11y::Button)
+                        .aria_label(SharedString::from(preview_label.clone()))
+                        .keyboard_control(theme)
+                        .size(px(THUMBNAIL_SIZE))
+                        .rounded(px(tokens::RADIUS_2XL))
+                        .border_1()
+                        .border_color(theme.border)
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            open_image_preview(&preview_owner, index, cx);
+                        })
+                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                open_image_preview(&preview_key_owner, index, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                        .child(
+                            gpui::img(thumb)
+                                .size(px(THUMBNAIL_SIZE))
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
+                        .app_tooltip(SharedString::from(preview_label), ""),
                 )
-                .child(div().text_xs().child(name.clone()))
-                .child(secret_control(
-                    ("assistant-image-remove", index),
-                    text(cx, "assistant.removeImageAttachment").replace("{name}", &name),
-                    theme,
-                    move |window, cx| remove_image(&remove_owner, id, window, cx),
-                    "✕".into(),
-                )),
+                .child(
+                    div()
+                        .id(("assistant-image-remove", index))
+                        .role(A11y::Button)
+                        .aria_label(SharedString::from(remove_label.clone()))
+                        .keyboard_control(theme)
+                        .absolute()
+                        .top(px(-4.0))
+                        .right(px(-4.0))
+                        .size(px(20.0))
+                        .rounded(px(tokens::RADIUS_FULL))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.chrome)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            remove_image(&remove_owner, id, window, cx);
+                        })
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                remove_image(&remove_key_owner, id, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                        .child(svg().path("ph:x").size(px(12.0)).text_color(theme.text))
+                        .app_tooltip(SharedString::from(remove_label), ""),
+                ),
         );
     }
-    let mut presets = div().flex().flex_wrap().gap_1();
-    for (index, (_, label, prompt)) in PRESETS.iter().enumerate() {
-        let label = text(cx, label);
-        let preset_target = target.clone();
-        let sent = label.clone();
-        presets = presets.child(secret_control(
-            ("assistant-preset", index),
-            label.clone(),
-            theme,
-            move |window, cx| send_preset(&preset_target, sent.clone(), prompt, window, cx),
-            label,
-        ));
-    }
-    let picker_owner = owner.clone();
-    let summary = picker::model_summary(owner, cx);
-    let model_button = secret_control(
-        ("assistant-model-choice", 0),
-        format!("{}: {summary}", text(cx, "assistant.model")),
-        theme,
-        move |_, cx| picker::toggle_picker(&picker_owner, cx),
-        summary,
-    );
-    div()
+
+    let picker_control = picker::render_picker_control(owner, &popover_entity, theme, window, cx);
+    let send_target = target.clone();
+    let paste_owner = owner.clone();
+    let presets_el = (has_document && has_messages)
+        .then(|| render_presets(target, provider_reason.is_some(), theme, cx));
+
+    let composer_card = div()
         .id("assistant-composer")
         .key_context("AssistantComposer")
-        .aria_label(SharedString::from(placeholder))
-        .border_t_1()
-        .border_color(theme.border)
-        .p_2()
+        .aria_label(SharedString::from(placeholder.clone()))
+        .flex_none()
+        .min_w_0()
+        .mt(px(tokens::SPACE_3XL))
+        .mx(px(tokens::SPACE_9XL))
+        .mb(px(tokens::SPACE_9XL))
+        .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
+        .border_1()
+        .border_color(if field_focused {
+            theme.primary
+        } else {
+            theme.border
+        })
+        .bg(theme.elevated)
         .flex()
         .flex_col()
-        .gap_1()
-        .when(has_document, |d| d.child(presets))
-        .when(!pasted.is_empty(), |d| d.child(chips))
-        .when(has_document, |d| d.child(field))
+        .when(!pasted.is_empty(), |d| d.child(thumbs))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .px(px(tokens::SPACE_9XL))
+                .py(px(tokens::SPACE_12XL))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.focus(&field_focus_handle, cx);
+                })
+                .when(field_empty, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .px(px(tokens::SPACE_9XL))
+                            .py(px(tokens::SPACE_12XL))
+                            .overflow_hidden()
+                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .line_height(px(
+                                (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round()
+                            ))
+                            .text_color(theme.dimmed)
+                            .child(placeholder),
+                    )
+                })
+                .child(field),
+        )
         .when_some(composer_error, |d, error| {
             d.child(
                 div()
                     .id("assistant-composer-error")
                     .role(A11y::Alert)
                     .aria_label(SharedString::from(error.clone()))
-                    .text_xs()
-                    .text_color(theme.warning)
+                    .px(px(tokens::SPACE_12XL))
+                    .py(px(tokens::SPACE_3XL))
+                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_color(theme.error)
                     .whitespace_normal()
                     .child(error),
             )
         })
-        .when(picker_open, |d| d.child(picker::picker(owner, theme, cx)))
         .child(
             div()
+                .id("assistant-composer-footer")
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .child(model_button),
-                )
-                .child(action),
+                .gap(px(tokens::SPACE_3XL))
+                .px(px(tokens::SPACE_3XL))
+                .pb(px(tokens::SPACE_3XL))
+                .child(div().flex_1().min_w_0().child(picker_control))
+                .child(action_button),
         )
         .capture_action(move |_: &crate::field::Paste, _, cx| {
             if paste_image(&paste_owner, cx) {
@@ -387,6 +665,220 @@ pub(super) fn render_composer(
         })
         .on_action(move |_: &SendMessage, window, cx| {
             send(&send_target, window, cx);
+        });
+
+    if let Some(presets) = presets_el {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(tokens::SPACE_9XL))
+                    .pt(px(tokens::SPACE_LG))
+                    .child(presets),
+            )
+            .child(composer_card)
+            .into_any_element()
+    } else {
+        composer_card.into_any_element()
+    }
+}
+
+/// Full-window image attachment lightbox matching Stable's `AgentAssistantPanel.vue`.
+pub(super) fn render_lightbox(
+    owner: &DocumentTab,
+    pasted: &[(u64, String, std::sync::Arc<gpui::Image>)],
+    expanded_index: Option<usize>,
+    theme: Theme,
+    window: &Window,
+    cx: &App,
+) -> Option<AnyElement> {
+    let idx = expanded_index?;
+    let (_, name, thumb) = pasted.get(idx)?.clone();
+    let total = pasted.len();
+    let dark = cx.global::<Settings>().active.dark;
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let overlay_bg = rgba(palette.assistant_image_overlay_bg);
+    let overlay_fg: gpui::Hsla = rgba(palette.assistant_image_overlay_text).into();
+    let caption = if total > 1 {
+        text(cx, "assistant.imagePreviewPosition")
+            .replace("{name}", &name)
+            .replace("{current}", &(idx + 1).to_string())
+            .replace("{total}", &total.to_string())
+    } else {
+        name
+    };
+
+    let viewport = window.viewport_size();
+    let max_img_w =
+        (f32::from(viewport.width) * 0.80).min(tokens::ASSISTANT_IMAGE_PREVIEW_MAX_WIDTH);
+    let max_img_h = f32::from(viewport.height) * 0.82;
+
+    let close_bg = owner.clone();
+    let close_btn = owner.clone();
+    let close_key = owner.clone();
+    let prev_owner = owner.clone();
+    let next_owner = owner.clone();
+    let nav_key = owner.clone();
+    let close_label = text(cx, "assistant.closeImagePreview");
+    let prev_label = text(cx, "assistant.previousImage");
+    let next_label = text(cx, "assistant.nextImage");
+
+    let overlay = div()
+        .id("assistant-image-lightbox")
+        .role(A11y::Dialog)
+        .aria_label(SharedString::from(text(
+            cx,
+            "assistant.expandedImagePreview",
+        )))
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(overlay_bg)
+        .p(px(tokens::ASSISTANT_IMAGE_PREVIEW_PADDING))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(tokens::SPACE_9XL))
+        .on_click(move |_: &ClickEvent, _, cx| {
+            close_image_preview(&close_bg, cx);
         })
-        .into_any_element()
+        .on_key_down(
+            move |event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                "escape" => {
+                    close_image_preview(&close_key, cx);
+                    cx.stop_propagation();
+                }
+                "left" if total > 1 => {
+                    step_image_preview(&nav_key, -1, cx);
+                    cx.stop_propagation();
+                }
+                "right" if total > 1 => {
+                    step_image_preview(&nav_key, 1, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            },
+        )
+        .child(
+            div()
+                .id("assistant-lightbox-close")
+                .role(A11y::Button)
+                .aria_label(SharedString::from(close_label.clone()))
+                .keyboard_control(theme)
+                .absolute()
+                .top(px(tokens::SPACE_9XL))
+                .right(px(tokens::SPACE_9XL))
+                .size(px(tokens::CONTROL_HEIGHT_SM))
+                .rounded(px(tokens::RADIUS_MD))
+                .bg(theme.chrome)
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover))
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    close_image_preview(&close_btn, cx);
+                })
+                .child(
+                    svg()
+                        .path("ph:x")
+                        .size(px(tokens::ICON_SIZE_MD))
+                        .text_color(theme.text),
+                )
+                .app_tooltip(SharedString::from(close_label), ""),
+        )
+        .when(total > 1, |el| {
+            el.child(
+                div()
+                    .id("assistant-lightbox-prev")
+                    .role(A11y::Button)
+                    .aria_label(SharedString::from(prev_label.clone()))
+                    .keyboard_control(theme)
+                    .size(px(tokens::CONTROL_HEIGHT_SM))
+                    .rounded(px(tokens::RADIUS_MD))
+                    .bg(theme.chrome)
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        step_image_preview(&prev_owner, -1, cx);
+                    })
+                    .child(
+                        svg()
+                            .path("ph:caret-left")
+                            .size(px(tokens::ICON_SIZE_MD))
+                            .text_color(theme.text),
+                    )
+                    .app_tooltip(SharedString::from(prev_label), ""),
+            )
+        })
+        .child(
+            div()
+                .id("assistant-lightbox-figure")
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(tokens::SPACE_3XL))
+                .on_click(|_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    gpui::img(thumb)
+                        .max_w(px(max_img_w))
+                        .max_h(px(max_img_h))
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_color(overlay_fg)
+                        .child(caption),
+                ),
+        )
+        .when(total > 1, |el| {
+            el.child(
+                div()
+                    .id("assistant-lightbox-next")
+                    .role(A11y::Button)
+                    .aria_label(SharedString::from(next_label.clone()))
+                    .keyboard_control(theme)
+                    .size(px(tokens::CONTROL_HEIGHT_SM))
+                    .rounded(px(tokens::RADIUS_MD))
+                    .bg(theme.chrome)
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        step_image_preview(&next_owner, 1, cx);
+                    })
+                    .child(
+                        svg()
+                            .path("ph:caret-right")
+                            .size(px(tokens::ICON_SIZE_MD))
+                            .text_color(theme.text),
+                    )
+                    .app_tooltip(SharedString::from(next_label), ""),
+            )
+        });
+
+    Some(
+        deferred(overlay)
+            .with_priority(LIGHTBOX_PRIORITY)
+            .into_any_element(),
+    )
 }
