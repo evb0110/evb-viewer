@@ -972,6 +972,7 @@ fn render_assistant_band(
     let error_banner = error.map(|error| {
         div()
             .id("settings-assistant-instances-error")
+            .debug_selector(|| "settings-assistant-instances-error".into())
             .role(Role::Alert)
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .text_color(theme.error)
@@ -1931,6 +1932,23 @@ fn render_runtime_section(
                     .on_click(move |_, window, cx| clear(window, cx)),
                 )
             });
+        let control = if let Some(error) = detail.args_error.as_ref().filter(|_| secret) {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(control)
+                .child(
+                    hint(error.render(strings), layout)
+                        .id("settings-launch-args-error")
+                        .debug_selector(|| "settings-launch-args-error".into())
+                        .role(Role::Alert)
+                        .text_color(layout.theme.error),
+                )
+                .into_any_element()
+        } else {
+            control.into_any_element()
+        };
         let hint = if kept {
             Some(stored)
         } else {
@@ -1940,7 +1958,7 @@ fn render_runtime_section(
             setting.id().trim_start_matches("settings-"),
             strings.text(setting.label(driver)),
             hint,
-            control.into_any_element(),
+            control,
             if secret { 288.0 } else { 256.0 },
             index == 0,
             two_col,
@@ -3923,6 +3941,33 @@ mod tests {
         scroll_to_end(&rig, cx);
         click("settings-env-remove-0", cx);
         assert_eq!(rig.record("codex")["environment"][0]["name"], "SECOND");
+    }
+
+    #[gpui::test]
+    fn refused_secret_launch_arguments_show_an_error_at_the_field(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = rig.saved();
+        let field = cx.debug_bounds("settings-launch-args").unwrap();
+        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        page.set_offset(gpui::point(px(0.), px(400.) - field.top()));
+        draw(cx);
+        let value = cx.debug_bounds("settings-launch-args-value").unwrap();
+        cx.simulate_click(
+            gpui::point(value.right() - px(12.), value.center().y),
+            Modifiers::none(),
+        );
+        enter("settings-launch-args", "--model example", cx);
+
+        let field = cx.debug_bounds("settings-launch-args").unwrap();
+        let error = cx.debug_bounds("settings-launch-args-error").unwrap();
+        assert_eq!(error.left(), field.left());
+        assert!(error.top() >= field.bottom() && error.top() - field.bottom() < px(12.));
+        assert!(
+            cx.debug_bounds("settings-assistant-instances-error")
+                .is_none()
+        );
+        assert_eq!(rig.saved(), before);
     }
 
     #[gpui::test]

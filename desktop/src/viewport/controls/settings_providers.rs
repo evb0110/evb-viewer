@@ -5,9 +5,10 @@
 use super::text;
 use crate::{
     assistant::{
+        chat::Notice,
         providers::{
             Driver, EnvEntry, Instance,
-            store::{self, LAUNCH_ARGS, Values},
+            store::{self, LAUNCH_ARGS, Refused, Values},
         },
         runtime::{self, Assistant},
         secrets::Secret,
@@ -146,6 +147,7 @@ pub(super) struct Detail {
     pub(super) name: Entity<Field>,
     /// The launch arguments are, or will be when entered, a secret.
     pub(super) secret_args: bool,
+    pub(super) args_error: Option<Notice>,
     pub(super) rows: Vec<EnvRow>,
     _blur: Vec<Subscription>,
 }
@@ -414,6 +416,7 @@ impl AssistantSettingsState {
             slug: field("", "assistant.customModelSlug", true, cx),
             name: field("", "assistant.customModelName", false, cx),
             secret_args: instance.launch_args_secret,
+            args_error: None,
             rows: Vec::new(),
             seen: instance.clone(),
             _blur: blur,
@@ -446,8 +449,10 @@ impl AssistantSettingsState {
         cx.notify();
     }
 
-    fn saved(&mut self, result: Result<(), String>, cx: &mut Context<Self>) -> bool {
-        self.error = result.err();
+    fn saved(&mut self, result: Result<(), Refused>, cx: &mut Context<Self>) -> bool {
+        self.error = result
+            .err()
+            .map(|error| error.render(&cx.global::<Settings>().active.strings));
         cx.notify();
         self.error.is_none()
     }
@@ -459,10 +464,26 @@ impl AssistantSettingsState {
         change: impl FnOnce(&mut Instance),
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(id) = self.detail.as_ref().map(|d| d.seen.id.clone()) else {
+        let Some(detail) = &mut self.detail else {
             return false;
         };
-        let result = runtime::edit_instance(&id, values, change, cx);
+        let secret_args = matches!(values.as_slice(), [(field, _)] if field == LAUNCH_ARGS);
+        let result = runtime::edit_instance(&detail.seen.id, values, change, cx);
+        if secret_args {
+            detail.args_error = None;
+            if let Err(Refused::Notice(
+                notice @ Notice::Localized {
+                    key: "dialogs.agentAssistant.secureStorageUnavailable",
+                    ..
+                },
+            )) = result
+            {
+                detail.args_error = Some(notice);
+                self.error = None;
+                cx.notify();
+                return false;
+            }
+        }
         self.saved(result, cx)
     }
 
@@ -496,8 +517,12 @@ impl AssistantSettingsState {
         };
         let changed = text != setting.read(&detail.seen);
         set(&field, &text, cx);
-        if changed {
-            self.edit(Vec::new(), |i| setting.write(i, text), cx);
+        if changed
+            && self.edit(Vec::new(), |i| setting.write(i, text), cx)
+            && setting == Setting::LaunchArgs
+            && let Some(detail) = &mut self.detail
+        {
+            detail.args_error = None;
         }
     }
 
@@ -523,6 +548,7 @@ impl AssistantSettingsState {
         let secret = !detail.secret_args;
         let was_secret = detail.seen.launch_args_secret;
         detail.secret_args = secret;
+        detail.args_error = None;
         let field = detail.field(Setting::LaunchArgs).clone();
         field.update(cx, |f, cx| f.set_masked(secret, cx));
         let text = read(&field, cx);
