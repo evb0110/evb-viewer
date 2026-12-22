@@ -1254,19 +1254,61 @@ impl Viewer {
             } else {
                 "-".to_owned()
             };
+            // Measure the 3 metadata labels so the label column shrinks to fit its
+            // content (capped at 50% of the dialog body), matching Stable's
+            // `grid-template-columns: fit-content(50%) minmax(0, 1fr)`.
+            let meta_font_size = pad(tokens::TEXT_SIZE_BODY_SM);
+            let meta_font = window.text_style().font();
+            let dialog_inner_w = ((tokens::MODAL_MAX_WIDTH * scale)
+                .min(f32::from(window.viewport_size().width) - tokens::OVERLAY_VIEWPORT_GUTTER)
+                - 64.0 * scale)
+                .max(120.0);
+            let max_label_w = dialog_inner_w * 0.5;
+            let label_w = [
+                "djvu.convertDialog.file",
+                "djvu.convertDialog.pages",
+                "djvu.convertDialog.sourceResolution",
+            ]
+            .into_iter()
+            .map(|key| {
+                let text = s.text(key);
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: meta_font.clone(),
+                    color: theme.muted,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(
+                            SharedString::from(text.to_owned()),
+                            meta_font_size,
+                            &[run],
+                            None,
+                        )
+                        .width,
+                )
+            })
+            .fold(0.0_f32, f32::max)
+            .ceil()
+            .min(max_label_w);
             let meta_row = |id: &'static str, label_key: &'static str, value: String| {
                 div()
                     .id(id)
                     .flex()
                     .items_start()
                     .gap(pad(tokens::SPACE_3XL))
-                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(meta_font_size)
                     .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                     .child(
                         div()
                             .flex_none()
-                            .min_w(pad(132.0))
+                            .w(px(label_w))
                             .text_color(theme.muted)
+                            .whitespace_normal()
                             .child(s.text(label_key).to_owned()),
                     )
                     .child(
@@ -1530,7 +1572,8 @@ impl Viewer {
                 compact_cards,
                 d.conversion.is_compact().then_some(d.conversion),
             )
-            .variant(RadioCardVariant::Card)
+            .variant(RadioCardVariant::Table)
+            .spaced(true)
             .hide_legend(true)
             .on_change(move |preset, _, cx| {
                 compact_entity.update(cx, |viewer, cx| {
@@ -1559,15 +1602,6 @@ impl Viewer {
                     let out_dpi = estimate
                         .map(|e| e.resulting_dpi)
                         .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
-                    let title_line = match out_dpi {
-                        Some(dpi) => format!(
-                            "{} {} {}",
-                            s.text(preset.label()),
-                            s.format_uint(u64::from(dpi)),
-                            s.text("common.unitDpi")
-                        ),
-                        None => s.text(preset.label()).to_owned(),
-                    };
                     let base_desc = s.text(preset.description());
                     let desc = if !allowed {
                         base_desc.to_owned()
@@ -1583,9 +1617,16 @@ impl Viewer {
                     } else {
                         base_desc.to_owned()
                     };
-                    let mut card = RadioCard::new(preset, title_line)
+                    let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
                         .description(desc)
                         .disabled(disabled);
+                    if let Some(dpi) = out_dpi {
+                        card = card.title_meta(format!(
+                            "{} {}",
+                            s.format_uint(u64::from(dpi)),
+                            s.text("common.unitDpi")
+                        ));
+                    }
                     if allowed && sub == recommended_direct {
                         card = card.badge(
                             Badge::new(recommended_word.clone())
@@ -1609,7 +1650,8 @@ impl Viewer {
                 direct_cards,
                 (!d.conversion.is_compact()).then_some(d.conversion),
             )
-            .variant(RadioCardVariant::Card)
+            .variant(RadioCardVariant::Table)
+            .spaced(true)
             .hide_legend(true)
             .on_change(move |preset, _, cx| {
                 direct_entity.update(cx, |viewer, cx| {
@@ -1747,10 +1789,10 @@ impl Viewer {
         } else {
             None
         };
-        let target_width = if print || djvu {
+        let target_width = if print {
             tokens::PRINT_DIALOG_MAX_WIDTH
         } else {
-            440.0
+            tokens::MODAL_MAX_WIDTH
         };
         let dismiss = cx.entity();
         let cancel = cx.entity();

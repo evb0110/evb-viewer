@@ -707,8 +707,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         theme.muted
                     } else if is_selected {
                         theme.strong
-                    } else {
+                    } else if is_table {
                         theme.text
+                    } else {
+                        theme.muted
                     })
                     .child(opt.title.clone()),
             );
