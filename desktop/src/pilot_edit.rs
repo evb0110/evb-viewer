@@ -280,10 +280,7 @@ impl Slot {
             let Some(directory) = slot.as_mut() else {
                 return Ok(());
             };
-            if directory.snapshot().current.is_some()
-                || self.copied.swap(true, Ordering::Relaxed)
-                || directory.clone_destination().is_ok()
-            {
+            if directory.snapshot().current.is_some() || directory.clone_destination().is_ok() {
                 return Ok(());
             }
             let manifest = directory.snapshot();
@@ -365,6 +362,37 @@ fn copy_version(
     }
     target.sync_data()?;
     Ok(same(&source))
+}
+
+/// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
+fn page_fingerprint(page: impl Fn(u32) -> Option<PageBox>, limit: u32) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut count = 0;
+    while count < limit
+        && let Some(page) = page(count)
+    {
+        for value in page.view_box.iter().chain([&page.user_unit]) {
+            hash.update(value.to_le_bytes());
+        }
+        hash.update(page.rotation.to_le_bytes());
+        count += 1;
+    }
+    (count > 0).then(|| format!("{count}:{}", store::witness::hex(&hash.finalize())))
+}
+
+/// Why the edits a crash left did not come back. Their directory stays.
+#[derive(Debug, PartialEq)]
+pub enum Unrecovered {
+    /// Another program replaced the file, no copy of the opened version exists, and the pages differ.
+    OtherPages,
+    Failed(String),
+}
+
+impl<T: Into<String>> From<T> for Unrecovered {
+    fn from(message: T) -> Self {
+        Self::Failed(message.into())
+    }
 }
 
 /// The fact of the file at `path` when its bytes are those of `copy`.
@@ -845,27 +873,47 @@ impl PilotEdit {
     }
 
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
-    /// from one it changed, and after a crash the edits still have their pages. Copies or reads the whole
-    /// file where the disk cannot share it: call it on a worker.
+    /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
+    /// directory describes the opened version instead. Copies or reads the whole file where the disk
+    /// cannot share it: call it on a worker.
     pub fn keep_copy(mut self) {
         // The copy can take long: the next edit need not copy the history for it.
         self.history = Arc::default();
-        self.keep_copy_with(store::leaves_room);
+        let source = self.source.clone();
+        self.keep_copy_with(store::leaves_room, recovery::pages(&source));
     }
 
-    fn keep_copy_with(&self, room: fn(&Path, u64) -> bool) {
-        if let Err(error) = self.document.keep_copy(room) {
+    fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
+        let slot = &self.document;
+        let copied = || {
+            let directory = slot.directory.lock().unwrap();
+            directory
+                .as_ref()
+                .is_none_or(|directory| directory.snapshot().current.is_some())
+        };
+        if copied() || slot.copied.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if let Err(error) = slot.keep_copy(room) {
             eprintln!("evb-viewer-next: no private copy of the open file: {error}");
         }
-        let copied = self
-            .document
-            .directory
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_none_or(|directory| directory.snapshot().current.is_some());
-        if !copied {
-            self.remember_content(u64::MAX);
+        if copied() {
+            return;
+        }
+        self.remember_content(u64::MAX);
+        let Some(content) = slot.content.get() else {
+            return;
+        };
+        let pages = page_fingerprint(page, u32::MAX).filter(|_| {
+            slot.fact
+                .as_ref()
+                .is_some_and(|fact| holds(&self.source, fact))
+        });
+        if let Some(directory) = slot.directory.lock().unwrap().as_mut()
+            && directory.snapshot().current.is_none()
+            && let Err(error) = directory.describe_opened(content, pages.as_deref())
+        {
+            eprintln!("evb-viewer-next: cannot describe the open file: {error}");
         }
     }
 
@@ -927,7 +975,7 @@ impl PilotEdit {
         mut directory: DocumentDirectory,
         tab: &str,
         page: impl Fn(u32) -> Option<PageBox>,
-    ) -> Result<(Self, NoteDrafts), String> {
+    ) -> Result<(Self, NoteDrafts), Unrecovered> {
         let mut edits = Self::new(source, Some(store.clone()));
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
@@ -941,6 +989,33 @@ impl PilotEdit {
         // The file may have changed while the app was away. The edits stay on the version they were made
         // on when the store has it; a failure here must not lose them.
         let _ = slot.destination(&mut directory);
+        if slot.changed_since_crash {
+            let manifest = directory.snapshot();
+            let same = slot.fact.clone().filter(|fact| {
+                manifest.opened_content().is_some_and(|opened| {
+                    File::open(&edits.source)
+                        .and_then(|mut file| content(&mut file))
+                        .is_ok_and(|content| content == opened)
+                        && holds(&edits.source, fact)
+                })
+            });
+            if let Some(fact) = same {
+                directory
+                    .rebaseline(fact)
+                    .map_err(|error| error.to_string())?;
+                slot.changed_since_crash = false;
+            } else if let Some(opened) = manifest.opened_pages() {
+                let count = opened
+                    .split(':')
+                    .next()
+                    .and_then(|count| count.parse::<u32>().ok())
+                    .unwrap_or_default();
+                // One page more than it had tells a longer file.
+                if page_fingerprint(&page, count + 1).as_deref() != Some(opened) {
+                    return Err(Unrecovered::OtherPages);
+                }
+            }
+        }
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
@@ -964,6 +1039,11 @@ impl PilotEdit {
         }
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
+    }
+
+    /// Whether recovered edits show on a version of the file other than the one they were made on.
+    pub fn changed_since_crash(&self) -> bool {
+        self.document.changed_since_crash
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.

@@ -894,6 +894,18 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Records what a start after a crash needs to judge the destination without a copy of it.
+    pub fn describe_opened(
+        &mut self,
+        content: &str,
+        pages: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.admit()?;
+        let mut next = self.manifest.clone();
+        next.describe_opened(content, pages);
+        self.commit(next)
+    }
+
     /// The store's own copy of the bytes the baseline names, if it keeps one: the version the
     /// destination had when it was opened or last saved.
     pub fn baseline_copy(&self) -> Option<ReadLease> {
