@@ -79,7 +79,7 @@ pub(super) fn instance_initials(label: &str) -> String {
 
 /// Adapted from Stable's `instanceBadge` (`assistantModelPicker.ts`):
 /// shows initials when multiple enabled instances share the same driver.
-pub(super) fn instance_badge(instance: &Instance, instances: &[Instance]) -> String {
+pub(crate) fn instance_badge(instance: &Instance, instances: &[Instance]) -> String {
     let shared = instances
         .iter()
         .filter(|candidate| {
@@ -99,7 +99,7 @@ pub(super) fn instance_badge(instance: &Instance, instances: &[Instance]) -> Str
 }
 
 /// Renders the provider SVG mark at `size_px`, with an optional corner badge.
-pub(super) fn render_provider_icon(
+pub(crate) fn render_provider_icon(
     driver: Driver,
     badge: &str,
     size_px: f32,

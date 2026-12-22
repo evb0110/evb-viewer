@@ -6,7 +6,7 @@ mod composer;
 mod guide;
 mod header;
 mod picker;
-mod provider_icon;
+pub(crate) mod provider_icon;
 #[cfg(test)]
 mod tests;
 mod timeline;
