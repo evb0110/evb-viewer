@@ -544,6 +544,9 @@ struct Frame {
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
+    /// `images` show the page before a turn. Everything placed by the new
+    /// page's geometry (marks, annotations, notices) waits for its picture.
+    held: bool,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
 }
@@ -762,11 +765,24 @@ pub struct Viewer {
     bookmarks_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
-    /// The last complete paged-mode frame, kept for the next page turn.
+    /// The complete frame on screen, kept for the next page turn.
     last_complete_frame: Option<HeldFrame>,
-    /// The previous page, shown until the turned-to page is complete or
-    /// cannot be drawn.
-    page_turn_hold: Option<HeldFrame>,
+    /// The previous page, shown until the turned-to page is complete, cannot
+    /// be drawn, or `PAGE_TURN_HOLD_LIMIT` passes.
+    page_turn_hold: Option<PageTurnHold>,
+    /// Search marks the last paint drew.
+    #[cfg(test)]
+    painted_marks: usize,
+}
+
+/// How long a turn may keep the previous page. A heavy scan can take seconds,
+/// while the page number and clicks already belong to the new page.
+const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
+
+struct PageTurnHold {
+    frame: HeldFrame,
+    /// Started by the first paint of the hold; dropping the hold cancels it.
+    deadline: Option<Task<()>>,
 }
 
 #[derive(Clone)]
@@ -977,6 +993,8 @@ impl Viewer {
             scan_loading: DelayedLoading::default(),
             last_complete_frame: None,
             page_turn_hold: None,
+            #[cfg(test)]
+            painted_marks: 0,
         };
         viewer.tab.id = tab_id;
         cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
@@ -2058,11 +2076,29 @@ impl Viewer {
         // An image only the hold still owns was evicted meanwhile and painted
         // back into the window's atlas: it has to leave it again.
         self.retired_stand_ins.extend(
-            hold.images
+            hold.frame
+                .images
                 .into_iter()
                 .map(|(_, image)| image)
                 .filter(|image| Arc::strong_count(image) == 1),
         );
+    }
+
+    fn start_page_turn_deadline(&mut self, cx: &mut Context<Self>) {
+        let Some(hold) = self.page_turn_hold.as_mut() else {
+            return;
+        };
+        hold.deadline.get_or_insert_with(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PAGE_TURN_HOLD_LIMIT).await;
+                let _ = this.update(cx, |viewer, cx| {
+                    // Also forgets the old frame, so that the next turn does
+                    // not bring back a page older than the sheet on screen.
+                    viewer.clear_page_turn_hold();
+                    cx.notify();
+                });
+            })
+        });
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
@@ -2089,15 +2125,18 @@ impl Viewer {
             return;
         }
         let target = page.clamp(1, count);
-        if !self.continuous
-            && target != self.page
+        if target != self.page
             && self.page_turn_hold.is_none()
             && let Some(document) = self.document.as_ref()
         {
             self.page_turn_hold = self
                 .last_complete_frame
                 .clone()
-                .filter(|frame| frame.document_id == document.id);
+                .filter(|frame| frame.document_id == document.id)
+                .map(|frame| PageTurnHold {
+                    frame,
+                    deadline: None,
+                });
         }
         self.page = target;
         let geometry = self.layout(self.viewport, self.scale_factor);
@@ -2271,10 +2310,15 @@ impl Viewer {
                 self.wheel.interior();
             }
         }
+        let before = self.scroll;
         self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
         self.rested = false;
+        if self.scroll != before {
+            // The reader moved on: a held picture would look frozen.
+            self.clear_page_turn_hold();
+        }
         if let Some(doc) = self.document.as_mut() {
             doc._preview_warm_task = None;
         }
@@ -2802,6 +2846,7 @@ impl Viewer {
             self.send_requests(cx);
         }
         let frame = self.frame(&placed, bounds, scale_factor);
+        self.start_page_turn_deadline(cx);
         self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
         frame
     }
@@ -3772,7 +3817,6 @@ impl Viewer {
             })
             .collect();
         let fast_motion = self.fast_motion();
-        let continuous = self.continuous;
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
@@ -3897,26 +3941,26 @@ impl Viewer {
             }
         }
         if all_complete {
-            self.last_complete_frame =
-                (!continuous && !frame.images.is_empty()).then(|| HeldFrame {
-                    document_id: doc_id,
-                    pages: frame.pages.clone(),
-                    images: frame
-                        .images
-                        .iter()
-                        .map(|(b, img, _)| (*b, Arc::clone(img)))
-                        .collect(),
-                });
+            self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
+                document_id: doc_id,
+                pages: frame.pages.clone(),
+                images: frame
+                    .images
+                    .iter()
+                    .map(|(b, img, _)| (*b, Arc::clone(img)))
+                    .collect(),
+            });
             self.end_page_turn_hold();
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
-        } else if !continuous
-            && let Some(hold) = self
-                .page_turn_hold
-                .as_ref()
-                .filter(|hold| hold.document_id == doc_id)
+        } else if let Some(hold) = self
+            .page_turn_hold
+            .as_ref()
+            .map(|hold| &hold.frame)
+            .filter(|hold| hold.document_id == doc_id)
         {
+            frame.held = true;
             frame.pages = hold.pages.clone();
             frame.images = hold
                 .images
@@ -3924,6 +3968,9 @@ impl Viewer {
                 .map(|(b, img)| (*b, Arc::clone(img), None))
                 .collect();
             frame.shell_labels.clear();
+        } else {
+            // What is on screen is not whole: nothing to come back to.
+            self.last_complete_frame = None;
         }
         frame
     }
@@ -4528,7 +4575,11 @@ impl Render for Viewer {
                                             .unwrap_or_default(),
                                     )));
                                 }
-                                let notices = viewer.page_notices(&frame, bounds, window, cx);
+                                let notices = if frame.held {
+                                    Vec::new()
+                                } else {
+                                    viewer.page_notices(&frame, bounds, window, cx)
+                                };
                                 (frame, notices)
                             })
                         }
@@ -4574,8 +4625,23 @@ impl Render for Viewer {
                                     .border_color(hsla(0.58, 0.6, 0.45, 0.9)),
                             );
                         }
+                        #[cfg(test)]
+                        entity.update(cx, |viewer, _| {
+                            let marks = viewer.search_marks();
+                            let drawn = viewer.document.as_ref().map_or(0, |document| {
+                                marks
+                                    .iter()
+                                    .filter(|mark| {
+                                        !frame.held && document.text.mark_quads(mark).is_some()
+                                    })
+                                    .count()
+                            });
+                            viewer.painted_marks = drawn;
+                        });
                         let viewer = entity.read(cx);
-                        if let Some(document) = &viewer.document {
+                        if !frame.held
+                            && let Some(document) = &viewer.document
+                        {
                             viewer.paint_annotations(window, cx);
                             viewer.paint_review_highlight(window, theme, cx);
                             document.text.paint(window, &viewer.search_marks());
@@ -7079,6 +7145,164 @@ mod tests {
                     .partial_visible_tile_frames,
                 0
             );
+        });
+    }
+
+    /// Delivers every visible tile the view still waits for.
+    fn deliver_tiles(viewer: &mut Viewer, generation: &mut u64) {
+        let document = viewer.document.as_mut().unwrap();
+        while let Some(key) = document
+            .tiles
+            .next_visible_request(*generation, &viewer.ledger)
+        {
+            document
+                .tiles
+                .delivered(*generation, true, &mut viewer.ledger);
+            let image = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(4, 4),
+            )]));
+            document.tiles.uploaded(&key, image);
+            *generation += 1;
+        }
+    }
+
+    #[gpui::test]
+    fn held_page_turn_draws_no_new_page_mark_and_ends_at_its_limit(cx: &mut gpui::TestAppContext) {
+        use crate::selection::{layer::PageData, tests::inventory_partial};
+        // The fixture's first word, as a match on page 25.
+        let word = inventory_partial()
+            .text()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let length = word.encode_utf16().count();
+        let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
+        let mut generation = 1000;
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                document.pages = vec![document.pages[0]; 40];
+                document.pages_generation = document.pages_generation.wrapping_add(1);
+                viewer.view_mode = layout::ViewMode::Single;
+                viewer.continuous = false;
+                viewer.zoom = Zoom::FitHeight;
+                viewer.focus_search(window, cx);
+                viewer.run_search(&word, cx);
+                viewer.found_mut().unwrap().results = vec![crate::search::Hit {
+                    page_number: 25,
+                    page_match_index: 0,
+                    match_index: 0,
+                    start_offset: 0,
+                    end_offset: length,
+                    excerpt: crate::search::Excerpt {
+                        prefix: false,
+                        suffix: false,
+                        before: String::new(),
+                        matched: word.clone(),
+                        after: String::new(),
+                    },
+                }];
+                viewer.jump(1);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| viewer.jump(25));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                *text = Default::default();
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                for read in 1..=4 {
+                    if text.request(read, 25).is_some() {
+                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                    }
+                }
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let marks = viewer.search_marks();
+                let text = &viewer.document.as_ref().unwrap().text;
+                assert!(marks.iter().any(|mark| text.mark_quads(mark).is_some()));
+                assert_eq!(viewer.painted_marks, 0, "no mark over the held page");
+                deliver_tiles(viewer, &mut generation);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_none());
+                assert_eq!(viewer.painted_marks, 1, "the mark comes with its page");
+            });
+        });
+
+        // The completed turn left no timer behind to forget its frame.
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 2);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).last_complete_frame.is_some());
+            view.update(cx, |viewer, _| viewer.jump(10));
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 6 / 10);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).page_turn_hold.is_some());
+            // A second turn keeps the first deadline.
+            view.update(cx, |viewer, _| viewer.jump(11));
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT / 2);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.page_turn_hold.is_none());
+                let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+                let frame = viewer.prepare(bounds, 2.0, false, cx);
+                assert!(!frame.held);
+                assert_eq!(
+                    frame.shell_labels.first().map(|(_, label)| label.as_ref()),
+                    Some("11")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn continuous_next_page_holds_until_whole_and_a_scroll_ends_the_hold(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let document = viewer.document.as_mut().unwrap();
+            document.pages = vec![document.pages[0]; 40];
+            document.pages_generation = document.pages_generation.wrapping_add(1);
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(3.7);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let mut generation = 1;
+            viewer.jump(34);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let whole = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!whole.images.is_empty());
+
+            viewer.jump(35);
+            let held = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(held.held && held.shell_labels.is_empty());
+            assert_eq!(held.images.len(), whole.images.len());
+
+            viewer.scroll_by(0.0, 100.0);
+            let moved = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!moved.held);
+            assert!(viewer.page_turn_hold.is_none());
+            // Nothing whole was on screen, so the next click holds nothing.
+            viewer.jump(36);
+            assert!(viewer.page_turn_hold.is_none());
         });
     }
 }
