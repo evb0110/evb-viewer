@@ -821,18 +821,14 @@ impl EqualizeDialog {
         let Some((tw, th)) = self.target_size(cx) else {
             return;
         };
-        let prev_expanded: HashSet<GroupKind> = self
-            .categories
-            .iter()
-            .filter(|c| c.expanded)
-            .map(|c| c.kind)
-            .collect();
-        self.categories = build_categories(&self.buckets, tw, th);
-        for cat in &mut self.categories {
-            if prev_expanded.contains(&cat.kind) {
-                cat.expanded = true;
+        let mut categories = build_categories(&self.buckets, tw, th);
+        for cat in &mut categories {
+            if let Some(previous) = self.categories.iter().find(|old| old.kind == cat.kind) {
+                cat.expanded = previous.expanded;
+                cat.action = previous.action;
             }
         }
+        self.categories = categories;
     }
 
     fn set_unit(&mut self, next: SizeUnit, window: &mut Window, cx: &mut App) {
@@ -1808,6 +1804,49 @@ mod tests {
         // When pages 0 and 3 have /VP, the non-VP size (500x700) wins as most common.
         let (_, mc_vp, _) = bucket_pages(&sizes, &[0, 3]);
         assert_eq!(mc_vp, (500.0, 700.0));
+    }
+
+    #[gpui::test]
+    fn changing_units_keeps_page_choices_and_expanded_categories(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("equalize-units", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                let page = |width, height| PageBox {
+                    view_box: [0.0, 0.0, width, height],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let pages = [page(600., 800.), page(300., 400.), page(800., 600.)];
+                let targets = Targets {
+                    pages: vec![0, 1, 2],
+                    generation: 0,
+                };
+                let mut dialog = EqualizeDialog::new(targets, &pages, &[], cx);
+                dialog.set_unit(SizeUnit::Mm, window, cx);
+                for cat in &mut dialog.categories {
+                    match cat.kind {
+                        GroupKind::SameShape => {
+                            cat.action = GroupAction::Leave;
+                            cat.expanded = true;
+                        }
+                        GroupKind::DifferentOrientation => cat.action = GroupAction::Resize,
+                        _ => {}
+                    }
+                }
+                for unit in [SizeUnit::In, SizeUnit::Mm] {
+                    dialog.set_unit(unit, window, cx);
+                    let same_shape = dialog
+                        .categories
+                        .iter()
+                        .find(|cat| cat.kind == GroupKind::SameShape)
+                        .unwrap();
+                    assert!(same_shape.expanded);
+                    let instructions = dialog.build_instructions(cx).unwrap();
+                    assert_eq!(instructions.len(), 1);
+                    assert_eq!(instructions[0].page_index, 2);
+                }
+            });
+        });
     }
 
     #[test]
