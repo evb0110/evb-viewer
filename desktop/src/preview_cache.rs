@@ -67,6 +67,10 @@ impl DocCache {
         self.disk_bytes.load(Ordering::Relaxed) >= self.max_bytes
     }
 
+    pub(crate) fn disk_bytes(&self) -> u64 {
+        self.disk_bytes.load(Ordering::Relaxed)
+    }
+
     /// Writes one GPUI BGRA8 preview tile as a compact JPEG atomically into the
     /// cache and returns the encoded JPEG bytes for bounded in-memory lookup.
     /// Refuses the write once this document would exceed `max_bytes` (R04.4).

@@ -6,9 +6,13 @@ mod composer;
 mod guide;
 mod header;
 mod picker;
+pub(crate) mod provider_icon;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod work;
+
+pub use picker::PickerState;
 
 use super::{
     attachments::Attachment,
@@ -25,9 +29,9 @@ use crate::{
     viewport::Viewer,
 };
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Entity, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y,
-    ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Entity, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y, ScrollHandle,
+    SharedString, Window, actions, div, prelude::*, px,
 };
 
 actions!(
@@ -68,6 +72,10 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     }
     let width = cx.global::<Settings>().active.assistant_width as f32;
     let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
+    let search_label = text(cx, "assistant.searchModels");
+    let picker_search = cx.new(|cx| Field::inline_search("", search_label, cx));
+    let popover = crate::ui::Popover::new(cx);
+    let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
         open: false,
         field,
@@ -75,7 +83,11 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
         images: Vec::new(),
         error: None,
-        picker: false,
+        popover,
+        picker_search,
+        picker_state,
+        expanded_image: None,
+        dismissed_banner: None,
         instance: None,
         copied: None,
     };
@@ -103,12 +115,26 @@ pub(super) fn set_open(
 ) {
     if open {
         runtime::load_instances(cx);
+        #[cfg(not(test))]
+        runtime::probe_enabled(cx);
     }
-    let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
+    let Some((field, popover)) = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .map(|panel| {
+            panel.open = open;
+            if !open {
+                panel.expanded_image = None;
+            }
+            (panel.field.clone(), panel.popover.clone())
+        })
+    else {
         return;
     };
-    panel.open = open;
-    let field = panel.field.clone();
+    if !open {
+        popover.update(cx, |p, cx| p.close(false, window, cx));
+    }
     let focus = if open {
         Some(field.read(cx).focus_handle(cx))
     } else {
@@ -125,26 +151,34 @@ pub(super) struct Target {
     pub viewer: Entity<Viewer>,
 }
 
-pub(super) fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
-    let selected = runtime::selected_for(&target.owner, cx)?;
-    let state = target.viewer.read(cx).agent_tab(cx);
+fn key_of_state(
+    owner: &DocumentTab,
+    state: &crate::viewport::agent::AgentTab,
+    cx: &App,
+) -> Option<(Key, Guard)> {
+    let selected = runtime::selected_for(owner, cx)?;
     state.path.as_ref()?;
     // An input from an earlier frame must never go to a replacement document.
-    if state.instance != target.owner.document {
+    if state.instance != owner.document {
         return None;
     }
     let guard = Guard {
-        tab_id: target.owner.tab.clone(),
+        tab_id: owner.tab.clone(),
         instance: state.instance,
-        revision: state.revision,
+        revision: state.revision.clone(),
     };
     Some((
         Key {
             instance: selected,
-            owner: target.owner.clone(),
+            owner: owner.clone(),
         },
         guard,
     ))
+}
+
+pub(super) fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
+    let state = target.viewer.read(cx).agent_tab(cx);
+    key_of_state(&target.owner, &state, cx)
 }
 
 pub(super) fn selected_instance(
@@ -174,10 +208,11 @@ pub(super) fn focus_composer(owner: &DocumentTab, window: &mut Window, cx: &mut 
 }
 
 /// A labelled control: a tab stop that runs `act` on click, Enter or Space.
+#[cfg(test)]
 pub(super) fn control(
     id: &'static str,
     label: String,
-    focus: &FocusHandle,
+    focus: &gpui::FocusHandle,
     theme: Theme,
     body: AnyElement,
     act: impl Fn(&mut Window, &mut App) + Clone + 'static,
@@ -296,11 +331,24 @@ pub fn mount(
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         return Some((guide::guide(window_id, theme, viewer, cx), px(WIDTH)));
     }
+    let (tab, viewer) = tab.zip(viewer)?;
+    let (owner, state) = {
+        let v = viewer.read(cx);
+        (DocumentTab::of(tab, v, cx), v.agent_tab(cx))
+    };
+    mount_with_state(owner, state, viewer, window, cx)
+}
+
+fn mount_with_state(
+    owner: DocumentTab,
+    state: crate::viewport::agent::AgentTab,
+    viewer: Entity<Viewer>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, gpui::Pixels)> {
     if !runtime::enabled(cx) {
         return None;
     }
-    let (tab, viewer) = tab.zip(viewer)?;
-    let owner = DocumentTab::of(tab, viewer.read(cx), cx);
     ensure(&owner, cx);
     let theme = Theme::new(cx.global::<Settings>().active.dark);
     let assistant = cx.global::<Assistant>();
@@ -313,18 +361,17 @@ pub fn mount(
         owner: owner.clone(),
         viewer,
     };
-    let state = target.viewer.read(cx).agent_tab(cx);
     let has_document = state.path.is_some();
-    let key = key_of(&target, cx);
+    let key = key_of_state(&owner, &state, cx);
     let assistant = cx.global::<Assistant>();
     let conversation = key
         .as_ref()
         .and_then(|(key, _)| assistant.chats.as_ref().and_then(|c| c.get(key)));
     let instance_id = runtime::selected_for(&owner, cx).unwrap_or_default();
-    let instance_name = Some(&instance_id)
-        .and_then(|id| assistant.instances.as_ref()?.iter().find(|i| &i.id == id))
-        .map(|i| i.display_name.clone());
-    let busy = conversation.is_some_and(|c| c.busy());
+    let has_messages = conversation.is_some_and(|c| {
+        !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
+    });
+    let conversation_status = conversation.map(|c| c.status.clone());
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
         .get(&instance_id)
@@ -339,24 +386,34 @@ pub fn mount(
     let field = panel.field.clone();
     let scroll = panel.scroll.clone();
     let panel_copied = panel.copied;
+    let popover_entity = panel.popover.clone();
+    let expanded_image = panel.expanded_image;
+    let dismissed_banner = panel.dismissed_banner.clone();
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
         .images
         .iter()
         .map(|i| (i.attachment.id, i.attachment.name.clone(), i.thumb.clone()))
         .collect();
     let composer_error = panel.error.clone();
-    let picker_open = panel.picker;
     let target = std::rc::Rc::new(target);
+
+    let presets_disabled =
+        !has_document || selected_instance(&owner, cx).is_none_or(|inst| !inst.enabled);
+    let empty_presets = (has_document && !has_messages)
+        .then(|| composer::render_presets(target.clone(), presets_disabled, theme, cx));
 
     let messages = timeline::render_timeline(
         &owner,
+        Some(target.clone()),
+        key.as_ref().map(|(k, _)| k),
         has_document,
         state.file_name.as_deref(),
-        conversation,
         &scroll,
         panel_copied,
+        empty_presets,
         &strings,
         theme,
+        window,
         cx,
     );
 
@@ -366,13 +423,17 @@ pub fn mount(
         .unwrap_or_else(|| text(cx, "assistant.title"));
     let header_el = header::render_header(
         &owner,
+        target.clone(),
         target.viewer.clone(),
         heading,
+        has_document,
+        buttons[1].clone(),
         buttons[3].clone(),
         theme,
         cx,
     );
-    let tools_el = header::render_tools(&owner, target.clone(), instance_name, &buttons, theme, cx);
+    let banner_el = header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx);
+    let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
     let drag_state = window.use_state(cx, |_, _| None::<(f32, f32, f32)>);
@@ -386,13 +447,15 @@ pub fn mount(
         &owner,
         target,
         has_document,
-        busy,
+        has_messages,
+        conversation_status.as_ref(),
         field,
+        popover_entity,
         buttons[2].clone(),
         pasted,
         composer_error,
-        picker_open,
         theme,
+        window,
         cx,
     );
 
@@ -480,21 +543,42 @@ pub fn mount(
                     .flex_none()
                     .w(px(panel_width))
                     .h_full()
+                    .min_h_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .bg(theme.chrome)
                     .text_color(theme.text)
                     .on_action(move |_: &ClosePanel, window, cx| {
+                        let had_lightbox = cx
+                            .global::<Assistant>()
+                            .panels
+                            .get(&owner)
+                            .is_some_and(|p| p.expanded_image.is_some());
+                        if had_lightbox {
+                            composer::close_image_preview(&owner, cx);
+                            return;
+                        }
+                        let had_popover = cx
+                            .global::<Assistant>()
+                            .panels
+                            .get(&owner)
+                            .is_some_and(|p| p.popover.read(cx).is_open());
+                        if had_popover {
+                            picker::close_picker(&owner, true, window, cx);
+                            return;
+                        }
                         set_open(&owner, Some(&action_viewer), false, window, cx)
                     })
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
                     .child(header_el)
-                    .child(tools_el)
+                    .when_some(banner_el, |el, banner| el.child(banner))
                     .children(secret_rows)
                     .child(messages)
                     .child(composer_el),
             )
+            .when_some(lightbox_el, |el, overlay| el.child(overlay))
             .into_any_element(),
         px(panel_width + 4.0),
     ))

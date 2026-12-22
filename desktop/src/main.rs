@@ -64,6 +64,7 @@ mod session;
 mod shell;
 mod stable_import;
 mod store;
+mod task_manager;
 mod text_layout;
 mod tiles;
 mod ui;

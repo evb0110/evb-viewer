@@ -1425,8 +1425,9 @@ impl Viewer {
             .as_ref()
             .and_then(|(_, draft)| self.review.active.and_then(|i| draft.paragraphs.get(i)));
         let locked = self.review_locked(cx);
-        let narrow = panel_width < REVIEW_BREAKPOINT_NARROW;
-        let medium = panel_width < REVIEW_BREAKPOINT_MEDIUM;
+        let scale = cx.global::<Settings>().active.scale();
+        let narrow = panel_width < REVIEW_BREAKPOINT_NARROW * scale;
+        let medium = panel_width < REVIEW_BREAKPOINT_MEDIUM * scale;
         let title_size = if narrow {
             tokens::TEXT_SIZE_TITLE_MD
         } else {
@@ -1485,6 +1486,7 @@ impl Viewer {
             .child(
                 div()
                     .id("review-title")
+                    .debug_selector(|| "review-title".into())
                     .min_w_0()
                     .truncate()
                     .font_family(ui::display_font(cx))
@@ -1805,6 +1807,7 @@ impl Viewer {
 
             let action_group = div()
                 .id("review-actions")
+                .debug_selector(|| "review-actions".into())
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1818,6 +1821,7 @@ impl Viewer {
             Some(
                 div()
                     .id("review-tools")
+                    .debug_selector(|| "review-tools".into())
                     .flex()
                     .when(narrow, |el| el.flex_col())
                     .when(!narrow, |el| el.flex_row().flex_wrap().items_center())
@@ -2666,6 +2670,33 @@ mod tests {
                 assert!(viewer.review_stacked(cx));
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn review_header_rows_follow_interface_size(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-header-rows", cx);
+        for (width, split_actions) in [(680., false), (500., true)] {
+            cx.update(|window, cx| {
+                cx.update_global::<Settings, _>(|s, _| {
+                    s.active.set_scale_override_for_test(Some(1.25))
+                });
+                window.resize(gpui::size(px(width), px(760.)));
+                view.update(cx, |viewer, cx| {
+                    viewer.review.pane_width = width;
+                    ready_review_page(viewer, sample_page("Review text", None), window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            let title = cx.debug_bounds("review-title").unwrap();
+            let tools = cx.debug_bounds("review-tools").unwrap();
+            let actions = cx.debug_bounds("review-actions").unwrap();
+            assert!(tools.origin.y >= title.bottom());
+            if split_actions {
+                assert_eq!(actions.origin.x, tools.origin.x);
+                assert!(actions.origin.y > tools.origin.y);
+            }
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

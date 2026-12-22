@@ -241,6 +241,7 @@ fn empty_toolbar(cx: &App) -> AnyElement {
     let scale = active.scale();
     div()
         .id("reader-toolbar")
+        .w_full()
         .flex()
         .flex_none()
         .items_center()
@@ -270,6 +271,7 @@ fn empty_status_bar(cx: &App) -> AnyElement {
     let scale = active.scale();
     div()
         .id("status-bar")
+        .w_full()
         .flex_none()
         .flex()
         .items_center()

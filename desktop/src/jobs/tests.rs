@@ -449,3 +449,42 @@ fn stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer() {
     assert!(!alive(pid), "timed-out engine {pid} must be reaped");
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
 }
+
+#[test]
+fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
+    let fixture = Fixture::new("active-jobs");
+    let supervisor = fixture.supervisor(1);
+    let pid_file = fixture.pid_file("active");
+    let (sender, updates) = mpsc::channel();
+    let id = supervisor
+        .submit(
+            spec(
+                7,
+                json!({"steps": 3, "delayMs": 120, "pidFile": pid_file, "checkpoint": false}),
+                false,
+            ),
+            sender,
+        )
+        .unwrap();
+    let pid = read_pid(&pid_file);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_running = false;
+    while Instant::now() < deadline {
+        let jobs = supervisor.active_jobs();
+        if let Some(job) = jobs.iter().find(|j| j.id == id)
+            && job.engine_pid == Some(pid)
+            && job.phase == Phase::Running
+        {
+            saw_running = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(saw_running, "expected running job {id} with pid {pid}");
+    let done = ending(&updates);
+    assert!(matches!(done.report, Report::Completed { .. }));
+    assert!(
+        supervisor.active_jobs().is_empty(),
+        "completed jobs must leave active_jobs()"
+    );
+}

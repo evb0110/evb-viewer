@@ -323,7 +323,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
                 .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
+                .when(equal_widths && !is_tabs, |el| {
+                    el.whitespace_normal().text_center()
+                })
+                .when(!equal_widths || is_tabs, |el| el.whitespace_nowrap())
                 .when(!is_tabs && equal_widths && ix > 0, |el| {
                     el.border_l_1().border_color(field_border)
                 })
@@ -396,9 +399,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 );
             }
             segment = segment.child(option.label.clone());
-            // Inset focus outline matching Stable (`main.css:1078-1094`): drawn as an
-            // overlay so keyboard focus never shifts the segment's inner content.
-            if focused && !item_disabled {
+            // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
+            // drawn as an overlay on keyboard focus only so mouse clicks stay clean and
+            // keyboard focus never shifts the segment's inner content.
+            if focused && !item_disabled && window.last_input_was_keyboard() {
                 let (ring, inset) = if is_selected && !is_tabs {
                     (primary_fg, px(DROP_INDICATOR_HEIGHT))
                 } else {

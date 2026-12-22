@@ -1,0 +1,1389 @@
+//! Scan cleanup preview overlays: content box, spread cutter, manual zones, and placement drag.
+
+use super::super::Viewer;
+use super::{
+    Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneDrag, ZoneKind,
+    ZoneToolMode, preview::PREVIEW_ZOOM_MIN,
+};
+use crate::scan::{
+    findings,
+    job::{self, Layout},
+    settings::{
+        Alignment, Half, PageLayout, PageOverride, PictureZone, PictureZoneLayer, Rect, Split,
+        ZonePolygon,
+    },
+};
+use gpui::{
+    BorderStyle, Bounds, Context, Corners, Edges, Hsla, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb, rgba, size,
+};
+use serde_json::{Value, json};
+
+/// One keyboard step of a content box edge, as a share of the page.
+pub(super) const NUDGE: f64 = 0.005;
+/// How near an edge or corner a press grips it.
+pub(super) const GRIP: f32 = 8.;
+/// How near the cleaned spread seam a press grips the cutter.
+const SEAM_GRIP: f32 = 12.;
+/// Vertical overhang of the cleaned spread cutter above and below the combined spread sheet.
+const CUTTER_OVERHANG: f32 = 12.;
+/// The smallest content box a drag leaves, as a share of the page.
+pub(super) const MIN_BOX: f64 = 0.02;
+/// Minimum pointer travel before a press on the cleaned page becomes a placement drag.
+pub(super) const PLACEMENT_DRAG_THRESHOLD: f32 = 4.0;
+
+pub(super) const FIXED_ALIGNMENTS: [Alignment; 9] = [
+    Alignment::TopLeft,
+    Alignment::TopCenter,
+    Alignment::TopRight,
+    Alignment::CenterLeft,
+    Alignment::Center,
+    Alignment::CenterRight,
+    Alignment::BottomLeft,
+    Alignment::BottomCenter,
+    Alignment::BottomRight,
+];
+
+/// Styled content box overlay passed from `preview.rs` to `paint_original_overlays`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BoxOverlay {
+    pub(super) region: Area,
+    pub(super) area: Area,
+    pub(super) manual: bool,
+    pub(super) dragging: bool,
+}
+
+/// Styled manual zone overlay passed from `preview.rs` to `paint_original_overlays`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ZoneOverlay {
+    pub(super) area: Area,
+    pub(super) kind: ZoneKind,
+    pub(super) is_eraser: bool,
+    pub(super) selected: bool,
+    pub(super) draft: bool,
+}
+
+/// Resolved theme colors for painting preview paper frames and overlays.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OverlayColors {
+    pub(super) primary: Hsla,
+    pub(super) paper_ink: Hsla,
+    pub(super) info: Hsla,
+    pub(super) warning: Hsla,
+    pub(super) chrome: Hsla,
+    pub(super) page: Hsla,
+}
+
+pub(super) fn alignment_grid_pos(alignment: Alignment) -> (i32, i32) {
+    match alignment {
+        Alignment::TopLeft => (0, 0),
+        Alignment::TopCenter => (1, 0),
+        Alignment::TopRight => (2, 0),
+        Alignment::CenterLeft => (0, 1),
+        Alignment::Center | Alignment::Ink => (1, 1),
+        Alignment::CenterRight => (2, 1),
+        Alignment::BottomLeft => (0, 2),
+        Alignment::BottomCenter => (1, 2),
+        Alignment::BottomRight => (2, 2),
+    }
+}
+
+pub(super) fn alignment_at_grid(col: i32, row: i32) -> Alignment {
+    let idx = (row.clamp(0, 2) * 3 + col.clamp(0, 2)) as usize;
+    FIXED_ALIGNMENTS[idx]
+}
+
+pub(super) fn alignment_from_normalized(nx: f64, ny: f64) -> Alignment {
+    let col = if nx < 1.0 / 3.0 {
+        0
+    } else if nx < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    let row = if ny < 1.0 / 3.0 {
+        0
+    } else if ny < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    alignment_at_grid(col, row)
+}
+
+pub(super) fn nudge_alignment(current: Alignment, dx: i32, dy: i32) -> Alignment {
+    let (col, row) = alignment_grid_pos(current);
+    alignment_at_grid(col + dx, row + dy)
+}
+
+pub(super) fn alignment_anchor_point(alignment: Alignment) -> Option<(f32, f32)> {
+    if alignment == Alignment::Ink {
+        return None;
+    }
+    let (col, row) = alignment_grid_pos(alignment);
+    let coords = [0.15_f32, 0.5_f32, 0.85_f32];
+    Some((coords[col as usize], coords[row as usize]))
+}
+
+pub(super) fn clamp_split_x(x: f64) -> f64 {
+    ((x.clamp(findings::MANUAL_SPLIT_MIN, findings::MANUAL_SPLIT_MAX)) * 1000.0).round() / 1000.0
+}
+
+pub(super) fn zone_layer_key(layer: PictureZoneLayer) -> &'static str {
+    match layer {
+        PictureZoneLayer::Painter2 => "scanCleanup.zones.advanced.layers.painter2",
+        PictureZoneLayer::Eraser1 => "scanCleanup.zones.advanced.layers.eraser1",
+        PictureZoneLayer::Eraser3 => "scanCleanup.zones.advanced.layers.eraser3",
+    }
+}
+
+pub(super) fn zone_bounds_from_drag(start: (f64, f64), now: (f64, f64)) -> Area {
+    let x0 = start.0.min(now.0).clamp(0.0, 1.0);
+    let y0 = start.1.min(now.1).clamp(0.0, 1.0);
+    let x1 = start.0.max(now.0).clamp(0.0, 1.0);
+    let y1 = start.1.max(now.1).clamp(0.0, 1.0);
+    Area {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    }
+}
+
+fn paint_rect_outline(window: &mut Window, bounds: Bounds<Pixels>, thickness: f32, color: Hsla) {
+    let t = px(thickness);
+    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        return;
+    }
+    for edge in [
+        Bounds::new(bounds.origin, size(bounds.size.width, t)),
+        Bounds::new(
+            point(bounds.origin.x, bounds.origin.y + bounds.size.height - t),
+            size(bounds.size.width, t),
+        ),
+        Bounds::new(bounds.origin, size(t, bounds.size.height)),
+        Bounds::new(
+            point(bounds.origin.x + bounds.size.width - t, bounds.origin.y),
+            size(t, bounds.size.height),
+        ),
+    ] {
+        window.paint_quad(fill_quad(edge, color));
+    }
+}
+
+fn paint_dashed_rect_outline(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    thickness: f32,
+    dash: f32,
+    gap: f32,
+    color: Hsla,
+) {
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let step = (dash + gap).max(1.0);
+    let mut dx = 0.0_f32;
+    while dx < w {
+        let seg = dash.min(w - dx);
+        window.paint_quad(fill_quad(
+            Bounds::new(point(px(ox + dx), px(oy)), size(px(seg), px(thickness))),
+            color,
+        ));
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(px(ox + dx), px(oy + h - thickness)),
+                size(px(seg), px(thickness)),
+            ),
+            color,
+        ));
+        dx += step;
+    }
+    let mut dy = 0.0_f32;
+    while dy < h {
+        let seg = dash.min(h - dy);
+        window.paint_quad(fill_quad(
+            Bounds::new(point(px(ox), px(oy + dy)), size(px(thickness), px(seg))),
+            color,
+        ));
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(px(ox + w - thickness), px(oy + dy)),
+                size(px(thickness), px(seg)),
+            ),
+            color,
+        ));
+        dy += step;
+    }
+}
+
+/// Paints a soft drop shadow and crisp white paper surface behind `fitted` (`uniform-canvas`).
+pub(super) fn paint_paper_backdrop(window: &mut Window, fitted: Bounds<Pixels>, dark: bool) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (w, h) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let outer_shadow = if dark {
+        rgba(0x00000044)
+    } else {
+        rgba(0x17181614)
+    };
+    let inner_shadow = if dark {
+        rgba(0x00000066)
+    } else {
+        rgba(0x17181622)
+    };
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(ox - 2.0), px(oy + 1.0)),
+            size(px(w + 4.0), px(h + 4.0)),
+        ),
+        outer_shadow,
+    ));
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(ox - 1.0), px(oy + 1.0)),
+            size(px(w + 2.0), px(h + 2.0)),
+        ),
+        inner_shadow,
+    ));
+    window.paint_quad(fill_quad(fitted, rgb(0xffffff)));
+}
+
+/// Paints a crisp 1px outer hairline border around the paper surface `fitted`.
+pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, border_color: Hsla) {
+    paint_rect_outline(window, fitted, 1.0, border_color);
+}
+
+/// Paints Stable-styled overlays onto the Original preview canvas: optional dimmed scrim and
+/// content box handles (lossless mode or active box drag), Stable's solid vertical spread cutter
+/// with centered 6-dot grab pill, and manual picture/fill zone rectangles.
+pub(super) fn paint_original_overlays(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    boxes: &[BoxOverlay],
+    show_boxes: bool,
+    cutter: Option<(f64, bool)>,
+    zones: &[ZoneOverlay],
+    colors: OverlayColors,
+) {
+    let (x, y) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (w, h) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let to_bounds = |area: Area| {
+        Bounds::new(
+            point(px(x + area.x as f32 * w), px(y + area.y as f32 * h)),
+            size(px(area.w as f32 * w), px(area.h as f32 * h)),
+        )
+    };
+
+    if show_boxes {
+        // 1. Dimmed scrim outside each content box within its half region.
+        let scrim: Hsla = rgba(0x17181638).into();
+        for item in boxes {
+            let reg = item.region;
+            let bx = item.area;
+            let reg_r = reg.x + reg.w;
+            let reg_b = reg.y + reg.h;
+            let bx_r = (bx.x + bx.w).clamp(reg.x, reg_r);
+            let bx_b = (bx.y + bx.h).clamp(reg.y, reg_b);
+            let bx_l = bx.x.clamp(reg.x, reg_r);
+            let bx_t = bx.y.clamp(reg.y, reg_b);
+            let strips = [
+                // Top strip across full region width
+                Area {
+                    x: reg.x,
+                    y: reg.y,
+                    w: reg.w,
+                    h: (bx_t - reg.y).max(0.0),
+                },
+                // Bottom strip across full region width
+                Area {
+                    x: reg.x,
+                    y: bx_b,
+                    w: reg.w,
+                    h: (reg_b - bx_b).max(0.0),
+                },
+                // Left strip beside box
+                Area {
+                    x: reg.x,
+                    y: bx_t,
+                    w: (bx_l - reg.x).max(0.0),
+                    h: (bx_b - bx_t).max(0.0),
+                },
+                // Right strip beside box
+                Area {
+                    x: bx_r,
+                    y: bx_t,
+                    w: (reg_r - bx_r).max(0.0),
+                    h: (bx_b - bx_t).max(0.0),
+                },
+            ];
+            for strip in strips {
+                if strip.w > 1e-4 && strip.h > 1e-4 {
+                    window.paint_quad(fill_quad(to_bounds(strip), scrim));
+                }
+            }
+        }
+
+        // 2. Content box border + 8 corner/edge handles (manual solid primary vs auto white-core).
+        for item in boxes {
+            let b = to_bounds(item.area);
+            let stroke = if item.manual || item.dragging {
+                colors.primary
+            } else {
+                colors.primary.opacity(0.72)
+            };
+            paint_rect_outline(window, b, 2.0, stroke);
+            let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+            let handle_points = [
+                (bl, bt),
+                (bl + bw * 0.5, bt),
+                (bl + bw, bt),
+                (bl + bw, bt + bh * 0.5),
+                (bl + bw, bt + bh),
+                (bl + bw * 0.5, bt + bh),
+                (bl, bt + bh),
+                (bl, bt + bh * 0.5),
+            ];
+            for (hx, hy) in handle_points {
+                if item.manual || item.dragging {
+                    // Solid 8px primary handle with crisp 1px paper contrast outline.
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 5.0), px(hy - 5.0)), size(px(10.0), px(10.0))),
+                        colors.page,
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                        colors.primary,
+                    ));
+                } else {
+                    // Auto box: crisp 8px white-filled handle with primary border.
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                        stroke,
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
+                        colors.page,
+                    ));
+                }
+            }
+        }
+    }
+
+    // 3. Vertical spread cutter line and centered grab pill (`CutterOverlay.vue`).
+    if let Some((cut_x, _manual)) = cutter {
+        let cx_f = x + cut_x as f32 * w;
+        paint_spread_cutter(window, fitted, cx_f, colors);
+    }
+
+    // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
+    for zone in zones {
+        let b = to_bounds(zone.area);
+        let accent = if zone.kind == ZoneKind::Fill || zone.is_eraser {
+            colors.warning
+        } else {
+            colors.info
+        };
+        let fill_alpha = if zone.selected || zone.draft {
+            0.22
+        } else {
+            0.14
+        };
+        window.paint_quad(fill_quad(b, accent.opacity(fill_alpha)));
+        let stroke_w = if zone.selected || zone.draft {
+            2.5
+        } else {
+            2.0
+        };
+        if zone.draft {
+            paint_dashed_rect_outline(window, b, stroke_w, 6.0, 4.0, accent);
+        } else {
+            paint_rect_outline(window, b, stroke_w, accent);
+        }
+        if zone.selected && !zone.draft {
+            let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+            for (hx, hy) in [(bl, bt), (bl + bw, bt), (bl + bw, bt + bh), (bl, bt + bh)] {
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                    accent,
+                ));
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
+                    colors.page,
+                ));
+            }
+        }
+    }
+}
+
+/// Paints Stable's content box outline (1.5px stroke) and 8 white-filled circular handles
+/// (`radius = 4.5px`, 1.5px border) mapped to `canvas_content` inside `fitted`
+/// (`ContentBoxOverlay.vue`).
+pub(super) fn paint_content_box(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    colors: OverlayColors,
+) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if fw <= 0.0 || fh <= 0.0 {
+        return;
+    }
+    let left = (ox + canvas_content.x.clamp(0.0, 1.0) as f32 * fw).clamp(ox, ox + fw);
+    let top = (oy + canvas_content.y.clamp(0.0, 1.0) as f32 * fh).clamp(oy, oy + fh);
+    let right = (ox + (canvas_content.x + canvas_content.w).clamp(0.0, 1.0) as f32 * fw)
+        .clamp(left, ox + fw);
+    let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
+        .clamp(top, oy + fh);
+    let bw = right - left;
+    let bh = bottom - top;
+    if bw < 4.0 || bh < 4.0 {
+        return;
+    }
+
+    let stroke = colors.paper_ink;
+    paint_rect_outline(
+        window,
+        Bounds::new(point(px(left), px(top)), size(px(bw), px(bh))),
+        1.5,
+        stroke,
+    );
+
+    let r = 4.5_f32;
+    let d = r * 2.0;
+    let white: Hsla = rgb(0xffffff).into();
+    let handle_points = [
+        (left, top),
+        (left + bw * 0.5, top),
+        (right, top),
+        (right, top + bh * 0.5),
+        (right, bottom),
+        (left + bw * 0.5, bottom),
+        (left, bottom),
+        (left, top + bh * 0.5),
+    ];
+    for (hx, hy) in handle_points {
+        window.paint_quad(quad(
+            Bounds::new(point(px(hx - r), px(hy - r)), size(px(d), px(d))),
+            Corners::all(px(r)),
+            white,
+            Edges::all(px(1.5)),
+            stroke,
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+/// Paints Stable's vertical slate spread cutter line and centered 6-dot grab pill at `seam_x`,
+/// extending `12px` above and below `combined` (`CutterOverlay.vue`).
+pub(super) fn paint_spread_cutter(
+    window: &mut Window,
+    combined: Bounds<Pixels>,
+    seam_x: f32,
+    colors: OverlayColors,
+) {
+    let (cw, ch) = (
+        f32::from(combined.size.width),
+        f32::from(combined.size.height),
+    );
+    if cw <= 0.0 || ch <= 0.0 {
+        return;
+    }
+    let y_top = f32::from(combined.origin.y) - CUTTER_OVERHANG;
+    let line_h = ch + CUTTER_OVERHANG * 2.0;
+    let line_color = colors.primary;
+
+    // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(seam_x - 2.5), px(y_top)),
+            size(px(5.0), px(line_h)),
+        ),
+        colors.chrome.opacity(0.85),
+    ));
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(seam_x - 1.5), px(y_top)),
+            size(px(3.0), px(line_h)),
+        ),
+        line_color,
+    ));
+
+    // Centered vertical rounded grab pill (`16px x 26px`, 6-dot vertical grip, matching CutterOverlay.vue).
+    let pill_w = 16.0_f32;
+    let pill_h = 26.0_f32;
+    let cy_f = f32::from(combined.origin.y) + ch * 0.5;
+    let pill_x = seam_x - pill_w * 0.5;
+    let pill_y = cy_f - pill_h * 0.5;
+    window.paint_quad(quad(
+        Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
+        Corners::all(px(5.0)),
+        colors.chrome,
+        Edges::all(px(1.5)),
+        line_color,
+        BorderStyle::Solid,
+    ));
+    for row in 0..3 {
+        for col in 0..2 {
+            let dot_x = seam_x - 3.0 + col as f32 * 4.0;
+            let dot_y = cy_f - 5.0 + row as f32 * 4.0;
+            window.paint_quad(
+                fill_quad(
+                    Bounds::new(point(px(dot_x), px(dot_y)), size(px(2.0), px(2.0))),
+                    line_color,
+                )
+                .corner_radii(px(1.0)),
+            );
+        }
+    }
+}
+
+/// Paints Stable-styled overlays onto a Cleaned output canvas: optional amber margin boundary
+/// guide and 3x3 placement snap anchor dots (only when placement drag or focus is active).
+pub(super) fn paint_cleaned_overlays(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    margin_boundary_visible: bool,
+    show_placement_anchors: bool,
+    active_alignment: Alignment,
+    colors: OverlayColors,
+) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if fw <= 0.0 || fh <= 0.0 {
+        return;
+    }
+
+    if margin_boundary_visible {
+        let left = (ox + canvas_content.x.clamp(0.0, 1.0) as f32 * fw).clamp(ox, ox + fw);
+        let top = (oy + canvas_content.y.clamp(0.0, 1.0) as f32 * fh).clamp(oy, oy + fh);
+        let right = (ox + (canvas_content.x + canvas_content.w).clamp(0.0, 1.0) as f32 * fw)
+            .clamp(left, ox + fw);
+        let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
+            .clamp(top, oy + fh);
+        let guide = Bounds::new(
+            point(px(left), px(top)),
+            size(px(right - left), px(bottom - top)),
+        );
+        if f32::from(guide.size.width) >= 4.0 && f32::from(guide.size.height) >= 4.0 {
+            paint_dashed_rect_outline(window, guide, 1.0, 5.0, 3.0, colors.warning);
+        }
+    }
+
+    if show_placement_anchors {
+        for anchor in FIXED_ALIGNMENTS {
+            if let Some((ax, ay)) = alignment_anchor_point(anchor) {
+                let cx_f = ox + ax * fw;
+                let cy_f = oy + ay * fh;
+                let nearest = anchor == active_alignment;
+                if nearest {
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 5.5), px(cy_f - 5.5)),
+                            size(px(11.0), px(11.0)),
+                        ),
+                        colors.page,
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 4.0), px(cy_f - 4.0)),
+                            size(px(8.0), px(8.0)),
+                        ),
+                        colors.primary,
+                    ));
+                } else {
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 3.5), px(cy_f - 3.5)),
+                            size(px(7.0), px(7.0)),
+                        ),
+                        colors.primary.opacity(0.65),
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 2.0), px(cy_f - 2.0)),
+                            size(px(4.0), px(4.0)),
+                        ),
+                        colors.chrome,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Area {
+    pub(super) fn side(&self, side: Side) -> f64 {
+        match side {
+            Side::Left => self.x,
+            Side::Top => self.y,
+            Side::Right => self.x + self.w,
+            Side::Bottom => self.y + self.h,
+        }
+    }
+
+    /// Intersects `self` with `within`, clamping to a valid box inside `within` that is never wider
+    /// or taller than `within`.
+    pub(super) fn clamped_to(self, within: Area) -> Area {
+        let right_max = within.x + within.w;
+        let bottom_max = within.y + within.h;
+        let x0 = self.x.clamp(within.x, right_max);
+        let y0 = self.y.clamp(within.y, bottom_max);
+        let x1 = (self.x + self.w).clamp(within.x, right_max);
+        let y1 = (self.y + self.h).clamp(within.y, bottom_max);
+        let min_w = MIN_BOX.min(within.w.max(0.0));
+        let min_h = MIN_BOX.min(within.h.max(0.0));
+        let (x, w) = if x1 - x0 >= min_w {
+            (x0, x1 - x0)
+        } else {
+            let x = x0.min((right_max - min_w).max(within.x));
+            (x, min_w)
+        };
+        let (y, h) = if y1 - y0 >= min_h {
+            (y0, y1 - y0)
+        } else {
+            let y = y0.min((bottom_max - min_h).max(within.y));
+            (y, min_h)
+        };
+        Area { x, y, w, h }
+    }
+
+    /// Moves one side to `to`, kept inside `within` and at least `MIN_BOX` from the opposite side.
+    pub(super) fn with_side(self, side: Side, to: f64, within: Area) -> Area {
+        let area = self.clamped_to(within);
+        let (mut l, mut t, mut r, mut b) = (area.x, area.y, area.x + area.w, area.y + area.h);
+        match side {
+            Side::Left => l = to.clamp(within.x, (r - MIN_BOX).max(within.x)),
+            Side::Top => t = to.clamp(within.y, (b - MIN_BOX).max(within.y)),
+            Side::Right => {
+                r = to.clamp((l + MIN_BOX).min(within.x + within.w), within.x + within.w)
+            }
+            Side::Bottom => {
+                b = to.clamp((t + MIN_BOX).min(within.y + within.h), within.y + within.h)
+            }
+        }
+        Area {
+            x: l,
+            y: t,
+            w: (r - l).max(0.0),
+            h: (b - t).max(0.0),
+        }
+    }
+
+    pub(super) fn moved(self, dx: f64, dy: f64, within: Area) -> Area {
+        let area = self.clamped_to(within);
+        let max_x = (within.x + within.w - area.w).max(within.x);
+        let max_y = (within.y + within.h - area.h).max(within.y);
+        Area {
+            x: (area.x + dx).clamp(within.x, max_x),
+            y: (area.y + dy).clamp(within.y, max_y),
+            ..area
+        }
+    }
+}
+
+impl Viewer {
+    /// Normalized X position of the spread cutter on the turned page, if this page has a cut (PR-S07).
+    pub(super) fn scan_cutter_x(
+        &self,
+        shown: Option<&Rendered>,
+        own: &PageOverride,
+        record: Option<&job::PageRecord>,
+    ) -> Option<f64> {
+        if let Some(drag) = &self.scan.cutter_drag {
+            return Some(drag.now_x);
+        }
+        if let Some(split) = own
+            .manual_split
+            .filter(|s| shown.is_none_or(|sh| s.rotation_degrees == sh.rotation))
+        {
+            return Some(clamp_split_x(split.x_normalized));
+        }
+        let spread_like = matches!(
+            own.layout_override,
+            PageLayout::Spread | PageLayout::KeepLeft | PageLayout::KeepRight
+        ) || shown.is_some_and(|sh| sh.outputs.len() >= 2)
+            || record.is_some_and(|r| r.layout == Layout::Spread || r.cut.is_some());
+        if !spread_like {
+            return None;
+        }
+        record
+            .filter(|r| shown.is_none_or(|sh| r.rotation == sh.rotation))
+            .and_then(|r| r.cut)
+            .or_else(|| {
+                shown.and_then(|sh| {
+                    sh.outputs
+                        .iter()
+                        .find(|o| o.half == Half::Right)
+                        .map(|o| o.region.x)
+                })
+            })
+            .or(Some(0.5))
+            .map(clamp_split_x)
+    }
+
+    /// The content box of `output` as the reader sees it: the one being dragged, the manual one, or the
+    /// measured one. None while the preview shows the page on another turn.
+    pub(super) fn scan_box(
+        &self,
+        shown: &Rendered,
+        output: &Shown,
+        page: &crate::scan::settings::PageOverride,
+    ) -> Option<Area> {
+        if page.rotation_degrees != shown.rotation {
+            return None;
+        }
+        if let Some(drag) = &self.scan.drag
+            && drag.half == output.half
+        {
+            return Some(drag.now);
+        }
+        let placed = |rect: &Rect| {
+            Area {
+                x: output.region.x + rect.x_normalized,
+                y: output.region.y + rect.y_normalized,
+                w: rect.width_normalized,
+                h: rect.height_normalized,
+            }
+            .clamped_to(output.region)
+        };
+        let measured = self
+            .scan
+            .measured
+            .as_ref()
+            .filter(|(rotation, _)| *rotation == shown.rotation)
+            .and_then(|(_, boxes)| boxes.get(output.half));
+        match page.manual_content_boxes.get(output.half) {
+            Some(rect) if rect.rotation_degrees == shown.rotation => Some(placed(rect)),
+            // A preview rendered with a manual box reports that box; the records keep the measured one.
+            _ => measured
+                .map(placed)
+                .or_else(|| output.content.map(|area| area.clamped_to(output.region))),
+        }
+    }
+
+    /// Writes `area` as the manual box of `half` on the shown page.
+    pub(super) fn scan_commit_box(&mut self, half: Half, area: Area, cx: &mut Context<Self>) {
+        let Some(shown) = self.scan_current_preview() else {
+            return;
+        };
+        let Some(output) = shown.outputs.iter().find(|o| o.half == half) else {
+            return;
+        };
+        let rect = Rect {
+            rotation_degrees: shown.rotation,
+            x_normalized: area.x - output.region.x,
+            y_normalized: area.y - output.region.y,
+            width_normalized: area.w,
+            height_normalized: area.h,
+        }
+        .clamped();
+        let page = self.scan.page;
+        self.record(json!({"event": "scan-crop", "page": page, "half": half.id(),
+            "box": [rect.x_normalized, rect.y_normalized, rect.width_normalized, rect.height_normalized]}));
+        self.scan_edit(
+            |options| options.edit_page(page, |p| p.manual_content_boxes.set(half, Some(rect))),
+            cx,
+        );
+    }
+
+    /// Screen bounds of `area` on the painted original.
+    pub(super) fn scan_screen(&self, area: Area) -> Option<Bounds<Pixels>> {
+        let image = self.scan.image?;
+        let (x, y) = (f32::from(image.origin.x), f32::from(image.origin.y));
+        let (w, h) = (f32::from(image.size.width), f32::from(image.size.height));
+        Some(Bounds::new(
+            point(px(x + area.x as f32 * w), px(y + area.y as f32 * h)),
+            size(px(area.w as f32 * w), px(area.h as f32 * h)),
+        ))
+    }
+
+    /// Notes where the original and its boxes were painted, for the pointer and for the log.
+    pub(super) fn scan_painted(
+        &mut self,
+        image: Option<Bounds<Pixels>>,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan.image = image;
+        let rect = |b: Bounds<Pixels>| {
+            [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|v| f64::from(f32::from(v)))
+        };
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        let boxes: Vec<Value> = self
+            .scan_current_preview()
+            .map(|shown| {
+                shown
+                    .outputs
+                    .iter()
+                    .filter_map(|output| {
+                        let area = self.scan_box(shown, output, &page)?;
+                        Some(json!({"half": output.half.id(),
+                            "manual": page.manual_content_boxes.get(output.half).is_some(),
+                            "rect": rect(self.scan_screen(area)?),
+                            "normalized": [area.x, area.y, area.w, area.h]}))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let line = json!({"event": "scan-layout", "page": self.scan.page,
+            "image": image.map(rect), "boxes": boxes, "scaleFactor": scale,
+            "dragging": self.scan.drag.is_some()});
+        let text = line.to_string();
+        if text != self.scan.logged {
+            self.scan.logged = text;
+            self.record(line);
+        }
+    }
+
+    /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
+    /// zone, spread cutter, or content box overlay (so zoomed panning does not fight it).
+    pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        let p = event.position;
+        if let Some(image) = self.scan.image {
+            let (ix, iy) = (f32::from(image.origin.x), f32::from(image.origin.y));
+            let (iw, ih) = (
+                f32::from(image.size.width).max(1.0),
+                f32::from(image.size.height).max(1.0),
+            );
+            let inside_image = p.x >= image.origin.x
+                && p.x <= image.origin.x + image.size.width
+                && p.y >= image.origin.y
+                && p.y <= image.origin.y + image.size.height;
+            // PR-S08: select an existing manual zone or draw a new one when zone editing is active.
+            if !options.preserve_original_quality && inside_image {
+                let nx = f64::from(((f32::from(p.x) - ix) / iw).clamp(0.0, 1.0));
+                let ny = f64::from(((f32::from(p.y) - iy) / ih).clamp(0.0, 1.0));
+                if self.scan.zone_editing {
+                    let hit_zone = page
+                        .manual_zones
+                        .fill
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(idx, poly)| {
+                            let (zx, zy, zw, zh) = poly.bounds()?;
+                            (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                .then_some((ZoneKind::Fill, idx))
+                        })
+                        .or_else(|| {
+                            page.manual_zones.picture.iter().enumerate().rev().find_map(
+                                |(idx, zone)| {
+                                    let (zx, zy, zw, zh) = zone.polygon.bounds()?;
+                                    (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                        .then_some((ZoneKind::Picture, idx))
+                                },
+                            )
+                        });
+                    if let Some(sel) = hit_zone {
+                        self.scan.selected_zone = Some(sel);
+                        if let (ZoneKind::Picture, idx) = sel
+                            && let Some(zone) = page.manual_zones.picture.get(idx)
+                        {
+                            self.scan.zone_layer = zone.layer;
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                }
+                if self.scan.zone_mode != ZoneToolMode::Off {
+                    let kind = match self.scan.zone_mode {
+                        ZoneToolMode::Picture => ZoneKind::Picture,
+                        ZoneToolMode::Fill => ZoneKind::Fill,
+                        ZoneToolMode::Off => unreachable!(),
+                    };
+                    self.scan.selected_zone = None;
+                    self.scan.zone_drag = Some(ZoneDrag {
+                        kind,
+                        start: (nx, ny),
+                        now: (nx, ny),
+                        rotation: page.rotation_degrees,
+                    });
+                    self.record(json!({"event": "scan-zone-start", "kind": format!("{kind:?}")}));
+                    cx.notify();
+                    return true;
+                }
+            }
+            // PR-S07: grip the spread cutter line before content boxes.
+            let record = self.shared().and_then(|shared| {
+                let doc = shared.read(cx);
+                doc.scan
+                    .current(doc.generation)
+                    .and_then(|r| r.page(self.scan.page))
+                    .cloned()
+            });
+            if let Some(cut_x) =
+                self.scan_cutter_x(self.scan_current_preview(), &page, record.as_ref())
+            {
+                let cut_screen_x = px(ix + cut_x as f32 * iw);
+                if (f32::from(p.x) - f32::from(cut_screen_x)).abs() <= GRIP
+                    && p.y >= image.origin.y - px(GRIP)
+                    && p.y <= image.origin.y + image.size.height + px(GRIP)
+                {
+                    if event.click_count == 2 {
+                        let current_page = self.scan.page;
+                        self.scan_edit(
+                            |o| o.edit_page(current_page, |pg| pg.manual_split = None),
+                            cx,
+                        );
+                        self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
+                        return true;
+                    }
+                    let rotation = self
+                        .scan_current_preview()
+                        .map_or(page.rotation_degrees, |sh| sh.rotation);
+                    self.scan.cutter_drag = Some(CutterDrag {
+                        start_x: cut_x,
+                        now_x: cut_x,
+                        rotation,
+                    });
+                    self.record(json!({"event": "scan-cutter-start", "x": cut_x}));
+                    cx.notify();
+                    return true;
+                }
+            }
+        }
+        let mut hit = None;
+        for output in self
+            .scan_current_preview()
+            .map_or(&[][..], |s| &s.outputs[..])
+        {
+            let shown = self.scan_current_preview().expect("iterating its outputs");
+            let Some(area) = self.scan_box(shown, output, &page) else {
+                continue;
+            };
+            let Some(b) = self.scan_screen(area) else {
+                continue;
+            };
+            let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= GRIP;
+            let (l, t, r, bt) = (
+                b.origin.x,
+                b.origin.y,
+                b.origin.x + b.size.width,
+                b.origin.y + b.size.height,
+            );
+            let inside_x = p.x >= l - px(GRIP) && p.x <= r + px(GRIP);
+            let inside_y = p.y >= t - px(GRIP) && p.y <= bt + px(GRIP);
+            if !inside_x || !inside_y {
+                continue;
+            }
+            let horizontal = if near(p.x, l) {
+                Some(Side::Left)
+            } else if near(p.x, r) {
+                Some(Side::Right)
+            } else {
+                None
+            };
+            let vertical = if near(p.y, t) {
+                Some(Side::Top)
+            } else if near(p.y, bt) {
+                Some(Side::Bottom)
+            } else {
+                None
+            };
+            let grip = match (horizontal, vertical) {
+                (Some(h), Some(v)) => Grip::Corner(h, v),
+                (Some(side), None) | (None, Some(side)) => Grip::Side(side),
+                (None, None) => Grip::Move,
+            };
+            hit = Some((output.half, grip, area));
+            break;
+        }
+        let Some((half, grip, area)) = hit else {
+            return false;
+        };
+        if event.click_count == 2 && page.manual_content_boxes.get(half).is_some() {
+            let current_page = self.scan.page;
+            self.scan_edit(
+                |o| o.edit_page(current_page, |pg| pg.manual_content_boxes.set(half, None)),
+                cx,
+            );
+            self.record(
+                json!({"event": "scan-crop-reset", "page": current_page, "half": half.id()}),
+            );
+            return true;
+        }
+        self.scan.drag = Some(Drag {
+            half,
+            grip,
+            start: p,
+            from: area,
+            now: area,
+        });
+        self.record(json!({"event": "scan-crop-start", "half": half.id(),
+            "grip": format!("{grip:?}")}));
+        cx.notify();
+        true
+    }
+
+    pub(super) fn scan_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(image) = self.scan.image else {
+            return;
+        };
+        let (ix, iy) = (f32::from(image.origin.x), f32::from(image.origin.y));
+        let (iw, ih) = (
+            f32::from(image.size.width).max(1.0),
+            f32::from(image.size.height).max(1.0),
+        );
+        if let Some(zone_drag) = &mut self.scan.zone_drag {
+            zone_drag.now = (
+                f64::from(((f32::from(event.position.x) - ix) / iw).clamp(0.0, 1.0)),
+                f64::from(((f32::from(event.position.y) - iy) / ih).clamp(0.0, 1.0)),
+            );
+            cx.notify();
+            return;
+        }
+        if let Some(cutter) = &mut self.scan.cutter_drag {
+            let nx = f64::from((f32::from(event.position.x) - ix) / iw);
+            cutter.now_x = clamp_split_x(nx);
+            cx.notify();
+            return;
+        }
+        let Some(drag) = &self.scan.drag else {
+            return;
+        };
+        let Some(region) = self.scan_current_preview().and_then(|shown| {
+            shown
+                .outputs
+                .iter()
+                .find(|o| o.half == drag.half)
+                .map(|o| o.region)
+        }) else {
+            return;
+        };
+        let dx =
+            f64::from(f32::from(event.position.x - drag.start.x) / f32::from(image.size.width));
+        let dy =
+            f64::from(f32::from(event.position.y - drag.start.y) / f32::from(image.size.height));
+        let from = drag.from;
+        let now = match drag.grip {
+            Grip::Move => from.moved(dx, dy, region),
+            Grip::Side(side) => {
+                let d = if matches!(side, Side::Left | Side::Right) {
+                    dx
+                } else {
+                    dy
+                };
+                from.with_side(side, from.side(side) + d, region)
+            }
+            Grip::Corner(h, v) => {
+                from.with_side(h, from.side(h) + dx, region)
+                    .with_side(v, from.side(v) + dy, region)
+            }
+        };
+        if let Some(drag) = &mut self.scan.drag {
+            drag.now = now;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn scan_release(
+        &mut self,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(zone_drag) = self.scan.zone_drag.take() {
+            let area = zone_bounds_from_drag(zone_drag.start, zone_drag.now);
+            if area.w >= MIN_BOX && area.h >= MIN_BOX {
+                let poly =
+                    ZonePolygon::rectangle(area.x, area.y, area.w, area.h, zone_drag.rotation);
+                let page = self.scan.page;
+                let layer = self.scan.zone_layer;
+                let mut new_sel = None;
+                self.scan_edit(
+                    |o| {
+                        o.edit_page(page, |p| match zone_drag.kind {
+                            ZoneKind::Picture => {
+                                p.manual_zones.picture.push(PictureZone {
+                                    polygon: poly.clone(),
+                                    layer,
+                                });
+                                new_sel =
+                                    Some((ZoneKind::Picture, p.manual_zones.picture.len() - 1));
+                            }
+                            ZoneKind::Fill => {
+                                p.manual_zones.fill.push(poly.clone());
+                                new_sel = Some((ZoneKind::Fill, p.manual_zones.fill.len() - 1));
+                            }
+                        })
+                    },
+                    cx,
+                );
+                self.scan.selected_zone = new_sel;
+                self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{:?}", zone_drag.kind)}));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(cutter) = self.scan.cutter_drag.take() {
+            if (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+                let page = self.scan.page;
+                self.scan_edit(
+                    |o| {
+                        o.edit_page(page, |p| {
+                            p.manual_split = Some(Split {
+                                x_normalized: cutter.now_x,
+                                rotation_degrees: cutter.rotation,
+                            });
+                        })
+                    },
+                    cx,
+                );
+                self.record(json!({"event": "scan-cutter", "page": page, "x": cutter.now_x}));
+            }
+            cx.notify();
+            return;
+        }
+        let Some(drag) = self.scan.drag.take() else {
+            return;
+        };
+        if drag.now != drag.from {
+            self.scan_commit_box(drag.half, drag.now, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn scan_output_painted(&mut self, half: Half, bounds: Bounds<Pixels>) {
+        if let Some(entry) = self.scan.output_bounds.iter_mut().find(|(h, _)| *h == half) {
+            entry.1 = bounds;
+        } else {
+            self.scan.output_bounds.push((half, bounds));
+        }
+    }
+
+    pub(super) fn scan_cleaned_half_at(&self, pos: Point<Pixels>) -> Option<Half> {
+        self.scan
+            .output_bounds
+            .iter()
+            .copied()
+            .find(|(_, b)| {
+                pos.x >= b.origin.x
+                    && pos.x <= b.origin.x + b.size.width
+                    && pos.y >= b.origin.y
+                    && pos.y <= b.origin.y + b.size.height
+            })
+            .map(|(half, _)| half)
+    }
+
+    /// Handles a left mouse press near the Cleaned spread seam (`±12px`).
+    /// Returns `true` if the seam was hit (either resetting `manual_split` on double-click or
+    /// starting a cutter drag).
+    pub(super) fn scan_cleaned_cutter_press(
+        &mut self,
+        event: &MouseDownEvent,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if running || self.scan.zoom > PREVIEW_ZOOM_MIN + 0.001 {
+            return false;
+        }
+        let (Some(combined), Some(seam_x)) = (
+            self.scan.preview_ui.cleaned_combined_bounds,
+            self.scan.preview_ui.cleaned_seam_x,
+        ) else {
+            return false;
+        };
+        let p = event.position;
+        if (f32::from(p.x) - f32::from(seam_x)).abs() > SEAM_GRIP
+            || p.y < combined.origin.y - px(CUTTER_OVERHANG)
+            || p.y > combined.origin.y + combined.size.height + px(CUTTER_OVERHANG)
+        {
+            return false;
+        }
+        if event.click_count == 2 {
+            let current_page = self.scan.page;
+            self.scan_edit(
+                |o| o.edit_page(current_page, |pg| pg.manual_split = None),
+                cx,
+            );
+            self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
+            return true;
+        }
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        let record = self.shared().and_then(|shared| {
+            let doc = shared.read(cx);
+            doc.scan
+                .current(doc.generation)
+                .and_then(|r| r.page(self.scan.page))
+                .cloned()
+        });
+        let cut_x = self
+            .scan_cutter_x(self.scan_current_preview(), &page, record.as_ref())
+            .unwrap_or(0.5);
+        let rotation = self
+            .scan_current_preview()
+            .map_or(page.rotation_degrees, |sh| sh.rotation);
+        self.scan.cutter_drag = Some(CutterDrag {
+            start_x: cut_x,
+            now_x: cut_x,
+            rotation,
+        });
+        self.scan.preview_ui.cleaned_cutter_drag_start_px = Some(f32::from(p.x));
+        self.record(json!({"event": "scan-cutter-start", "x": cut_x}));
+        cx.notify();
+        true
+    }
+
+    pub(super) fn scan_cleaned_cutter_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(combined) = self.scan.preview_ui.cleaned_combined_bounds else {
+            return false;
+        };
+        let Some(start_px) = self.scan.preview_ui.cleaned_cutter_drag_start_px else {
+            return false;
+        };
+        let Some(cutter) = &mut self.scan.cutter_drag else {
+            return false;
+        };
+        let cw = f32::from(combined.size.width).max(1.0);
+        let dx = f64::from((f32::from(event.position.x) - start_px) / cw);
+        let next_x = clamp_split_x(cutter.start_x + dx);
+        if (next_x - cutter.now_x).abs() > 1e-6 {
+            cutter.now_x = next_x;
+            cx.notify();
+        }
+        true
+    }
+
+    pub(super) fn scan_cleaned_cutter_release(&mut self, cx: &mut Context<Self>) -> bool {
+        self.scan.preview_ui.cleaned_cutter_drag_start_px = None;
+        let Some(cutter) = self.scan.cutter_drag.take() else {
+            return false;
+        };
+        if (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+            let page = self.scan.page;
+            self.scan_edit(
+                |o| {
+                    o.edit_page(page, |p| {
+                        p.manual_split = Some(Split {
+                            x_normalized: cutter.now_x,
+                            rotation_degrees: cutter.rotation,
+                        });
+                    })
+                },
+                cx,
+            );
+            self.record(json!({"event": "scan-cutter", "page": page, "x": cutter.now_x}));
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn scan_placement_press(
+        &mut self,
+        half: Half,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan.active_placement = Some(half);
+        let Some((_, bounds)) = self
+            .scan
+            .output_bounds
+            .iter()
+            .copied()
+            .find(|(h, _)| *h == half)
+        else {
+            cx.notify();
+            return;
+        };
+        let options = self.scan_options(cx);
+        let from = options
+            .page(self.scan.page)
+            .placement_overrides
+            .get(half)
+            .copied();
+        let hover = from.unwrap_or(options.page_alignment);
+        self.scan.placement_drag = Some(PlacementDrag {
+            half,
+            bounds,
+            start: event.position,
+            from,
+            hover,
+            moved: false,
+        });
+        self.record(
+            json!({"event": "scan-placement-start", "page": self.scan.page, "half": half.id()}),
+        );
+        cx.notify();
+    }
+
+    pub(super) fn scan_placement_at(
+        &self,
+        bounds: Bounds<Pixels>,
+        pos: Point<Pixels>,
+    ) -> Alignment {
+        let w = f32::from(bounds.size.width).max(1.0);
+        let h = f32::from(bounds.size.height).max(1.0);
+        let nx = f64::from((f32::from(pos.x - bounds.origin.x) / w).clamp(0.0, 1.0));
+        let ny = f64::from((f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0));
+        alignment_from_normalized(nx, ny)
+    }
+
+    pub(super) fn scan_placement_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((bounds, start, already_moved)) = self
+            .scan
+            .placement_drag
+            .as_ref()
+            .map(|d| (d.bounds, d.start, d.moved))
+        else {
+            return;
+        };
+        let moved = already_moved
+            || f32::from(event.position.x - start.x).hypot(f32::from(event.position.y - start.y))
+                >= PLACEMENT_DRAG_THRESHOLD;
+        if !moved {
+            return;
+        }
+        let hover = self.scan_placement_at(bounds, event.position);
+        if let Some(drag) = &mut self.scan.placement_drag
+            && (!drag.moved || drag.hover != hover)
+        {
+            drag.moved = true;
+            drag.hover = hover;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn scan_placement_release(
+        &mut self,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.scan.placement_drag.take() else {
+            return;
+        };
+        if drag.moved && drag.from != Some(drag.hover) {
+            let page = self.scan.page;
+            self.scan_edit(
+                |o| {
+                    o.edit_page(page, |p| {
+                        p.placement_overrides.set(drag.half, Some(drag.hover))
+                    })
+                },
+                cx,
+            );
+            self.record(json!({"event": "scan-placement", "page": page, "half": drag.half.id(), "alignment": drag.hover}));
+        }
+        cx.notify();
+    }
+}

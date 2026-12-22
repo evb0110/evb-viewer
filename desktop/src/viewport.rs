@@ -131,6 +131,43 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
         .unwrap_or_else(|| Tier::for_memory(crate::ledger::host_memory()))
 }
 
+/// Snapshot of the process-wide raster reservation pool for Task Manager.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PoolSnapshot {
+    pub policy: crate::ledger::Policy,
+    pub gpu_bytes: u64,
+    pub gpu_peak_bytes: u64,
+    pub tier: Option<Tier>,
+}
+
+/// The first viewer installed the pool.
+pub(crate) fn pool_snapshot(cx: &gpui::App) -> PoolSnapshot {
+    let pool = &cx.global::<MemoryPool>().0;
+    PoolSnapshot {
+        policy: pool.policy(),
+        gpu_bytes: pool.totals().1,
+        gpu_peak_bytes: pool.peak().1,
+        tier: pool.tier(),
+    }
+}
+
+/// Summary of one open document view for Task Manager sampling.
+#[derive(Clone, Debug)]
+pub(crate) struct TaskManagerDocInfo {
+    pub document_key: u64,
+    pub name: String,
+    pub is_djvu: bool,
+    pub page_count: usize,
+    pub current_page: usize,
+    pub path: PathBuf,
+    pub reader_pid: Option<u32>,
+    pub reader_active_requests: usize,
+    pub mutating: bool,
+    pub tile_breakdown: crate::tiles::TileMemoryBreakdown,
+    pub preview_memory_bytes: u64,
+    pub preview_disk_bytes: u64,
+}
+
 /// A pointer drag on the pages that is not a text selection.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
@@ -1000,11 +1037,77 @@ impl Viewer {
             return;
         }
         self.pane_visible = visible;
+        if !visible {
+            self.pause_task_manager_sampling();
+        }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
             // spent unrendered in the background does not count as a render stall.
             self.last_input = Instant::now();
         }
+    }
+
+    /// Snapshot of this viewer's open document and caches for Task Manager sampling.
+    pub(crate) fn task_manager_doc_info(&self, cx: &gpui::App) -> Option<TaskManagerDocInfo> {
+        let document = self.document.as_ref()?;
+        let shared = self.shared().map(|s| s.read(cx));
+        let document_key = shared.as_ref().map_or(document.id, |s| s.key);
+        let mutating = shared
+            .as_ref()
+            .is_some_and(|s| s.saving || s.paging || s.correcting || s.ocr.active());
+        Some(TaskManagerDocInfo {
+            document_key,
+            name: document.name.clone(),
+            is_djvu: matches!(document.source, Source::Djvu(_)),
+            page_count: document.pages.len(),
+            current_page: self.page,
+            path: document.path.clone(),
+            reader_pid: document.reader.pid(),
+            reader_active_requests: document.reader.active_requests(),
+            mutating,
+            tile_breakdown: document.tiles.memory_breakdown(),
+            preview_memory_bytes: document.preview_cached_jpeg_bytes as u64,
+            preview_disk_bytes: document
+                .preview_cache
+                .as_ref()
+                .map_or(0, |cache| cache.disk_bytes()),
+        })
+    }
+
+    /// Replaces the document's `evb-engine view` process. It only draws: the pictures on screen, the
+    /// page, the zoom and the edits stay as they are.
+    pub(crate) fn restart_page_reader(&self) {
+        if let Some(document) = &self.document {
+            document.reader.restart();
+        }
+    }
+
+    /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without
+    /// changing page, zoom, or unsaved edits. Returns the approximate bytes released.
+    pub(crate) fn free_rebuildable_caches(&mut self, cx: &mut Context<Self>) -> u64 {
+        let mut freed = 0u64;
+        if let Some(document) = self.document.as_mut() {
+            let before_used = self.ledger.used();
+            let dropped = if self.pane_visible {
+                document.tiles.discard_settled(&mut self.ledger)
+            } else {
+                document.tiles.release_hidden(&mut self.ledger)
+            };
+            document.dropped_stand_ins.extend(dropped);
+            freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
+            document
+                .dropped_stand_ins
+                .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            document.thumbnail_stand_in_pages.clear();
+            freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
+            document.preview_cached_jpegs.clear();
+            document.preview_cached_jpeg_bytes = 0;
+            self.planned.clear();
+            self.rested = false;
+        }
+        self.scan.clear_caches();
+        cx.notify();
+        freed
     }
 
     pub(crate) fn should_log_stall(&self, now: Instant) -> bool {
@@ -2306,6 +2409,7 @@ impl Viewer {
                 && self.controls.dialog_kind().is_none()
                 && !self.is_settings_page()
                 && !self.is_combine_page()
+                && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
                 && self.controls.toolbar_focus.contains_focused(window, cx)
@@ -4594,7 +4698,7 @@ impl Viewer {
         }
         self.sync_inline_editors(window, cx);
         if self.scan_open() && self.shared().is_some() {
-            let bar = self.scan_toolbar_element(window, cx);
+            let bar = self.scan_toolbar_element(cx);
             let menu = self.controls.menu_layer(cx);
             return (bar, None, menu);
         }

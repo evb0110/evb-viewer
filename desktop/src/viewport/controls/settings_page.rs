@@ -4,10 +4,12 @@
 //! Settings, flat hairline-divided sections with serif display headings, two-column label/control
 //! rows, and Stable's shared `ui::` controls (`SearchField`, `SegmentedControl`, `Select`,
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
+#[path = "settings_assistant.rs"]
+mod settings_assistant;
+
 use super::{super::editor::SWATCHES, Viewer};
 use crate::{
     application::update,
-    assistant,
     field::{self, Field},
     shell::{
         catalog::LANGUAGES,
@@ -250,6 +252,7 @@ pub(super) struct SettingsPage {
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
     pub pen_pressure: Entity<ui::Select<PenPressure>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
+    assistant: Entity<settings_assistant::AssistantSettingsState>,
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
@@ -292,8 +295,13 @@ impl SettingsPage {
         let pen_pressure = ui::Select::new(pen_pressure_options(cx), Some(pen_pressure_val), cx);
         let performance_mode =
             ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
+        let assistant = settings_assistant::AssistantSettingsState::new(cx);
+        settings_assistant::prepare_on_open(cx);
 
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe(&assistant, |_, _, cx| {
+            cx.notify();
+        }));
         subscriptions.push(cx.subscribe(&search, |_, _, _: &ui::SearchChanged, cx| {
             cx.notify();
         }));
@@ -375,6 +383,7 @@ impl SettingsPage {
             tab_memory,
             pen_pressure,
             performance_mode,
+            assistant,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
             shortcuts_open: false,
@@ -570,6 +579,7 @@ impl Viewer {
         }
         self.controls.dialog = None;
         self.controls.combine_page = None;
+        self.controls.task_manager_page = None;
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
         } else if let Some(page) = &self.controls.settings_page {
@@ -1937,76 +1947,19 @@ impl Viewer {
         }
 
         // 7. EVB Assistant & External MCP
-        let asst_title = t("settings.assistantPanel");
-        let asst_desc = t("settings.assistantPanelDescription");
-        let mcp_label = t("settings.agentMcp");
-        let mcp_desc = t("settings.agentMcpDescription");
-        let guide_label = t("settings.agentMcpSetupGuide");
-        if matches_query(
+        sections.extend(settings_assistant::render_sections(
+            &page.assistant,
             &query,
-            &[&asst_title, &asst_desc, &mcp_label, &mcp_desc, &guide_label],
-        ) {
-            let asst_rows = vec![
-                switch_row(
-                    ui::Switch::new("settings-assistant-panel", active.assistant)
-                        .size(SwitchSize::Sm)
-                        .label(t("settings.assistantPanelToggle"))
-                        .description(asst_desc)
-                        .disabled(!editable)
-                        .on_change(move |checked, _, cx| {
-                            if can_edit_settings(cx) {
-                                Settings::set_preference(
-                                    PreferenceEdit::AssistantPanelEnabled(checked),
-                                    cx,
-                                );
-                            }
-                        }),
-                    false,
-                ),
-                switch_row(
-                    ui::Switch::new("settings-agent-mcp", active.agent_mcp)
-                        .size(SwitchSize::Sm)
-                        .label(mcp_label)
-                        .description(mcp_desc)
-                        .disabled(!editable)
-                        .on_change(move |checked, _, cx| {
-                            if can_edit_settings(cx) {
-                                Settings::set_agent_mcp(checked, cx);
-                            }
-                        }),
-                    false,
-                ),
-                div()
-                    .pt(px(tokens::SPACE_SM * scale))
-                    .child(
-                        div()
-                            .id("settings-mcp-guide")
-                            .role(Role::Button)
-                            .aria_label(guide_label.clone())
-                            .keyboard_control(theme)
-                            .px(px(tokens::SPACE_9XL * scale))
-                            .py(px(tokens::SPACE_MD * scale))
-                            .rounded(px(tokens::CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.hover))
-                            .child(guide_label)
-                            .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                                assistant::panel::open_guide(window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            ];
-            sections.push(section_band(
-                "settings-section-assistant",
-                asst_title,
-                asst_rows,
-            ));
-        }
+            settings_assistant::AssistantSectionLayout {
+                theme,
+                scale,
+                editable,
+                main_width: layout.main_width,
+                two_col,
+                display_font,
+            },
+            cx,
+        ));
 
         // 8. About (Stable `SettingsContent.vue`: version + Nightly badge +
         // description and "Open About and Acknowledgements →" button).
@@ -2625,11 +2578,16 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         open_on_empty_tab(&view, cx);
 
-        // Scroll near bottom so Keyboard Shortcuts is in view.
+        // Scroll Keyboard Shortcuts into view; long sections follow it.
+        let trigger = cx
+            .debug_bounds("settings-shortcuts-disclosure-trigger")
+            .unwrap();
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 if let Some(page) = viewer.controls.settings_page.as_ref() {
-                    page.scroll.scroll_to_bottom();
+                    let mut offset = page.scroll.offset();
+                    offset.y -= trigger.top() - px(300.);
+                    page.scroll.set_offset(offset);
                 }
                 cx.notify();
             });
@@ -2799,6 +2757,10 @@ mod tests {
         ];
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
+            assert!(
+                !strings.text("settings.aboutDescription").contains("Sentry"),
+                "{code}"
+            );
             for key in keys {
                 let text = strings.text(key);
                 assert!(

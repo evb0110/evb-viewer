@@ -6610,6 +6610,8 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
             "shared toolbar width {:?} must match window width {width}",
             toolbar.size.width
         );
+        assert_eq!(toolbar.size.width, gpui::px(width), "reader toolbar");
+        assert_eq!(status.size.width, gpui::px(width), "status bar");
         assert!(top.bottom() <= toolbar.top() + gpui::px(1.));
         assert!(toolbar.bottom() <= content_a.top() + gpui::px(1.));
         assert!(toolbar.bottom() <= content_b.top() + gpui::px(1.));
