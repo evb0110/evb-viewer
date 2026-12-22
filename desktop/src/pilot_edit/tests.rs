@@ -1036,10 +1036,12 @@ fn placed_image_exif_orientations_preserve_plain_turns_bake_mirrored_and_fit_rot
 
 /// The fixture as another program could rewrite it: the same two pages in form, other words on them.
 fn other_program_pdf() -> Vec<u8> {
-    let original = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
-    let mut bytes = String::from_utf8_lossy(&original)
-        .replace("PAGE", "EVIL")
-        .into_bytes();
+    let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    for start in 0..bytes.len() {
+        if bytes[start..].starts_with(b"(PAGE ") {
+            bytes[start + 1..start + 5].copy_from_slice(b"EVIL");
+        }
+    }
     bytes.extend(b"% rewritten\n");
     bytes
 }
@@ -1217,5 +1219,45 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
         assert_eq!(words(&target), (2, 0), "{case}");
         assert_eq!(has_note(&target), command != Command::CleanSaveAs, "{case}");
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The file was replaced after a crash. The start shows what is there now, and Save must not replace it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
+    let root = crate::store::testing::scratch("replaced-after-crash");
+    let source = root.join("open.pdf");
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &source).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let boxes = recovery::pages(&source);
+    let pages = [boxes(0).unwrap(), boxes(1).unwrap()];
+    let store = Store::open(&root.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
+    note.text = "Mine".into();
+    edits.accept_sticky(note).unwrap();
+    let permit = Arc::new(());
+    edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, other_program_pdf()).unwrap();
+    std::fs::rename(&replacement, &source).unwrap();
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(pages[1])).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    edits.remember_content(u64::MAX);
+    let error = edits.save(None, &revision, &pages).unwrap_err();
+    assert_eq!(error.code, "conflict");
+    assert_eq!(std::fs::read(&source).unwrap(), other_program_pdf());
     std::fs::remove_dir_all(root).unwrap();
 }

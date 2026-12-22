@@ -157,6 +157,9 @@ struct Slot {
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it.
     fact: Option<String>,
     content: std::sync::OnceLock<String>,
+    /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
+    /// which is not the version a plain Save may replace.
+    changed_since_crash: bool,
 }
 
 impl Slot {
@@ -206,6 +209,11 @@ impl Slot {
         };
         let fact = if holds(&path, &baseline) {
             baseline
+        } else if self.changed_since_crash {
+            match store::witness::path_fact(&path)? {
+                Some(fact) => fact,
+                None => return Ok(None),
+            }
         } else if let Some(fact) = self.unchanged(&path) {
             directory.rebaseline(fact.clone()).map_err(store_error)?;
             fact
@@ -623,6 +631,7 @@ impl PilotEdit {
                     .as_ref()
                     .and_then(|file| store::witness::metadata_fact(file).ok()),
                 content: Default::default(),
+                changed_since_crash: false,
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
                 store,
@@ -728,6 +737,13 @@ impl PilotEdit {
     ) -> Result<(Self, NoteDrafts), String> {
         let mut edits = Self::new(source, Some(store.clone()));
         edits.unpublished = directory.snapshot().needs_publication();
+        let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
+        slot.changed_since_crash = slot.fact.as_deref().is_some_and(|fact| {
+            !is_version(
+                fact,
+                directory.snapshot().baseline.as_deref().unwrap_or_default(),
+            )
+        });
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.state().drafts {
             edits.baseline = Baseline::Recovering;
