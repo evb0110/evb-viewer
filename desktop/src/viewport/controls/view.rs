@@ -251,6 +251,7 @@ struct ToolbarLayout {
     tasks: bool,
     interaction: bool,
     fit: bool,
+    continuous_scroll: bool,
     nav_history: bool,
 }
 
@@ -268,6 +269,9 @@ impl ToolbarLayout {
             tasks: width >= 28.5 * em,
             interaction: width >= 31.0 * em,
             fit: width >= 34.0 * em,
+            // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
+            // folds away before Fit Width / Fit Height on narrow windows.
+            continuous_scroll: width >= 36.0 * em,
             nav_history: width >= 38.0 * em,
         }
     }
@@ -362,9 +366,15 @@ impl Viewer {
         .icon_size(px(icon_size))
         .radius(px(radius))
         .icon_color(ink)
-        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
             viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
         }));
+        if action == Action::Reader(Command::ContinuousScroll) {
+            button = button.pressed(selected);
+        }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
                 text(cx, "annotations.placeHint")
@@ -423,7 +433,10 @@ impl Viewer {
                 .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
                 .round_sides(true, false)
                 .icon_color(primary_ink)
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                        window.focus(&viewer.focus, cx);
+                    }
                     viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
                 })),
             "save",
@@ -492,7 +505,10 @@ impl Viewer {
             .height(px(control_h))
             .icon_size(px(15.0 * scale))
             .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                    window.focus(&viewer.focus, cx);
+                }
                 viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
             }))
             .into_any_element()
@@ -932,7 +948,7 @@ impl Viewer {
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.close_zoom_popover(false, window, cx);
+                    viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
                     viewer.run_action(action, Origin::Toolbar, window, cx);
                 }))
                 .children(icon_el)
@@ -972,7 +988,16 @@ impl Viewer {
                     if trigger_bounds.is_some_and(|b| b.contains(&event.position)) {
                         return;
                     }
-                    viewer.close_zoom_popover(false, window, cx);
+                    let return_focus = if viewer
+                        .controls
+                        .zoom_popover_field()
+                        .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+                    {
+                        super::FocusReturn::Page
+                    } else {
+                        super::FocusReturn::None
+                    };
+                    viewer.close_zoom_popover(return_focus, window, cx);
                 }),
             )
             .child(
@@ -1187,7 +1212,7 @@ impl Viewer {
         const SCAN_OCR_MENU: &[Action] =
             &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
-        let focus = self.focus_state(window, cx);
+        let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -1200,6 +1225,7 @@ impl Viewer {
             .debug_selector(|| "reader-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(text(cx, "toolbar.readerToolbar"))
+            .track_focus(&self.controls.toolbar_focus)
             .flex()
             .flex_none()
             .items_center()
@@ -1273,12 +1299,10 @@ impl Viewer {
                         .child(self.control(Reader(Print), focus, cx)),
                 );
             }
-            // Stable (`PdfToolbar.vue` `.is-history-empty`): hide Undo/Redo while
-            // neither has history, preserving their layout width so the center
-            // page/zoom controls stay stationary when the first edit happens.
+            // Keep Undo/Redo mounted as long as edit history exists so a
+            // temporary block (Save, dialog, label commit) never shifts controls.
             if layout.history && Reader(Undo).state(focus).visible {
-                let has_edit_history =
-                    Reader(Undo).state(focus).enabled || Reader(Redo).state(focus).enabled;
+                let has_edit_history = focus.undo || focus.redo;
                 if has_edit_history {
                     left = left.child(
                         div()
@@ -1308,8 +1332,7 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
             if layout.nav_history {
-                let has_nav_history = Reader(NavigateBack).state(focus).enabled
-                    || Reader(NavigateForward).state(focus).enabled;
+                let has_nav_history = focus.back || focus.forward;
                 if has_nav_history {
                     center = center.child(
                         div()
@@ -1349,7 +1372,10 @@ impl Viewer {
                         .items_center()
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                         .child(self.control(Reader(FitWidth), focus, cx))
-                        .child(self.control(Reader(FitHeight), focus, cx)),
+                        .child(self.control(Reader(FitHeight), focus, cx))
+                        .when(layout.continuous_scroll, |group| {
+                            group.child(self.control(Reader(ContinuousScroll), focus, cx))
+                        }),
                 );
             }
 
@@ -1412,17 +1438,21 @@ impl Viewer {
                                 ))
                             })
                             .when(focus.pdf, |cluster| {
-                                cluster.child(self.task_menu_trigger(
-                                    TaskTrigger {
-                                        id: "toolbar-scan-ocr",
-                                        label_key: "toolbar.scanAndOcr",
-                                        icon: None,
-                                        actions: SCAN_OCR_MENU,
-                                    },
-                                    focus.scan || focus.review,
-                                    focus.composition.is_none(),
-                                    cx,
-                                ))
+                                cluster.child(
+                                    self.task_menu_trigger(
+                                        TaskTrigger {
+                                            id: "toolbar-scan-ocr",
+                                            label_key: "toolbar.scanAndOcr",
+                                            icon: None,
+                                            actions: SCAN_OCR_MENU,
+                                        },
+                                        focus.scan || focus.review,
+                                        SCAN_OCR_MENU
+                                            .iter()
+                                            .any(|action| action.state(focus).enabled),
+                                        cx,
+                                    ),
+                                )
                             }),
                     )
                     .child(toolbar_separator(theme, scale));
@@ -1452,7 +1482,34 @@ impl Viewer {
             bar.child(left).child(center).child(right)
         };
 
-        bar.into_any_element()
+        let viewer_entity = cx.entity();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .on_children_prepainted(move |_, window, cx| {
+                let viewer_entity = viewer_entity.clone();
+                window.defer(cx, move |window, cx| {
+                    let page_focus = viewer_entity.update(cx, |viewer, cx| {
+                        if viewer.controls.toolbar_focus.contains_focused(window, cx) {
+                            viewer.controls.toolbar_focused = window.focused(cx);
+                            None
+                        } else if let Some(prev) = viewer.controls.toolbar_focused.take()
+                            && window.focused(cx).as_ref() == Some(&prev)
+                            && viewer.document.is_some()
+                        {
+                            Some(viewer.focus.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(page_focus) = page_focus {
+                        window.focus(&page_focus, cx);
+                    }
+                });
+            })
+            .child(bar)
+            .into_any_element()
     }
 
     /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
@@ -1786,18 +1843,6 @@ impl Viewer {
             );
         }
 
-        if self.controls.picker {
-            items.push(
-                ToastItem::new(
-                    format!("viewer-picker-{tab_id}"),
-                    ToastTone::Info,
-                    text(cx, "emptyState.openingDocument"),
-                )
-                .lifetime(ToastLifetime::Persistent)
-                .dismissible(false),
-            );
-        }
-
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
             items.push(toast);
         }
@@ -1831,6 +1876,9 @@ impl Viewer {
             return None;
         }
         let id = format!("viewer-editor-{tab_id}");
+        if notice_key == Some("noteWindow.saving") && !self.visual_busy_shown(cx) {
+            return None;
+        }
         if matches!(
             notice_key,
             Some("pageOps.operationInProgress" | "noteWindow.saving")
@@ -2537,7 +2585,6 @@ impl Viewer {
             if self.document.is_some()
                 || !matches!(self.status, Status::Empty)
                 || application::pending(cx) > 0
-                || self.controls.picker
             {
                 return None;
             }
@@ -2974,30 +3021,52 @@ mod tests {
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
         let wide = ToolbarLayout::for_width(1920.0);
         assert!(wide.edges && wide.file && wide.history && wide.nav_history);
-        assert!(wide.tasks && wide.interaction && wide.fit && wide.page_edges && wide.zoom_steps);
+        assert!(
+            wide.tasks
+                && wide.interaction
+                && wide.fit
+                && wide.continuous_scroll
+                && wide.page_edges
+                && wide.zoom_steps
+        );
 
-        // At 1280 px, Fit, Interaction, Tasks, History, File, Edges, Page edges and Zoom steps are inline,
-        // while Back/Forward (38em = 1368 px) collapses first, matching Stable's PdfToolbar.vue.
-        let standard = ToolbarLayout::for_width(1280.0);
-        assert!(standard.edges && standard.file && standard.history && standard.tasks);
-        assert!(standard.interaction && standard.fit && standard.page_edges && standard.zoom_steps);
-        assert!(!standard.nav_history);
+        let w1440 = ToolbarLayout::for_width(1440.0);
+        assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
+
+        // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
+        let w1280 = ToolbarLayout::for_width(1280.0);
+        assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
+        assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
+        assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
         // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
         // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
         let w1024 = ToolbarLayout::for_width(1024.0);
         assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
-        assert!(!w1024.tasks && !w1024.interaction && !w1024.fit && !w1024.nav_history);
+        assert!(
+            !w1024.tasks
+                && !w1024.interaction
+                && !w1024.fit
+                && !w1024.continuous_scroll
+                && !w1024.nav_history
+        );
 
         // At minimum width (~480 px), secondary clusters collapse while Page, Zoom display and More stay.
         let min = ToolbarLayout::for_width(480.0);
         assert!(!min.page_edges && !min.edges && !min.zoom_steps && !min.file);
-        assert!(!min.history && !min.tasks && !min.interaction && !min.fit && !min.nav_history);
+        assert!(
+            !min.history
+                && !min.tasks
+                && !min.interaction
+                && !min.fit
+                && !min.continuous_scroll
+                && !min.nav_history
+        );
 
-        // Stable collapse order: nav_history (1368) -> fit (1224) -> interaction (1116)
+        // Collapse order: nav_history (1368) -> continuous_scroll (1296) -> fit (1224) -> interaction (1116)
         // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
         let w1180 = ToolbarLayout::for_width(1180.0);
-        assert!(!w1180.fit && w1180.interaction && w1180.tasks);
+        assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.tasks);
         let w1060 = ToolbarLayout::for_width(1060.0);
         assert!(!w1060.interaction && w1060.tasks && w1060.history);
         let w840 = ToolbarLayout::for_width(840.0);
@@ -3007,6 +3076,7 @@ mod tests {
         let strings = crate::shell::catalog::Strings::default();
         assert_eq!(strings.text("mobile.annotate"), "Annotate");
         assert_eq!(strings.text("toolbar.scanAndOcr"), "Scan & OCR");
+        assert_eq!(strings.text("zoom.continuousScroll"), "Continuous Scroll");
     }
 
     #[test]
@@ -3113,7 +3183,7 @@ mod tests {
             "inline page editor must not shift toolbar width"
         );
 
-        // Enter commits valid page and returns keyboard focus to the page button.
+        // Enter commits valid page and returns keyboard focus to the reading surface.
         cx.update(|window, cx| {
             field.update(cx, |f, cx| f.replace_text_in_range(None, "2", window, cx));
             window.dispatch_action(Box::new(crate::field::CommitPage), cx);
@@ -3124,8 +3194,8 @@ mod tests {
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
-                viewer.controls.page_button_focus.is_focused(window),
-                "Enter commit must return keyboard focus to the page button"
+                viewer.focus.is_focused(window),
+                "Enter commit must return keyboard focus to the reading surface"
             );
         });
 
@@ -3195,7 +3265,7 @@ mod tests {
                     viewer.controls.page_editor_field().is_none(),
                     "invalid {invalid:?} must still close the inline editor"
                 );
-                assert!(viewer.controls.page_button_focus.is_focused(window));
+                assert!(viewer.focus.is_focused(window));
             });
         }
     }
@@ -3353,7 +3423,7 @@ mod tests {
             field
         });
 
-        // Valid custom percentage applies manual zoom and closes popover.
+        // Valid custom percentage applies manual zoom, closes popover, and returns focus to page.
         cx.update(|window, cx| {
             field.update(cx, |f, cx| f.replace_text_in_range(None, "175", window, cx));
             window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
@@ -3363,7 +3433,10 @@ mod tests {
             let viewer = view.read(cx);
             assert!(viewer.controls.zoom_popover_field().is_none());
             assert!((viewer.scale(viewer.viewport) - 1.75).abs() < 0.01);
-            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+            assert!(
+                viewer.focus.is_focused(window),
+                "Enter commit in zoom field must return keyboard focus to the reading surface"
+            );
         });
 
         // Out-of-range percentage clamps cleanly to ZOOM.MAX (1000%).
@@ -3711,6 +3784,293 @@ mod tests {
     }
 
     #[gpui::test]
+    fn continuous_scroll_toolbar_button_toggles_preserves_place_and_never_overlaps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::{PageBox, ViewMode};
+        use crate::shell::{
+            catalog::{Command, language},
+            commands::Action,
+            menu_icons,
+            settings::{PreferenceEdit, Settings},
+        };
+        use gpui::{Bounds, Pixels, point, px, size};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("continuous-toolbar", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+
+        // Give the test document 6 pages so Single, Facing, FacingFirstSingle and Fit Height
+        // scrolling/anchoring are genuinely exercised.
+        cx.simulate_window_resize(handle, size(px(1440.0), px(820.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 612.0, 792.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                if let Some(doc) = &mut viewer.document {
+                    doc.pages = vec![page; 6];
+                }
+                viewer.viewport = (900.0, 650.0);
+                viewer.scale_factor = 1.0;
+                viewer.continuous = true;
+                viewer.jump(3);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 1. Icon parity with menu entry + accessible name + pressed (`toggled`) state.
+        let action = Action::Reader(Command::ContinuousScroll);
+        assert_eq!(action.descriptor().2, menu_icons::icon(action));
+        assert_eq!(action.descriptor().1, "zoom.continuousScroll");
+        assert_eq!(menu_icons::icon(action), "ph:scroll");
+
+        cx.update(|window, cx| {
+            let tree = window
+                .debug_a11y_tree_json()
+                .expect("a11y tree available after draw");
+            let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let find_btn = |val: &serde_json::Value, name: &str| -> Option<serde_json::Value> {
+                val.get("nodes")?
+                    .as_object()?
+                    .values()
+                    .find(|node| {
+                        let Some(aria) = node.get("aria") else {
+                            return false;
+                        };
+                        let role_ok = aria
+                            .get("role")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|r| r.eq_ignore_ascii_case("button"));
+                        aria.get("label").and_then(|v| v.as_str()) == Some(name) && role_ok
+                    })
+                    .cloned()
+            };
+            let btn = find_btn(&parsed, "Continuous Scroll").unwrap_or_else(|| {
+                panic!("Continuous Scroll toggle button must be in toolbar at 1440 px; tree={tree}")
+            });
+            let toggled_str = |node: &serde_json::Value| {
+                node.get("aria")
+                    .and_then(|a| a.get("toggled"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_ascii_lowercase)
+            };
+            assert_eq!(
+                toggled_str(&btn).as_deref(),
+                Some("true"),
+                "Continuous Scroll button must expose pressed=true when active: {btn}"
+            );
+
+            // Toggle off through command dispatch -> pressed flips to false, disabled matches menu.
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                assert!(!viewer.continuous);
+                let focus = viewer.focus_state(window, cx);
+                assert_eq!(
+                    action.state(focus).enabled,
+                    !viewer.editor.composing(),
+                    "toolbar button enablement must match menu entry condition"
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree_off = window.debug_a11y_tree_json().unwrap();
+            let parsed_off: serde_json::Value = serde_json::from_str(&tree_off).unwrap();
+            let btn_off = find_btn(&parsed_off, "Continuous Scroll").unwrap();
+            assert_eq!(
+                toggled_str(&btn_off).as_deref(),
+                Some("false"),
+                "Continuous Scroll button must expose pressed=false when inactive: {btn_off}"
+            );
+            // Toggle back on.
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                assert!(viewer.continuous);
+            });
+        });
+
+        // 2. Toggling preserves current page and place across Single, Facing, FacingFirstSingle,
+        // and Fit Height.
+        for &(mode, zoom) in &[
+            (ViewMode::Single, super::super::Zoom::Manual(1.25)),
+            (ViewMode::Facing, super::super::Zoom::Manual(1.0)),
+            (ViewMode::FacingFirstSingle, super::super::Zoom::Manual(1.0)),
+            (ViewMode::Single, super::super::Zoom::FitHeight),
+            (ViewMode::Facing, super::super::Zoom::FitHeight),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = true;
+                    viewer.set_view_mode(mode);
+                    viewer.zoom_to(zoom, viewer.centre());
+                    viewer.jump(3);
+                    // Scroll partway down page 3 when manual zoom makes the page taller than viewport.
+                    if let Some(geom) = viewer.geometry.clone() {
+                        let page_rect = geom.page_rects[2];
+                        let extra = (page_rect.height - geom.viewport_height * 0.5).max(0.0);
+                        let max_top = (geom.content_height - geom.viewport_height).max(0.0);
+                        viewer.scroll.top = (page_rect.top + extra * 0.3).min(max_top);
+                    }
+                    let anchor_before = viewer.geometry.as_ref().map(|g| {
+                        g.anchor_from_scroll(viewer.scroll, (0.5, 0.5))
+                    });
+                    let page_before = viewer.page;
+                    let target = viewer.document.as_ref().map(|d| d.id);
+
+                    // Continuous -> Paged
+                    viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                    assert!(!viewer.continuous, "mode={mode:?} zoom={zoom:?}");
+                    assert_eq!(
+                        viewer.page, page_before,
+                        "page must hold continuous->paged ({mode:?}, {zoom:?})"
+                    );
+                    if let (Some(a0), Some(g1)) = (anchor_before, viewer.geometry.as_ref()) {
+                        let a1 = g1.anchor_from_scroll(viewer.scroll, (0.5, 0.5));
+                        if g1.content_height > g1.viewport_height + 1.0 {
+                            assert!(
+                                (a1.page_y_fraction - a0.page_y_fraction).abs() < 0.08,
+                                "place must hold continuous->paged ({mode:?}, {zoom:?}): {a0:?} -> {a1:?}"
+                            );
+                        }
+                    }
+
+                    // Paged -> Continuous
+                    viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                    assert!(viewer.continuous, "mode={mode:?} zoom={zoom:?}");
+                    assert_eq!(
+                        viewer.page, page_before,
+                        "page must hold paged->continuous ({mode:?}, {zoom:?})"
+                    );
+                    if let (Some(a0), Some(g2)) = (anchor_before, viewer.geometry.as_ref())
+                        && !matches!(zoom, super::super::Zoom::FitHeight)
+                    {
+                        let a2 = g2.anchor_from_scroll(viewer.scroll, (0.5, 0.5));
+                        assert!(
+                            (a2.page_y_fraction - a0.page_y_fraction).abs() < 0.08,
+                            "place must hold paged->continuous ({mode:?}, {zoom:?}): {a0:?} -> {a2:?}"
+                        );
+                    }
+                });
+            });
+        }
+
+        // 3. Painted layout matrix: check non-overlap, fold order (Continuous Scroll folds before
+        // Fit Width / Fit Height), and centre alignment across 1000/1180/1250/1440/1920 + split
+        // pane (720/960), 100% and 125% interface size, and English, German, Russian.
+        let locales = ["en", "de", "ru"];
+        let scales = [(2usize, 1.0f32), (4usize, 1.25f32)];
+        let widths = [720.0f32, 960.0, 1000.0, 1180.0, 1250.0, 1440.0, 1920.0];
+
+        for loc in locales {
+            for &(scale_ix, scale_factor) in &scales {
+                cx.update(|_, cx| {
+                    Settings::set_preference(PreferenceEdit::Locale(language(loc)), cx);
+                    Settings::set_preference(PreferenceEdit::UiScale(scale_ix), cx);
+                });
+                for &w in &widths {
+                    cx.simulate_window_resize(handle, size(px(w), px(820.0)));
+                    cx.update(|window, cx| {
+                        view.update(cx, |viewer, _| viewer.buttons.clear());
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        // Second draw ensures `pane_width` state has updated from `window.viewport_size()`.
+                        view.update(cx, |viewer, _| viewer.buttons.clear());
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+
+                        let mut btns: Vec<(&'static str, Bounds<Pixels>)> =
+                            view.read(cx).buttons.clone();
+                        btns.sort_by(|a, b| {
+                            f32::from(a.1.origin.x)
+                                .partial_cmp(&f32::from(b.1.origin.x))
+                                .unwrap()
+                        });
+                        assert!(
+                            !btns.is_empty(),
+                            "toolbar buttons must paint for locale={loc} scale={scale_factor} w={w}"
+                        );
+                        for pair in btns.windows(2) {
+                            let (id_a, a) = pair[0];
+                            let (id_b, b) = pair[1];
+                            let right_a = f32::from(a.right());
+                            let left_b = f32::from(b.left());
+                            assert!(
+                                right_a <= left_b + 0.5,
+                                "toolbar overlap at locale={loc} scale={scale_factor} w={w}: \
+                                 {id_a} right={right_a:.1} > {id_b} left={left_b:.1}"
+                            );
+                        }
+                        let rightmost = btns
+                            .iter()
+                            .map(|(_, b)| f32::from(b.right()))
+                            .fold(0.0f32, f32::max);
+                        assert!(
+                            rightmost <= w + 1.0,
+                            "toolbar overflows viewport at locale={loc} scale={scale_factor} w={w}: rightmost={rightmost:.1}"
+                        );
+
+                        let eff = w / scale_factor;
+                        let pos = |id: &str| btns.iter().find(|(k, _)| *k == id).map(|(_, b)| *b);
+                        if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                            let fit_h = pos("fit-page").expect("fit-page present");
+                            let mode = pos("mode").expect("continuous-scroll present");
+                            assert!(
+                                f32::from(mode.left()) >= f32::from(fit_h.right()),
+                                "continuous-scroll must sit right after fit-height ({loc}, {scale_factor}, {w})"
+                            );
+                        } else if eff >= 34.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                            assert!(
+                                pos("fit-page").is_some() && pos("mode").is_none(),
+                                "continuous-scroll must fold before fit-width/fit-height ({loc}, {scale_factor}, {w})"
+                            );
+                        } else {
+                            assert!(
+                                pos("mode").is_none(),
+                                "continuous-scroll must be folded at narrow eff={eff:.1} ({loc}, {scale_factor}, {w})"
+                            );
+                        }
+
+                        // At wide widths (1440 / 1920 at 100%), verify the centre group stays near
+                        // the horizontal centre of the toolbar.
+                        if (scale_factor - 1.0).abs() < 0.01 && (w == 1440.0 || w == 1920.0) {
+                            let page_nav = pos("page-navigation").unwrap();
+                            let mode = pos("mode").unwrap();
+                            let center_mid =
+                                (f32::from(page_nav.left()) + f32::from(mode.right())) * 0.5;
+                            let bar_mid = w * 0.5;
+                            assert!(
+                                (center_mid - bar_mid).abs() < 220.0,
+                                "centre group drifted far from centre at locale={loc} w={w}: \
+                                 center_mid={center_mid:.1}, bar_mid={bar_mid:.1}"
+                            );
+                        }
+                    });
+                }
+            }
+        }
+
+        // Restore English / 100% scale and confirm point(0,0) unused warning avoided.
+        let _ = point(px(0.0), px(0.0));
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(language("en")), cx);
+            Settings::set_preference(PreferenceEdit::UiScale(2), cx);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn mark_selection_distinguishes_two_page_vs_empty_and_hides_redundant_toast_details(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3902,6 +4262,706 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn short_and_long_save_never_blink_toolbar_or_drop_history_groups(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::pilot_edit::NoteDraft;
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("save-no-blink", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.resize(gpui::size(px(1440.), px(900.)));
+            // Seed edit history (undo + dirty) and navigation history (back).
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let page = viewer.pages()[0];
+                let mut note = NoteDraft::sticky(0, page, [50., 50.], "#ffd400").unwrap();
+                note.text = "Dirty edit".into();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.jump_edge(true, cx);
+                viewer.status = crate::viewport::Status::Open;
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let snapshot_bounds = |cx: &mut gpui::VisualTestContext| -> BTreeMap<&'static str, gpui::Bounds<gpui::Pixels>> {
+            cx.read(|cx| {
+                view.read(cx)
+                    .buttons
+                    .iter()
+                    .copied()
+                    .collect()
+            })
+        };
+        let snapshot_visual =
+            |cx: &mut gpui::VisualTestContext| -> (Focus, Focus, (Focus, bool, bool)) {
+                cx.update(|window, cx| {
+                    let viewer = view.read(cx);
+                    (
+                        viewer.focus_state(window, cx),
+                        viewer.visual_focus_state(window, cx),
+                        viewer.menu_focus(window, cx),
+                    )
+                })
+            };
+
+        let bounds_before = snapshot_bounds(cx);
+        for required in [
+            "save",
+            "undo",
+            "redo",
+            "navigate-back",
+            "navigate-forward",
+            "print",
+            "next-page",
+            "zoom-in",
+            "zoom-out",
+            "toolbar-annotate",
+            "toolbar-scan-ocr",
+        ] {
+            assert!(
+                bounds_before.contains_key(required),
+                "expected toolbar button {required:?} in baseline: {:?}",
+                bounds_before.keys().collect::<Vec<_>>()
+            );
+        }
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let a11y_disabled = |cx: &mut gpui::VisualTestContext| -> BTreeMap<String, bool> {
+            let raw = cx.update(|window, _| {
+                window
+                    .debug_a11y_tree_json()
+                    .expect("a11y tree available after draw")
+            });
+            let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let mut out = BTreeMap::new();
+            if let Some(nodes) = tree.get("nodes").and_then(|v| v.as_object()) {
+                for node in nodes.values() {
+                    if let Some(label) = node
+                        .get("aria")
+                        .and_then(|a| a.get("label"))
+                        .and_then(|l| l.as_str())
+                        && !label.is_empty()
+                    {
+                        let disabled = node
+                            .get("disabled")
+                            .and_then(|d| d.as_bool())
+                            .unwrap_or(false);
+                        out.insert(label.to_owned(), disabled);
+                    }
+                }
+            }
+            out
+        };
+        let a11y_before = a11y_disabled(cx);
+        let (_, visual_before, menu_before) = snapshot_visual(cx);
+        assert!(visual_before.dirty);
+        assert!(visual_before.undo);
+        assert!(visual_before.back);
+        assert!(!visual_before.saving);
+
+        // 1. Save held for 100 ms (< 300 ms grace): toolbar bounds, colours/enabled state,
+        //    status bar and menu bar must NOT blink, while execution dispatch still refuses
+        //    conflicting actions immediately and allows reading navigation.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, cx| {
+                        doc.saving = true;
+                        cx.notify();
+                    });
+                }
+                viewer.sync_loading_delays(cx);
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(100));
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let bounds_100ms = snapshot_bounds(cx);
+        let a11y_100ms = a11y_disabled(cx);
+        let (exec_100ms, visual_100ms, menu_100ms) = snapshot_visual(cx);
+        assert_eq!(
+            bounds_100ms, bounds_before,
+            "100 ms save must not move or drop any toolbar button"
+        );
+        assert_eq!(
+            a11y_100ms, a11y_before,
+            "100 ms save must not disable or grey out any rendered toolbar button"
+        );
+        assert!(
+            visual_100ms == visual_before,
+            "100 ms save must not change any visual toolbar/status state"
+        );
+        assert!(
+            menu_100ms == menu_before,
+            "100 ms save must not rebuild or disable menu bar"
+        );
+        assert!(
+            exec_100ms.saving,
+            "execution truth must report saving immediately"
+        );
+        assert!(
+            !Action::Reader(Command::Save).state(exec_100ms).enabled,
+            "second Save must be refused immediately during 100 ms save"
+        );
+        assert!(
+            !Action::Draw.state(exec_100ms).enabled,
+            "annotation tools must be refused immediately during 100 ms save"
+        );
+        assert!(
+            Action::PreviousPage.state(exec_100ms).enabled
+                && Action::Reader(Command::Zoom).state(exec_100ms).enabled
+                && Action::Reader(Command::ToggleSidebar)
+                    .state(exec_100ms)
+                    .enabled
+                && Action::Find.state(exec_100ms).enabled
+                && Action::Reader(Command::Fullscreen)
+                    .state(exec_100ms)
+                    .enabled,
+            "non-conflicting reading actions must stay enabled during a save"
+        );
+
+        // 2. Save held for 1 second (>= 300 ms): Undo/Redo and Back/Forward stay mounted at exact
+        //    bounds, and ONLY conflicting controls turn disabled while reading controls stay enabled.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let bounds_1s = snapshot_bounds(cx);
+        let (_, visual_1s, _) = snapshot_visual(cx);
+        assert_eq!(
+            bounds_1s, bounds_before,
+            "1 s save must keep every toolbar button (including Undo/Redo and Back/Forward) at identical bounds"
+        );
+        assert!(visual_1s.saving, "1 s save must reveal visual saving state");
+        for conflicting in [
+            Action::Reader(Command::Save),
+            Action::Reader(Command::SaveAs),
+            Action::Reader(Command::Print),
+            Action::Reader(Command::Undo),
+            Action::Reader(Command::Redo),
+            Action::Reader(Command::QuickNote),
+            Action::Draw,
+            Action::Reader(Command::Ocr),
+        ] {
+            assert!(
+                !conflicting.state(visual_1s).enabled,
+                "{conflicting:?} must grey out after 300 ms of saving"
+            );
+        }
+        for reading in [
+            Action::PreviousPage,
+            Action::Reader(Command::NavigateBack),
+            Action::Reader(Command::Zoom),
+            Action::ZoomOut,
+            Action::Reader(Command::FitWidth),
+            Action::Reader(Command::FitHeight),
+            Action::Reader(Command::ContinuousScroll),
+            Action::Reader(Command::ToggleSidebar),
+            Action::Find,
+            Action::Reader(Command::Fullscreen),
+        ] {
+            assert!(
+                reading.state(visual_1s).enabled,
+                "{reading:?} must stay enabled and un-greyed even during a 1 s save"
+            );
+        }
+
+        // 3. Finish save and check label-commit busy (< 300 ms suppresses toast and chrome blink,
+        //    >= 300 ms reveals toast without dropping history groups).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, cx| {
+                        doc.saving = false;
+                        cx.notify();
+                    });
+                }
+                viewer.sync_loading_delays(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(snapshot_bounds(cx), bounds_before);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.set_busy_for_test(true);
+                viewer.editor.feedback_key("noteWindow.saving");
+                viewer.sync_loading_delays(cx);
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(100));
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+            assert!(
+                toasts
+                    .iter()
+                    .all(|t| t.id.as_ref() != "viewer-editor-tab-1"),
+                "short (< 300 ms) label commit must not flash noteWindow.saving toast"
+            );
+        });
+        assert_eq!(snapshot_bounds(cx), bounds_before);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+            assert!(
+                toasts
+                    .iter()
+                    .any(|t| t.id.as_ref() == "viewer-editor-tab-1"),
+                "long (>= 300 ms) label commit must show noteWindow.saving toast"
+            );
+        });
+        assert_eq!(
+            snapshot_bounds(cx),
+            bounds_before,
+            "long label commit must still keep Undo/Redo and Back/Forward at identical bounds"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression: after Enter in the page or zoom field, or choosing a zoom preset,
+    /// fit mode, Annotate / Scan & OCR menu item, or dismissing Search, focus returns
+    /// to the reading surface so PageDown, Space, Home, and arrows work immediately.
+    #[gpui::test]
+    fn toolbar_fields_popovers_menus_and_search_restore_reading_keys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-return", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let total = cx.read(|cx| view.read(cx).pages().len());
+        assert!(total >= 3, "test fixture needs at least 3 pages");
+
+        // Helper: verify PageDown, Space, Home, and Down arrow all work right away.
+        let assert_reading_keys_live = |cx: &mut gpui::VisualTestContext, label: &str| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                assert!(
+                    viewer.focus.is_focused(window),
+                    "{label}: reading surface must be focused"
+                );
+            });
+            cx.update(|_, cx| view.update(cx, |v, _| v.jump(1)));
+            cx.simulate_keystrokes("pagedown");
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page),
+                2,
+                "{label}: PageDown must advance from page 1 to 2"
+            );
+            cx.simulate_keystrokes("space");
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page),
+                3,
+                "{label}: Space must advance from page 2 to 3"
+            );
+            cx.simulate_keystrokes("home");
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page),
+                1,
+                "{label}: Home must jump back to page 1"
+            );
+            let before_scroll = cx.read(|cx| view.read(cx).scroll.top);
+            cx.simulate_keystrokes("down");
+            assert!(
+                cx.read(|cx| view.read(cx).scroll.top) > before_scroll,
+                "{label}: Down arrow must scroll the document"
+            );
+        };
+
+        // 1. Page field Enter -> returns focus to page, reading keys work immediately.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_page_editor(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "2", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        assert_reading_keys_live(cx, "page field Enter");
+
+        // 2. Zoom custom input Enter -> returns focus to page, reading keys work immediately.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "150", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 1.5).abs() < 0.01);
+        assert_reading_keys_live(cx, "zoom custom input Enter");
+
+        // 3. Zoom popover preset button (`125%`) -> returns focus to page.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.apply_zoom_preset(1.25, window, cx));
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 1.25).abs() < 0.01);
+        assert_reading_keys_live(cx, "zoom popover preset");
+
+        // 4. Zoom popover Fit Height button click -> returns focus to page.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.close_zoom_popover(crate::viewport::controls::FocusReturn::Page, window, cx);
+                v.run_action(
+                    Action::Reader(Command::FitHeight),
+                    Origin::Toolbar,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).zoom),
+            super::super::Zoom::FitHeight
+        );
+        assert_reading_keys_live(cx, "zoom popover Fit Height");
+
+        // 5. Toolbar Fit Width button mouse click (starting from page_button_focus) -> returns focus to page.
+        cx.update(|window, cx| {
+            let btn_focus = view.read(cx).controls.page_button_focus.clone();
+            window.focus(&btn_focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        let fit_width_pos = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "fit-width")
+                .expect("fit-width toolbar button bounds")
+                .1
+                .center()
+        });
+        cx.simulate_click(fit_width_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).zoom),
+            super::super::Zoom::FitWidth
+        );
+        assert_reading_keys_live(cx, "toolbar Fit Width click");
+
+        // 6. Annotate menu choice (`Draw`) -> returns focus to page; Escape disarms Draw.
+        let annotate_pos = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-annotate")
+                .expect("toolbar-annotate bounds")
+                .1
+                .center()
+        });
+        cx.simulate_click(annotate_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.update(|window, cx| {
+            let target = view.read(cx).document.as_ref().map(|d| d.id);
+            view.update(cx, |v, cx| {
+                v.chosen(
+                    crate::viewport::controls::Choice::Command {
+                        action: Action::Draw,
+                        target,
+                        pages: None,
+                    },
+                    window,
+                    cx,
+                );
+                v.close_menu(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.tool),
+            Some(crate::viewport::editor::Tool::Draw)
+        );
+        assert_reading_keys_live(cx, "Annotate menu Draw");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.tool),
+            None,
+            "Escape must disarm Draw when focus is back on the reading surface"
+        );
+
+        // 7. Scan & OCR menu Escape restores focus to page; picking OCR + dismissing returns to page.
+        let scan_pos = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-scan-ocr")
+                .expect("toolbar-scan-ocr bounds")
+                .1
+                .center()
+        });
+        cx.simulate_click(scan_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
+        assert_reading_keys_live(cx, "Scan & OCR menu Escape");
+
+        cx.simulate_click(scan_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let target = view.read(cx).document.as_ref().map(|d| d.id);
+            view.update(cx, |v, cx| {
+                v.chosen(
+                    crate::viewport::controls::Choice::Command {
+                        action: Action::Reader(Command::Ocr),
+                        target,
+                        pages: None,
+                    },
+                    window,
+                    cx,
+                );
+                v.close_menu(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), Some("ocr"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+        assert_reading_keys_live(cx, "Scan & OCR menu OCR dismiss");
+
+        // 8. Search box Escape (from query and from search panel option button) -> returns focus to page.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_reading_keys_live(cx, "Search box query Escape");
+
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+            let opt = view.read(cx).tab.sidebar.as_ref().unwrap().focuses.options[0].clone();
+            window.focus(&opt, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_reading_keys_live(cx, "Search panel option Escape");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression: when a toolbar button has the keyboard focus ring from Tab (or Escape
+    /// returning from the page/zoom field), PageDown, PageUp, Home, and End still turn pages
+    /// as in Stable while Space and Enter press the focused button.
+    #[gpui::test]
+    fn tabbed_toolbar_button_turns_pages_on_paging_keys_and_activates_on_space_enter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-tab-paging", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let total = cx.read(|cx| view.read(cx).pages().len());
+        assert!(total >= 3);
+
+        // 1. Escape from page box puts focus on page_button_focus (inside toolbar_focus).
+        //    PageDown/PageUp/End/Home turn pages; Enter re-opens the page editor.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_page_editor(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            assert!(viewer.controls.page_button_focus.is_focused(window));
+            assert!(viewer.controls.toolbar_focus.contains_focused(window, cx));
+            assert!(!viewer.focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "PageDown on page button"
+        );
+        cx.simulate_keystrokes("end");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            total,
+            "End on page button"
+        );
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            total - 1,
+            "PageUp on page button"
+        );
+        cx.simulate_keystrokes("home");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1, "Home on page button");
+
+        let activate_key = |cx: &mut gpui::VisualTestContext, key: &str| {
+            let keystroke = cx.update(|_, cx| {
+                gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap()
+            });
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+
+        // Enter presses the focused page button (opens the inline page editor) instead of paging.
+        activate_key(cx, "enter");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).controls.page_editor_field().is_some()),
+            "Enter on focused page button must open the page editor"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // 2. Tab (`Workspace` -> `window.focus_next`) from page_button_focus lands on the next
+        //    toolbar button (`NextPage` IconButton). PageDown/PageUp/Home/End turn pages; Space
+        //    and Enter press the focused NextPage button.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.controls.page_button_focus.is_focused(window),
+                "Tab must move focus off page_button_focus onto the next toolbar button"
+            );
+            assert!(
+                viewer.controls.toolbar_focus.contains_focused(window, cx),
+                "Tabbed IconButton must be contained in toolbar_focus"
+            );
+            assert!(!viewer.focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "PageDown on Tab-focused IconButton"
+        );
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            1,
+            "PageUp on Tab-focused IconButton"
+        );
+        activate_key(cx, "space");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "Space on Tab-focused NextPage button must activate NextPage"
+        );
+        activate_key(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            3,
+            "Enter on Tab-focused NextPage button must activate NextPage"
+        );
+        // Reaching the last page disables NextPage; focus must be rescued to the
+        // reading surface instead of becoming orphaned, so Home works immediately.
+        cx.simulate_keystrokes("end");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            total,
+            "End on Tab-focused IconButton"
+        );
+        cx.simulate_keystrokes("home");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            1,
+            "Home after End disables focused NextPage button must still jump to page 1"
+        );
+
+        // 3. Focus on `zoom-label` -> PageDown turns pages; Space opens zoom popover!
+        cx.update(|window, cx| {
+            let z = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&z, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|_, cx| view.update(cx, |v, _| v.jump(1)));
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "PageDown on zoom button"
+        );
+        activate_key(cx, "space");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).controls.zoom_popover_field().is_some()),
+            "Space on focused zoom button must press the button and open the zoom popover"
+        );
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "Space on focused zoom button must press the button without turning the page"
+        );
+        // While zoom popover is open, Escape returns to zoom_button_focus.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

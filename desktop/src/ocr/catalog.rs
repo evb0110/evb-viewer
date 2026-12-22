@@ -109,16 +109,26 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
         .filter(|n| !read.contains_key(n))
         .collect();
     if !rest.is_empty() {
-        let result = engine::run(
-            &[path],
-            &scratch,
-            json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search", "pages": rest}}),
-        )?;
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
-        for line in BufReader::new(File::open(output)?).split(b'\n') {
-            let (number, text) = search::pdf_line(&line?)?;
+        let fetched = collect_text_pages(&rest, |chunk_pages| {
+            let result = engine::run(
+                &[path],
+                &scratch,
+                json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search", "pages": chunk_pages}}),
+            )?;
+            let page_count = result.report["value"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok());
+            let output = result
+                .output
+                .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
+            let mut parsed = Vec::with_capacity(chunk_pages.len());
+            for line in BufReader::new(File::open(&output)?).split(b'\n') {
+                parsed.push(search::pdf_line(&line?)?);
+            }
+            let _ = std::fs::remove_file(&output);
+            Ok((parsed, page_count))
+        })?;
+        for (number, text) in fetched {
             read.insert(
                 number,
                 match text {
@@ -135,4 +145,162 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
         }
     }
     Ok(read.into_iter().collect())
+}
+
+/// Loops `fetch` until every requested in-range page has been returned, failing loudly if
+/// the engine stops making progress with requested pages still missing.
+fn collect_text_pages<F>(
+    wanted: &[u32],
+    mut fetch: F,
+) -> Result<std::collections::BTreeMap<u32, PageText>, Error>
+where
+    F: FnMut(&[u32]) -> Result<(Vec<(u32, PageText)>, Option<u32>), Error>,
+{
+    let mut unique_wanted: Vec<u32> = wanted.to_vec();
+    unique_wanted.sort_unstable();
+    unique_wanted.dedup();
+    let mut remaining = unique_wanted.clone();
+    let mut collected = std::collections::BTreeMap::new();
+    let mut reported_page_count: Option<u32> = None;
+
+    while !remaining.is_empty() {
+        let (chunk, page_count) = fetch(&remaining)?;
+        if let Some(count) = page_count {
+            if let Some(prev) = reported_page_count
+                && count != prev
+            {
+                return Err(Error::new(
+                    "protocol",
+                    format!("the text job page count changed from {prev} to {count}"),
+                ));
+            }
+            reported_page_count = Some(count);
+        }
+        let before = collected.len();
+        for (number, text) in chunk {
+            if remaining.binary_search(&number).is_ok() {
+                collected.insert(number, text);
+            }
+        }
+        let limit = reported_page_count.unwrap_or(u32::MAX);
+        remaining.retain(|page| *page <= limit && !collected.contains_key(page));
+        if !remaining.is_empty() && collected.len() == before {
+            let expected = unique_wanted.iter().filter(|&&page| page <= limit).count();
+            return Err(Error::new(
+                "protocol",
+                format!(
+                    "the text job wrote {} of {expected} requested pages",
+                    collected.len()
+                ),
+            ));
+        }
+    }
+    let limit = reported_page_count.unwrap_or(u32::MAX);
+    let expected = unique_wanted.iter().filter(|&&page| page <= limit).count();
+    if collected.len() != expected {
+        return Err(Error::new(
+            "protocol",
+            format!(
+                "the text job wrote {} of {expected} requested pages",
+                collected.len()
+            ),
+        ));
+    }
+    Ok(collected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page_text(label: &str) -> PageText {
+        PageText::Text {
+            text: label.to_owned(),
+            incomplete: false,
+        }
+    }
+
+    #[test]
+    fn loops_until_every_requested_page_is_written() {
+        let mut calls = Vec::new();
+        let pages = collect_text_pages(&[1, 2, 3, 4, 5], |chunk| {
+            calls.push(chunk.to_vec());
+            let written = chunk
+                .iter()
+                .take(2)
+                .map(|&page| (page, page_text(&format!("p{page}"))))
+                .collect();
+            Ok((written, Some(5)))
+        })
+        .unwrap();
+
+        assert_eq!(calls, vec![vec![1, 2, 3, 4, 5], vec![3, 4, 5], vec![5]]);
+        assert_eq!(pages.len(), 5);
+        for page in 1..=5 {
+            assert_eq!(pages[&page], page_text(&format!("p{page}")));
+        }
+    }
+
+    #[test]
+    fn fails_loudly_when_engine_drops_requested_pages() {
+        let mut round = 0usize;
+        let error = collect_text_pages(&[1, 2, 3, 4], |chunk| {
+            round += 1;
+            if round == 1 {
+                Ok((
+                    chunk
+                        .iter()
+                        .take(2)
+                        .map(|&page| (page, page_text(&format!("p{page}"))))
+                        .collect(),
+                    Some(4),
+                ))
+            } else {
+                Ok((Vec::new(), Some(4)))
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code, "protocol");
+        assert!(
+            error.message.contains("2 of 4"),
+            "expected missing page count in error, got: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn fails_loudly_when_engine_repeats_or_returns_unrequested_pages() {
+        let mut round = 0usize;
+        let error = collect_text_pages(&[1, 2, 3], |_chunk| {
+            round += 1;
+            if round == 1 {
+                Ok((vec![(1, page_text("p1"))], Some(3)))
+            } else {
+                Ok((vec![(1, page_text("p1")), (99, page_text("p99"))], Some(3)))
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code, "protocol");
+        assert!(error.message.contains("1 of 3"), "{}", error.message);
+    }
+
+    #[test]
+    fn omits_pages_past_document_end_without_failing() {
+        let pages = collect_text_pages(&[1, 2, 3, 4], |chunk| {
+            let written = chunk
+                .iter()
+                .copied()
+                .filter(|&page| page <= 2)
+                .map(|page| (page, page_text(&format!("p{page}"))))
+                .collect();
+            Ok((written, Some(2)))
+        })
+        .unwrap();
+
+        assert_eq!(pages.len(), 2);
+        assert!(pages.contains_key(&1));
+        assert!(pages.contains_key(&2));
+    }
 }

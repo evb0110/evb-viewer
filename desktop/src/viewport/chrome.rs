@@ -141,16 +141,22 @@ impl Render for SharedToolbar {
             .flex_none()
             .w_full()
             .on_action(move |_: &field::CommitPage, window, cx| {
-                commit_page.update(cx, |v, cx| v.commit_page_editor(true, window, cx));
+                commit_page.update(cx, |v, cx| {
+                    v.commit_page_editor(super::controls::FocusReturn::Page, window, cx)
+                });
             })
             .on_action(move |_: &field::CancelPage, window, cx| {
-                cancel_page.update(cx, |v, cx| v.cancel_page_editor(true, window, cx));
+                cancel_page.update(cx, |v, cx| {
+                    v.cancel_page_editor(super::controls::FocusReturn::Button, window, cx)
+                });
             })
             .on_action(move |_: &field::CommitZoom, window, cx| {
                 commit_zoom.update(cx, |v, cx| v.commit_zoom_custom(window, cx));
             })
             .on_action(move |_: &field::CancelZoom, window, cx| {
-                cancel_zoom.update(cx, |v, cx| v.close_zoom_popover(true, window, cx));
+                cancel_zoom.update(cx, |v, cx| {
+                    v.close_zoom_popover(super::controls::FocusReturn::Button, window, cx)
+                });
             })
             .child(
                 div()

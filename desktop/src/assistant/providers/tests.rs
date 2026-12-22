@@ -70,20 +70,20 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
     let store = Store::open(dir.path(), Box::new(memory.clone()));
     let mut codex = instances[0].clone();
     codex.binary_path = Some(std::env::current_exe().unwrap());
-    let base = vec![
+    let base = ShellEnvironment::new(vec![
+        ("TERM".into(), "xterm".into()),
         ("PATH".into(), "/bin".into()),
         ("CLAUDECODE".into(), "1".into()),
         ("EVB_MCP_TOKEN".into(), "stale".into()),
-    ];
-    let none = |_: &str| None;
+    ]);
     assert_eq!(
-        prepare(&codex, &store, &base, &none).err(),
+        prepare(&codex, &store, &base).err(),
         Some(Blocked::Reauthorize("OPENAI_API_KEY".into()))
     );
     store
         .set("codex", "env:OPENAI_API_KEY", "sk-synthetic-1")
         .unwrap();
-    let launch = prepare(&codex, &store, &base, &none).unwrap();
+    let launch = prepare(&codex, &store, &base).unwrap();
     let env: std::collections::HashMap<_, _> = launch.env.into_iter().collect();
     assert_eq!(
         env.get(std::ffi::OsStr::new("OPENAI_API_KEY")).unwrap(),
@@ -100,16 +100,16 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
     assert!(!env.contains_key(std::ffi::OsStr::new("CLAUDECODE")));
     assert!(!env.contains_key(std::ffi::OsStr::new("EVB_MCP_TOKEN")));
     assert_eq!(
-        prepare(&instances[1], &store, &base, &none).err(),
+        prepare(&instances[1], &store, &base).err(),
         Some(Blocked::Disabled)
     );
     assert_eq!(
-        prepare(&instances[4], &store, &base, &none).err(),
+        prepare(&instances[4], &store, &base).err(),
         Some(Blocked::SecretArguments)
     );
     *memory.mode.lock().unwrap() = crate::assistant::secrets::double::Mode::Locked;
     assert!(matches!(
-        prepare(&codex, &store, &base, &none),
+        prepare(&codex, &store, &base),
         Err(Blocked::Storage(_))
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
@@ -121,7 +121,7 @@ fn a_missing_cli_is_reported_and_nothing_is_searched_beyond_the_named_places() {
     let dir = tempfile::tempdir().unwrap();
     let mut claude = Instance::slot(Driver::Claude, "claude");
     let path = dir.path().as_os_str().to_owned();
-    let lookup = move |name: &str| (name == "PATH").then(|| path.clone());
+    let lookup = vec![("PATH".into(), path)];
     assert_eq!(resolve(&claude, &lookup), None);
     claude.binary_path = Some(dir.path().join("missing"));
     assert_eq!(resolve(&claude, &lookup), None);
@@ -129,4 +129,74 @@ fn a_missing_cli_is_reported_and_nothing_is_searched_beyond_the_named_places() {
         split_args(r#"--max-turns 4 --name "two words" ''"#),
         ["--max-turns", "4", "--name", "two words", ""]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn all_provider_launches_and_registration_share_the_cached_login_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let shell = ShellEnvironment::new(double::npm(home));
+    let store = Store::open(home, Box::new(Memory::new()));
+    let bin = home.join("login bin");
+    double::script(
+        &bin.join("node"),
+        r#"#!/bin/sh
+[ "$2" = --version ] && [ "$INSTANCE" = configured ] && [ -z "$CLAUDECODE$EVB_MCP_TOKEN" ] || exit 1
+printf 'stub 1.0'
+"#,
+    );
+    for driver in Driver::ALL {
+        let mut instance = Instance::slot(driver, driver.id());
+        let cli = if driver == Driver::Codex {
+            home.join("codex")
+        } else {
+            bin.join(driver.id())
+        };
+        double::script(&cli, "#!/usr/bin/env node\n");
+        instance.environment.push(EnvEntry {
+            name: "INSTANCE".into(),
+            value: Some("configured".into()),
+            secret: false,
+            legacy_blob: false,
+        });
+        let launch = prepare(&instance, &store, &shell).unwrap();
+        assert_eq!(launch.program, cli);
+        let status = std::process::Command::new(&launch.program)
+            .env_clear()
+            .envs(launch.env)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        assert_eq!(status.stdout, b"stub 1.0");
+    }
+    let codex = codex_cli(&shell).unwrap();
+    assert_eq!(codex.program, home.join("codex"));
+    assert_eq!(value(&codex.env, "EVB_MCP_TOKEN"), None);
+    assert_eq!(value(&codex.env, "CLAUDECODE"), None);
+    assert_eq!(std::fs::read(home.join("invocations")).unwrap(), b"x");
+}
+
+#[cfg(unix)]
+#[test]
+fn node_beside_the_configured_cli_is_available_even_without_a_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let store = Store::open(home, Box::new(Memory::new()));
+    let mut instance = Instance::slot(Driver::Pi, "pi");
+    instance.binary_path = Some(home.join("pi"));
+    double::script(&home.join("pi"), "#!/usr/bin/env node\n");
+    double::script(&home.join("node"), "#!/bin/sh\nprintf 'sibling'");
+    let shell = ShellEnvironment::new(vec![
+        ("SHELL".into(), home.join("absent").into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ]);
+    let launch = prepare(&instance, &store, &shell).unwrap();
+    let result = std::process::Command::new(launch.program)
+        .env_clear()
+        .envs(launch.env)
+        .output()
+        .unwrap();
+    assert_eq!(result.stdout, b"sibling");
 }

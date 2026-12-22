@@ -1885,6 +1885,20 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
         .unwrap();
     assert!(is_open, "application menu must be open after F10");
 
+    // F10 marks the first row ("File"), so Right opens its submenu without pressing Down first.
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        if let Some(tree) = window.debug_a11y_tree_json() {
+            assert!(
+                tree.contains("Open File"),
+                "Right right after F10 must open the File submenu: {tree}"
+            );
+        }
+    });
+    view.simulate_keystrokes("left");
+    view.run_until_parked();
     view.simulate_keystrokes("down");
     view.run_until_parked();
     view.simulate_keystrokes("escape");
@@ -3986,10 +4000,10 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Choosing "Save changes" in ConfirmClose when only an empty untouched note
-/// popup is open on a clean document cancels the empty draft and finishes closing.
+/// An empty untouched note popup on a clean document is no change to save, so
+/// the tab closes without a question.
 #[gpui::test]
-fn confirm_close_save_with_empty_note_on_clean_doc_closes_tab(cx: &mut gpui::TestAppContext) {
+fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("confirm-close-empty-note");
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -4037,18 +4051,12 @@ fn confirm_close_save_with_empty_note_on_clean_doc_closes_tab(cx: &mut gpui::Tes
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
-
-    cx.simulate_keystrokes(handle.window(), "down enter");
-    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
 
     let remaining = handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap();
     assert_eq!(
         remaining, 1,
-        "clean document with empty note draft must finish closing on Save changes"
+        "clean document with empty note draft must close"
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -4434,6 +4442,152 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
         assert!(!right_viewer.read(cx).unsaved(cx));
     });
 
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Clean PDF `a.pdf` with a real store, saved as `b.pdf`. Returns its document, now `b.pdf`.
+fn saved_as(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Entity<SharedDocument>) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (a, b) = (root.join("a.pdf"), root.join("b.pdf"));
+    std::fs::write(&a, b"%PDF-1.4\n").unwrap();
+    let revision = crate::engine::file_revision(&a).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(a.clone(), page);
+        // Recent files are kept for a profile only; this one's list stays in memory.
+        cx.global_mut::<Session>().profile = Some(root.to_owned());
+        let store = Store::open(&root.join("store")).unwrap();
+        let mut edits = PilotEdit::new(a.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(a, revision.clone(), Some(edits), cx));
+        register(&shared, cx);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let ticket = shared
+            .update(cx, |doc, cx| {
+                doc.begin_save(Some(&b), &revision, [page].into(), false, cx)
+            })
+            .unwrap()
+            .unwrap();
+        let done = ticket.run();
+        // The tab reopens this reader instead of starting the engine.
+        let _reader = cx.global::<Session>().readers.inert_pdf(b.clone(), page);
+        shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    (handle, shared)
+}
+
+fn present_path(
+    path: &std::path::Path,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut gpui::TestAppContext,
+) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.to_owned(), page);
+        present_in(opened, false, target, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The active tab: its pane and its document.
+fn front_document(
+    handle: WorkspaceHandle,
+    cx: &mut gpui::TestAppContext,
+) -> (String, Entity<SharedDocument>) {
+    handle
+        .update(cx, |w, _, cx| {
+            let (active, tabs) = w.agent_tabs();
+            let tab = tabs
+                .into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap();
+            (tab.1.clone(), tab.3.read(cx).shared().unwrap().clone())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn after_save_as_the_original_opens_as_its_own_document(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("save-as-identity");
+    let (handle, saved) = saved_as(&root, cx);
+    present_path(&root.join("a.pdf"), None, cx);
+    let (_, original) = front_document(handle, cx);
+    assert_ne!(original, saved);
+    cx.read(|cx| {
+        assert_eq!(original.read(cx).name(), "a.pdf");
+        assert_eq!(saved.read(cx).name(), "b.pdf");
+        assert!(
+            recent_files(cx)
+                .iter()
+                .any(|(_, path)| path.ends_with("b.pdf"))
+        );
+    });
+    // Each file still comes back to the tab that holds it.
+    for (name, document) in [("b.pdf", &saved), ("a.pdf", &original)] {
+        present_path(&root.join(name), None, cx);
+        assert_eq!(&front_document(handle, cx).1, document);
+    }
+    assert_eq!(
+        handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
+        2
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn after_save_as_the_original_in_a_second_pane_does_not_join_the_copy(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("save-as-identity-split");
+    let (handle, saved) = saved_as(&root, cx);
+    let (left, _) = front_document(handle, cx);
+    let original = root.join("a.pdf");
+    let right = handle
+        .update(cx, |w, window, cx| {
+            w.split_open_files_for_test(
+                &left,
+                super::super::layout::Direction::Right,
+                vec![original.clone()],
+                window,
+                cx,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let target = crate::application::OpenTarget {
+        window: handle,
+        pane: right.clone(),
+    };
+    present_path(&original, Some(target), cx);
+    let (pane, document) = front_document(handle, cx);
+    assert_eq!(pane, right);
+    assert_ne!(document, saved, "edits of a.pdf would be saved into b.pdf");
+    cx.read(|cx| {
+        assert_eq!(document.read(cx).name(), "a.pdf");
+        assert_eq!(saved.read(cx).views(), 1);
+    });
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -4909,6 +5063,322 @@ fn quit_and_close_window_save_succeed_even_while_reopen_is_gated(cx: &mut gpui::
         cx.read(workspaces).len(),
         0,
         "Quit with Save changes must close remaining window cleanly without blocking on reopening()"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed_catches_all(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::history::annotations::{Entity, Identity, Kind};
+    use serde_json::json;
+
+    let root = crate::store::testing::scratch("unchanged-open-note-lifecycle");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let saved_note = Entity {
+        identity: Identity {
+            id: "note-read-1".into(),
+            pdf_ref: Some("pdf-note-read-1".into()),
+        },
+        kind: Kind::Note,
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: Some("Reviewer".into()),
+        materialized: false,
+        fields: json!({
+            "contents": "Read only text",
+            "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
+            "color": "#ffd400",
+            "open": false,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    let make_seed = |name: &str, cx: &mut gpui::App| {
+        let path = root.join(name);
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![saved_note.clone()], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        seed
+    };
+    let open_saved_note = |handle: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        let viewer = handle
+            .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+            .unwrap();
+        let draft = crate::pilot_edit::NoteDraft::editing(&saved_note).unwrap();
+        handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                viewer.update(cx, |v, cx| {
+                    v.restore_note_for_test(draft, cx);
+                    let focus = v.focus_handle(cx);
+                    window.focus(&focus, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        viewer
+    };
+    let undo_key = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        options
+    });
+
+    // 1. Tab close: unchanged open note closes without prompting; half-typed prompts; undo back closes without prompting.
+    cx.update(|cx| {
+        let s1 = make_seed("tab-clean.pdf", cx);
+        let s2 = make_seed("tab-dirty.pdf", cx);
+        window::open(options.clone(), vec![s1, s2], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = open_saved_note(handle, cx);
+    assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
+        1,
+        "closing tab with unchanged open note must not prompt"
+    );
+
+    let viewer = open_saved_note(handle, cx);
+    cx.simulate_keystrokes(handle.window(), "space d r a f t");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| viewer.read(cx).unsaved(cx)));
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "closing tab with half-typed note must prompt"
+    );
+    // Cancel dialog, undo back to original text, then close tab without prompting.
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
+    handle
+        .update(cx, |_, window, cx| {
+            let focus = viewer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        handle
+            .update(cx, |w, _, cx| {
+                w.agent_tabs()
+                    .1
+                    .iter()
+                    .all(|t| t.3.read(cx).vacant() && t.3.read(cx).dialog_kind().is_none())
+            })
+            .unwrap(),
+        "closing last tab after undoing note back to saved text must close without prompting"
+    );
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 0);
+
+    // 2. Window close: unchanged closes without asking; half-typed asks; undo closes without asking.
+    cx.update(|cx| {
+        let s = make_seed("win-clean.pdf", cx);
+        window::open(options.clone(), vec![s], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let _viewer = open_saved_note(handle, cx);
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(workspaces).len(),
+        0,
+        "closing window with unchanged open note must not prompt"
+    );
+
+    cx.update(|cx| {
+        let s = make_seed("win-dirty.pdf", cx);
+        window::open(options.clone(), vec![s], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = open_saved_note(handle, cx);
+    cx.simulate_keystrokes(handle.window(), "space d r a f t");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "closing window with half-typed note must prompt"
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            let focus = viewer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(workspaces).len(),
+        0,
+        "closing window after undoing note back to saved text must not prompt"
+    );
+
+    // 3. Quit: unchanged quits without asking; half-typed asks; undo quits without asking.
+    cx.update(|cx| {
+        let s = make_seed("quit-clean.pdf", cx);
+        window::open(options.clone(), vec![s], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let _viewer = open_saved_note(handle, cx);
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(workspaces).len(),
+        0,
+        "quitting with unchanged open note must not prompt"
+    );
+
+    cx.update(|cx| {
+        let s = make_seed("quit-dirty.pdf", cx);
+        window::open(options.clone(), vec![s], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = open_saved_note(handle, cx);
+    cx.simulate_keystrokes(handle.window(), "space d r a f t");
+    cx.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "quitting with half-typed note must prompt"
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            let focus = viewer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(workspaces).len(),
+        0,
+        "quitting after undoing note back to saved text must not prompt"
+    );
+
+    // 4. Update restart: unchanged allows restart; half-typed blocks & keeps text; undo allows restart.
+    cx.update(|cx| {
+        let s = make_seed("restart-note.pdf", cx);
+        window::open(options, vec![s], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = open_saved_note(handle, cx);
+    assert!(
+        cx.read(can_restart),
+        "unchanged open note must allow update restart"
+    );
+    let ready_clean = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready_clean.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ready_clean.get(), Some(true));
+    assert_ne!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+
+    cx.simulate_keystrokes(handle.window(), "space d r a f t");
+    cx.run_until_parked();
+    assert!(
+        !cx.read(can_restart),
+        "half-typed note must hold update restart"
+    );
+    let ready_dirty = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready_dirty.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ready_dirty.get(), Some(false));
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Read only text draft".into())
+    );
+
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    assert!(
+        cx.read(can_restart),
+        "undoing half-typed text back to original must allow update restart again"
     );
 
     std::fs::remove_dir_all(root).unwrap();

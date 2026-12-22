@@ -270,8 +270,8 @@ impl MoreToolsDialog {
 
 impl Viewer {
     pub(super) fn open_more_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_page_editor(false, window, cx);
-        self.close_zoom_popover(false, window, cx);
+        self.close_page_editor(super::FocusReturn::None, window, cx);
+        self.close_zoom_popover(super::FocusReturn::None, window, cx);
         self.close_menu(window, cx);
         let entries = self.app_menu_entries(window, cx);
         if entries.is_empty() {
@@ -644,7 +644,7 @@ impl Viewer {
 
         if !in_section {
             let placeholder = strings.text("mobile.searchTools").to_owned();
-            let clear_label = strings.text("common.clear").to_owned();
+            let clear_label = strings.text("search.clearSearchLabel").to_owned();
             let down_field = sheet.search.read(cx).field().clone();
             let end_field = down_field.clone();
             modal = modal.child(

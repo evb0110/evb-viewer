@@ -259,6 +259,7 @@ pub struct Focus {
     pub can_maximize_pane: bool,
     pub pane_maximized: bool,
     pub assistant_enabled: bool,
+    pub assistant_open: bool,
     pub pen_tablet_mode: bool,
     /// A tab of this window is moving.
     pub moving: bool,
@@ -350,18 +351,14 @@ impl Action {
                 "menu.pasteImageFromClipboard",
                 "ph:clipboard-text",
             ),
-            Self::Close => ("close", "common.close", "ph:x"),
-            Self::CloseWindow => ("close-window", "common.close", "ph:x"),
+            Self::Close => ("close", "menu.closeTab", "ph:x"),
+            Self::CloseWindow => ("close-window", "menu.closeWindow", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", "ph:trash"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", "ph:selection-all"),
-            Self::Find => (
-                "search",
-                "documentSourceSidebar.searchPlaceholder",
-                "ph:magnifying-glass",
-            ),
+            Self::Find => ("search", "menu.find", "ph:magnifying-glass"),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
             Self::RotatePagesClockwise => {
@@ -387,8 +384,8 @@ impl Action {
                 "ph:file-plus",
             ),
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
-            Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", "ph:arrow-up"),
-            Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", "ph:arrow-down"),
+            Self::MovePagesUp => ("move-pages-up", "pageOps.movePagesUp", "ph:arrow-up"),
+            Self::MovePagesDown => ("move-pages-down", "pageOps.movePagesDown", "ph:arrow-down"),
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", "ph:book-open"),
             Self::ResetOpeningPage => (
@@ -399,8 +396,8 @@ impl Action {
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
-            Self::NextTab => ("next-tab", "menu.newTab", "ph:arrow-right"),
-            Self::PreviousTab => ("previous-tab", "menu.newTab", "ph:arrow-left"),
+            Self::NextTab => ("next-tab", "menu.nextTab", "ph:arrow-right"),
+            Self::PreviousTab => ("previous-tab", "menu.previousTab", "ph:arrow-left"),
             Self::NewPaneRight => (
                 "new-pane-right",
                 "menu.newPaneRight",
@@ -427,7 +424,7 @@ impl Action {
                 "ph:arrow-square-out",
             ),
             Self::MergeWindows => ("merge-window-into", "menu.mergeWindowInto", "ph:browsers"),
-            Self::ToggleAssistant => ("toggle-assistant", "menu.assistant", "ph:chat-circle-dots"),
+            Self::ToggleAssistant => ("toggle-assistant", "assistant.toggle", "ph:sparkle"),
             Self::MaximizePane => ("maximize-pane", "menu.maximizePane", "ph:arrows-out"),
             Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", "ph:pen-nib"),
             Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", "ph:scribble"),
@@ -618,8 +615,8 @@ impl Action {
             Some(Composition::Review) => true,
             None => false,
         };
-        let editing = focus.editable && !composing;
-        let annotating = (focus.editable || focus.can_annotate) && !composing;
+        let editing = focus.editable && !composing && !focus.saving;
+        let annotating = (focus.editable || focus.can_annotate) && !composing && !focus.saving;
         let selected = match self {
             Reader(Fullscreen) => focus.fullscreen,
             Reader(ContinuousScroll) => focus.continuous,
@@ -640,6 +637,7 @@ impl Action {
             Reader(ToggleTextReview) => focus.review,
             Reader(ScanCleanup) => focus.scan,
             MaximizePane => focus.pane_maximized,
+            ToggleAssistant => focus.assistant_open,
             PenTabletMode => focus.pen_tablet_mode,
             Edit => focus.annotations_open,
             Reader(QuickNote) | Highlight | Underline | StrikeOut | Squiggly | TextBox | Draw
@@ -714,25 +712,25 @@ impl Action {
             Reader(ToggleSidebar) => (open, true),
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
-            Reader(ToggleTextReview) => (focus.pdf, !composing || focus.review),
+            Reader(ToggleTextReview) => (focus.pdf, (!composing || focus.review) && !focus.saving),
             Reader(CaptureRegion) => (focus.pdf, !composing && !focus.saving && !focus.exporting),
             Reader(ExportDocx) => (
                 focus.pdf,
-                !composing && (!focus.exporting || focus.exporting_docx),
+                !composing && !focus.saving && (!focus.exporting || focus.exporting_docx),
             ),
             Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
                 !composing && !focus.exporting && !focus.saving,
             ),
             // A22 (M21): its output is a new document; the source stays as it is.
-            Reader(ScanCleanup) => (focus.pdf, !composing || focus.scan),
+            Reader(ScanCleanup) => (focus.pdf, (!composing || focus.scan) && !focus.saving),
             NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
-                focus.assistant_enabled && !composing,
+                focus.assistant_enabled && open && !composing,
             ),
             MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
@@ -1042,17 +1040,22 @@ impl Action {
 
 /// Settings' shortcut reference, read from the live keymap so it cannot drift
 /// from what the keys do: each command's label key and its primary keys, in
-/// binding order.
+/// binding order, deduplicated by command rather than by label.
 pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
     let mac = cfg!(target_os = "macos");
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
+    let mut seen: Vec<std::any::TypeId> = Vec::new();
     let mut rows: Vec<(&'static str, Vec<String>)> = Vec::new();
     for binding in keymap.bindings() {
         if binding.meta() != Some(APP_BINDINGS_META) {
             continue;
         }
         let action = binding.action().as_any();
+        let command_id = action.type_id();
+        if seen.contains(&command_id) {
+            continue;
+        }
         // The text-aware Edit actions are named for what they do in a field.
         let label = if action.is::<field::Cut>() {
             "menu.cut"
@@ -1062,17 +1065,21 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "menu.paste"
         } else if action.is::<field::SelectAll>() {
             "menu.selectAll"
+        } else if action.is::<field::NextMatch>() {
+            "search.nextMatch"
+        } else if action.is::<field::PreviousMatch>() {
+            "search.previousMatch"
+        } else if action.is::<Minimize>() {
+            "menu.minimizeWindow"
         } else if let Some(command) = Action::from_gpui_action(binding.action()) {
             command.descriptor().1
         } else {
             continue;
         };
-        if rows.iter().any(|(known, _)| *known == label) {
-            continue;
-        }
         let Some(stroke) = binding.keystrokes().first() else {
             continue;
         };
+        seen.push(command_id);
         let modifiers = stroke.modifiers();
         let mut keys: Vec<String> = [
             (modifiers.control, if mac { "⌃" } else { "Ctrl" }),
@@ -1229,7 +1236,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-y", field::Redo, context, cx),
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
-        // Preserve Alt+Left/Right for bookmark promote/demote inside the tree.
+        // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
     ]);
@@ -1395,6 +1402,119 @@ mod tests {
     }
 
     #[test]
+    fn saving_disables_only_conflicting_commands_and_keeps_reading_working() {
+        use Action::*;
+        use Command::*;
+        let saving_pdf = Focus {
+            document: Some(7),
+            pdf: true,
+            editable: true,
+            can_annotate: true,
+            dirty: true,
+            undo: true,
+            redo: true,
+            back: true,
+            forward: true,
+            has_previous_page: true,
+            has_next_page: true,
+            has_selection: true,
+            has_path: true,
+            annotation: true,
+            labels: true,
+            saving: true,
+            busy: false,
+            ..Focus::default()
+        };
+
+        // Conflicting commands must be disabled during a save.
+        for conflicting in [
+            Reader(Save),
+            Reader(SaveAs),
+            RepairAndSave,
+            Reader(OptimizePdfForInteraction),
+            Reader(Print),
+            Reader(PrintCurrentPage),
+            ExportImages,
+            ExportTiff,
+            Reader(ExportDocx),
+            Reader(CaptureRegion),
+            Reader(Crop),
+            RotatePagesClockwise,
+            RotatePagesCounterclockwise,
+            DeletePages,
+            InsertPagesBefore,
+            InsertPagesAfter,
+            MovePagesUp,
+            MovePagesDown,
+            ExtractPages,
+            NumberPages,
+            Reader(Ocr),
+            Reader(ToggleTextReview),
+            Reader(ScanCleanup),
+            Reader(QuickNote),
+            Edit,
+            Highlight,
+            Underline,
+            StrikeOut,
+            Squiggly,
+            TextBox,
+            Draw,
+            Rectangle,
+            Circle,
+            Line,
+            Arrow,
+            Image,
+            PasteImage,
+            DeleteAnnotation,
+            Reader(Undo),
+            Reader(Redo),
+        ] {
+            assert!(
+                !conflicting.state(saving_pdf).enabled,
+                "{conflicting:?} must be disabled while saving"
+            );
+        }
+
+        // Non-conflicting navigation, zoom, sidebar, search and fullscreen commands keep working.
+        for non_conflicting in [
+            PreviousPage,
+            NextPage,
+            Reader(PageNavigation),
+            Reader(NavigateBack),
+            Reader(NavigateForward),
+            Reader(Zoom),
+            ZoomOut,
+            Reader(ActualSize),
+            Reader(FitWidth),
+            Reader(FitHeight),
+            Reader(ContinuousScroll),
+            EqualizePageWidths,
+            Reader(ViewMode),
+            ViewModeSingle,
+            ViewModeFacing,
+            ViewModeFacingFirstSingle,
+            ZoomToArea,
+            RotateLeft,
+            RotateRight,
+            Reader(DragMode),
+            Reader(TextSelect),
+            Copy,
+            SelectAll,
+            Reader(ToggleSidebar),
+            Find,
+            Reader(Fullscreen),
+            Reader(Settings),
+            Reader(OpenFile),
+            Menu,
+        ] {
+            assert!(
+                non_conflicting.state(saving_pdf).enabled,
+                "{non_conflicting:?} must stay enabled while saving"
+            );
+        }
+    }
+
+    #[test]
     fn every_appendix_a_command_roundtrips_through_its_gpui_action() {
         for &command in Command::ALL {
             let expected = Action::Reader(command);
@@ -1554,7 +1674,7 @@ mod tests {
                 // AltGr (Ctrl+Alt) must not match Alt+Left/Right.
                 assert_eq!(resolve("ctrl-alt-left", &workspace), None);
                 assert_eq!(resolve("ctrl-alt-right", &workspace), None);
-                // BookmarkTree reserves Alt+Left/Right for outline promote/demote.
+                // BookmarkTree (Edit mode only) reserves Alt+Left/Right for promote/demote.
                 let bookmark_tree = [
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse("BookmarkTree").unwrap(),
@@ -1689,6 +1809,369 @@ mod tests {
                 !Action::Reader(Command::DragMode).state(zoom_area).selected,
                 "Hand must not look selected while Zoom to Area is active (hand={hand})"
             );
+        }
+    }
+
+    fn all_actions() -> Vec<Action> {
+        use Action::*;
+        let mut actions: Vec<Action> = Command::ALL.iter().copied().map(Reader).collect();
+        let others = [
+            PreviousPage,
+            NextPage,
+            ZoomOut,
+            RotateLeft,
+            RotateRight,
+            ViewModeSingle,
+            ViewModeFacing,
+            ViewModeFacingFirstSingle,
+            EqualizePageWidths,
+            Highlight,
+            Underline,
+            StrikeOut,
+            Squiggly,
+            TextBox,
+            Draw,
+            Rectangle,
+            Circle,
+            Line,
+            Arrow,
+            Image,
+            PasteImage,
+            DeleteAnnotation,
+            Close,
+            CloseWindow,
+            Menu,
+            ClearRecent,
+            Copy,
+            CopyPath,
+            SelectAll,
+            Find,
+            Edit,
+            ZoomToArea,
+            RotatePagesClockwise,
+            RotatePagesCounterclockwise,
+            DeletePages,
+            ExtractPages,
+            ExportImages,
+            ExportTiff,
+            ConvertDjvu,
+            InsertPagesBefore,
+            InsertPagesAfter,
+            MovePagesUp,
+            MovePagesDown,
+            NumberPages,
+            SetOpeningPage,
+            ResetOpeningPage,
+            RepairAndSave,
+            CombineFiles,
+            NewTab,
+            NextTab,
+            PreviousTab,
+            NewPaneRight,
+            NewPaneDown,
+            SplitRight,
+            SplitDown,
+            MoveTabToNewWindow,
+            MergeWindows,
+            ToggleAssistant,
+            MaximizePane,
+            PenTabletMode,
+            NewWhiteboard,
+            Quit,
+        ];
+        // Compile-time exhaustiveness guard: adding a new Action variant requires listing it above.
+        for &action in &others {
+            match action {
+                Reader(_)
+                | PreviousPage
+                | NextPage
+                | ZoomOut
+                | RotateLeft
+                | RotateRight
+                | ViewModeSingle
+                | ViewModeFacing
+                | ViewModeFacingFirstSingle
+                | EqualizePageWidths
+                | Highlight
+                | Underline
+                | StrikeOut
+                | Squiggly
+                | TextBox
+                | Draw
+                | Rectangle
+                | Circle
+                | Line
+                | Arrow
+                | Image
+                | PasteImage
+                | DeleteAnnotation
+                | Close
+                | CloseWindow
+                | Menu
+                | ClearRecent
+                | Copy
+                | CopyPath
+                | SelectAll
+                | Find
+                | Edit
+                | ZoomToArea
+                | RotatePagesClockwise
+                | RotatePagesCounterclockwise
+                | DeletePages
+                | ExtractPages
+                | ExportImages
+                | ExportTiff
+                | ConvertDjvu
+                | InsertPagesBefore
+                | InsertPagesAfter
+                | MovePagesUp
+                | MovePagesDown
+                | NumberPages
+                | SetOpeningPage
+                | ResetOpeningPage
+                | RepairAndSave
+                | CombineFiles
+                | NewTab
+                | NextTab
+                | PreviousTab
+                | NewPaneRight
+                | NewPaneDown
+                | SplitRight
+                | SplitDown
+                | MoveTabToNewWindow
+                | MergeWindows
+                | ToggleAssistant
+                | MaximizePane
+                | PenTabletMode
+                | NewWhiteboard
+                | Quit => {}
+            }
+        }
+        actions.extend(others);
+        actions
+    }
+
+    #[test]
+    fn no_two_commands_share_a_label_key_or_localized_text() {
+        use std::collections::HashMap;
+        let actions = all_actions();
+        let mut by_key: HashMap<&'static str, Action> = HashMap::new();
+        for &action in &actions {
+            let (_, key, _) = action.descriptor();
+            if let Some(previous) = by_key.insert(key, action) {
+                panic!("commands {previous:?} and {action:?} share label key {key:?}");
+            }
+        }
+        assert_eq!(Action::Find.descriptor().1, "menu.find");
+        assert_eq!(
+            Action::Reader(Command::PageNavigation).descriptor().1,
+            "menu.goToPage"
+        );
+        assert_eq!(Action::Close.descriptor().1, "menu.closeTab");
+        assert_eq!(Action::CloseWindow.descriptor().1, "menu.closeWindow");
+        assert_eq!(Action::NextTab.descriptor().1, "menu.nextTab");
+        assert_eq!(Action::PreviousTab.descriptor().1, "menu.previousTab");
+        assert_eq!(Action::MovePagesUp.descriptor().1, "pageOps.movePagesUp");
+        assert_eq!(
+            Action::MovePagesDown.descriptor().1,
+            "pageOps.movePagesDown"
+        );
+
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = crate::shell::catalog::Strings::new(index);
+            let mut by_text: HashMap<&str, Action> = HashMap::new();
+            for &action in &actions {
+                let (_, key, _) = action.descriptor();
+                let label = strings.text(key);
+                assert!(
+                    label != key && !label.trim().is_empty(),
+                    "{code} missing translation for {action:?} ({key})"
+                );
+                if let Some(previous) = by_text.insert(label, action) {
+                    panic!(
+                        "{code}: commands {previous:?} and {action:?} share localized label {label:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn shortcut_reference_lists_every_bound_shortcut_once_by_command(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::any::TypeId;
+        use std::collections::HashSet;
+
+        cx.update(|cx| {
+            crate::field::install(cx);
+            bind_keys(cx);
+            let rows = shortcut_reference(cx);
+
+            // Count distinct bound app commands (excluding macOS OS hide items and NoAction).
+            let mut expected_commands: HashSet<TypeId> = HashSet::new();
+            for binding in cx.key_bindings().borrow().bindings() {
+                if binding.meta() != Some(APP_BINDINGS_META) {
+                    continue;
+                }
+                let action = binding.action().as_any();
+                if action.is::<Hide>() || action.is::<HideOthers>() || action.is::<gpui::NoAction>()
+                {
+                    continue;
+                }
+                expected_commands.insert(action.type_id());
+            }
+
+            assert_eq!(
+                rows.len(),
+                expected_commands.len(),
+                "shortcut_reference must list every distinct bound command once"
+            );
+
+            let find_keys = |key: &str| {
+                rows.iter()
+                    .find(|(label, _)| *label == key)
+                    .map(|(_, keys)| keys.join("+"))
+            };
+            let primary = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            let ctrl = if cfg!(target_os = "macos") {
+                "⌃"
+            } else {
+                "Ctrl"
+            };
+            let tab = if cfg!(target_os = "macos") {
+                "⇥"
+            } else {
+                "Tab"
+            };
+            let shift = if cfg!(target_os = "macos") {
+                "⇧"
+            } else {
+                "Shift"
+            };
+
+            assert_eq!(find_keys("menu.newTab"), Some(format!("{primary}+T")));
+            assert_eq!(find_keys("menu.nextTab"), Some(format!("{ctrl}+{tab}")));
+            assert_eq!(
+                find_keys("menu.previousTab"),
+                Some(format!("{ctrl}+{shift}+{tab}"))
+            );
+            assert_eq!(find_keys("menu.closeTab"), Some(format!("{primary}+W")));
+            assert_eq!(find_keys("menu.find"), Some(format!("{primary}+F")));
+            assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
+            assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
+            assert_eq!(
+                find_keys("search.previousMatch"),
+                Some(format!("{shift}+F3"))
+            );
+            if !cfg!(target_os = "macos") {
+                assert_eq!(
+                    find_keys("menu.closeWindow"),
+                    Some(format!("{primary}+{shift}+W"))
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn assistant_toggle_uses_sparkle_tooltip_pressed_state_and_document_availability() {
+        assert_eq!(
+            Action::ToggleAssistant.descriptor(),
+            ("toggle-assistant", "assistant.toggle", "ph:sparkle")
+        );
+        assert_eq!(
+            Action::Reader(Command::QuickNote).descriptor().2,
+            "ph:chat-circle-dots"
+        );
+
+        let disabled = Focus::default();
+        assert!(!Action::ToggleAssistant.state(disabled).visible);
+        assert!(!Action::ToggleAssistant.state(disabled).enabled);
+
+        // Start page (no open document): visible and disabled, matching Stable's AssistantToolbarToggle.
+        let start_page = Focus {
+            assistant_enabled: true,
+            ..Focus::default()
+        };
+        let start_state = Action::ToggleAssistant.state(start_page);
+        assert!(start_state.visible);
+        assert!(!start_state.enabled);
+        assert!(!start_state.selected);
+
+        // Document open, panel closed: visible, enabled, not pressed.
+        let doc_closed = Focus {
+            document: Some(1),
+            pdf: true,
+            assistant_enabled: true,
+            assistant_open: false,
+            ..Focus::default()
+        };
+        let closed_state = Action::ToggleAssistant.state(doc_closed);
+        assert!(closed_state.visible);
+        assert!(closed_state.enabled);
+        assert!(!closed_state.selected);
+
+        // Document open, panel open: visible, enabled, pressed.
+        let doc_open = Focus {
+            assistant_open: true,
+            ..doc_closed
+        };
+        let open_state = Action::ToggleAssistant.state(doc_open);
+        assert!(open_state.visible);
+        assert!(open_state.enabled);
+        assert!(open_state.selected);
+    }
+
+    #[test]
+    fn no_two_reader_toolbar_commands_share_an_icon() {
+        use Action::Reader;
+        use Command::*;
+        use std::collections::HashMap;
+
+        // Every distinct command/trigger rendered in the reader toolbar (`viewport/controls/view.rs`)
+        // paired with the exact icon that `controls/view.rs` draws (descriptor icon or override).
+        let toolbar_icons: [(&str, &str); 23] = [
+            ("toggle-sidebar", Reader(ToggleSidebar).descriptor().2),
+            ("find", Action::Find.descriptor().2),
+            ("save", Reader(Save).descriptor().2),
+            ("print", Reader(Print).descriptor().2),
+            ("undo", Reader(Undo).descriptor().2),
+            ("redo", Reader(Redo).descriptor().2),
+            ("navigate-back", Reader(NavigateBack).descriptor().2),
+            ("navigate-forward", Reader(NavigateForward).descriptor().2),
+            ("previous-page", "ph:caret-left"),
+            ("next-page", "ph:caret-right"),
+            ("zoom-out", "ph:minus"),
+            ("zoom-in", "ph:plus"),
+            ("fit-width", Reader(FitWidth).descriptor().2),
+            ("fit-height", Reader(FitHeight).descriptor().2),
+            ("continuous-scroll", Reader(ContinuousScroll).descriptor().2),
+            ("drag-mode", Reader(DragMode).descriptor().2),
+            ("text-select", "ph:cursor-text"),
+            ("quick-note", Reader(QuickNote).descriptor().2),
+            ("toolbar-annotate", "ph:pen-nib"),
+            ("fullscreen", Reader(Fullscreen).descriptor().2),
+            ("toggle-assistant", Action::ToggleAssistant.descriptor().2),
+            ("settings", Reader(Settings).descriptor().2),
+            ("more-tools", "ph:dots-three"),
+        ];
+
+        let mut seen: HashMap<&str, &str> = HashMap::new();
+        for (command, icon) in toolbar_icons {
+            assert!(!icon.is_empty(), "toolbar command {command} has empty icon");
+            assert!(
+                crate::shell::icons::svg(icon).is_some(),
+                "toolbar command {command} icon {icon} must be registered"
+            );
+            if let Some(previous) = seen.insert(icon, command) {
+                panic!(
+                    "reader toolbar commands `{previous}` and `{command}` must not share icon `{icon}`"
+                );
+            }
         }
     }
 }

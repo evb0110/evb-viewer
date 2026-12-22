@@ -10,6 +10,7 @@ use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState};
 use super::{StoreError, drill, fsio, witness};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -45,13 +46,19 @@ pub fn witness(destination: &Path, content: bool) -> io::Result<Option<String>> 
     witness::file_witness(destination, content)
 }
 
-/// Where a save moves the file it replaces until it knows whose bytes those were.
+/// Where a save moves the file it replaces until it knows whose bytes those were. The volume decides
+/// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
 pub fn displaced_path(destination: &Path) -> PathBuf {
     let name = destination
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    destination.with_file_name(format!(".{name}.evb-replaced"))
+    let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
+    if !fs::symlink_metadata(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
+        return displaced;
+    }
+    let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
+    destination.with_file_name(format!(".{digest}.evb-replaced"))
 }
 
 /// `buildOutputFileNameWithSuffix`: `stem<suffix>.ext` within the file-name byte limit.
