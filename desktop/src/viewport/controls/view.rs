@@ -2705,6 +2705,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
         }
+        if matches!(dialog.panel, Panel::Equalize(_)) {
+            return Some(self.equalize_overlay(window, cx));
+        }
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
         }
@@ -2752,6 +2755,7 @@ impl Viewer {
             ),
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)

@@ -51,6 +51,7 @@ pub(super) struct Reader {
     grant: Grant,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
+    viewport_pages: Arc<[u32]>,
     pub catalog: Option<crate::engine::PdfCatalog>,
     pub djvu: Option<Djvu>,
     queue: Arc<Mutex<Queue>>,
@@ -137,6 +138,7 @@ impl Readers {
         grant: Grant,
         revision: String,
         pages: Vec<PageBox>,
+        viewport_pages: Arc<[u32]>,
         catalog: Option<crate::engine::PdfCatalog>,
         djvu: Option<Djvu>,
         session: Session,
@@ -158,6 +160,7 @@ impl Readers {
             grant: grant.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
+            viewport_pages,
             catalog,
             djvu,
             queue: queue.clone(),
@@ -183,6 +186,10 @@ impl Readers {
 impl Reader {
     pub(super) fn pages(&self) -> Vec<PageBox> {
         self.pages.read().unwrap().clone()
+    }
+
+    pub(super) fn viewport_pages(&self) -> &[u32] {
+        &self.viewport_pages
     }
 
     pub(super) fn page_count(&self) -> usize {
@@ -216,6 +223,7 @@ impl Reader {
             grant,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
+            viewport_pages: Arc::from([]),
             catalog: None,
             djvu: None,
             queue: Arc::new(Mutex::new(Queue::default())),
