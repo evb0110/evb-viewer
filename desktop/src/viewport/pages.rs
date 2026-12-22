@@ -418,6 +418,78 @@ impl Viewer {
         true
     }
 
+    /// Appends one blank A4 portrait page to a whiteboard through the standard
+    /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
+    pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
+        if !self.is_whiteboard() || self.editor.blocked() || !self.editable() {
+            return;
+        }
+        let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
+            return;
+        };
+        let after = pages.len() as u32;
+        let generation = self.shown_generation();
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp_path = std::env::temp_dir().join(format!(
+            "evb-whiteboard-page-{}-{seq}.pdf",
+            std::process::id()
+        ));
+        if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
+            self.editor.feedback(error.to_string());
+            cx.notify();
+            return;
+        }
+        let op = PageOp::Insert {
+            after,
+            sources: vec![temp_path.clone()],
+        };
+        let name = op.name();
+        let id = self.document.as_ref().map(|doc| doc.id);
+        self.record(json!({
+            "event": "page-operation",
+            "operation": name,
+            "pages": [],
+            "after": after,
+            "whiteboard": true,
+        }));
+        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let task = match started {
+            Ok(task) => task,
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp_path);
+                self.page_op_failed(name, &error, cx);
+                return;
+            }
+        };
+        self.editor.feedback_key("pageOps.operationInProgress");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = std::fs::remove_file(&temp_path);
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
+                    return;
+                }
+                match result {
+                    Ok(Paged::Done) => {
+                        viewer.editor.feedback_key("");
+                        viewer.record(json!({"event": "page-operation-done", "operation": name}));
+                    }
+                    Ok(Paged::Unchanged) => {
+                        viewer.editor.feedback_key("");
+                        viewer.record(
+                            json!({"event": "page-operation-unchanged", "operation": name}),
+                        );
+                    }
+                    Err(error) => viewer.page_op_failed(name, &error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A PDF from the picker goes in after the first `after` pages of the bytes of `generation`.
     pub(super) fn insert_pages_at(
         &mut self,
@@ -522,17 +594,7 @@ impl Viewer {
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
                     let _ = this.update(cx, |viewer, cx| {
-                        match written {
-                            Ok(path) => {
-                                let name = path
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                                viewer.editor.feedback(name);
-                                viewer.record(json!({"event": "pages-extracted"}));
-                            }
-                            Err(error) => viewer.page_op_failed("extract", &error, cx),
-                        }
+                        viewer.finish_extract_pages(written, cx);
                         cx.notify();
                     });
                 })
@@ -542,6 +604,17 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn finish_extract_pages(
+        &mut self,
+        written: Result<std::path::PathBuf, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        match written {
+            Ok(path) => self.extracted_pages_saved(path, cx),
+            Err(error) => self.page_op_failed("extract", &error, cx),
+        }
     }
 }
 
@@ -635,5 +708,40 @@ mod tests {
             BTreeSet::from([4, 5, 6]),
             "the anchor followed too"
         );
+    }
+
+    #[gpui::test]
+    fn extracted_pages_success_shows_success_toast_not_error(cx: &mut gpui::TestAppContext) {
+        use crate::ui::ToastTone;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.editor.feedback_key("pageOps.operationInProgress");
+            let saved = std::env::temp_dir().join("extracted-p2.pdf");
+            viewer.finish_extract_pages(Ok(saved), cx);
+            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            assert!(
+                !toasts.iter().any(|t| t.tone == ToastTone::Error),
+                "successful page extraction must not emit an Error toast: {:?}",
+                toasts
+                    .iter()
+                    .map(|t| (&t.id, t.tone, &t.title))
+                    .collect::<Vec<_>>()
+            );
+            let success = toasts
+                .iter()
+                .find(|t| t.tone == ToastTone::Success)
+                .expect("successful page extraction must emit a Success toast");
+            assert!(
+                success.title.contains("extracted-p2.pdf"),
+                "success toast must include extracted filename: {}",
+                success.title
+            );
+            assert!(
+                success
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                "success toast must offer Show in folder"
+            );
+        });
     }
 }

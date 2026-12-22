@@ -21,7 +21,15 @@ use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla,
 use serde_json::{Value, json};
 
 mod eraser;
+mod placement;
 pub(super) use eraser::Eraser;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    Move,
+    Resize(Handle),
+    Rotate,
+}
 
 /// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,26 +41,31 @@ pub(super) struct Carry {
     /// Keep the original press in window coordinates until the pointer
     /// moves six logical pixels. Scrolling the page is not a drag.
     press: Option<Point<Pixels>>,
-    handle: Option<Handle>,
-    lock_aspect: bool,
+    grip: Grip,
+    shift: bool,
 }
 
 impl Carry {
     fn resize(&self, entity: &Entity, page: PageBox) -> Option<Rect> {
+        let Grip::Resize(handle) = self.grip else {
+            return None;
+        };
         Some(Frame::of(entity, page)?.resize(
-            self.handle?,
+            handle,
             self.offset(),
-            self.lock_aspect && entity.kind == Kind::PlacedImage,
+            self.shift && entity.kind == Kind::PlacedImage,
         ))
     }
 
     /// The same preview is used for an existing selection and a new paste.
     fn patch(&self, entity: &Entity, page: PageBox) -> Option<serde_json::Map<String, Value>> {
-        if self.handle.is_some() {
-            kinds::resized(entity, self.resize(entity, page)?)
-        } else {
-            let (dx, dy) = self.offset();
-            kinds::translated(entity, dx, dy)
+        match self.grip {
+            Grip::Resize(_) => kinds::resized(entity, self.resize(entity, page)?),
+            Grip::Rotate => Frame::of(entity, page)?.turn_drag(self.start, self.last, self.shift),
+            Grip::Move => {
+                let (dx, dy) = self.offset();
+                kinds::translated(entity, dx, dy)
+            }
         }
     }
 
@@ -80,16 +93,35 @@ fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
 }
 
 impl Document {
+    pub(super) fn label_scale(&self, note: &NoteDraft) -> Option<f32> {
+        Some(Placed::of(self, note.annotation())?.scale())
+    }
+
+    pub(super) fn label_bounds(
+        &self,
+        note: &NoteDraft,
+        rect: Rect,
+    ) -> Option<gpui::Bounds<Pixels>> {
+        let placed = Placed::of(self, note.annotation())?;
+        let mut frame = Frame::of(note.annotation(), placed.page)?;
+        frame.rect = rect;
+        Some(placement::enclosing(frame_corners(&placed, frame)))
+    }
+
     /// The top right of the annotation as painted, including the view rotation.
     pub(super) fn note_anchor(&self, draft: &NoteDraft) -> Option<Point<Pixels>> {
+        self.note_marker_corners(draft)?
+            .into_iter()
+            .reduce(|a, b| point(a.x.max(b.x), a.y.min(b.y)))
+    }
+
+    /// The four corners of the note's page marker in window pixels, including view rotation.
+    pub(super) fn note_marker_corners(&self, draft: &NoteDraft) -> Option<[Point<Pixels>; 4]> {
         let placed = Placed {
             placement: self.text.placement(draft.page())?,
             page: *self.pages.get(draft.page() - 1)?,
         };
-        placed
-            .corners(draft.marker()?)
-            .into_iter()
-            .reduce(|a, b| point(a.x.max(b.x), a.y.min(b.y)))
+        Some(placed.corners(draft.marker()?))
     }
 
     /// Four logical pixels at the current zoom, in fractions of the page.
@@ -142,7 +174,7 @@ impl Viewer {
         let entity = if let Some(draft) = &self.editor.image {
             draft
         } else {
-            if self.editor.selected.len() != 1 || self.editor.blocked() || !self.editable() {
+            if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
                 return false;
             }
             let Some(selected) = doc
@@ -155,8 +187,8 @@ impl Viewer {
             };
             selected
         };
-        let handle = handle_at(doc, entity, position);
-        if handle.is_none() && !placing {
+        let grip = grip_at(doc, entity, position, placing);
+        if grip == Grip::Move && !placing {
             return false;
         }
         let page_index = entity.page_index;
@@ -165,7 +197,7 @@ impl Viewer {
         };
         let page = doc.pages[page_index as usize];
         let at = marker_point(page, pdf);
-        if handle.is_none() && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
+        if grip == Grip::Move && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
             return true;
         }
         self.editor.carry = Some(Carry {
@@ -174,8 +206,8 @@ impl Viewer {
             start: at,
             last: at,
             press: Some(position),
-            handle,
-            lock_aspect: false,
+            grip,
+            shift: false,
         });
         true
     }
@@ -186,7 +218,7 @@ impl Viewer {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editable() || self.editor.blocked() || self.editor.tool.is_some() {
+        if !self.can_annotate() || self.editor.blocked() || self.editor.tool.is_some() {
             return false;
         }
         let Some(id) = self.point_hit(position).and_then(|hit| hit.annotation) else {
@@ -233,13 +265,13 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editable() || self.editor.blocked() {
+        if !self.can_annotate() || self.editor.blocked() {
             return false;
         }
         let Some(doc) = &self.document else {
             return false;
         };
-        let Some(edits) = doc.edits.as_ref().filter(|edits| edits.ready()) else {
+        let Some(edits) = doc.edits.as_ref() else {
             return false;
         };
         let Some((page_index, at)) = doc.marker_at(position) else {
@@ -275,8 +307,8 @@ impl Viewer {
                 start: at,
                 last: at,
                 press: Some(position),
-                handle: None,
-                lock_aspect: false,
+                grip: Grip::Move,
+                shift: false,
             });
         }
         movable
@@ -309,8 +341,8 @@ impl Viewer {
             .pdf_point_on(carry.page_index as usize + 1, position)
         {
             carry.last = marker_point(page, pdf);
-            carry.lock_aspect = shift;
-            if carry.handle.is_none()
+            carry.shift = shift;
+            if carry.grip == Grip::Move
                 && let Some(edits) = &doc.edits
             {
                 let (dx, dy) = self
@@ -358,7 +390,7 @@ impl Viewer {
             }
             return true;
         }
-        if carry.handle.is_some() {
+        if matches!(carry.grip, Grip::Resize(_)) {
             let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
                 return true;
             };
@@ -519,7 +551,8 @@ impl Viewer {
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
         for entity in edits.note_icons().chain(edits.overlays()) {
-            if erasing.contains(&entity.identity.id)
+            if self.editor.editing_label() == Some(entity.identity.id.as_str())
+                || erasing.contains(&entity.identity.id)
                 || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
             {
                 continue;
@@ -538,7 +571,10 @@ impl Viewer {
             .image
             .iter()
             .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
-            .filter(|entity| !erasing.contains(&entity.identity.id))
+            .filter(|entity| {
+                self.editor.editing_label() != Some(entity.identity.id.as_str())
+                    && !erasing.contains(&entity.identity.id)
+            })
         {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
             let Some(carry) = carry else {
@@ -557,14 +593,20 @@ impl Viewer {
             }
             outline(window, doc, &moved, handles);
         }
-        if let Some((number, rect)) = self.label_preview(window, cx)
+        if let Some((number, rect)) = self.label_preview()
             && let Some(placement) = doc.text.placement(number)
         {
             let placed = Placed {
                 placement,
                 page: doc.pages[number - 1],
             };
-            stroke_path(window, &placed.corners(rect), 1.5, true, SELECTION);
+            stroke_path(
+                window,
+                &placed.corners(rect),
+                SELECTION_OUTLINE_WIDTH,
+                true,
+                selection_color(),
+            );
         }
         // The figure being dragged out, in its tool's style.
         if let Some(sketch) = &self.editor.sketch
@@ -619,14 +661,24 @@ impl Viewer {
     }
 }
 
-const SELECTION: Hsla = Hsla {
-    h: 0.58,
-    s: 0.85,
-    l: 0.45,
-    a: 1.0,
-};
+// Measured from `app/assets/css/pdf-viewer.css` (.pdf-annotation-selection-handles / handle):
+// 1 px solid `--app-toolbar-focus-ring` outline, 10x10 px white handles with 2 px radius and 1 px dark border.
+const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
+const SELECTION_HANDLE_FILL: u32 = crate::ui::tokens::LIGHT.bg;
+const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
+const SELECTION_HANDLE_SIZE: f32 = crate::ui::tokens::SPACE_6XL;
+const SELECTION_HANDLE_RADIUS: f32 = 2.0;
 
-fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
+fn selection_color() -> Hsla {
+    gpui::rgba(SELECTION_OUTLINE).into()
+}
+
+fn selection_handle_bounds(center: Point<Pixels>) -> gpui::Bounds<Pixels> {
+    let half = px(SELECTION_HANDLE_SIZE * 0.5);
+    gpui::Bounds::from_corners(center - point(half, half), center + point(half, half))
+}
+
+pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
     let [r, g, b] = kinds::rgb(value)?;
     let mut color: Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
     color.a = alpha;
@@ -922,18 +974,18 @@ fn paint_raster(
     let Some(frame) = Frame::of(entity, placed.page) else {
         return false;
     };
-    let rotation = (view_rotation + frame.rotation as u16) % 360;
-    let Some(image) = rasters.borrow_mut().get(&entity.fields["image"], rotation) else {
+    let corners = frame_corners(&placed, frame);
+    let extent =
+        [1, 3].map(|i| (distance(corners[0], corners[i]) * window.scale_factor()).round() as u32);
+    let Some(image) = rasters.borrow_mut().get(
+        &entity.identity.id,
+        &entity.fields["image"],
+        f64::from(view_rotation) + frame.rotation,
+        extent,
+    ) else {
         return false;
     };
-    let corners = frame_corners(&placed, frame);
-    let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
-        (a.min(f32::from(p.x)), b.max(f32::from(p.x)))
-    });
-    let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
-        (a.min(f32::from(p.y)), b.max(f32::from(p.y)))
-    });
-    let bounds = gpui::Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)));
+    let bounds = placement::enclosing(corners);
     let clip = placed.placement.bounds;
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), image, 0, false);
@@ -945,15 +997,22 @@ fn frame_corners(placed: &Placed, frame: Frame) -> [Point<Pixels>; 4] {
     [0, 2, 4, 6].map(|i| placed.window(frame.at(HANDLES[i])))
 }
 
-fn handle_at(doc: &Document, entity: &Entity, position: Point<Pixels>) -> Option<Handle> {
-    let placed = Placed::of(doc, entity)?;
-    let frame = Frame::of(entity, placed.page)?;
+fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bool) -> Grip {
+    let Some(placed) = Placed::of(doc, entity) else {
+        return Grip::Move;
+    };
+    let Some(frame) = Frame::of(entity, placed.page) else {
+        return Grip::Move;
+    };
+    if placing && placement::rotate_handle(&placed, frame).contains(&position) {
+        return Grip::Rotate;
+    }
     HANDLES
         .into_iter()
         .map(|handle| (handle, distance(position, placed.window(frame.at(handle)))))
         .filter(|(_, d)| *d <= 9.)
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(handle, _)| handle)
+        .map_or(Grip::Move, |(handle, _)| Grip::Resize(handle))
 }
 
 /// Use the same painted handle points for hit-testing and resizing.
@@ -965,19 +1024,24 @@ fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) 
         return;
     };
     let corners = frame_corners(&placed, frame);
-    let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+    let mut path = PathBuilder::stroke(px(SELECTION_OUTLINE_WIDTH));
     path.add_polygon(&corners, true);
     if let Ok(path) = path.build() {
-        window.paint_path(path, SELECTION);
+        window.paint_path(path, selection_color());
     }
     if handles && kinds::resizable(entity) {
+        let handle_fill: Hsla = gpui::rgba(SELECTION_HANDLE_FILL).into();
+        let handle_border = selection_color();
         for handle in HANDLES {
             let center = placed.window(frame.at(handle));
-            let square = [0, 2, 4, 6].map(|i| {
-                let [x, y] = HANDLES[i];
-                center + point(px(4. * x as f32), px(4. * y as f32))
-            });
-            fill(window, &square, SELECTION);
+            window.paint_quad(gpui::quad(
+                selection_handle_bounds(center),
+                gpui::Corners::all(px(SELECTION_HANDLE_RADIUS)),
+                handle_fill,
+                gpui::Edges::all(px(1.0)),
+                handle_border,
+                gpui::BorderStyle::Solid,
+            ));
         }
     }
 }
@@ -996,5 +1060,20 @@ mod tests {
         assert_eq!(nudge(page, "right", false), Some((1. / 400., 0.)));
         assert_eq!(nudge(page, "down", true), Some((0., 10. / 200.)));
         assert_eq!(nudge(page, "pageup", false), None);
+    }
+
+    #[test]
+    fn selection_outline_and_handles_match_stable_spec() {
+        assert_eq!(SELECTION_OUTLINE_WIDTH, 1.0);
+        assert_eq!(SELECTION_HANDLE_SIZE, crate::ui::tokens::SPACE_6XL);
+        assert_eq!(SELECTION_HANDLE_RADIUS, 2.0);
+        assert_eq!(
+            SELECTION_OUTLINE,
+            crate::ui::tokens::LIGHT.toolbar_focus_ring
+        );
+        assert_eq!(SELECTION_HANDLE_FILL, crate::ui::tokens::LIGHT.bg);
+        let bounds = selection_handle_bounds(point(px(100.0), px(50.0)));
+        assert_eq!(bounds.origin, point(px(95.0), px(45.0)));
+        assert_eq!(bounds.size, gpui::size(px(10.0), px(10.0)));
     }
 }

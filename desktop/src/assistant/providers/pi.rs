@@ -14,7 +14,7 @@ use crate::assistant::process::{Line, Provider, Spec};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -206,6 +206,12 @@ fn pump(
     nonce: String,
     events: Events,
 ) {
+    // Each assistant message counts its blocks from zero, so items are keyed
+    // by process, message and block; a block never streamed comes at the end.
+    let mut ordinal = 0u64;
+    let mut streamed = HashSet::new();
+    let mut failure = None;
+    let item = |ordinal: u64, index: u64| format!("pi-{nonce}-{ordinal}-{index}");
     let reason = loop {
         let line = match received.recv() {
             Ok(Line::Text(line)) => line,
@@ -260,8 +266,11 @@ fn pump(
                     .or_else(|| {
                         delta["contentIndex"]
                             .as_u64()
-                            .map(|index| format!("pi-block-{index}"))
+                            .map(|index| item(ordinal, index))
                     });
+                if matches!(delta["type"].as_str(), Some("text_delta" | "text_end")) {
+                    streamed.insert(delta["contentIndex"].as_u64().unwrap_or(0));
+                }
                 match delta["type"].as_str() {
                     Some("text_delta") => Event::Delta {
                         item_id,
@@ -277,23 +286,50 @@ fn pump(
             "tool_execution_start" => {
                 Event::Tool(message["toolName"].as_str().unwrap_or("tool").to_owned())
             }
+            "tool_execution_end" => Event::ToolDone,
+            "message_end" if message["message"]["role"] == "assistant" => {
+                let said = &message["message"];
+                for (index, block) in said["content"].as_array().into_iter().flatten().enumerate() {
+                    let index = index as u64;
+                    if block["type"] == "text"
+                        && !streamed.contains(&index)
+                        && let Some(text) = block["text"].as_str()
+                        && events
+                            .send(Event::Message {
+                                item_id: Some(item(ordinal, index)),
+                                text: text.to_owned(),
+                            })
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+                // As in Electron, the turn's outcome waits for it to settle.
+                failure =
+                    (said["stopReason"] == "error").then(|| model_error(&said["errorMessage"]));
+                ordinal += 1;
+                streamed.clear();
+                continue;
+            }
             "agent_settled" => {
                 let mut s = state.lock().unwrap();
                 s.busy = false;
                 let interrupted = std::mem::take(&mut s.interrupted) || message["aborted"] == true;
                 drop(s);
-                if interrupted {
-                    Event::Interrupted
-                } else {
-                    Event::Done
+                let failed = failure.take();
+                match failed {
+                    _ if interrupted => Event::Interrupted,
+                    Some(error) => Event::Failed(error),
+                    None => Event::Done,
                 }
             }
-            "auto_retry_end" if message["success"] == false => {
-                Event::Failed(crate::assistant::sanitize(
-                    message["finalError"]
-                        .as_str()
-                        .unwrap_or("Pi reported a model error."),
-                ))
+            "auto_retry_end" => {
+                failure =
+                    (message["success"] == false).then(|| match message["finalError"].as_str() {
+                        Some(_) => model_error(&message["finalError"]),
+                        None => failure.take().unwrap_or_else(|| model_error(&Value::Null)),
+                    });
+                continue;
             }
             _ => continue,
         };
@@ -305,6 +341,10 @@ fn pump(
         let _ = waiter.send(Err(reason.clone()));
     }
     let _ = events.send(Event::Exited(reason));
+}
+
+fn model_error(detail: &Value) -> String {
+    crate::assistant::sanitize(detail.as_str().unwrap_or("Pi reported a model error."))
 }
 
 impl Pi {
@@ -451,5 +491,97 @@ pub fn probe(launch: super::Launch, cwd: &Path) -> Result<Vec<super::Model>, Str
 impl Drop for Pi {
     fn drop(&mut self) {
         self.provider.lock().unwrap().stop(Duration::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a verified Pi's stdout lines report. No process is involved.
+    fn events(lines: &[Value]) -> Vec<Event> {
+        let (send, received) = mpsc::channel();
+        for line in lines {
+            send.send(Line::Text(line.to_string())).unwrap();
+        }
+        send.send(Line::Closed).unwrap();
+        let state: Arc<Mutex<State>> = Arc::default();
+        state.lock().unwrap().verified = true;
+        let (events, out) = mpsc::channel();
+        pump(received, Default::default(), state, "n".into(), events);
+        out.into_iter()
+            .filter(|e| !matches!(e, Event::Exited(_)))
+            .collect()
+    }
+
+    fn update(kind: &str, key: &str, value: &str) -> Value {
+        json!({"type": "message_update", "assistantMessageEvent":
+            {"type": kind, "contentIndex": 0, key: value}})
+    }
+
+    fn end(extra: Value) -> Value {
+        let mut message = json!({"role": "assistant"});
+        for (key, value) in extra.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        json!({"type": "message_end", "message": message})
+    }
+
+    fn settled() -> Value {
+        json!({"type": "agent_settled", "aborted": false})
+    }
+
+    fn ids(events: &[Event]) -> Vec<(Option<String>, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Message { item_id, text } => Some((item_id.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_model_call_answers_under_its_own_item() {
+        let out = events(&[
+            update("text_delta", "delta", "alpha"),
+            update("text_end", "content", "alpha"),
+            end(json!({"content": [{"type": "text", "text": "alpha"}]})),
+            json!({"type": "tool_execution_start", "toolName": "evb_workspace_snapshot"}),
+            json!({"type": "tool_execution_end", "toolName": "evb_workspace_snapshot"}),
+            update("text_delta", "delta", "beta"),
+            update("text_end", "content", "beta"),
+            end(json!({"content": [{"type": "text", "text": "beta"}]})),
+            settled(),
+        ]);
+        let said = ids(&out);
+        assert_eq!(said.len(), 2, "{out:?}");
+        assert_eq!((said[0].1.as_str(), said[1].1.as_str()), ("alpha", "beta"));
+        assert_ne!(said[0].0, said[1].0);
+        assert!(out.contains(&Event::ToolDone), "{out:?}");
+    }
+
+    #[test]
+    fn an_answer_sent_only_at_the_end_is_kept() {
+        let out = events(&[
+            end(json!({"content": [{"type": "thinking", "thinking": "hm"},
+                {"type": "text", "text": "final only"}]})),
+            settled(),
+        ]);
+        assert_eq!(ids(&out)[0].1, "final only");
+        assert_eq!(out.last(), Some(&Event::Done));
+    }
+
+    #[test]
+    fn a_model_error_fails_the_turn_once_when_it_settles() {
+        let error = end(json!({"stopReason": "error", "errorMessage": "Network unavailable."}));
+        let failed = vec![Event::Failed("Network unavailable.".into())];
+        assert_eq!(events(&[error.clone(), settled()]), failed);
+        let retried = json!({"type": "auto_retry_end", "success": false,
+            "finalError": "Network unavailable."});
+        assert_eq!(events(&[error.clone(), retried, settled()]), failed);
+        // A later successful call clears it.
+        let recovered = events(&[error, end(json!({"stopReason": "stop"})), settled()]);
+        assert_eq!(recovered, vec![Event::Done]);
     }
 }

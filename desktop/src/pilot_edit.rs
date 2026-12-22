@@ -41,9 +41,7 @@ pub(crate) mod kinds;
 mod ocr;
 pub mod optimize;
 mod original_labels;
-pub use kinds::{
-    AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_SCAN_PAGES,
-};
+pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
@@ -175,6 +173,15 @@ impl Slot {
     }
 }
 
+/// A fresh open can checkpoint new annotations immediately. A recovered
+/// draft needs its original working baseline before we can replace it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Baseline {
+    Fresh,
+    Recovering,
+    Ready,
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -192,8 +199,7 @@ pub struct PilotEdit {
     shaped: HashMap<String, String>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
-    /// The bytes' annotations are in the history; editing waits for them.
-    imported: bool,
+    baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
     /// A page operation runs: editing waits for its result (M18).
@@ -209,6 +215,7 @@ pub struct PilotEdit {
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
 pub struct PreparedNote {
     entity: Entity,
+    style: serde_json::Map<String, Value>,
     /// The layout box before fitting additional lines, if the shaper grew it.
     grew_from: Option<geometry::Rect>,
     appearance: Arc<Appearance>,
@@ -276,6 +283,8 @@ pub struct NoteDraft {
     // The entity is only a proposal until the user accepts the field.
     // Its identity and appearance survive typing, transfer and recovery.
     base: Arc<Entity>,
+    // Only the properties changed in this editor join the text command.
+    style: serde_json::Map<String, Value>,
     generation: u64,
     pub text: String,
 }
@@ -312,6 +321,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            style: Default::default(),
             text: String::new(),
         }
     }
@@ -330,6 +340,21 @@ impl NoteDraft {
 
     pub(crate) fn set_box_rect(&mut self, rect: geometry::Rect) {
         Arc::make_mut(&mut self.base).fields["rect"] = json!(rect);
+    }
+
+    pub(crate) fn label_field(&self, key: &str) -> Option<&Value> {
+        self.style.get(key).or_else(|| self.base.fields.get(key))
+    }
+
+    pub(crate) fn restyle_label(&mut self, key: &str, value: Value) {
+        self.style.insert(key.into(), value);
+    }
+
+    pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
+        self.style.iter().any(|(key, value)| match key.as_str() {
+            "fontSize" => saved.fields.get(key).and_then(Value::as_f64) != value.as_f64(),
+            _ => saved.fields.get(key) != Some(value),
+        })
     }
 
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
@@ -356,6 +381,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            style: Default::default(),
             text: String::new(),
         })
     }
@@ -370,6 +396,7 @@ impl NoteDraft {
         Some(Self {
             text: entity.fields.get(key)?.as_str()?.to_owned(),
             base: Arc::new(entity.clone()),
+            style: Default::default(),
             generation: 0,
         })
     }
@@ -464,7 +491,7 @@ impl PilotEdit {
             appearances: HashMap::new(),
             shaped: HashMap::new(),
             generation: 0,
-            imported: false,
+            baseline: Baseline::Fresh,
             bytes: 0,
             paging: false,
             moved: None,
@@ -484,23 +511,25 @@ impl PilotEdit {
         kinds::read(path)
     }
 
-    /// Reads annotations on a background worker with ED-36 page and record bounds so large
-    /// documents finish promptly and report incomplete inventory when capped.
-    pub fn read_annotations_bounded(
-        path: &Path,
-        total_pages: usize,
-    ) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
-        kinds::read_bounded(
-            path,
-            total_pages,
-            MAX_ANNOTATION_SCAN_PAGES,
-            MAX_ANNOTATION_RECORDS,
-        )
+    /// Applying edits and page operations require the inventory of the original bytes.
+    pub fn ready(&self) -> bool {
+        self.baseline == Baseline::Ready
     }
 
-    /// Whether the bytes' annotations have been read into the history, so editing can start.
-    pub fn ready(&self) -> bool {
-        self.imported
+    /// A generated document already holds its complete working bytes. It can
+    /// still be published if the reader failed, until we have edits to apply.
+    pub fn needs_import_for_save(&self) -> bool {
+        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.dirty())
+    }
+
+    pub fn recovering_drafts(&self) -> bool {
+        self.baseline == Baseline::Recovering
+    }
+
+    /// New annotations have their own identities and can join the history
+    /// before the first read. A page operation replaces the current pages.
+    pub fn can_annotate(&self) -> bool {
+        !self.paging
     }
 
     /// Takes the read of the bytes at byte revision `revision`: their annotations become the saved baseline
@@ -511,7 +540,7 @@ impl PilotEdit {
         self.history
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
-        self.imported = true;
+        self.baseline = Baseline::Ready;
         self.generation += 1;
         Ok(())
     }
@@ -529,6 +558,7 @@ impl PilotEdit {
         edits.unpublished = directory.snapshot().needs_publication();
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.state().drafts {
+            edits.baseline = Baseline::Recovering;
             let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
                 && drafts["annotationRecovery"]["payload"]["native"] == 1
             {
@@ -962,19 +992,22 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
-        let changed = note.fields["text"] != draft.text;
+        let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
         if changed {
             note.fields.remove("recoveryData");
         }
         note.fields.insert("text".into(), draft.text.into());
-        preview(note, page, changed)
+        note.fields.extend(draft.style.clone());
+        let mut prepared = preview(note, page, changed)?;
+        prepared.style = draft.style;
+        Ok(prepared)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         let id = note.entity.identity.id.clone();
         if let Some(current) = self.get(&id) {
-            let mut patch = serde_json::Map::new();
+            let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.grew_from {
                 if kinds::bounds(current) != Some(before) {
@@ -1332,7 +1365,7 @@ impl PilotEdit {
         // cannot put consumed edits back or recreate a discarded directory.
         // Before the bytes' read, a recovered change has no working baseline to
         // name its fields against: the drafts on disk stay until then.
-        if permit.strong_count() == 0 || !self.imported {
+        if permit.strong_count() == 0 || self.recovering_drafts() {
             return Ok(());
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
@@ -1530,7 +1563,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
     {
         let rotation = note.fields["rotation"].as_u64().unwrap_or(0) as u16;
         let upright = geometry::label_page(page, rotation);
-        let mut rect = before.label_in(page, upright);
+        let rect = before.label_in(page, upright);
         note.fields["rect"] = json!(
             geometry::Rect {
                 top: 0.,
@@ -1544,11 +1577,9 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
         let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
-        rect.height = (label_height(lines as usize) * size / height)
-            .max(rect.height)
-            .min(1.);
-        rect.top = rect.top.min(1. - rect.height);
-        let fitted = rect.label_in(upright, page);
+        let fitted = rect
+            .fit_label_height(lines as usize, size / height)
+            .label_in(upright, page);
         if fitted != before {
             grew_from = Some(before);
         }
@@ -1562,6 +1593,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
         .collect();
     Ok(PreparedNote {
         entity: note,
+        style: Default::default(),
         grew_from,
         appearance: Arc::new(Appearance { digest, document }),
         bytes,

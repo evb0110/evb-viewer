@@ -13,6 +13,7 @@
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
 mod annotations;
+mod annotations_panel;
 mod bookmarks;
 mod capture;
 mod comments;
@@ -204,6 +205,10 @@ struct Document {
 }
 
 impl Document {
+    pub(in crate::viewport) fn xfa_form(&self) -> Option<crate::engine::XfaForm> {
+        self.reader.catalog.as_ref()?.xfa_form
+    }
+
     fn appearance_on(&self, page: u32) -> u64 {
         self.changed_pages
             .get(&page)
@@ -627,9 +632,9 @@ pub struct Viewer {
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
     buttons: Vec<(&'static str, Bounds<Pixels>)>,
-    /// The edit bar's controls, logged with the toolbar's (M17).
+    /// On-page image controls and note window bounds, logged with the toolbar's (M17).
     edit_buttons: Vec<(&'static str, Bounds<Pixels>)>,
-    /// The floating style controls' bounds, for the diagnostic log.
+    /// Annotations panel inspector control bounds, for the diagnostic log.
     style_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The annotations panel's rows by annotation, for the diagnostic log.
     note_bounds: std::collections::BTreeMap<String, (Bounds<Pixels>, usize)>,
@@ -641,11 +646,20 @@ pub struct Viewer {
     ahead: Vec<TileKey>,
     /// Render-overscan rail thumbnails of the last plan (SB-T5).
     rail_overscan: Vec<TileKey>,
-    /// Low-resolution (256 px bucket) previews requested for cold multi-tile
-    /// visible pages during fast motion, scheduled ahead of full-res tiles (D44).
+    /// Display-scaled previews requested for cold multi-tile visible pages
+    /// during fast motion, scheduled ahead of full-res tiles (D44).
     fast_motion_previews: Vec<TileKey>,
+    /// Hysteresis scroll-speed tracker for D44 fast-motion mode: keeps slow and
+    /// medium reading speeds at 0 blurred pages and prevents mode flip-flopping.
+    fast_motion_tracker: FastMotionTracker,
     hand: bool,
     drag: Option<Drag>,
+    /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
+    link_tab_press: Option<(
+        crate::selection::layer::LinkTarget,
+        MouseButton,
+        Point<Pixels>,
+    )>,
     /// Recent scrollbar thumb / hand-pan release timestamp so a sub-vsync drag
     /// still gets a thumbnail stand-in on its landing frame (matches `wheel::QUIET`).
     thumb_drag_tail: Option<Instant>,
@@ -661,6 +675,10 @@ pub struct Viewer {
     export: export::Export,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
+    /// Whether this view is currently the active (shown) tab in its workspace pane.
+    /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
+    /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
+    pane_visible: bool,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// First layout in prepaint populated a previously-zero `viewport`, so one
@@ -673,6 +691,105 @@ pub struct Viewer {
     search_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
+}
+
+/// D44 hysteresis thresholds for entering and leaving fast-motion preview mode
+/// during wheel/trackpad scrolling. Slow (<= 1 vp/s) and medium (1–2.5 vp/s)
+/// reading speeds stay below `ENTER` and show 0 blurred pages; once entered,
+/// fast motion holds until speed drops below `LEAVE` for at least `MIN_DWELL`
+/// so speeds near the threshold or gaps between wheel notches never flip-flop.
+const FAST_MOTION_ENTER_VP_PER_SEC: f64 = 3.0;
+const FAST_MOTION_LEAVE_VP_PER_SEC: f64 = 1.2;
+const FAST_MOTION_MIN_DWELL: Duration = Duration::from_millis(160);
+const FAST_MOTION_PREVIEW_MIN_PX: u32 = 256;
+const FAST_MOTION_PREVIEW_MAX_PX: u32 = 1024;
+const FAST_MOTION_PREVIEW_BUCKET_PX: u32 = 128;
+
+#[derive(Default)]
+struct FastMotionTracker {
+    active: bool,
+    entered_at: Option<Instant>,
+    last_sample_at: Option<Instant>,
+    last_scroll_top: f64,
+    speed_px_per_sec: f64,
+}
+
+impl FastMotionTracker {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn update(
+        &mut self,
+        now: Instant,
+        scroll_top: f64,
+        viewport_height: f64,
+        thumb_drag: bool,
+        wheel_moving: bool,
+        thumb_tail: bool,
+    ) -> bool {
+        let vp_h = viewport_height.max(400.0);
+        if let Some(prev_at) = self.last_sample_at {
+            let dt = now.duration_since(prev_at).as_secs_f64();
+            let dy = (scroll_top - self.last_scroll_top).abs();
+            if dt >= 0.004 {
+                let inst = if dy > 0.5 { dy / dt.min(0.25) } else { 0.0 };
+                let alpha = if inst > self.speed_px_per_sec {
+                    0.55
+                } else {
+                    0.35
+                };
+                self.speed_px_per_sec = alpha * inst + (1.0 - alpha) * self.speed_px_per_sec;
+                if !wheel_moving && !thumb_drag && dy <= 0.5 {
+                    self.speed_px_per_sec *= 0.25;
+                }
+                self.last_sample_at = Some(now);
+                self.last_scroll_top = scroll_top;
+            }
+        } else {
+            self.last_sample_at = Some(now);
+            self.last_scroll_top = scroll_top;
+        }
+        if thumb_drag {
+            return true;
+        }
+        if !self.active {
+            if wheel_moving && self.speed_px_per_sec >= vp_h * FAST_MOTION_ENTER_VP_PER_SEC {
+                self.active = true;
+                self.entered_at = Some(now);
+            }
+        } else if !thumb_tail {
+            let dwell_met = self
+                .entered_at
+                .is_none_or(|t| now.duration_since(t) >= FAST_MOTION_MIN_DWELL);
+            if !wheel_moving
+                || (dwell_met && self.speed_px_per_sec <= vp_h * FAST_MOTION_LEAVE_VP_PER_SEC)
+            {
+                self.active = false;
+                self.entered_at = None;
+            }
+        }
+        self.active
+    }
+}
+
+/// Display-scaled fast-motion preview raster width for a page whose displayed
+/// physical width is `page_raster_w`: aims for ~1/3 of the displayed physical
+/// width (quantized to 128 px buckets, clamped to `[256, 1024]`) and returns
+/// `None` if even the capped preview would exceed `MAX_PREVIEW_ENLARGEMENT`
+/// (4×), preferring a calm numbered page shell over an unreadable grey smear.
+fn fast_motion_preview_width_px(page_raster_w: u32) -> Option<u32> {
+    if page_raster_w == 0 {
+        return None;
+    }
+    let third = page_raster_w.div_ceil(3);
+    let bucketed = third.div_ceil(FAST_MOTION_PREVIEW_BUCKET_PX) * FAST_MOTION_PREVIEW_BUCKET_PX;
+    let width = bucketed.clamp(FAST_MOTION_PREVIEW_MIN_PX, FAST_MOTION_PREVIEW_MAX_PX);
+    if f64::from(page_raster_w) / f64::from(width) <= tiles::MAX_PREVIEW_ENLARGEMENT + 1e-6 {
+        Some(width)
+    } else {
+        None
+    }
 }
 
 /// Computes the aspect-preserving idle preview dimensions, scale, and intrinsic
@@ -751,11 +868,14 @@ impl Viewer {
             health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
+            pane_visible: true,
             ahead: Vec::new(),
             rail_overscan: Vec::new(),
             fast_motion_previews: Vec::new(),
+            fast_motion_tracker: FastMotionTracker::default(),
             hand: false,
             drag: None,
+            link_tab_press: None,
             thumb_drag_tail: None,
             area_armed: false,
             capture: Default::default(),
@@ -822,9 +942,7 @@ impl Viewer {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |viewer, cx| {
-                    let stalled = !viewer.rested
-                        && viewer.document.is_some()
-                        && viewer.last_input.elapsed() > Duration::from_secs(4);
+                    let stalled = viewer.should_log_stall(Instant::now());
                     if lanes && stalled && logged != Some(viewer.last_input) {
                         logged = Some(viewer.last_input);
                         let line = viewer.stall_json();
@@ -842,6 +960,40 @@ impl Viewer {
         })
         .detach();
         viewer
+    }
+
+    pub(crate) fn set_pane_visible(&mut self, visible: bool) {
+        if self.pane_visible == visible {
+            return;
+        }
+        self.pane_visible = visible;
+        if visible && !self.rested {
+            // Reset the stall clock when a hidden tab returns to screen so time
+            // spent unrendered in the background does not count as a render stall.
+            self.last_input = Instant::now();
+        }
+    }
+
+    pub(crate) fn should_log_stall(&self, now: Instant) -> bool {
+        self.pane_visible
+            && !self.rested
+            && self.document.is_some()
+            && now.saturating_duration_since(self.last_input) > Duration::from_secs(4)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rested_for_test(&self) -> bool {
+        self.rested
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rested_for_test(&mut self, rested: bool) {
+        self.rested = rested;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_last_input_for_test(&mut self, age: Duration) {
+        self.last_input = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
     }
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
@@ -1988,6 +2140,11 @@ impl Viewer {
             }
             return;
         }
+        if self.release_link_tab(event, cx) {
+            self.drag = None;
+            cx.notify();
+            return;
+        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -2265,6 +2422,7 @@ impl Viewer {
         self.scroll.left = self.scroll.left.max(min_left).min(max_left);
         if first_layout {
             self.last_scroll = self.scroll;
+            self.fast_motion_tracker.reset();
         } else {
             let dx = self.scroll.left - self.last_scroll.left;
             let dy = self.scroll.top - self.last_scroll.top;
@@ -2278,6 +2436,19 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
+        let motion = self.motion();
+        let thumb_drag = matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)));
+        let thumb_tail = self
+            .thumb_drag_tail
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(200));
+        self.fast_motion_tracker.update(
+            Instant::now(),
+            self.scroll.top,
+            viewport.1,
+            thumb_drag,
+            motion.moving,
+            thumb_tail,
+        );
         if self.continuous {
             self.page = geometry.page_indicator(self.scroll, self.page);
         }
@@ -2449,13 +2620,14 @@ impl Viewer {
             keys
         };
         let viewport_wanted = tiles_of(self, placed);
-        // D44: during fast motion, request a single 256 px preview through the
-        // thumbnail lane for cold visible multi-tile pages with no cached image
-        // yet so passing pages show content in one cheap render instead of
-        // waiting on a full multi-tile grid.
-        const FAST_MOTION_PREVIEW_WIDTH_PX: u32 = 256;
-        const FAST_MOTION_PREVIEW_MIN_RASTER_PX: u32 = 512;
-        const FAST_MOTION_PREVIEW_MIN_TILES: usize = 4;
+        // D44: during fast motion (thumb drag or sustained fast fling above
+        // hysteresis threshold), reuse any readable cached thumbnail/preview
+        // within MAX_PREVIEW_ENLARGEMENT (4x) — including cached 128 px disk
+        // previews at small zoom so thumb dragging never shows blank numbered
+        // pages — or request one display-scaled preview (~1/3 physical width,
+        // up to 1024 px) for cold multi-tile pages. Above 4x enlargement, skip
+        // smears and show a calm numbered page shell until sharp tiles arrive.
+        const FAST_MOTION_PREVIEW_MIN_TILES: usize = 2;
         let fast_motion = self.fast_motion();
         let mut fast_motion_previews = Vec::new();
         let mut fast_motion_keep = Vec::new();
@@ -2464,9 +2636,6 @@ impl Viewer {
             Vec::new();
         if fast_motion && let Some(document) = self.document.as_ref() {
             for page in placed {
-                if page.raster.0 <= FAST_MOTION_PREVIEW_MIN_RASTER_PX {
-                    continue;
-                }
                 let Some(probe) = self.key(page, [0, 0, 0, 0]) else {
                     continue;
                 };
@@ -2481,22 +2650,24 @@ impl Viewer {
                         .into_iter()
                         .filter_map(|rect| self.key(page, rect))
                         .collect();
-                if page_keys.len() < FAST_MOTION_PREVIEW_MIN_TILES {
-                    continue;
-                }
                 if document.tiles.all_ready(&page_keys)
+                    || document.tiles.has_painted_visible_sharp(&probe, &page_keys)
                     || document.tiles.has_visible_stand_in(&probe, &page_keys)
                 {
                     continue;
                 }
-                if let Some((cached_key, _)) = document.tiles.thumbnail_image(&probe) {
+                if let Some((cached_key, _)) = document.tiles.stand_in_thumbnail_image(&probe) {
                     if !fast_motion_keep.contains(cached_key) {
                         fast_motion_keep.push(cached_key.clone());
                     }
                     continue;
                 }
                 let page_num = page.page as u32;
-                if self.rotation == 0
+                let disk_preview_readable = f64::from(page.raster.0)
+                    / f64::from(crate::preview_cache::PREVIEW_WIDTH_PX)
+                    <= tiles::MAX_PREVIEW_ENLARGEMENT + 1e-6;
+                if disk_preview_readable
+                    && self.rotation == 0
                     && !document.changed_pages.contains_key(&page_num)
                     && let Some(disk_key) = self
                         .thumbnail_key_for(page.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
@@ -2519,8 +2690,11 @@ impl Viewer {
                         continue;
                     }
                 }
-                if let Some(preview_key) =
-                    self.thumbnail_key_for(page.page - 1, FAST_MOTION_PREVIEW_WIDTH_PX)
+                if page_keys.len() < FAST_MOTION_PREVIEW_MIN_TILES {
+                    continue;
+                }
+                if let Some(preview_w) = fast_motion_preview_width_px(page.raster.0)
+                    && let Some(preview_key) = self.thumbnail_key_for(page.page - 1, preview_w)
                     && !fast_motion_previews.contains(&preview_key)
                 {
                     fast_motion_previews.push(preview_key);
@@ -2683,26 +2857,35 @@ impl Viewer {
             }
         }
 
-        // 2. Immediate viewport step in the vertical scroll direction (covers
-        // remaining rows of partially visible pages plus the leading edge of
-        // the next page in that direction).
+        // 2. Immediate viewport step(s) in the vertical scroll direction (covers
+        // remaining rows of partially visible pages plus incoming pages in that
+        // direction; during slow/medium motion, step 2 viewports ahead when the
+        // tier allows so incoming pages arrive already sharp with 0 blurred stage).
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        let next_top = (self.scroll.top + f64::from(dir_y) * viewport.1).clamp(0.0, max_top);
-        if (next_top - self.scroll.top).abs() > 1.0 {
-            let mut next_placed = self.place_at(
-                geometry,
-                Scroll {
-                    top: next_top,
-                    ..self.scroll
-                },
-                scale_factor,
-            );
-            if dir_y < 0 {
-                next_placed.sort_by_key(|page| std::cmp::Reverse(page.page));
-            } else {
-                next_placed.sort_by_key(|page| page.page);
+        let step_count = if active_motion && !self.fast_motion() && budget_pages >= 2 {
+            2
+        } else {
+            1
+        };
+        for step in 1..=step_count {
+            let next_top = (self.scroll.top + f64::from(dir_y) * f64::from(step) * viewport.1)
+                .clamp(0.0, max_top);
+            if (next_top - self.scroll.top).abs() > 1.0 {
+                let mut next_placed = self.place_at(
+                    geometry,
+                    Scroll {
+                        top: next_top,
+                        ..self.scroll
+                    },
+                    scale_factor,
+                );
+                if dir_y < 0 {
+                    next_placed.sort_by_key(|page| std::cmp::Reverse(page.page));
+                } else {
+                    next_placed.sort_by_key(|page| page.page);
+                }
+                push_placed(&next_placed, dir_y);
             }
-            push_placed(&next_placed, dir_y);
         }
 
         // 3. Additional leading-edge pages in scroll direction up to tier depth
@@ -3125,11 +3308,11 @@ impl Viewer {
     }
 
     fn fast_motion(&self) -> bool {
-        self.motion().moving
-            || matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)))
+        matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)))
             || self
                 .thumb_drag_tail
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+            || self.fast_motion_tracker.active
     }
 
     fn frame(&mut self, placed: &[Placed], bounds: Bounds<Pixels>, scale_factor: f32) -> Frame {
@@ -3746,13 +3929,14 @@ impl Render for Viewer {
             self.area_armed
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
-        let toolbar = self.header(window, cx);
-        let status_bar = self.status_bar(window, cx);
+        // Fullscreen is Stable's Zen mode: no toolbar and no status bar.
+        let zen = crate::shell::fullscreen(window);
+        let toolbar = (!zen).then(|| self.header(window, cx));
+        let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
-        let style_strip = self.style_strip(window, cx);
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
@@ -3997,7 +4181,7 @@ impl Render for Viewer {
                     )
                 },
             )
-            .children(style_strip)
+            .children(self.image_controls(cx))
             .children(self.note_window(cx));
         div()
             .id("viewer")
@@ -4019,6 +4203,37 @@ impl Render for Viewer {
                     .track_focus(&self.focus)
             })
             .on_key_down(cx.listener(Self::on_key))
+            // The mouse's side buttons step through the reading history of the view under them.
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.platform(
+                        crate::shell::commands::Action::Reader(
+                            crate::shell::catalog::Command::NavigateBack,
+                        ),
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.platform(
+                        crate::shell::commands::Action::Reader(
+                            crate::shell::catalog::Command::NavigateForward,
+                        ),
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .on_action(
+                cx.listener(|viewer, _: &field::NextMatch, _, cx| viewer.step_match(true, cx)),
+            )
+            .on_action(
+                cx.listener(|viewer, _: &field::PreviousMatch, _, cx| viewer.step_match(false, cx)),
+            )
             .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
                 if viewer.accepts_input() {
                     if viewer.is_combine_page() {
@@ -4052,7 +4267,7 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .child(toolbar)
+            .children(toolbar)
             .children(djvu_banner)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
@@ -4098,10 +4313,14 @@ impl Render for Viewer {
                         .children(sidebar_overlay)
                 }
             })
-            .child(status_bar)
+            .children(status_bar)
             .children(hint)
             .children(modal)
-            .children(self.zoom_popover_layer(window, cx))
+            .children(
+                (!zen)
+                    .then(|| self.zoom_popover_layer(window, cx))
+                    .flatten(),
+            )
             .children(self.controls.menu_layer(cx))
     }
 }
@@ -5012,19 +5231,19 @@ mod tests {
             let rev = doc.revision.clone();
             let app = doc.appearance;
 
-            // Cache a rail thumbnail for page 5 at 256 px bucket.
+            // Cache a display-scaled 512 px preview for page 5 (2.87x on 1468 px, within 4x cap).
             let thumb = TileKey {
                 document: doc_id,
                 revision: rev,
                 appearance: app,
                 page: 5,
                 rotation: 0,
-                scale: 418,
-                raster: (256, 331),
-                rect: [0, 0, 256, 331],
+                scale: 512,
+                raster: (512, 662),
+                rect: [0, 0, 512, 662],
             };
             let thumb_img = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::from_pixel(256, 331, image::Rgba([200, 180, 160, 255])),
+                image::RgbaImage::from_pixel(512, 662, image::Rgba([200, 180, 160, 255])),
             )]));
             doc.tiles.plan_with_rail(
                 Vec::new(),
@@ -5221,7 +5440,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_motion_plans_256px_preview_for_cold_multi_tile_page_and_skips_at_rest(
+    fn fast_motion_plans_display_scaled_preview_for_cold_multi_tile_page_and_skips_at_rest(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
@@ -5243,15 +5462,15 @@ mod tests {
             // At rest: no fast-motion preview is planned (normal reading untouched).
             assert!(viewer.fast_motion_previews.is_empty());
 
-            // During fast motion (scrollbar drag) on cold page 12 at 240% zoom:
-            // a single 256 px preview is planned in the thumbnail lane and takes
-            // priority over full-res tiles until delivered.
+            // During fast motion (scrollbar drag) on cold page 12 at 240% zoom (1469 px):
+            // a single display-scaled 512 px preview (~1/3 physical width, <= 4x cap)
+            // is planned in the thumbnail lane ahead of full-res tiles.
             viewer.drag = Some(Drag::Thumb(10.0));
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.fast_motion_previews.len(), 1);
             let preview = viewer.fast_motion_previews[0].clone();
             assert_eq!(preview.page, 12);
-            assert_eq!(preview.raster.0, 256);
+            assert_eq!(preview.raster.0, 512);
             let doc = viewer.document.as_mut().unwrap();
             assert!(
                 doc.tiles
@@ -5352,18 +5571,19 @@ mod tests {
             viewer.thumb_drag_tail = None;
             assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
 
-            // During fast motion on page 80 (preloaded from disk cache, 0 in-memory tiles),
-            // plan() decodes synchronously from RAM into B4's thumbnail cache on Frame 1
-            // without waking evb-engine, so frame() paints page 80 immediately (zero blank frame).
+            // During fast motion at small zoom (0.6x -> 367 px, 2.87x enlargement <= 4x cap)
+            // on page 80 (preloaded from disk cache, 0 in-memory tiles), plan() decodes
+            // synchronously from RAM into B4's thumbnail cache on Frame 1 without waking
+            // evb-engine so small-zoom thumb drags never show blank numbered pages.
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-            viewer.zoom = Zoom::Manual(2.4);
+            viewer.zoom = Zoom::Manual(0.6);
             viewer.prepare(bounds, 1.0, false, cx);
             viewer.jump(80);
             viewer.drag = Some(Drag::Thumb(10.0));
             viewer.prepare(bounds, 1.0, false, cx);
             assert!(
                 viewer.fast_motion_previews.is_empty(),
-                "cached page 80 should not wake evb-engine for a 256px preview"
+                "cached small-zoom page 80 should not wake evb-engine"
             );
             let geometry = viewer.geometry.clone().expect("geometry");
             let placed = viewer.place(&geometry, 1.0);
@@ -5373,7 +5593,7 @@ mod tests {
                     .images
                     .iter()
                     .any(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 80)),
-                "preloaded preview must paint on Frame 1 without waiting for a second frame"
+                "preloaded small-zoom preview must paint on Frame 1 without blank numbered pages"
             );
 
             // Page 81 (on disk only, not in RAM map) falls back to async disk load
@@ -5382,7 +5602,7 @@ mod tests {
             viewer.prepare(bounds, 1.0, false, cx);
             assert!(
                 viewer.fast_motion_previews.is_empty(),
-                "disk-only cached page 81 should not wake evb-engine for a 256px preview"
+                "disk-only cached small-zoom page 81 should not wake evb-engine"
             );
             assert!(
                 viewer
@@ -5392,6 +5612,19 @@ mod tests {
                     .preview_loading_pages
                     .contains(&81),
                 "plan() must start async background disk preview load for disk-only page 81"
+            );
+
+            // At high zoom (2.4x -> 1469 px, 11.5x enlargement for 128 px disk cache > 4x cap),
+            // the 128 px smear is skipped in favor of a readable display-scaled 512 px preview.
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.jump(80);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(
+                viewer
+                    .fast_motion_previews
+                    .iter()
+                    .any(|k| k.page == 80 && k.raster.0 == 512),
+                "high-zoom page 80 must request display-scaled 512px preview instead of 11.5x 128px smear"
             );
 
             // Low-tier hosts and constrained ledgers never run background preview warming.
@@ -5535,5 +5768,113 @@ mod tests {
             "tall page preview must shrink width proportionally to fit 512px height"
         );
         assert!((scale - 512.0 / 1280.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fast_motion_hysteresis_and_display_scaled_preview_sizing_avoid_blur_flash() {
+        // 1. Display-scaled preview sizing across 100%, 256% Retina, and 400% Retina.
+        assert_eq!(fast_motion_preview_width_px(500), Some(256)); // 1.95x
+        assert_eq!(fast_motion_preview_width_px(1200), Some(512)); // 2.34x
+        assert_eq!(fast_motion_preview_width_px(3000), Some(1024)); // 2.93x (black ink preserved)
+        assert_eq!(fast_motion_preview_width_px(4096), Some(1024)); // exactly 4.0x cap
+        assert_eq!(
+            fast_motion_preview_width_px(4800),
+            None,
+            "400% Retina (4.69x > 4x cap) prefers calm numbered page over grey smear"
+        );
+
+        // 2. Hysteresis enter/leave: slow and medium reading speeds NEVER enter fast motion,
+        // fast fling enters cleanly, and hovering near threshold never flip-flops.
+        let mut tracker = FastMotionTracker::default();
+        let t0 = Instant::now();
+        let vp_h = 800.0; // enter >= 2400 px/s, leave <= 960 px/s
+        assert!(!tracker.update(t0, 0.0, vp_h, false, true, false));
+
+        // Slow reading scroll (~625 px/s = 0.78 vp/s) and medium scroll (~1600 px/s = 2.0 vp/s):
+        // must stay false (0 blurred pages).
+        let mut y = 0.0;
+        for step in 1..=6 {
+            y += 25.0; // 25 px / 40 ms = 625 px/s
+            assert!(
+                !tracker.update(
+                    t0 + Duration::from_millis(step * 40),
+                    y,
+                    vp_h,
+                    false,
+                    true,
+                    false
+                ),
+                "slow scroll must not enter fast motion"
+            );
+        }
+        for step in 7..=12 {
+            y += 64.0; // 64 px / 40 ms = 1600 px/s (2.0 vp/s)
+            assert!(
+                !tracker.update(
+                    t0 + Duration::from_millis(step * 40),
+                    y,
+                    vp_h,
+                    false,
+                    true,
+                    false
+                ),
+                "medium scroll must not enter fast motion"
+            );
+        }
+
+        // Fast fling (~4500 px/s = 5.6 vp/s): enters fast motion.
+        let mut entered = false;
+        for step in 13..=16 {
+            y += 180.0; // 180 px / 40 ms = 4500 px/s
+            if tracker.update(
+                t0 + Duration::from_millis(step * 40),
+                y,
+                vp_h,
+                false,
+                true,
+                false,
+            ) {
+                entered = true;
+            }
+        }
+        assert!(entered, "sustained fast fling must enter fast motion");
+
+        // Decelerating to hover near the enter/leave band (~1600 px/s = 2.0 vp/s):
+        // stays in fast motion without flip-flopping.
+        for step in 17..=22 {
+            y += 64.0;
+            assert!(
+                tracker.update(
+                    t0 + Duration::from_millis(step * 40),
+                    y,
+                    vp_h,
+                    false,
+                    true,
+                    false
+                ),
+                "speed inside hysteresis band must not flip-flop out of fast motion"
+            );
+        }
+
+        // Dropping below leave threshold (~300 px/s = 0.375 vp/s) after dwell leaves cleanly.
+        let mut left = false;
+        for step in 23..=32 {
+            y += 12.0;
+            if !tracker.update(
+                t0 + Duration::from_millis(step * 40),
+                y,
+                vp_h,
+                false,
+                true,
+                false,
+            ) {
+                left = true;
+                break;
+            }
+        }
+        assert!(
+            left,
+            "slowing below leave threshold must exit fast motion cleanly"
+        );
     }
 }

@@ -169,6 +169,18 @@ pub struct ViewState {
     scan: bool,
 }
 
+impl ViewState {
+    #[cfg(test)]
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+
+    pub(super) fn go_to(&mut self, anchor: Anchor) {
+        self.page = anchor.page;
+        self.anchor = Some(anchor);
+    }
+}
+
 fn zoom_mode(zoom: Zoom) -> &'static str {
     match zoom {
         Zoom::FitWidth => "fit-width",
@@ -256,6 +268,14 @@ pub enum TabEvent {
     Unlock(PathBuf),
     /// An explicit command such as Combine opens its result in front.
     OpenDocument(Entity<SharedDocument>),
+    /// Another view of this tab's document opens beside it, at `view`'s place.
+    OpenView {
+        document: Option<Entity<SharedDocument>>,
+        path: Option<PathBuf>,
+        view: Box<ViewState>,
+    },
+    /// A recent file opens in a new tab and this one stays.
+    OpenInNewTab(PathBuf),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -282,8 +302,10 @@ pub(super) struct Sidebar {
     pub open: bool,
     pub panel: Panel,
     /// The Annotations tab's filter and prepared list.
-    pub notes_query: Option<Entity<Field>>,
+    pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
+    /// Scroll state for the outer Annotations panel container when short windows overflow.
+    pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -311,6 +333,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
             selected,
@@ -363,6 +386,32 @@ pub(super) struct Tab {
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
     /// One-shot debounce timer for the latest reading position change.
     settle_task: Option<Task<()>>,
+}
+
+/// Resolves the opening zoom for a fresh A4 portrait whiteboard, matching
+/// Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`): when the
+/// user's default zoom is a fit preset, fit the whole portrait sheet in the
+/// viewport (`FitHeight` on desktop/landscape viewports, `FitWidth` only when
+/// the viewport is narrower than A4's aspect ratio). Explicit percentage
+/// defaults stay unchanged.
+fn whiteboard_initial_zoom(default_zoom: Zoom, viewport: (f64, f64)) -> Zoom {
+    match default_zoom {
+        Zoom::Manual(value) => Zoom::Manual(value),
+        Zoom::FitWidth | Zoom::FitHeight => {
+            let (width, height) = viewport;
+            if width > 0.0 && height > 0.0 {
+                let fit_width = width / f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH);
+                let fit_height = height / f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT);
+                if fit_height <= fit_width {
+                    Zoom::FitHeight
+                } else {
+                    Zoom::FitWidth
+                }
+            } else {
+                Zoom::FitHeight
+            }
+        }
+    }
 }
 
 impl Viewer {
@@ -666,7 +715,7 @@ impl Viewer {
         view.history.follow(&place);
     }
 
-    fn capture_view(&self, history: bool) -> ViewState {
+    pub(super) fn capture_view(&self, history: bool) -> ViewState {
         ViewState {
             page: self.page,
             zoom: self.zoom,
@@ -883,9 +932,15 @@ impl Viewer {
                     }
                 }
             }
+        } else if self.is_whiteboard() {
+            // Match Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`):
+            // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
+            // on desktop viewports) instead of zooming in to Fit Width (~307%).
+            self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
+            self.hide_edited_label();
         }
         self.tab.restoring = None;
         self.tab.reopening = false;
@@ -932,6 +987,7 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.project(edits);
         }
+        self.hide_edited_label();
         self.rested = false;
         if !was_editable
             && self.editable()
@@ -1260,13 +1316,7 @@ impl Viewer {
         if sidebar.open {
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
-                Panel::Annotations => {
-                    let notes = sidebar
-                        .notes_query
-                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
-                        .clone();
-                    window.focus(&notes.focus_handle(cx), cx);
-                }
+                Panel::Annotations => window.focus(&self.focus, cx),
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
                 Panel::Search => {
                     let text = sidebar.text.clone();
@@ -1278,7 +1328,7 @@ impl Viewer {
                         .to_owned();
                     let query = sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                         .clone();
                     window.focus(&query.focus_handle(cx), cx);
                 }
@@ -1327,24 +1377,6 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Enter in the query: run the search (M16).
-    pub(super) fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sidebar) = self
-            .tab
-            .sidebar
-            .as_mut()
-            .filter(|s| s.panel == Panel::Search)
-        else {
-            return;
-        };
-        if let Some(query) = &sidebar.query {
-            sidebar.text = query.read(cx).text().to_owned();
-        }
-        let text = sidebar.text.clone();
-        self.run_search(&text, cx);
-        let _ = window;
-    }
-
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
@@ -1368,7 +1400,7 @@ impl Viewer {
                 .to_owned();
             let query = sidebar
                 .query
-                .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                 .clone();
             window.focus(&query.focus_handle(cx), cx);
             query.update(cx, |field, cx| field.select_everything(window, cx));
@@ -1380,7 +1412,25 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn effective_pane_width(&self, window: &Window) -> f32 {
+        let viewport_width = f32::from(window.viewport_size().width);
+        if self.controls.pane_width > 0.0 {
+            self.controls.pane_width.min(viewport_width)
+        } else {
+            viewport_width
+        }
+    }
+
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
+            self.controls.pane_width = width;
+            if self.document.is_none() || self.is_settings_page() || self.is_combine_page() {
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |_, cx| cx.notify());
+                });
+            }
+        }
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let persisted =
@@ -1471,17 +1521,8 @@ impl Viewer {
                 }
                 Some(strings.count("export.pageCount", total))
             }
-            Panel::Annotations => self
-                .live_annotation_count()
-                .filter(|&n| n > 0)
-                .map(|n| n.to_string()),
-            Panel::Bookmarks => self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .and_then(|edits| edits.metadata().bookmarks.as_ref())
-                .filter(|items| !items.is_empty())
-                .map(|items| items.len().to_string()),
+            Panel::Annotations => None,
+            Panel::Bookmarks => None,
             Panel::Search => None,
         }
     }
@@ -1729,7 +1770,7 @@ impl Viewer {
         let search_label = strings.text("sidebar.search").to_owned();
         let query = sidebar
             .query
-            .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, search_label, cx)))
+            .get_or_insert_with(|| Self::new_query_field(&text, search_label, cx))
             .clone();
         let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
@@ -1743,11 +1784,15 @@ impl Viewer {
         });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
-            (query, self.results_element(cx))
+            (
+                query,
+                self.search_step_buttons(cx),
+                self.results_element(cx),
+            )
         });
         let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
-            self.notes_element(cx)
+            self.annotations_panel(effective_width, window, cx)
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
@@ -1770,11 +1815,11 @@ impl Viewer {
                 .bg(theme.chrome)
                 .border_r_1()
                 .border_color(theme.border)
-                .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
-                    viewer.commit_search(window, cx)
+                .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
+                    viewer.submit_search(true, cx)
                 }))
                 .on_action(cx.listener(|viewer, _: &field::PreviousSearch, _, cx| {
-                    viewer.step_match(false, cx)
+                    viewer.submit_search(false, cx)
                 }))
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
@@ -1801,10 +1846,10 @@ impl Viewer {
                             .children(footer),
                     )
                 })
-                .when_some(search, |d, (query, body)| {
+                .when_some(search, |d, (query, steps, body)| {
                     let entity = cx.entity();
                     let clear_query = query.clone();
-                    let search_input = crate::ui::text_field(
+                    let mut search_input = crate::ui::text_field(
                         &query,
                         "sidebar-search-input",
                         strings
@@ -1827,6 +1872,9 @@ impl Viewer {
                             });
                         },
                     );
+                    if let Some(steps) = steps {
+                        search_input = search_input.trailing(steps);
+                    }
                     d.child(
                         div()
                             .flex()
@@ -2377,33 +2425,45 @@ pub(super) mod tests {
         let path = dir.join("sample.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
         let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "initial".into();
         edits.accept_sticky(note.clone()).unwrap();
+        let mut note = NoteDraft::editing(edits.get(note.id()).unwrap()).unwrap();
         note.text.push_str(" newest");
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("right".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "left", |_| Some(PAGE)).unwrap();
+        edits.import(vec![], &revision).unwrap();
         install(cx, None, None);
-        let (left, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
-            test_tab("left", shared, &grant, window, cx)
-        });
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        let (left, cx) =
+            cx.add_window_view(|window, cx| test_tab("left", shared.clone(), &grant, window, cx));
         let right = cx.update(|window, cx| {
-            let shared = left.read(cx).shared().unwrap().clone();
-            let right = cx.new(|cx| test_tab("right", shared, &grant, window, cx));
+            let draft = shared.read(cx).note("right").unwrap().clone();
+            let right = cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx));
             right.update(cx, |view, cx| {
-                view.editor.restore_note(note.clone(), cx);
-                view.sync_note(cx);
+                view.editor.restore_note(draft, cx);
             });
             right
         });
         cx.update(|window, cx| {
             left.update(cx, |view, cx| {
                 view.focus_note(note.id(), window, cx);
-                assert!(
-                    !view.editor.tools_shown(),
-                    "first click moved the sidebar under the pointer"
-                );
                 assert!(view.edit_selected(window, cx));
                 assert_eq!(view.note_draft(cx).unwrap().text, note.text);
                 assert!(view.editor.draft_focus(cx).unwrap().is_focused(window));
@@ -2411,6 +2471,73 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(right.read(cx).note_draft(cx).is_none()));
+        // Escape accepts a changed sticky. The second view must see exactly
+        // that one edit, then the original committed text after one Undo.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let check = |text: &str, can_undo: bool, cx: &gpui::App| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert!(viewer.note_draft(cx).is_none());
+                let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                assert_eq!(edits.get(note.id()).unwrap().fields["contents"], text);
+                assert_eq!(edits.can_undo(), can_undo);
+            }
+        };
+        cx.read(|cx| check("initial newest", true, cx));
+        cx.update(|_, cx| left.update(cx, |view, cx| view.history(false, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| check("initial", false, cx));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn quit_cannot_acknowledge_a_changed_recovered_note_when_import_is_cancelled(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::{Store, directory::DocumentDirectory};
+        let dir = crate::store::testing::scratch("recovered-note-quit");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "stored".into();
+        let edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("tab".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let original = directory.state().drafts.unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "tab", |_| Some(PAGE)).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        shared.update(cx, |doc, cx| {
+            doc.import(cx);
+            assert_eq!(doc.flush_drafts(cx).try_recv().unwrap(), Some(true));
+            note.text.push_str(" and changed");
+            doc.set_note("tab", Some(note), cx);
+            let mut pending = doc.flush_drafts(cx);
+            assert_eq!(pending.try_recv().unwrap(), None);
+            doc.cancel_import(cx);
+            assert_eq!(pending.try_recv().unwrap(), Some(false));
+            assert!(matches!(
+                doc.begin_save(None, &revision, Arc::from([PAGE]), false, cx),
+                Some(Err(error)) if error.code == "busy"
+            ));
+        });
+        cx.run_until_parked();
+        drop(shared);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(directory.state().drafts, Some(original));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3306,6 +3433,69 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn annotation_import_accepts_ink_and_notes_and_undo_keeps_the_saved_page(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{pilot_edit::NoteDraft, viewport::editor::Tool};
+        let (dir, view, cx) = editable_tab("while-reading", cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(dir.join("sample.pdf"), None));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let focus = viewer.focus_state(window, cx);
+                assert!(Action::Draw.state(focus).enabled);
+                assert!(!Action::DeletePages.state(focus).enabled);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, window, cx));
+            })
+        });
+        cx.simulate_input("Made during import");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let edits = doc.edits.as_mut().unwrap();
+                assert_eq!(edits.live().count(), 2);
+                assert!(edits.needs_import_for_save());
+                let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
+                    .unwrap()
+                    .annotation()
+                    .clone();
+                saved.fields["contents"] = json!("From the PDF");
+                saved.identity.pdf_ref = Some("17 0 R".into());
+                edits.import(vec![saved], "rev-1").unwrap();
+                assert!(!edits.needs_import_for_save());
+                assert!(
+                    edits
+                        .live()
+                        .any(|note| note.fields.get("contents")
+                            == Some(&json!("Made during import")))
+                );
+                assert_eq!(edits.live().count(), 3);
+                assert!(edits.undo() && edits.undo());
+                assert_eq!(edits.live().count(), 1);
+                assert_eq!(edits.live().next().unwrap().page_index, 3);
+                assert!(!edits.dirty());
+                assert!(edits.redo() && edits.redo());
+                assert_eq!(edits.live().count(), 3);
+                cx.notify();
+            })
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_failed_reopen_cannot_put_ink_or_a_note_on_the_replacement_page(cx: &mut TestAppContext) {
         use crate::{history::pages::PageMap, selection::layer::Placement, viewport::editor::Tool};
         use gpui::{Bounds, point, px, size};
@@ -3761,5 +3951,34 @@ pub(super) mod tests {
         });
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whiteboard_initial_zoom_matches_stable_whole_page_fit() {
+        // Desktop landscape viewports (1440x900, 1024x700) open a portrait A4
+        // whiteboard at FitHeight (whole page visible), never zoomed-in 307% FitWidth.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (1440.0, 900.0)),
+            Zoom::FitHeight
+        );
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (1024.0, 700.0)),
+            Zoom::FitHeight
+        );
+        // Unmeasured viewport defaults to FitHeight ("An unknown opening fits the height").
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (0.0, 0.0)),
+            Zoom::FitHeight
+        );
+        // Tall portrait pane narrower than A4 aspect ratio (595/842 ≈ 0.707) uses FitWidth.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitHeight, (400.0, 900.0)),
+            Zoom::FitWidth
+        );
+        // Explicit user percentage defaults stay unchanged.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::Manual(1.25), (1440.0, 900.0)),
+            Zoom::Manual(1.25)
+        );
     }
 }

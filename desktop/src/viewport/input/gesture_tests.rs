@@ -62,16 +62,17 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
         cx.simulate_mouse_down(p, Left, Modifiers::none());
         cx.simulate_mouse_move(q, Left, Modifiers::none());
         cx.simulate_mouse_up(q, Left, Modifiers::none());
-        let button = cx
-            .read(|cx| {
-                view.read(cx)
-                    .style_buttons
-                    .iter()
-                    .find(|(id, _)| *id == "style-turn-right")
-                    .map(|(_, rect)| rect.center())
-            })
-            .unwrap();
-        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        let grip = image_control(&view, cx, "image-rotate").center();
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        // Drag just short of a quarter turn. Shift snaps it to exactly 90 degrees.
+        let end = q + point(px(90.), px(-4.));
+        cx.simulate_mouse_down(grip, Left, shift);
+        cx.simulate_mouse_move(end, Left, shift);
+        cx.simulate_mouse_up(end, Left, shift);
         clean(&view, cx);
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
@@ -92,6 +93,75 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
         assert!(edits.undo() && !edits.dirty());
         assert_eq!(edits.live().count(), 0);
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn image_control(
+    view: &Entity<Viewer>,
+    cx: &VisualTestContext,
+    name: &str,
+) -> gpui::Bounds<Pixels> {
+    cx.read(|cx| {
+        view.read(cx)
+            .edit_buttons
+            .iter()
+            .find_map(|(id, bounds)| (*id == name).then_some(*bounds))
+            .unwrap_or_else(|| panic!("missing on-page control {name}"))
+    })
+}
+
+#[gpui::test]
+fn image_actions_follow_the_picture_flip_above_it_and_commit_only_on_apply(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("image-actions", cx);
+    cx.simulate_accessibility_activation();
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(160, 80, image::Rgba([4, 56, 78, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    for action in ["image-cancel", "image-apply"] {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+                viewer.jump(1);
+                viewer.place_image(png.clone(), cx);
+            })
+        });
+        cx.run_until_parked();
+        let center = at(&view, cx, 0.5, 0.5);
+        assert!(image_control(&view, cx, "image-cancel").top() > center.y);
+        let bottom = at(&view, cx, 0.90, 0.96);
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.simulate_mouse_move(bottom, Left, Modifiers::none());
+        cx.simulate_mouse_up(bottom, Left, Modifiers::none());
+        cx.run_until_parked();
+        let grip = image_control(&view, cx, "image-rotate");
+        let control = image_control(&view, cx, action);
+        let pane = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+        assert!(
+            control.bottom() < grip.top(),
+            "bar did not flip above the grip"
+        );
+        assert!(pane.contains(&control.origin) && pane.contains(&control.bottom_right()));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            for name in ["Rotate image", "Apply to Page", "Cancel"] {
+                assert!(tree.contains(name), "missing image action {name}");
+            }
+        });
+        clean(&view, cx);
+        cx.simulate_click(control.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.image.is_none());
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), usize::from(action == "image-apply"));
+        });
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -148,11 +218,10 @@ fn mixed_label_angles_turn_as_one_command(cx: &mut gpui::TestAppContext) {
         let (_,mut edits) = viewer.edit_snapshot().unwrap();
         edits.import(rows.into(),"rev-1").unwrap();
         viewer.commit_edits(edits,cx);
-        viewer.editor.show();
         viewer.editor.selected=vec!["first".into(),"second".into()];
         cx.notify();
     }));
-    cx.run_until_parked();
+    open_annotations_panel(&view, cx);
     for (name, angles) in [
         ("style-turn-right", [90, 180]),
         ("style-turn-left", [270, 0]),
@@ -750,14 +819,247 @@ fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAp
     cx.read(|cx| assert!(!view.read(cx).editor.composing()));
     cx.simulate_mouse_up(q, Left, Modifiers::none());
     cx.read(|cx| assert!(view.read(cx).editor.composing()));
+    cx.run_until_parked();
+    let empty = cx.debug_bounds("label-editor").expect("editor on the page");
     cx.simulate_input("Drag-sized label");
+    cx.run_until_parked();
+    let frame = cx.debug_bounds("label-editor").expect("editor on the page");
+    assert_eq!(p, at(&view, cx, 0.15, 0.2), "the editor moved the page");
+    assert!((frame.left() - p.x).abs() < px(1.) && (frame.top() - p.y).abs() < px(1.));
+    assert!((frame.right() - q.x).abs() < px(1.));
+    cx.simulate_click(frame.center(), Modifiers::none());
     cx.read(|cx| {
         assert_eq!(
             view.read(cx).note_draft(cx).unwrap().text,
             "Drag-sized label"
         )
     });
+    cx.simulate_keystrokes("end");
+    for _ in 0..6 {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("line");
+    }
+    cx.run_until_parked();
+    let taller = cx.debug_bounds("label-editor").unwrap();
+    let text = cx.read(|cx| view.read(cx).note_draft(cx).unwrap().text);
+    assert_eq!(text, "Drag-sized label\nline\nline\nline\nline\nline\nline");
+    assert!((taller.size.width - frame.size.width).abs() < px(1.));
+    // The first sentence may itself wrap. Each additional line adds 1.35 em.
+    let six_lines = empty.size.height * (6. * 1.35 / 1.65);
+    assert!((taller.size.height - frame.size.height - six_lines).abs() < px(3.));
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scroll_by(0., 38.);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("label-editor").unwrap();
+    assert!(moved.top() < taller.top());
+    assert!((moved.top() - at(&view, cx, 0.15, 0.2).y).abs() < px(1.));
     clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn reopen_label(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let row = serde_json::from_value(json!({
+                "kind":"text-box","identity":{"id":"caption","pdfRef":"42 0 R"},
+                "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,
+                "text":"Original","fontSize":14,"color":"#111827","rotation":0,
+                "rect":{"left":0.2,"top":0.15,"width":0.5,"height":0.06}
+            }))
+            .unwrap();
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![row], "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.editor.select(Some("caption".into()));
+            assert!(viewer.edit_selected(window, cx));
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("inline-label-reopen", cx);
+    cx.simulate_accessibility_activation();
+    let start = at(&view, cx, 0.2, 0.15);
+    reopen_label(&view, cx);
+    let frame = cx.debug_bounds("label-editor").unwrap();
+    assert_eq!(at(&view, cx, 0.2, 0.15), start, "reopening moved the page");
+    assert!(
+        (frame.left() - start.x).abs() < px(1.) && (frame.top() - start.y).abs() < px(1.),
+        "page anchor {start:?}, editor {frame:?}"
+    );
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("note-field") && tree.contains("Original"));
+        assert!(!tree.contains("note-commit"));
+        let document = view.read(cx).document.as_ref().unwrap();
+        let slice = &document.changed_pages[&1].0;
+        assert_eq!(slice["edits"]["entries"][0]["action"], "delete");
+        assert_eq!(slice["edits"]["entries"][0]["id"], "42R");
+    });
+    cx.simulate_input(" draft");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("label-editor").is_none());
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+        assert_eq!(edits.get("caption").unwrap().fields["text"], "Original");
+        assert!(viewer.note_draft(cx).is_none());
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn closing_the_tab_asks_before_committing_an_inline_label(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+
+    let (dir, view, cx) = editable_tab("label-close", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("Still editing");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            view.read(cx)
+                .editor
+                .draft_focus(cx)
+                .unwrap()
+                .is_focused(window)
+        );
+        view.update(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.dialog_kind(), Some("confirm-close"));
+        assert_eq!(viewer.editor.feedback_state(), (None, ""));
+        assert!(!viewer.editor.busy());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.dialog_kind(), None);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Still editing");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_refused_draft_keeps_its_text_and_shows_the_error_without_a_strip(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("draft-refusal", cx);
+    for tool in [Tool::Text, Tool::Note] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
+        cx.run_until_parked();
+        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+        cx.simulate_input("Keep this draft");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.feedback("Could not save this draft");
+                assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep this draft");
+                assert!(
+                    viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|item| item.title.as_ref() == "Could not save this draft"),
+                    "{tool:?} has no visible error"
+                );
+                viewer.cancel_note(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        clean(&view, cx);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn empty_inline_label_submit_keeps_focus_and_shows_write_note_notice(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("inline-label-empty-submit", cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("   ");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.composing(), "draft must remain open");
+        assert!(
+            viewer.focus_handle(cx).is_focused(window),
+            "inline draft field must keep focus after empty submit"
+        );
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("noteWindow.writeNote");
+        let toasts = viewer.collect_toasts("tab-1", &view, cx);
+        assert!(
+            toasts.iter().any(|item| item.title.as_ref() == expected),
+            "expected writeNote toast for empty inline submit, got {:?}",
+            toasts.iter().map(|t| t.title.as_ref()).collect::<Vec<_>>()
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("inline-label-cancel", cx);
+    for typed in [false, true] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+        cx.run_until_parked();
+        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).editor.composing()));
+        if typed {
+            cx.simulate_input("never commit this");
+            cx.simulate_keystrokes("escape");
+        } else {
+            cx.simulate_click(at(&view, cx, 0.8, 0.22), Modifiers::none());
+        }
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+        clean(&view, cx);
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -802,6 +1104,22 @@ fn a_drag_hides_the_saved_square_until_escape_then_selection_clears(cx: &mut gpu
     let _ = fs::remove_dir_all(dir);
 }
 
+fn open_annotations_panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    cx.simulate_resize(gpui::size(px(1024.), px(700.)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            if !viewer.annotations_panel_open() {
+                if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                    viewer.toggle_sidebar(window, cx);
+                }
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Annotations, window, cx);
+            }
+        });
+    });
+    cx.run_until_parked();
+}
+
 fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
     let button = cx
         .read(|cx| {
@@ -817,9 +1135,77 @@ fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn inline_label_style_keeps_the_draft_focused_and_escape_discards_every_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("label-style-cancel", cx);
+    open_annotations_panel(&view, cx);
+    reopen_label(&view, cx);
+    cx.simulate_input(" draft");
+    for (id, input) in [
+        ("style-color-custom", "#a1b2c3"),
+        ("style-width-input", "21"),
+    ] {
+        style_button(&view, cx, id);
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+            assert_eq!(viewer.note_draft(cx).unwrap().text, "Original draft");
+        });
+    }
+    style_button(&view, cx, "style-width-more");
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let saved = &edits.get("caption").unwrap().fields;
+        assert_eq!(saved["fontSize"], 14);
+        assert_eq!(saved["color"], "#111827");
+        assert!(!edits.can_undo());
+        assert_eq!(viewer.current_color(cx), Some("#a1b2c3"));
+        assert_eq!(viewer.style_controls(cx).unwrap().steppers[0].1.value, 22.);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).note_draft(cx).is_none()));
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn inline_label_style_resizes_a_new_label_without_changing_the_text_tool(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("label-style-new", cx);
+    open_annotations_panel(&view, cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("Caption");
+    cx.run_until_parked();
+    let before = cx.debug_bounds("label-editor").unwrap();
+    let defaults = cx.read(|cx| cx.global::<Settings>().active.annotation_styles.clone());
+    style_button(&view, cx, "style-width-input");
+    cx.simulate_input("32");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let after = cx.debug_bounds("label-editor").unwrap();
+    assert!(after.size.height > before.size.height && after.size.width > before.size.width);
+    cx.read(|cx| assert_eq!(cx.global::<Settings>().active.annotation_styles, defaults));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn custom_paint_keeps_valid_tool_colours_and_cancels_invalid_edits(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("shape-colours", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| view.update(cx, |v, cx| v.arm(Tool::Shape(Figure::Rectangle), cx)));
     cx.run_until_parked();
     for (id, input) in [
@@ -854,13 +1240,7 @@ fn changing_an_existing_fill_and_numeric_style_does_not_change_tool_defaults(
 ) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("selected-colours", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.editor.show();
-            cx.notify();
-        })
-    });
-    cx.run_until_parked();
+    open_annotations_panel(&view, cx);
     let p = saved_square(&view, cx);
     cx.simulate_click(p, Modifiers::none());
     cx.run_until_parked();
@@ -894,6 +1274,7 @@ fn the_draw_slider_previews_until_release_and_keeps_one_percent_steps(
 ) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("ink-slider", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| view.update(cx, |v, cx| v.arm(Tool::Draw, cx)));
     cx.run_until_parked();
     let track = cx
@@ -958,6 +1339,7 @@ fn new_ink_inherits_the_default_colour_and_its_own_saved_style(cx: &mut gpui::Te
 fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::Settings;
     let (dir, view, cx) = editable_tab("keep-styles", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| {
         cx.set_global(Settings::load(Some(&dir)));
         view.update(cx, |viewer, cx| {
@@ -974,11 +1356,11 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
         })
     });
     cx.run_until_parked();
-    for id in [
-        "style-fill-#22c55e",
-        "style-width-more",
-        "style-opacity-less",
-    ] {
+    style_button(&view, cx, "style-fill-custom");
+    cx.simulate_input("#22c55e");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    for id in ["style-width-more", "style-opacity-less"] {
         style_button(&view, cx, id);
     }
     clean(&view, cx);
@@ -1007,6 +1389,7 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
 #[gpui::test]
 fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("draw-presets", cx);
+    open_annotations_panel(&view, cx);
     cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
     cx.run_until_parked();
     for (id, width, opacity) in [

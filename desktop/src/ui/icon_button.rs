@@ -14,7 +14,7 @@ use crate::{
     },
     ui::{
         tokens,
-        tooltip::{TOOLTIP_DELAY, arm_tooltips, dismiss_active_tooltips, tooltip_with_detail},
+        tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
 use gpui::{
@@ -328,22 +328,22 @@ impl RenderOnce for IconButton {
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
-            .on_hover(|entered, _, _| {
+            .on_hover(|entered, _, cx| {
                 if *entered {
-                    arm_tooltips();
+                    arm_tooltips(cx);
                 }
             })
-            .on_key_down(|event: &KeyDownEvent, _, _| {
+            .on_key_down(|event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    dismiss_active_tooltips();
+                    dismiss_active_tooltips(cx);
                 }
             })
-            .tooltip_show_delay(TOOLTIP_DELAY)
-            .tooltip(tooltip_with_detail(
+            .app_tooltip_with(
                 tip_text.clone(),
                 shortcut.clone(),
                 detail.clone(),
-            ));
+                TOOLTIP_DELAY,
+            );
 
         button = match self.round_corners {
             Some((true, false)) => button.rounded_l(radius),
@@ -362,12 +362,10 @@ impl RenderOnce for IconButton {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    dismiss_active_tooltips();
                     window.prevent_default();
                 });
             if let Some(handler) = self.on_click {
                 button = button.on_click(move |event, window, cx| {
-                    dismiss_active_tooltips();
                     handler(event, window, cx);
                 });
             }
@@ -384,7 +382,7 @@ impl RenderOnce for IconButton {
         };
         button = button.child(visual);
 
-        if keyboard_focused && !super::menu::any_open() && !super::tooltip::is_dismissed() {
+        if keyboard_focused && !super::menu::any_open(cx) && !super::tooltip::is_dismissed(cx) {
             let tip_label = tip_text;
             let tip_shortcut = shortcut;
             let tip_detail = detail;
@@ -469,12 +467,14 @@ mod tests {
         });
 
         // Escape suppresses tooltips; arm re-enables them.
-        arm_tooltips();
-        assert!(!super::super::tooltip::is_dismissed());
-        dismiss_active_tooltips();
-        assert!(super::super::tooltip::is_dismissed());
-        arm_tooltips();
-        assert!(!super::super::tooltip::is_dismissed());
+        cx.update(|_, cx| {
+            arm_tooltips(cx);
+            assert!(!super::super::tooltip::is_dismissed(cx));
+            dismiss_active_tooltips(cx);
+            assert!(super::super::tooltip::is_dismissed(cx));
+            arm_tooltips(cx);
+            assert!(!super::super::tooltip::is_dismissed(cx));
+        });
 
         // Disabled button renders cleanly with disabled_reason tooltip attached.
         cx.update(|window, cx| {

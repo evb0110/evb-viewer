@@ -45,6 +45,11 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:scribble" => include_bytes!("../../assets/phosphor/scribble.svg"),
         "ph:chat-circle-dots" => include_bytes!("../../assets/phosphor/chat-circle-dots.svg"),
         "ph:pencil-simple" => include_bytes!("../../assets/phosphor/pencil-simple.svg"),
+        "ph:rows" => include_bytes!("../../assets/phosphor/rows.svg"),
+        "ph:tree-view" => include_bytes!("../../assets/phosphor/tree-view.svg"),
+        "ph:crosshair-simple" => include_bytes!("../../assets/phosphor/crosshair-simple.svg"),
+        "ph:pencil" => include_bytes!("../../assets/phosphor/pencil.svg"),
+        "ph:pencil-simple-line" => include_bytes!("../../assets/phosphor/pencil-simple-line.svg"),
         "ph:copy" => include_bytes!("../../assets/phosphor/copy.svg"),
         "ph:caret-right" => include_bytes!("../../assets/phosphor/caret-right.svg"),
         "ph:magnifying-glass" => include_bytes!("../../assets/phosphor/magnifying-glass.svg"),
@@ -116,6 +121,8 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:files" => include_bytes!("../../assets/phosphor/files.svg"),
         "ph:dots-six-vertical" => include_bytes!("../../assets/phosphor/dots-six-vertical.svg"),
         "ph:download-simple" => include_bytes!("../../assets/phosphor/download-simple.svg"),
+        "ph:cursor" => include_bytes!("../../assets/phosphor/cursor.svg"),
+        "ph:sliders-horizontal" => include_bytes!("../../assets/phosphor/sliders-horizontal.svg"),
         _ => return None,
     })
 }

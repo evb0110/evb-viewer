@@ -102,6 +102,7 @@ fn ensure(owner: &DocumentTab, cx: &mut App) {
         images: Vec::new(),
         error: None,
         picker: false,
+        instance: None,
         copied: None,
     };
     cx.global_mut::<Assistant>()
@@ -133,7 +134,7 @@ struct Target {
 }
 
 fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
-    let selected = cx.global::<Assistant>().selected.clone()?;
+    let selected = runtime::selected_for(&target.owner, cx)?;
     let state = target.viewer.read(cx).agent_tab(cx);
     state.path.as_ref()?;
     // An input from an earlier frame must never go to a replacement document.
@@ -154,14 +155,13 @@ fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
     ))
 }
 
-fn selected_instance(cx: &App) -> Option<super::providers::Instance> {
-    let assistant = cx.global::<Assistant>();
-    let id = assistant.selected.as_ref()?;
-    assistant
+fn selected_instance(owner: &DocumentTab, cx: &App) -> Option<super::providers::Instance> {
+    let id = runtime::selected_for(owner, cx)?;
+    cx.global::<Assistant>()
         .instances
         .as_ref()?
         .iter()
-        .find(|i| &i.id == id)
+        .find(|i| i.id == id)
         .cloned()
 }
 
@@ -170,7 +170,7 @@ fn deliver(target: &Target, outgoing: Outgoing, window: &mut Window, cx: &mut Ap
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
-    let Some(instance) = selected_instance(cx) else {
+    let Some(instance) = selected_instance(&target.owner, cx) else {
         return false;
     };
     let window_id = window.window_handle().window_id().as_u64();
@@ -216,7 +216,7 @@ fn send(target: &Target, window: &mut Window, cx: &mut App) {
     if message.is_empty() && images.is_empty() {
         return;
     }
-    let Some(instance) = selected_instance(cx) else {
+    let Some(instance) = selected_instance(&target.owner, cx) else {
         return;
     };
     let outgoing = Outgoing {
@@ -239,7 +239,7 @@ fn send(target: &Target, window: &mut Window, cx: &mut App) {
 /// A preset sends its label, which the transcript shows, with its workflow.
 /// The composer keeps what is being typed.
 fn send_preset(target: &Target, label: String, prompt: &str, window: &mut Window, cx: &mut App) {
-    let Some(instance) = selected_instance(cx) else {
+    let Some(instance) = selected_instance(&target.owner, cx) else {
         return;
     };
     let outgoing = Outgoing {
@@ -335,7 +335,7 @@ fn toggle_picker(owner: &DocumentTab, cx: &mut App) {
         panel.picker = !panel.picker;
         panel.picker
     };
-    if open && let Some(instance) = selected_instance(cx) {
+    if open && let Some(instance) = selected_instance(owner, cx) {
         runtime::probe(&instance, cx);
     }
     runtime::trace(cx);
@@ -343,7 +343,7 @@ fn toggle_picker(owner: &DocumentTab, cx: &mut App) {
 }
 
 fn choose(owner: &DocumentTab, cx: &mut App, change: impl FnOnce(&mut models::Choice)) {
-    let Some(instance) = cx.global::<Assistant>().selected.clone() else {
+    let Some(instance) = runtime::selected_for(owner, cx) else {
         return;
     };
     runtime::update_choice(owner, &instance, cx, change);
@@ -407,7 +407,7 @@ fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
         .border_1()
         .border_color(theme.border)
         .text_xs();
-    let Some(instance) = selected_instance(cx) else {
+    let Some(instance) = selected_instance(owner, cx) else {
         return list
             .child(t("assistant.instanceMissing"))
             .into_any_element();
@@ -608,7 +608,7 @@ fn option(
 
 /// The model choice's summary: model · effort · Fast.
 fn model_summary(owner: &DocumentTab, cx: &App) -> String {
-    let Some(instance) = selected_instance(cx) else {
+    let Some(instance) = selected_instance(owner, cx) else {
         return text(cx, "assistant.effortDefault");
     };
     let catalog = runtime::catalog(&instance, cx);
@@ -658,9 +658,10 @@ fn new_chat(target: &Target, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn next_instance(cx: &mut App) {
+fn next_instance(owner: &DocumentTab, cx: &mut App) {
     runtime::load_instances(cx);
-    let assistant = cx.global_mut::<Assistant>();
+    let current = runtime::selected_for(owner, cx);
+    let assistant = cx.global::<Assistant>();
     let Some(instances) = &assistant.instances else {
         return;
     };
@@ -672,13 +673,12 @@ fn next_instance(cx: &mut App) {
     if enabled.is_empty() {
         return;
     }
-    let at = assistant
-        .selected
+    let at = current
         .as_ref()
         .and_then(|s| enabled.iter().position(|id| *id == s))
         .map_or(0, |i| (i + 1) % enabled.len());
-    assistant.selected = Some(enabled[at].clone());
-    runtime::refresh_secrets(cx);
+    let next = enabled[at].clone();
+    runtime::select_instance(owner, next, cx);
     runtime::trace(cx);
     cx.refresh_windows();
 }
@@ -724,13 +724,21 @@ fn control(
 /// One secret field of the selected instance. A value comes from the
 /// clipboard and goes straight to the credential service: it is never shown
 /// or placed in a text field.
-fn secret_row(index: usize, name: &str, secret: &Secret, theme: Theme, cx: &App) -> AnyElement {
+fn secret_row(
+    instance: &str,
+    index: usize,
+    name: &str,
+    secret: &Secret,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
     let state = match secret {
         Secret::Value(_) => "✓".to_owned(),
         Secret::Unavailable(_) => text(cx, "dialogs.agentAssistant.secureStorageUnavailable"),
         _ => text(cx, "assistant.stateMissing"),
     };
     let (paste_name, remove_name) = (name.to_owned(), name.to_owned());
+    let (paste_instance, remove_instance) = (instance.to_owned(), instance.to_owned());
     let paste_label = format!(
         "{} · {} {name}",
         text(cx, "menu.paste"),
@@ -757,7 +765,7 @@ fn secret_row(index: usize, name: &str, secret: &Secret, theme: Theme, cx: &App)
                     .map(|t| t.trim().to_owned())
                     .unwrap_or_default();
                 if !value.is_empty() {
-                    let _ = runtime::store_secret(&paste_name, &value, cx);
+                    let _ = runtime::store_secret(&paste_instance, &paste_name, &value, cx);
                 }
                 cx.refresh_windows();
             },
@@ -768,7 +776,7 @@ fn secret_row(index: usize, name: &str, secret: &Secret, theme: Theme, cx: &App)
             remove_label,
             theme,
             move |_, cx| {
-                let _ = runtime::revoke_secret(&remove_name, cx);
+                let _ = runtime::revoke_secret(&remove_instance, &remove_name, cx);
                 cx.refresh_windows();
             },
             "✕".into(),
@@ -1239,17 +1247,18 @@ pub fn mount(
     let conversation = key
         .as_ref()
         .and_then(|(key, _)| assistant.chats.as_ref().and_then(|c| c.get(key)));
-    let instance_name = assistant
-        .selected
-        .as_ref()
+    let instance_id = runtime::selected_for(&owner, cx).unwrap_or_default();
+    let instance_name = Some(&instance_id)
         .and_then(|id| assistant.instances.as_ref()?.iter().find(|i| &i.id == id))
         .map(|i| i.display_name.clone());
     let busy = conversation.is_some_and(|c| c.busy());
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
-        .iter()
+        .get(&instance_id)
+        .into_iter()
+        .flatten()
         .enumerate()
-        .map(|(index, (name, secret))| secret_row(index, name, secret, theme, cx))
+        .map(|(index, (name, secret))| secret_row(&instance_id, index, name, secret, theme, cx))
         .collect();
     let buttons = panel.buttons.clone();
     let field = panel.field.clone();
@@ -1506,6 +1515,7 @@ pub fn mount(
             .unwrap_or_else(|| text(cx, "assistant.instanceMissing"))
     );
     let new_target = target.clone();
+    let provider_owner = owner.clone();
     let tools = div()
         .flex()
         .items_center()
@@ -1522,7 +1532,7 @@ pub fn mount(
                 .text_xs()
                 .child(instance_name.unwrap_or_default())
                 .into_any_element(),
-            |_, cx| next_instance(cx),
+            move |_, cx| next_instance(&provider_owner, cx),
         ))
         .child(
             crate::ui::IconButton::new(
@@ -1942,6 +1952,39 @@ mod tests {
         let (_, visual) = cx.add_window_view(move |_, _| MarkdownHost { owner });
         visual.update(|window, cx| {
             window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn choosing_a_provider_in_one_tab_leaves_the_other_tabs_alone(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let tab = |name: &str, document| DocumentTab {
+            tab: name.into(),
+            document: Some(document),
+        };
+        let (a, b, later) = (tab("tab-a", 1), tab("tab-b", 2), tab("tab-c", 3));
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            runtime::install_with(Some(dir.path().to_path_buf()), false, Vec::new(), cx);
+            ensure(&a, cx);
+            ensure(&b, cx);
+            runtime::load_instances(cx);
+            let chosen = |owner, cx: &App| runtime::selected_for(owner, cx).unwrap();
+            assert_eq!(chosen(&a, cx), "codex");
+
+            next_instance(&b, cx);
+            assert_eq!(chosen(&a, cx), "codex");
+            assert_eq!(chosen(&b, cx), "claude");
+            // A new tab starts with the last choice.
+            ensure(&later, cx);
+            assert_eq!(chosen(&later, cx), "claude");
+
+            next_instance(&a, cx);
+            assert_eq!(chosen(&a, cx), "claude");
+            assert_eq!(chosen(&later, cx), "claude");
+            next_instance(&a, cx);
+            assert_eq!(chosen(&later, cx), "claude");
+            assert_eq!(chosen(&b, cx), "claude");
         });
     }
 

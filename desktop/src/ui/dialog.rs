@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::tokens;
+use super::{tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -341,8 +341,7 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "dialog-close".into())
                     .role(Role::Button)
                     .aria_label(label.clone())
-                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
-                    .tooltip(super::tooltip::tooltip(label, ""))
+                    .app_tooltip(label, "")
                     .flex_none()
                     .flex()
                     .items_center()

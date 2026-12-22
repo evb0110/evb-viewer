@@ -81,26 +81,13 @@ impl Viewer {
         source: &str,
         cx: &mut Context<Self>,
     ) {
-        use LinkTarget::*;
-        let (number, at) = match target {
-            External(url) => {
-                cx.open_url(url.as_str());
-                return;
-            }
-            Page(number, dest) => {
-                let Some(page) = self.pages().get(number - 1) else {
-                    return;
-                };
-                (number, dest.fraction(*page, self.rotation))
-            }
-            NextPage => (self.page + 1, None),
-            PrevPage => (self.page - 1, None),
-            FirstPage => (1, None),
-            LastPage => (self.pages().len(), None),
-        };
-        if !(1..=self.pages().len()).contains(&number) {
+        if let LinkTarget::External(url) = target {
+            cx.open_url(url.as_str());
             return;
         }
+        let Some((number, at)) = self.link_place(target) else {
+            return;
+        };
         self.input("link", json!({"page":number, (source):true}));
         self.follow_link(number, cx);
         if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {
@@ -111,6 +98,58 @@ impl Viewer {
             };
             self.scroll = geometry.scroll_for_anchor(&anchor, None);
         }
+    }
+
+    /// The page a link inside the document leads to, and the height on it.
+    fn link_place(&self, target: LinkTarget) -> Option<(usize, Option<f64>)> {
+        use LinkTarget::*;
+        let (number, at) = match target {
+            External(_) => return None,
+            Page(number, dest) => {
+                let page = self.pages().get(number - 1)?;
+                (number, dest.fraction(*page, self.rotation))
+            }
+            NextPage => (self.page + 1, None),
+            PrevPage => (self.page - 1, None),
+            FirstPage => (1, None),
+            LastPage => (self.pages().len(), None),
+        };
+        (1..=self.pages().len())
+            .contains(&number)
+            .then_some((number, at))
+    }
+
+    /// The release of a middle or Cmd/Ctrl click on a link inside the document: another tab
+    /// opens at its destination and this one stays. A drag is not a click.
+    pub(super) fn release_link_tab(
+        &mut self,
+        event: &gpui::MouseUpEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((target, button, down)) = self.link_tab_press.take() else {
+            return false;
+        };
+        let moved = event.position - down;
+        if event.button != button || f32::from(moved.x).hypot(f32::from(moved.y)) > 8.0 {
+            return false;
+        }
+        let Some((number, at)) = self.link_place(target) else {
+            return false;
+        };
+        let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
+        let mut view = self.capture_view(false);
+        view.go_to(Anchor {
+            affinity: layout::Affinity::Center,
+            page_y_fraction: at.unwrap_or(0.),
+            ..Anchor::page_start(number)
+        });
+        self.input("link", json!({"page": number, "newTab": true}));
+        cx.emit(super::TabEvent::OpenView {
+            document: self.shared().cloned(),
+            path,
+            view: Box::new(view),
+        });
+        true
     }
 
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
@@ -140,6 +179,24 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
+                let modifier = if cfg!(target_os = "macos") {
+                    event.modifiers.platform
+                } else {
+                    event.modifiers.control
+                };
+                let opens_tab = event.button == MouseButton::Middle
+                    || (event.button == MouseButton::Left
+                        && modifier
+                        && !event.modifiers.shift
+                        && !viewer.hand
+                        && viewer.editor.tool.is_none());
+                viewer.link_tab_press = viewer
+                    .document
+                    .as_ref()
+                    .filter(|_| opens_tab)
+                    .and_then(|doc| doc.text.target_at(event.position))
+                    .filter(|target| !matches!(target, LinkTarget::External(_)))
+                    .map(|target| (target, event.button, event.position));
                 if event.button != MouseButton::Left {
                     if event.button == MouseButton::Right {
                         window.prevent_default();
@@ -179,11 +236,6 @@ impl Viewer {
                     return;
                 }
                 // The wheel's zoom modifier drags out an area (#2510).
-                let modifier = if cfg!(target_os = "macos") {
-                    event.modifiers.platform
-                } else {
-                    event.modifiers.control
-                };
                 if (viewer.editor.image.is_some() || (!draw && !viewer.area_armed && !viewer.hand))
                     && viewer.frame_pointer(event.position)
                 {
@@ -675,6 +727,49 @@ mod pointer_tests {
         });
         cx.simulate_click(start, Modifiers::none());
         cx.update(|_, cx| assert_eq!(view.read(cx).page, 2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn link_tab_clicks_keep_the_place_and_side_buttons_step_through_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("link-tab", cx);
+        let [start, end] = mount(&view, cx, true);
+        cx.run_until_parked();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _events = cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.subscribe(&view, move |_, event: &super::super::TabEvent, _| {
+                if let super::super::TabEvent::OpenView { view, .. } = event {
+                    opened.borrow_mut().push(view.page());
+                }
+            })
+        });
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Middle, Modifiers::none());
+        cx.simulate_click(start, secondary);
+        // A drag from the link is not a click.
+        cx.simulate_mouse_down(start, MouseButton::Left, secondary);
+        cx.simulate_mouse_move(end, MouseButton::Left, secondary);
+        cx.simulate_mouse_up(end, MouseButton::Left, secondary);
+        assert_eq!(*opened.borrow(), [2, 2]);
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+
+        // Two small pages fit at once: one at a time gives history a place to leave.
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_continuous(false)));
+        cx.simulate_click(start, Modifiers::none());
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        for (direction, page) in [
+            (gpui::NavigationDirection::Back, 1),
+            (gpui::NavigationDirection::Forward, 2),
+        ] {
+            cx.simulate_mouse_down(start, MouseButton::Navigate(direction), Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(cx.read(|cx| view.read(cx).page), page, "{direction:?}");
+        }
+        assert_eq!(opened.borrow().len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -23,15 +23,21 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
+struct ExportOutcome {
+    line: String,
+    warn: bool,
+    retry: Option<Action>,
+    /// Output file to reveal in the file manager for this outcome (W44).
+    reveal: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
-    /// The outcome line, whether it warns, and the dialog Retry reopens.
-    outcome: Option<(String, bool, Option<Action>)>,
+    /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
+    outcome: Option<ExportOutcome>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
     print_warning: Option<(String, String)>,
-    /// Output file to reveal in the file manager after a completed export (W44).
-    reveal: Option<PathBuf>,
     _task: Option<Task<()>>,
 }
 
@@ -87,6 +93,34 @@ impl Viewer {
 
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
+    }
+
+    /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
+    /// success toast (Success tone + Show in folder) rather than the editor error toast.
+    pub(super) fn extracted_pages_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("pageOps.extractPages")
+            .to_owned();
+        let line = if name.is_empty() {
+            title
+        } else {
+            format!("{title} · {name}")
+        };
+        self.editor.feedback_key("");
+        self.export.outcome = Some(ExportOutcome {
+            line,
+            warn: false,
+            retry: None,
+            reveal: Some(path),
+        });
+        self.record(serde_json::json!({"event": "pages-extracted"}));
     }
 
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
@@ -155,7 +189,7 @@ impl Viewer {
                     }
                 };
                 viewer.export.running = Some((Running::Docx(stop.clone()), 0, selected_count));
-                viewer.export.reveal = None;
+                viewer.export.outcome = None;
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
                 Some((path, cx.global::<Settings>().active.strings.clone()))
@@ -245,9 +279,13 @@ impl Viewer {
                     ),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
-                viewer.export.reveal =
-                    matches!(event, "saved" | "partial").then_some(reveal_target);
-                viewer.export.outcome = outcome;
+                let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
+                viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
+                    line,
+                    warn,
+                    retry,
+                    reveal,
+                });
                 cx.notify();
             });
         }));
@@ -312,7 +350,12 @@ impl Viewer {
             return Some(item);
         }
 
-        let (line, warn, retry) = self.export.outcome.as_ref()?;
+        let ExportOutcome {
+            line,
+            warn,
+            retry,
+            reveal,
+        } = self.export.outcome.as_ref()?;
         let mut item = ToastItem::new(
             format!("export-{tab_id}"),
             if *warn {
@@ -324,7 +367,7 @@ impl Viewer {
         )
         .lifetime(if *warn {
             ToastLifetime::Failure
-        } else if self.export.reveal.is_some() {
+        } else if reveal.is_some() {
             ToastLifetime::SavedFile
         } else {
             ToastLifetime::Default
@@ -345,7 +388,7 @@ impl Viewer {
                 .primary(),
             );
         }
-        if let Some(path) = self.export.reveal.clone() {
+        if let Some(path) = reveal.clone() {
             // A converted DjVu is already open here.
             if path.extension().is_none_or(|extension| extension != "pdf") {
                 let open_path = path.clone();
@@ -373,7 +416,6 @@ impl Viewer {
         item = item.on_dismiss(move |_, cx| {
             let _ = dismiss_viewer.update(cx, |viewer, cx| {
                 viewer.export.outcome = None;
-                viewer.export.reveal = None;
                 cx.notify();
             });
         });
@@ -777,8 +819,12 @@ impl Viewer {
                     }
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
-                viewer.export.outcome = notice;
-                viewer.export.reveal = reveal;
+                viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
+                    line,
+                    warn,
+                    retry,
+                    reveal,
+                });
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
                 cx.notify();
             });
@@ -897,7 +943,12 @@ impl Viewer {
                         let unconfirmed = report["confirmed"] == false;
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
-                        viewer.export.outcome = Some((cx.global::<Settings>().active.strings.text(key).to_owned(), unconfirmed, None));
+                        viewer.export.outcome = Some(ExportOutcome {
+                            line: cx.global::<Settings>().active.strings.text(key).to_owned(),
+                            warn: unconfirmed,
+                            retry: None,
+                            reveal: None,
+                        });
                         cx.notify();
                     }
                     Err(error) if error.code == "cancelled" => viewer.print_cancelled(cx),
@@ -910,15 +961,17 @@ impl Viewer {
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
-        self.export.outcome = Some((
-            cx.global::<Settings>()
+        self.export.outcome = Some(ExportOutcome {
+            line: cx
+                .global::<Settings>()
                 .active
                 .strings
                 .text("print.cancelled")
                 .to_owned(),
-            false,
-            None,
-        ));
+            warn: false,
+            retry: None,
+            reveal: None,
+        });
         cx.notify();
     }
 
@@ -934,7 +987,12 @@ impl Viewer {
                 .text("print.failedWithReason")
                 .replace("{reason}", &error.message),
         };
-        self.export.outcome = Some((message, true, None));
+        self.export.outcome = Some(ExportOutcome {
+            line: message,
+            warn: true,
+            retry: None,
+            reveal: None,
+        });
         cx.notify();
     }
 }
@@ -942,14 +1000,23 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
     use crate::ui::ToastTone;
-    use std::time::Duration;
+    use crate::viewport::tab::tests::editable_tab;
+    use std::{fs, time::Duration};
 
     #[gpui::test]
     fn finished_export_offers_open_and_folder_for_eight_seconds(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
-            viewer.export.outcome = Some(("Saved".into(), false, None));
-            viewer.export.reveal = Some(std::env::temp_dir().join("page.png"));
+            viewer.export.outcome = Some(ExportOutcome {
+                line: "Saved".into(),
+                warn: false,
+                retry: None,
+                reveal: Some(std::env::temp_dir().join("page.png")),
+            });
             let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
             let ids: Vec<_> = toast.actions.iter().map(|a| a.id.to_string()).collect();
             assert_eq!(ids, ["export-open", "export-reveal-in-folder"]);
@@ -958,10 +1025,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn export_docx_command_while_running_cancels_instead_of_opening_dialog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("cancel-docx-command", cx);
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.running = Some((Running::Docx(stop.clone()), 1, 5));
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ExportDocx),
+                    Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+                assert!(
+                    stop.stopped(),
+                    "File -> Cancel DOCX Export must stop the running DOCX export"
+                );
+                assert_eq!(
+                    viewer.dialog_kind(),
+                    None,
+                    "Cancel DOCX Export must not open another export dialog"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn later_print_result_does_not_keep_previous_export_reveal_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("stale-reveal-action", cx);
+        let exported = dir.join("old-export.docx");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.outcome = Some(ExportOutcome {
+                    line: "Exported".into(),
+                    warn: false,
+                    retry: None,
+                    reveal: Some(exported.clone()),
+                });
+                let first = viewer
+                    .export_toast("tab-1", &cx.entity(), cx)
+                    .expect("first export toast");
+                assert!(
+                    first
+                        .actions
+                        .iter()
+                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                    "completed export toast offers Show in Folder"
+                );
+
+                // Print is later cancelled without dismissing the earlier export toast.
+                viewer.print_cancelled(cx);
+                let second = viewer
+                    .export_toast("tab-1", &cx.entity(), cx)
+                    .expect("cancelled print toast");
+                assert!(
+                    !second
+                        .actions
+                        .iter()
+                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"
+                            || a.id.as_ref() == "export-open"),
+                    "later print result must not offer file actions for an older exported file"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn omitted_annotations_without_queues_warn_with_toast_instead_of_modal(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-omit-toast", cx);
+        let (dir, view, cx) = editable_tab("print-omit-toast", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let prepared = output::Prepared::for_test(
@@ -997,12 +1138,12 @@ mod tests {
                 );
             });
         });
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn cups_queues_still_open_print_confirm_modal(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-cups-modal", cx);
+        let (dir, view, cx) = editable_tab("print-cups-modal", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let prepared = output::Prepared::for_test(0, Vec::new());
@@ -1018,6 +1159,6 @@ mod tests {
                 );
             });
         });
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
 }

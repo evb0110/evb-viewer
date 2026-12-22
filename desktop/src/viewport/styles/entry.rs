@@ -3,10 +3,11 @@
 //! adjacent step buttons.
 use super::*;
 use crate::field::{CancelSearch, CommitSearch, Field};
-use gpui::Focusable;
+use crate::shell::theme::Theme;
+use gpui::{ClickEvent, Focusable, MouseButton, Role, div, prelude::*};
 
 #[derive(Clone, Copy)]
-enum Property {
+pub(in crate::viewport) enum Property {
     Color,
     Fill,
     Number(Stepper),
@@ -35,57 +36,7 @@ pub(in crate::viewport) struct StyleEntry {
 }
 
 impl Viewer {
-    pub(in crate::viewport) fn custom_swatch(
-        fill: bool,
-        current: Option<&str>,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let (id, property) = if fill {
-            ("style-fill-custom", Property::Fill)
-        } else {
-            ("style-color-custom", Property::Color)
-        };
-        let color = current.filter(|c| !SWATCHES.contains(c));
-        let rgb = color.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
-        let initial = current.unwrap_or_default().to_owned();
-        let label = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text(property.label());
-        let swatch_label = format!("{label} {}", color.unwrap_or("#rrggbb"));
-        div()
-            .id(id)
-            .role(Role::Button)
-            .keyboard_swatch(theme)
-            .aria_label(swatch_label.clone())
-            .aria_selected(color.is_some())
-            .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-            .tooltip(crate::ui::tooltip(swatch_label, ""))
-            .size(px(18.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border_2()
-            .border_color(if color.is_some() {
-                theme.text
-            } else {
-                theme.border
-            })
-            .when_some(rgb, |button, rgb| button.bg(gpui::rgb(rgb)))
-            .when(rgb.is_none(), |button| button.child("…"))
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.open_style_color(property, &initial, window, cx)
-            }))
-            .into_any_element()
-    }
-
-    pub(super) fn edit_style_number(
+    pub(in crate::viewport) fn edit_style_number(
         &mut self,
         stepper: Stepper,
         current: Current<f64>,
@@ -127,7 +78,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn open_style_color(
+    pub(in crate::viewport) fn open_style_color(
         &mut self,
         property: Property,
         initial: &str,
@@ -150,7 +101,8 @@ impl Viewer {
                 } else {
                     viewer.pick_fill(Some(color), cx);
                 }
-                window.focus(&viewer.focus, cx);
+                let target = viewer.focus_handle(cx);
+                window.focus(&target, cx);
                 cx.notify();
             },
         );
@@ -162,7 +114,8 @@ impl Viewer {
             window,
             |viewer, _, _: &ui::ColorCancelled, window, cx| {
                 viewer.editor.style_entry = None;
-                window.focus(&viewer.focus, cx);
+                let target = viewer.focus_handle(cx);
+                window.focus(&target, cx);
                 cx.notify();
             },
         );
@@ -186,7 +139,8 @@ impl Viewer {
             }
             self.editor.style_entry = Some(entry);
         } else {
-            window.focus(&self.focus, cx);
+            let target = self.focus_handle(cx);
+            window.focus(&target, cx);
         }
         cx.notify();
     }
@@ -212,7 +166,7 @@ impl StyleEntry {
         true
     }
 
-    pub(super) fn render(&self, theme: Theme, cx: &mut Context<Viewer>) -> gpui::Div {
+    pub(in crate::viewport) fn render(&self, theme: Theme, cx: &mut Context<Viewer>) -> gpui::Div {
         let labels = cx.global::<Settings>().active.strings.clone();
         let label = labels.text(self.property.label()).to_owned();
         match &self.control {

@@ -13,7 +13,7 @@ use crate::{
     shell::{
         self,
         catalog::Command,
-        commands::{Action, Focus, Origin},
+        commands::{Action, Composition, Focus, Origin},
         settings::{Settings, ZOOMS},
     },
     ui,
@@ -193,6 +193,11 @@ pub(super) struct Controls {
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
+    /// The document whose XFA notice the reader closed: it is told once per open.
+    pub(super) xfa_dismissed: Option<PathBuf>,
+    /// Last measured width of this viewer pane (used by Start/Settings/Combine
+    /// responsive breakpoints so split panes respond to pane width, not window width).
+    pub(super) pane_width: f32,
 }
 
 impl Controls {
@@ -214,6 +219,8 @@ impl Controls {
             combine_page: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
+            xfa_dismissed: None,
+            pane_width: 0.0,
         }
     }
 
@@ -382,7 +389,6 @@ impl Viewer {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn dialog_kind(&self) -> Option<&'static str> {
         self.controls.dialog_kind()
     }
@@ -413,6 +419,11 @@ impl Viewer {
         self.next_document += 1;
         self.options.file = Some(opened.path.clone());
         self.opened(self.next_document, Ok(opened), cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error_for_test(&self) -> Option<&'static str> {
+        self.controls.error.as_ref().map(|error| error.0)
     }
 
     pub(crate) fn open_error(
@@ -458,7 +469,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn accepts_input(&self) -> bool {
+    pub(crate) fn accepts_input(&self) -> bool {
         !self.editor.busy()
             && !self.controls.picker
             && self.controls.dialog.is_none()
@@ -480,14 +491,19 @@ impl Viewer {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             editable: self.editable(),
+            can_annotate: self.can_annotate(),
             has_selection: document.is_some_and(|doc| !doc.text.selected().is_empty()),
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
-            dirty: self.shared().is_some_and(|s| s.read(cx).dirty()),
+            dirty: self.unsaved(cx),
             undo: edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),
-            composing: self.editor.composing() || self.review_typing(window, cx),
+            composition: if self.review_typing(window, cx) {
+                Some(Composition::Review)
+            } else {
+                self.editor.composing().then_some(Composition::Note)
+            },
             review: self.review_open(),
             scan: self.scan_open(),
             exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
@@ -532,7 +548,7 @@ impl Viewer {
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
             save_failed: self
                 .shared()
-                .is_some_and(|shared| shared.read(cx).save_failed),
+                .is_some_and(|shared| shared.read(cx).save_failed()),
             exporting_docx: self.exporting_docx(),
             selected_page_count: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
@@ -565,6 +581,14 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
+        if self
+            .controls
+            .closing
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == scope)
+        {
+            return Decision::Prompted;
+        }
         let blocked = if scope == Scope::UpdateRestart {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
@@ -589,7 +613,11 @@ impl Viewer {
         if answers.covers(&changes) {
             return Decision::Ready;
         }
-        // ED-34 (C9): a whiteboard saves on close without prompting.
+        // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
+        // Keep the caller's pending close state (`Session.quitting`, window
+        // `close_answers`, `Session.restarting`) alive while the save runs, so
+        // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
+        // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_whiteboard()
             && changes.document.is_some()
             && changes.note.is_none()
@@ -597,7 +625,7 @@ impl Viewer {
         {
             self.controls.closing = Some((scope, changes));
             self.save_guarded(protected::Saving::Save, window, cx);
-            return if scope == Scope::UpdateRestart {
+            return if self.controls.closing.is_some() {
                 Decision::Prompted
             } else {
                 Decision::Blocked
@@ -613,6 +641,10 @@ impl Viewer {
             cx,
         );
         Decision::Prompted
+    }
+
+    pub(super) fn save_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_guarded(protected::Saving::Save, window, cx);
     }
 
     pub(super) fn confirm_print(
@@ -705,10 +737,81 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controls.app_menu_at = Some(ui::MenuAnchor::Below(button));
+        let anchor = if button.size.width > gpui::px(0.) && button.size.height > gpui::px(0.) {
+            ui::MenuAnchor::Below(button)
+        } else {
+            ui::MenuAnchor::Point(gpui::point(gpui::px(0.), gpui::px(0.)))
+        };
+        self.controls.app_menu_at = Some(anchor);
         let target = self.document.as_ref().map(|doc| doc.id);
         self.dispatch(Action::Menu, Origin::Platform, target, window, cx);
         self.controls.app_menu_at = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_open(&self, cx: &App) -> bool {
+        self.controls.menu_open(cx)
+    }
+
+    /// Toggles the `≡` application menu from keyboard (`F10` / bare `Alt`),
+    /// closing and restoring focus if already open.
+    pub(crate) fn toggle_app_menu_from(
+        &mut self,
+        button: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.controls.menu_open(cx) {
+            self.close_menu(window, cx);
+        } else {
+            self.app_menu_from(button, window, cx);
+        }
+    }
+
+    /// Opens the matching top-level application menu section for `Alt+<letter>`
+    /// (e.g. `Alt+F` -> File, `Alt+V` -> View) anchored under `≡`. Returns
+    /// `true` if a top-level menu matched.
+    pub(crate) fn open_app_menu_section_by_key(
+        &mut self,
+        letter: char,
+        button: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let want = letter.to_lowercase().next();
+        let Some(want) = want else {
+            return false;
+        };
+        let entries = self.app_menu_entries(window, cx);
+        let matched = entries.into_iter().find_map(|entry| match entry {
+            ui::MenuEntry::Submenu { label, entries, .. }
+                if label
+                    .chars()
+                    .find(|c| c.is_alphabetic())
+                    .and_then(|c| c.to_lowercase().next())
+                    == Some(want) =>
+            {
+                Some((label.to_string(), entries))
+            }
+            _ => None,
+        });
+        let Some((label, section_entries)) = matched else {
+            return false;
+        };
+        let anchor = if button.size.width > gpui::px(0.) && button.size.height > gpui::px(0.) {
+            ui::MenuAnchor::Below(button)
+        } else {
+            ui::MenuAnchor::Point(gpui::point(gpui::px(0.), gpui::px(0.)))
+        };
+        self.open_menu(
+            label,
+            section_entries,
+            anchor,
+            ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH,
+            window,
+            cx,
+        );
+        true
     }
 
     #[cfg(test)]
@@ -927,6 +1030,7 @@ impl Viewer {
     /// No-op when no document pages are loaded or the toolbar page group is not visible.
     pub(super) fn open_page_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages().is_empty()
+            || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
             || self.scan_open()
@@ -1061,6 +1165,7 @@ impl Viewer {
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
     pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
+            || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
             || self.scan_open()
@@ -1262,6 +1367,9 @@ impl Viewer {
                 }
                 let key = match action {
                     Action::Image => "menu.insertImageFromFile",
+                    Action::Reader(Command::ScanCleanup) => "toolbar.cleanUpScan",
+                    Action::Reader(Command::Ocr) => "toolbar.recognizeText",
+                    Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
                     _ => action.descriptor().1,
                 };
                 let mut item = ui::MenuItem::new(
@@ -1473,10 +1581,39 @@ impl Viewer {
         if !state.enabled || state.target != target {
             return;
         }
-        self.input(
-            "command",
-            json!({"id":action.descriptor().0,"source":format!("{source:?}")}),
-        );
+        if self.editor.composing() && action.finishes_note() {
+            // The action keeps its original target. Recheck availability on
+            // completion, before recording or running it.
+            self.after_note(window, cx, move |viewer, window, cx| {
+                viewer.dispatch_on(action, source, target, pages, window, cx);
+            });
+            return;
+        }
+        let detail = json!({"id": action.descriptor().0, "source": format!("{source:?}")});
+        let workspace_only = matches!(
+            action,
+            NewTab
+                | NewWhiteboard
+                | NextTab
+                | PreviousTab
+                | NewPaneRight
+                | NewPaneDown
+                | SplitRight
+                | SplitDown
+                | MoveTabToNewWindow
+                | MergeWindows
+                | ToggleAssistant
+                | MaximizePane
+                | CloseWindow
+                | Quit
+                | Close
+        ) || (matches!(action, Reader(Settings) | CombineFiles)
+            && !(self.document.is_none() && matches!(self.status, Status::Empty)));
+        if workspace_only {
+            self.record(json!({"event": "input", "kind": "command", "detail": detail}));
+        } else {
+            self.input("command", detail);
+        }
         self.cancel_capture(cx);
         let centre = self.centre();
         match action {
@@ -1489,7 +1626,12 @@ impl Viewer {
                     cx.emit(super::TabEvent::Workspace(Action::Reader(Settings)));
                 }
             }
-            Reader(Fullscreen) => shell::toggle_fullscreen(window),
+            Reader(Fullscreen) => {
+                // The pressed button is about to leave the screen with the toolbar.
+                window.focus(&self.focus, cx);
+                self.close_zoom_popover(false, window, cx);
+                shell::toggle_fullscreen(window);
+            }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
                 self.sync_page_editor_text(Some(window), cx);
@@ -1651,7 +1793,13 @@ impl Viewer {
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
-            Reader(ExportDocx) => self.open_output(action, window, cx),
+            Reader(ExportDocx) => {
+                if self.exporting_docx() {
+                    self.cancel_export(cx);
+                } else {
+                    self.open_output(action, window, cx);
+                }
+            }
             Reader(CaptureRegion) => self.arm_capture(window, cx),
             Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
                 self.open_output(action, window, cx)
@@ -1799,19 +1947,12 @@ impl Viewer {
             } => {
                 let current = self.next_document == *target;
                 if index == 1 && current {
-                    // Save, then close: the close goes on once the Save publishes (`publish`).
+                    // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
-                    if self.editor.composing() {
-                        // An open note is not saved: finish it first.
-                        self.editor.feedback_key("noteWindow.writeNote");
-                        cx.emit(super::TabEvent::Cancelled(scope));
-                    } else {
-                        self.controls.closing = Some((scope, changes));
-                        self.save_guarded(protected::Saving::Save, window, cx);
-                    }
+                    self.save_and_close(scope, changes, window, cx);
                 } else if index == 2 && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,

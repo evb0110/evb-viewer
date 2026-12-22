@@ -2,18 +2,20 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::engine::XfaForm;
 use crate::shell::{
     commands::Focus,
     icons, reveal, status,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, tokens};
+use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
     MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
     svg,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
     let status = update::panel_status(cx)?;
@@ -55,6 +57,183 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
     } else {
         entry.file_name.clone()
     }
+}
+
+/// The part of a long name that may be ellipsized, and the ending that stays
+/// visible: the last 24 characters, as `StartRecentFiles.vue` splits it.
+fn split_file_name(name: &str) -> (&str, &str) {
+    const TAIL: usize = 24;
+    let graphemes = name.graphemes(true).count();
+    if graphemes <= TAIL + 8 {
+        return (name, "");
+    }
+    let at = name
+        .grapheme_indices(true)
+        .nth(graphemes - TAIL)
+        .map_or(name.len(), |(index, _)| index);
+    name.split_at(at)
+}
+
+/// File-type visual category matching Stable's `FileTypeIcon.vue` and
+/// `app/assets/icons/file-type-{pdf,djvu,image,document}.svg`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileTypeKind {
+    Pdf,
+    Djvu,
+    Image,
+    Document,
+}
+
+impl FileTypeKind {
+    fn from_name(name: &str) -> Self {
+        let extension = std::path::Path::new(name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "pdf" => Self::Pdf,
+            "djvu" | "djv" => Self::Djvu,
+            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
+            _ => Self::Document,
+        }
+    }
+}
+
+/// Renders Stable's coloured document file-type icon (`32x36` aspect ratio,
+/// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
+/// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
+fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let (fill, stroke, fold, badge) = match kind {
+        FileTypeKind::Pdf => (
+            palette.file_icon_pdf_fill,
+            palette.file_icon_pdf_stroke,
+            palette.file_icon_pdf_fold,
+            Some((palette.file_icon_pdf_badge, "PDF", 20.0_f32, 6.4_f32)),
+        ),
+        FileTypeKind::Djvu => (
+            palette.file_icon_djvu_fill,
+            palette.file_icon_djvu_stroke,
+            palette.file_icon_djvu_fold,
+            Some((palette.file_icon_djvu_badge, "DjVu", 22.0_f32, 5.6_f32)),
+        ),
+        FileTypeKind::Image => (
+            palette.file_icon_image_fill,
+            palette.file_icon_image_stroke,
+            palette.file_icon_image_fold,
+            Some((palette.file_icon_image_badge, "IMG", 20.0_f32, 5.6_f32)),
+        ),
+        FileTypeKind::Document => (
+            palette.file_icon_doc_fill,
+            palette.file_icon_doc_stroke,
+            palette.file_icon_doc_fold,
+            None,
+        ),
+    };
+    let fill_color: gpui::Hsla = gpui::rgba(fill).into();
+    let stroke_color: gpui::Hsla = gpui::rgba(stroke).into();
+    let fold_color: gpui::Hsla = gpui::rgba(fold).into();
+    let badge_fg: gpui::Hsla = gpui::rgba(palette.file_icon_badge_fg).into();
+    let doc_line: gpui::Hsla = gpui::rgba(palette.file_icon_doc_line).into();
+
+    let mut page = div()
+        .relative()
+        .ml(px(5.0 * scale))
+        .mt(px(1.0 * scale))
+        .w(px(24.0 * scale))
+        .h(px(33.0 * scale))
+        .rounded(px(2.0 * scale))
+        .bg(fill_color)
+        .border_1()
+        .border_color(stroke_color)
+        .overflow_hidden()
+        // Folded top-right dog-ear matching `file-type-*.svg`.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(8.0 * scale))
+                .h(px(8.0 * scale))
+                .bg(fold_color)
+                .border_l_1()
+                .border_b_1()
+                .border_color(stroke_color)
+                .rounded_bl(px(2.0 * scale)),
+        );
+
+    if badge.is_none() {
+        page = page.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.6 * scale))
+                .pt(px(15.0 * scale))
+                .px(px(4.0 * scale))
+                .child(
+                    div()
+                        .w(px(14.0 * scale))
+                        .h(px(1.5 * scale))
+                        .rounded_full()
+                        .bg(doc_line),
+                )
+                .child(
+                    div()
+                        .w(px(14.0 * scale))
+                        .h(px(1.5 * scale))
+                        .rounded_full()
+                        .bg(doc_line),
+                )
+                .child(
+                    div()
+                        .w(px(9.0 * scale))
+                        .h(px(1.5 * scale))
+                        .rounded_full()
+                        .bg(doc_line),
+                ),
+        );
+    }
+
+    let mut container = div()
+        .relative()
+        .flex_none()
+        .w(px(tokens::DOCUMENT_ICON_WIDTH * scale))
+        .h(px(tokens::DOCUMENT_ICON_HEIGHT * scale))
+        .child(page);
+
+    if let Some((badge_bg, label, width, font_size)) = badge {
+        let badge_color: gpui::Hsla = gpui::rgba(badge_bg).into();
+        let left = if width > 20.0 { 2.5 } else { 3.5 };
+        container = container.child(
+            div()
+                .absolute()
+                .left(px(left * scale))
+                .top(px(18.0 * scale))
+                .w(px(width * scale))
+                .h(px(9.5 * scale))
+                .rounded(px(1.5 * scale))
+                .bg(badge_color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(font_size * scale))
+                .line_height(px(9.5 * scale))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(badge_fg)
+                .whitespace_nowrap()
+                .child(label),
+        );
+    }
+
+    container.into_any_element()
+}
+
+/// Stable's `StartRecentFiles.vue` `@container (max-width: 40rem)` compact
+/// table threshold: below `640 px * scale`, Location and the table header row
+/// collapse into a stacked list so column headers never wrap letter-by-letter.
+fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
+    main_width <= 640.0 * scale
 }
 
 /// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
@@ -280,8 +459,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let count = self.pages().len();
-        let enabled = focus.document.is_some()
-            && !focus.composing
+        let enabled = Action::Reader(Command::PageNavigation).state(focus).enabled
             && count > 0
             && if last {
                 self.page < count
@@ -309,8 +487,8 @@ impl Viewer {
             .height(px(control_h))
             .icon_size(px(15.0 * scale))
             .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                viewer.jump_edge(last, cx);
+            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
             }))
             .into_any_element()
     }
@@ -475,11 +653,7 @@ impl Viewer {
                         );
                     }));
             }
-            track_button(
-                display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-                "page-navigation",
-                cx,
-            )
+            track_button(display.app_tooltip(tip.clone(), ""), "page-navigation", cx)
         };
 
         div()
@@ -545,11 +719,7 @@ impl Viewer {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(
-            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-            "actual-size",
-            cx,
-        );
+        let display = track_button(display.app_tooltip(tip.clone(), ""), "actual-size", cx);
 
         div()
             .flex_none()
@@ -990,11 +1160,7 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(
-            btn.tooltip(crate::ui::tooltip(label.clone(), "")),
-            trigger.id,
-            cx,
-        )
+        track_button(btn.app_tooltip(label.clone(), ""), trigger.id, cx)
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -1012,19 +1178,8 @@ impl Viewer {
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const SCAN_OCR_MENU: &[Action] = &[
-            Reader(Ocr),
-            Reader(ToggleTextReview),
-            Reader(ScanCleanup),
-            Reader(Crop),
-            NumberPages,
-            Reader(OptimizePdfForInteraction),
-            RepairAndSave,
-            Reader(ExportDocx),
-            ExportImages,
-            ExportTiff,
-            ConvertDjvu,
-        ];
+        const SCAN_OCR_MENU: &[Action] =
+            &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
         let focus = self.focus_state(window, cx);
         let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
@@ -1037,6 +1192,7 @@ impl Viewer {
 
         let bar = div()
             .id("reader-toolbar")
+            .debug_selector(|| "reader-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(text(cx, "toolbar.readerToolbar"))
             .flex()
@@ -1217,7 +1373,7 @@ impl Viewer {
                             .when(focus.pdf, |cluster| {
                                 cluster.child(self.icon_control(
                                     Reader(QuickNote),
-                                    Some("ph:note"),
+                                    None,
                                     false,
                                     focus,
                                     cx,
@@ -1246,21 +1402,23 @@ impl Viewer {
                                     focus.tool.is_some_and(|tool| {
                                         tool != Reader(QuickNote) || !layout.interaction
                                     }),
-                                    focus.editable && !focus.composing,
+                                    focus.editable && Draw.state(focus).enabled,
                                     cx,
                                 ))
                             })
-                            .child(self.task_menu_trigger(
-                                TaskTrigger {
-                                    id: "toolbar-scan-ocr",
-                                    label_key: "toolbar.scanAndOcr",
-                                    icon: None,
-                                    actions: SCAN_OCR_MENU,
-                                },
-                                focus.scan || focus.review,
-                                !focus.composing,
-                                cx,
-                            )),
+                            .when(focus.pdf, |cluster| {
+                                cluster.child(self.task_menu_trigger(
+                                    TaskTrigger {
+                                        id: "toolbar-scan-ocr",
+                                        label_key: "toolbar.scanAndOcr",
+                                        icon: None,
+                                        actions: SCAN_OCR_MENU,
+                                    },
+                                    focus.scan || focus.review,
+                                    focus.composition.is_none(),
+                                    cx,
+                                ))
+                            }),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -1301,17 +1459,7 @@ impl Viewer {
                 }
             })
             .child(bar)
-            .children(self.edit_header(focus, cx))
             .into_any_element()
-    }
-
-    pub(in crate::viewport) fn edit_control(
-        &self,
-        action: Action,
-        focus: Focus,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.control(action, focus, cx)
     }
 
     /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
@@ -1425,6 +1573,34 @@ impl Viewer {
     ) -> Vec<ToastItem> {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
+
+        // Stable's XFA notice: it stays until closed or the document goes.
+        if let Some(document) = &self.document
+            && let Some(form) = document.xfa_form()
+            && self.controls.xfa_dismissed.as_ref() != Some(&document.path)
+        {
+            let path = document.path.clone();
+            let dismiss_viewer = weak.clone();
+            let description = match form {
+                XfaForm::Pure => "errors.file.xfaFormUnsupportedDescription",
+                XfaForm::Hybrid => "errors.file.xfaHybridFormUnsupportedDescription",
+            };
+            items.push(
+                ToastItem::new(
+                    format!("viewer-xfa-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "errors.file.xfaFormUnsupportedTitle"),
+                )
+                .description(text(cx, description))
+                .lifetime(ToastLifetime::Persistent)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.controls.xfa_dismissed = Some(path.clone());
+                        cx.notify();
+                    });
+                }),
+            );
+        }
 
         if let Some((key, path)) = &self.controls.error {
             let retry = if !key.starts_with("errors.recent.") {
@@ -1642,10 +1818,14 @@ impl Viewer {
         cx: &App,
     ) -> Option<ToastItem> {
         let (notice_key, raw_message) = self.editor.feedback_state();
-        if matches!(
-            notice_key,
-            Some("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving")
-        ) || (notice_key.is_none() && (raw_message.is_empty() || self.editor.composing()))
+        let sticky_draft = self.editor.composing_sticky_note();
+        if notice_key == Some("annotations.placeHint")
+            || (sticky_draft
+                && matches!(
+                    notice_key,
+                    Some("noteWindow.writeNote" | "noteWindow.saving")
+                ))
+            || (notice_key.is_none() && raw_message.is_empty())
         {
             return None;
         }
@@ -1657,23 +1837,30 @@ impl Viewer {
             return None;
         }
         let id = format!("viewer-editor-{tab_id}");
-        if notice_key == Some("pageOps.operationInProgress") {
+        if matches!(
+            notice_key,
+            Some("pageOps.operationInProgress" | "noteWindow.saving")
+        ) {
             return Some(
                 ToastItem::new(id, ToastTone::Info, title)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false),
             );
         }
-        let kept_original = notice_key.is_none() && raw_message.contains("was kept");
-        let (tone, lifetime) = if kept_original {
-            (ToastTone::Warning, ToastLifetime::Persistent)
+        let mut item = if notice_key == Some("noteWindow.writeNote") {
+            ToastItem::new(id, ToastTone::Info, title)
         } else {
-            (ToastTone::Error, ToastLifetime::Failure)
+            let kept_original = notice_key.is_none() && raw_message.contains("was kept");
+            let (tone, lifetime) = if kept_original {
+                (ToastTone::Warning, ToastLifetime::Persistent)
+            } else {
+                (ToastTone::Error, ToastLifetime::Failure)
+            };
+            ToastItem::new(id, tone, title.clone())
+                .lifetime(lifetime)
+                .details(title.clone())
+                .copy_text(title)
         };
-        let mut item = ToastItem::new(id, tone, title.clone())
-            .lifetime(lifetime)
-            .details(title.clone())
-            .copy_text(title);
         if let Some(key) = notice_key
             && matches!(
                 key,
@@ -1830,7 +2017,14 @@ impl Viewer {
         Some(item)
     }
 
-    fn start_recent(&mut self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn start_recent(
+        &mut self,
+        theme: Theme,
+        scale: f32,
+        main_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dark = cx.global::<Settings>().active.dark;
         let search_label = text(cx, "emptyState.searchRecentFiles");
         let search_placeholder = text(cx, "search.placeholder");
         let clear_label = text(cx, "search.clearSearchLabel");
@@ -1852,20 +2046,30 @@ impl Viewer {
         let filtered = crate::workspace::recent::filter_entries(entries, &query);
         let strings = &cx.global::<Settings>().active.strings;
         let now_ms = crate::workspace::recent::current_time_ms();
+        let compact_table = recent_table_is_compact(main_width, scale);
+        let narrow_controls = main_width <= 520.0 * scale;
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
+        let clear_aria = text(cx, "emptyState.clearRecentFiles");
+        let mut search_box = crate::ui::search_field(
+            &search,
+            "recent-search",
+            search_placeholder,
+            clear_label,
+            cx,
+        );
+        if !narrow_controls {
+            search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
+        }
         let header = div()
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
+            .pb(px(tokens::SPACE_9XL * scale))
             .child(
                 div()
                     .id("recent-title")
@@ -1880,17 +2084,17 @@ impl Viewer {
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .justify_end()
+                    .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
                     .child(
-                        crate::ui::search_field(
-                            &search,
-                            "recent-search",
-                            search_placeholder,
-                            clear_label,
-                            cx,
-                        )
-                        .width(px(220. * scale)),
+                        div()
+                            .when(narrow_controls, |d| {
+                                d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                            })
+                            .child(search_box),
                     )
                     .when(!entries.is_empty(), |row| {
                         row.child(
@@ -1898,11 +2102,27 @@ impl Viewer {
                                 .id("clear-history")
                                 .role(Role::Button)
                                 .keyboard_control(theme)
-                                .aria_label(clear.clone())
-                                .text_sm()
-                                .text_color(theme.primary)
+                                .aria_label(clear_aria)
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                                .text_color(theme.text)
+                                .whitespace_nowrap()
                                 .cursor_pointer()
-                                .child(clear)
+                                .hover(move |s| s.bg(theme.hover))
+                                .child(
+                                    svg()
+                                        .path("ph:trash")
+                                        .size(px(14. * scale))
+                                        .flex_none()
+                                        .text_color(theme.muted),
+                                )
+                                .when(!narrow_controls, |b| b.child(clear))
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.dispatch(
                                         Action::ClearRecent,
@@ -1925,8 +2145,12 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .items_center()
+                .justify_center()
+                .flex_1()
                 .gap_2()
                 .p_4()
+                .border_t_1()
+                .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.warning)
                 .child(err_text)
@@ -1957,53 +2181,87 @@ impl Viewer {
             div()
                 .id("recent-empty")
                 .role(Role::Status)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .flex_1()
+                .gap_2()
                 .p_4()
+                .border_t_1()
+                .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.muted)
                 .child(text(cx, empty_key))
                 .into_any_element()
         } else {
-            let col_head = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text(cx, "emptyState.columnName")),
-                )
-                .child(
-                    div()
-                        .w(px(150. * scale))
-                        .child(text(cx, "emptyState.columnLocation")),
-                )
-                .child(
-                    div()
-                        .w(px(100. * scale))
-                        .child(text(cx, "emptyState.columnOpened")),
-                )
-                .child(div().w(px(60. * scale)));
+            let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
+            let time_width = tokens::START_TABLE_TIME_WIDTH * scale;
+            let actions_width = (tokens::ACTION_SIZE_SM + tokens::SPACE_8XL) * scale;
+            let row_pl = tokens::SPACE_13XL * scale;
+            let col_gap = tokens::SPACE_12XL * scale;
 
-            let remove_label = text(cx, "emptyState.removeFromRecent");
-            let reveal_label = text(cx, "status.showInFolder");
             let mut list = div()
                 .id("recent-files")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(col_head);
+                .border_t_1()
+                .border_color(theme.border)
+                .overflow_y_scroll();
 
-            for (index, entry) in filtered.iter().enumerate() {
+            if !compact_table {
+                let col_head = div()
+                    .id("recent-table-head")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(col_gap))
+                    .pl(px(row_pl))
+                    .py(px(tokens::SPACE_2XL * scale))
+                    .bg(theme.overlay)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.dimmed)
+                    .child(
+                        div()
+                            .id("recent-col-head-name")
+                            .flex_1()
+                            .min_w(px(140. * scale))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(text(cx, "emptyState.columnName")),
+                    )
+                    .child(
+                        div()
+                            .id("recent-col-head-location")
+                            .w(px(loc_width))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(text(cx, "emptyState.columnLocation")),
+                    )
+                    .child(
+                        div()
+                            .id("recent-col-head-opened")
+                            .w(px(time_width))
+                            .flex_none()
+                            .text_right()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(text(cx, "emptyState.columnOpened")),
+                    )
+                    .child(div().w(px(actions_width)).flex_none());
+                list = list.child(col_head);
+            }
+
+            let remove_label = text(cx, "emptyState.removeFromRecent");
+            let reveal_label = text(cx, "status.showInFolder");
+
+            for entry in &filtered {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
                 let opened = crate::workspace::recent::format_relative_time(
@@ -2015,94 +2273,207 @@ impl Viewer {
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable);
-                let mut reveal_btn = crate::ui::IconButton::new(
-                    ("recent-reveal", index),
-                    "ph:folder-open",
-                    format!("{reveal_label}: {}", entry.file_name),
-                )
-                .tooltip_text(reveal_label.clone())
-                .width(px(28. * scale))
-                .height(px(24. * scale))
-                .icon_size(px(14. * scale))
-                .radius(px(tokens::RADIUS_SM))
-                .icon_color(theme.muted)
-                .hover_bg(theme.chrome)
-                .hover_fg(theme.text)
-                .disabled(reveal_target.is_none());
-                if let Some(reveal_path) = reveal_target {
-                    reveal_btn = reveal_btn.on_click(move |_: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        let _ = reveal::reveal_in_folder(&reveal_path, cx);
-                    });
-                }
-                let row = div()
-                    .id(("recent-file", index))
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
-                    .aria_description(tip.clone())
-                    .tooltip(crate::ui::tooltip(tip.clone(), ""))
+                let file_icon =
+                    file_type_icon(FileTypeKind::from_name(&entry.file_name), dark, scale);
+
+                let (head, tail) = split_file_name(&entry.file_name);
+                let file_name_el = div()
                     .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_3()
-                    .py_2()
-                    .px_3()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.selected))
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
                     .child(
                         div()
                             .min_w_0()
-                            .flex_1()
                             .truncate()
-                            .text_color(theme.text)
-                            .child(format!("\u{2068}{}\u{2069}", entry.file_name)),
+                            .child(format!("\u{2068}{head}\u{2069}")),
                     )
-                    .when(entry.unavailable, |row| {
-                        row.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.warning)
-                                .child(text(cx, "emptyState.fileUnavailable")),
-                        )
+                    .children(
+                        (!tail.is_empty())
+                            .then(|| div().flex_none().child(format!("\u{2068}{tail}\u{2069}"))),
+                    );
+
+                let mut name_details = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(file_name_el);
+                if entry.unavailable {
+                    name_details = name_details.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.warning)
+                            .child(
+                                svg()
+                                    .path("ph:warning")
+                                    .size(px(12. * scale))
+                                    .flex_none()
+                                    .text_color(theme.warning),
+                            )
+                            .child(text(cx, "emptyState.fileUnavailable")),
+                    );
+                }
+                if compact_table {
+                    name_details = name_details.child(
+                        div()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(opened.clone()),
+                    );
+                }
+
+                let name_cell = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
+                    .flex_1()
+                    .min_w(if compact_table {
+                        px(0.)
+                    } else {
+                        px(140. * scale)
                     })
-                    .child(
-                        div()
-                            .text_sm()
-                            .w(px(150. * scale))
-                            .truncate()
-                            .text_color(theme.muted)
-                            .child(format!("\u{2068}{location}\u{2069}")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .w(px(100. * scale))
-                            .truncate()
-                            .text_color(theme.muted)
-                            .child(opened),
-                    )
-                    .child(reveal_btn)
+                    .child(file_icon)
+                    .child(name_details);
+
+                let remove_btn = div()
+                    .w(px(actions_width))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(px(tokens::SPACE_8XL * scale))
                     .child(
                         crate::ui::IconButton::new(
-                            ("recent-remove", index),
+                            SharedString::from(format!("recent-remove:{tip}")),
                             "ph:x",
                             format!("{remove_label}: {}", entry.file_name),
                         )
                         .tooltip_text(remove_label.clone())
-                        .width(px(28. * scale))
-                        .height(px(24. * scale))
-                        .icon_size(px(14. * scale))
+                        .width(px(tokens::ACTION_SIZE_SM * scale))
+                        .height(px(tokens::ACTION_SIZE_SM * scale))
+                        .icon_size(px(tokens::ICON_SIZE_MD * scale))
                         .radius(px(tokens::RADIUS_SM))
-                        .icon_color(theme.muted)
-                        .hover_bg(theme.chrome)
+                        .icon_color(theme.dimmed)
+                        .hover_bg(theme.hover)
                         .hover_fg(theme.text)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             session::remove_recent(remove_path.clone(), cx);
                         }),
-                    )
-                    .on_click(move |_, _, cx| session::open_recent(open_path.clone(), cx));
+                    );
+
+                let mut row = div()
+                    .id(SharedString::from(format!("recent-file:{tip}")))
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
+                    .aria_description(tip.clone())
+                    .app_tooltip(tip.clone(), "")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(if compact_table {
+                        tokens::SPACE_8XL * scale
+                    } else {
+                        col_gap
+                    }))
+                    .pl(px(row_pl))
+                    .py(px(tokens::SPACE_8XL * scale))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .child(name_cell);
+
+                if !compact_table {
+                    let location_cell = {
+                        let mut loc_btn = div()
+                            .id(SharedString::from(format!("recent-reveal:{tip}")))
+                            .role(Role::Button)
+                            .aria_label(format!("{reveal_label}: {tip}"))
+                            .app_tooltip(tip.clone(), "")
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_2XL * scale))
+                            .min_w_0()
+                            .max_w_full()
+                            .px(px(tokens::SPACE_2XL * scale))
+                            .py(px(tokens::SPACE_XS * scale))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
+                            .text_color(theme.muted)
+                            .child(
+                                svg()
+                                    .path("ph:folder-open")
+                                    .size(px(tokens::ICON_SIZE_MD * scale))
+                                    .flex_none()
+                                    .text_color(theme.muted),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("\u{2068}{location}\u{2069}")),
+                            );
+                        if let Some(reveal_path) = reveal_target {
+                            loc_btn = loc_btn
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = reveal::reveal_in_folder(&reveal_path, cx);
+                                });
+                        } else {
+                            loc_btn = loc_btn
+                                .opacity(tokens::OPACITY_DISABLED)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                        }
+                        div()
+                            .w(px(loc_width))
+                            .flex_none()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(loc_btn)
+                    };
+                    row = row.child(location_cell).child(
+                        div()
+                            .w(px(time_width))
+                            .flex_none()
+                            .text_right()
+                            .truncate()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.muted)
+                            .child(opened),
+                    );
+                }
+
+                row = row
+                    .child(remove_btn)
+                    .on_click(cx.listener({
+                        let path = open_path.clone();
+                        move |_, event: &ClickEvent, _, cx| {
+                            if event.modifiers().secondary(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                            } else {
+                                session::open_recent(path.clone(), cx);
+                            }
+                        }
+                    }))
+                    .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() {
+                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                        }
+                    }));
                 list = list.child(row);
             }
 
@@ -2113,20 +2484,22 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(count_label),
-                )
+                .when(!compact_table, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
+                            .text_color(theme.muted)
+                            .child(count_label),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -2134,14 +2507,10 @@ impl Viewer {
             .id("start-recent-card")
             .flex()
             .flex_col()
-            .flex_shrink(1.0)
+            .flex_1()
             .w_full()
             .min_h_0()
-            .rounded_lg()
             .overflow_hidden()
-            .bg(theme.overlay)
-            .border_1()
-            .border_color(theme.border)
             .child(header)
             .child(body)
             .into_any_element()
@@ -2179,7 +2548,9 @@ impl Viewer {
             let open_aria = text(cx, action.descriptor().1);
             let subtitle = text(cx, "emptyState.openSubtitle");
             let whiteboard_label = text(cx, "menu.newWhiteboard");
-            let recent = self.start_recent(theme, scale, cx);
+            let pane_width = self.effective_pane_width(window);
+            let start_layout = super::settings_page::start_layout(pane_width, scale);
+            let recent = self.start_recent(theme, scale, start_layout.main_width, cx);
             let open_panel = div()
                 .id("start-open-panel")
                 .flex()
@@ -2529,7 +2900,7 @@ impl Viewer {
         };
         let mut name = self.title(cx);
         if name.trim().is_empty() {
-            name = text(cx, "tabs.newTab");
+            name = text(cx, "emptyState.start");
         }
         let description = text(cx, "tabs.confirmCloseDirtyDescription")
             .replace("{name}", &format!("\u{2068}{name}\u{2069}"));
@@ -2549,6 +2920,29 @@ fn recent_reveal_target(original_path: &str, unavailable: bool) -> Option<std::p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_recent_name_keeps_its_ending_apart() {
+        let long = format!("{}revision-A-approved.pdf", "Engineering_Review_".repeat(3));
+        let (head, tail) = split_file_name(&long);
+        assert_eq!(tail.chars().count(), 24);
+        assert!(tail.ends_with("revision-A-approved.pdf"));
+        assert_eq!(format!("{head}{tail}"), long);
+        assert_eq!(split_file_name("short.pdf"), ("short.pdf", ""));
+        assert_eq!(FileTypeKind::from_name("Scan.DJVU"), FileTypeKind::Djvu);
+        assert_eq!(FileTypeKind::from_name("a.pdf"), FileTypeKind::Pdf);
+        assert_eq!(FileTypeKind::from_name("photo.png"), FileTypeKind::Image);
+        assert_eq!(FileTypeKind::from_name("notes.txt"), FileTypeKind::Document);
+        // Compact breakpoint matches Stable's `@container (max-width: 40rem)`:
+        // a ~500 px split pane at Large interface size (1.125x) collapses to the
+        // stacked list so column headers never wrap letter-by-letter.
+        let split_large = super::super::settings_page::start_layout(500.0, 1.125);
+        assert!(!split_large.side_rail);
+        assert!(recent_table_is_compact(split_large.main_width, 1.125));
+        let wide = super::super::settings_page::start_layout(1440.0, 1.0);
+        assert!(wide.side_rail);
+        assert!(!recent_table_is_compact(wide.main_width, 1.0));
+    }
 
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
@@ -2868,6 +3262,26 @@ mod tests {
                 "IME composition must survive blur without premature commit"
             );
         });
+    }
+
+    /// Fullscreen has no toolbar, so its page and zoom fields do not open there.
+    #[gpui::test]
+    fn fullscreen_opens_no_page_or_zoom_field(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zen-fields", cx);
+        cx.run_until_parked();
+        for fullscreen in [true, false] {
+            cx.update(|window, _| window.toggle_fullscreen());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert_eq!(window.is_fullscreen(), fullscreen);
+                view.update(cx, |viewer, cx| {
+                    viewer.open_page_editor(window, cx);
+                    assert_eq!(viewer.controls.page_editor_field().is_none(), fullscreen);
+                    viewer.open_zoom_popover(window, cx);
+                    assert_eq!(viewer.controls.zoom_popover_field().is_none(), fullscreen);
+                });
+            });
+        }
     }
 
     #[gpui::test]

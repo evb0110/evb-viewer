@@ -11,8 +11,8 @@ mod history;
 #[cfg(test)]
 mod tests;
 pub use history::{
-    clear_recent, open_recent, opened_file, reading_view, recent_entries, recent_files,
-    recent_load_failed, remember_view, remove_recent, retry_recent,
+    clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, recent_entries,
+    recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,
 };
 
 use super::{
@@ -585,9 +585,21 @@ pub fn close_updates_dialog(cx: &mut App) {
     }
 }
 
+/// Opens Settings at About in the front workspace window.
+pub fn show_about(cx: &mut App) {
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                window.activate_window();
+                workspace.show_about(window, cx);
+            });
+        }
+    });
+}
+
 /// A duplicate normally focuses its document. Reopening from a dirty split
 /// asks for the disk copy while the other pane keeps showing the edits.
-pub fn present(opened: Opened, cx: &mut App) {
+pub fn present(opened: Opened, new_tab: bool, cx: &mut App) {
     let target = front(cx);
     let from_disk = target.is_some_and(|handle| {
         handle
@@ -607,7 +619,7 @@ pub fn present(opened: Opened, cx: &mut App) {
     match target {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.open_document(opened, from_disk, window, cx);
+                workspace.open_document(opened, from_disk, new_tab, window, cx);
                 window.activate_window();
             });
         }
@@ -621,7 +633,7 @@ pub fn present(opened: Opened, cx: &mut App) {
 /// Shows an open error in the window in front.
 /// A protected or damaged PDF the queue could not open as it is (M18): its open tab comes to the front,
 /// else a view opens it through its working copy.
-pub fn open_prepared(path: PathBuf, cx: &mut App) {
+pub fn open_prepared(path: PathBuf, new_tab: bool, cx: &mut App) {
     for handle in workspaces(cx) {
         let shown = handle
             .update(cx, |workspace, window, cx| {
@@ -635,7 +647,7 @@ pub fn open_prepared(path: PathBuf, cx: &mut App) {
     match front(cx) {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.open_prepared(path, window, cx);
+                workspace.open_prepared(path, new_tab, window, cx);
                 window.activate_window();
             });
         }
@@ -1100,14 +1112,14 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             let path = options.file.clone().unwrap_or_default();
             cx.update(|cx| open_image(path, cx));
         }
-        Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, cx)),
+        Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, false, cx)),
         Some(Err(error))
             if restored > 0
                 && crate::pilot_edit::opens_prepared(&error.code)
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            cx.update(|cx| open_prepared(path, cx));
+            cx.update(|cx| open_prepared(path, false, cx));
         }
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {

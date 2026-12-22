@@ -327,16 +327,26 @@ struct Payload {
     #[serde(default)]
     held_fields: Map<String, Value>,
     entities: Vec<Entity>,
-    drafts: Vec<Editor>,
+    drafts: Vec<Draft>,
     #[serde(default)]
     metadata: Map<String, Value>,
+}
+
+// Match identities before decoding the editor. A malformed field in a Next
+// editor must not prevent replay of its committed annotation or other edits.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Draft {
+    annotation_id: String,
+    #[serde(flatten)]
+    fields: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Editor {
     kind: Kind,
-    annotation_id: String,
+    style: Option<Value>,
     canonical_revision: i64,
     text: String,
     geometry: Option<Rect>,
@@ -424,7 +434,7 @@ pub(super) fn encode(
         let id = note.base.identity.id.clone();
         // An editor reopened on an annotation the history holds edits its current revision.
         let held = edits.get(&id);
-        let entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
+        let mut entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
         let mut draft = json!({
             "kind": entity.kind, "annotationId": id,
             "canonicalRevision": entity.revision, "text": note.text,
@@ -433,18 +443,21 @@ pub(super) fn encode(
         if entity.kind == Kind::TextBox {
             draft["geometry"] = entity.fields["rect"].clone();
         }
+        if !changes.contains_key(&id) {
+            // The working bytes hold any committed style. The v3 entity
+            // can carry the proposal, including for older readers.
+            entity.fields.extend(note.style.clone());
+            if held.is_none() {
+                changes.insert(id, json!(entity.changed_since(None)));
+            }
+            entities.push(entity);
+        } else if entity.identity.pdf_ref.is_none() && !note.style.is_empty() {
+            // Keep the first edit intact for Cancel and Undo. N5 already
+            // rejected this pair for a newly created label, but requires
+            // exactly the old editor keys for a PDF-backed one.
+            draft["style"] = json!(note.style);
+        }
         drafts.push(draft);
-        if entities
-            .iter()
-            .any(|known: &Entity| known.identity.id == id)
-        {
-            continue;
-        }
-        // A new annotation lists every field; a saved one the editor reopened lists none.
-        if held.is_none() {
-            changes.insert(id, json!(entity.changed_since(None)));
-        }
-        entities.push(entity);
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
@@ -518,7 +531,7 @@ fn on_page(value: Option<&Value>) -> bool {
 }
 
 /// Checks one entity's own fields before replay reads them (`hasKindFields`, within the page).
-fn validate(entity: &Entity, editor: Option<&Editor>, page: PageBox) -> Result<(), &'static str> {
+fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
     let fields = &entity.fields;
     if fields.keys().any(|key| !known(entity.kind, key))
         || ["createdAt", "modifiedAt"].iter().any(|&key| {
@@ -532,11 +545,8 @@ fn validate(entity: &Entity, editor: Option<&Editor>, page: PageBox) -> Result<(
         return Err(UNSUPPORTED);
     }
     let text = |key| fields.get(key).and_then(Value::as_str);
-    let fresh = entity.identity.pdf_ref.is_none();
     let valid = match entity.kind {
         Kind::TextBox => {
-            // Cancel of a new editor discards the proposal; a saved label's
-            // text is the baseline a reopened editor returns to.
             let Some(rotation @ (0 | 90 | 180 | 270)) =
                 fields.get("rotation").and_then(Value::as_u64)
             else {
@@ -544,16 +554,12 @@ fn validate(entity: &Entity, editor: Option<&Editor>, page: PageBox) -> Result<(
             };
             let fits = |marker: Rect| marker.valid_label(page, rotation as u16);
             text("text").is_some()
-                && (editor.is_none() || !fresh || fields["text"] == "")
                 && finite(fields.get("fontSize")).is_some_and(|n| n > 0.)
                 && hex(fields.get("color"))
                 && super::kinds::bounds(entity).is_some_and(fits)
-                && editor.and_then(|draft| draft.geometry).is_none_or(fits)
         }
         Kind::Note => {
             text("contents").is_some_and(|t| t.encode_utf16().count() <= MAX_TEXT)
-                && (editor.is_none() || !fresh || fields["contents"] == "")
-                && editor.is_none_or(|draft| draft.geometry.is_none())
                 && rect(fields.get("position")).is_some()
                 && hex(fields.get("color"))
                 && fields.get("open").is_some_and(Value::is_boolean)
@@ -563,7 +569,6 @@ fn validate(entity: &Entity, editor: Option<&Editor>, page: PageBox) -> Result<(
                 text("subtype"),
                 Some("Highlight" | "Underline" | "StrikeOut" | "Squiggly")
             ) && text("contents").is_some()
-                && editor.is_none_or(|draft| draft.geometry.is_none())
                 && hex(fields.get("color"))
                 && fields.get("opacity").is_some_and(|v| {
                     v.is_null() || finite(Some(v)).is_some_and(|n| (0.0..=1.0).contains(&n))
@@ -683,6 +688,45 @@ fn changes_valid(entity: &Entity, names: &[String]) -> bool {
     }
 }
 
+/// A new field is just a proposal. Reopening a nonempty label or sticky
+/// before its first Save gives the same id both a history entry and a field.
+fn has_pending_text(entity: &Entity) -> bool {
+    let key = match entity.kind {
+        Kind::TextBox => "text",
+        Kind::Note => "contents",
+        _ => return false,
+    };
+    entity.is_dirty()
+        && (entity.identity.pdf_ref.is_some()
+            || entity
+                .fields
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()))
+}
+
+impl Editor {
+    fn read(fields: Map<String, Value>, entity: &Entity, page: PageBox) -> Option<Self> {
+        let draft = Self::deserialize(Value::Object(fields)).ok()?;
+        let geometry_ok = match draft.kind {
+            Kind::TextBox => {
+                let rotation = entity.fields.get("rotation")?.as_u64()? as u16;
+                draft
+                    .geometry
+                    .is_none_or(|rect| rect.valid_label(page, rotation))
+            }
+            Kind::Note | Kind::TextMarkup => draft.geometry.is_none(),
+            _ => false,
+        };
+        (draft.kind == entity.kind
+            && draft.canonical_revision == entity.revision
+            && draft.generation <= MAX_SAFE
+            && draft.text.encode_utf16().count() <= MAX_TEXT
+            && geometry_ok)
+            .then_some(draft)
+    }
+}
+
 /// Electron allocates a session id independently of the directory. Its
 /// absolute working ref binds the two. Native omits the transient ref and
 /// uses the directory id, which Electron can rebind on claim.
@@ -702,6 +746,7 @@ pub(crate) fn decode(
     let mut payload = envelope.payload;
     let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
     let instance = &envelope.document_instance_id;
+    let native = envelope.working_copy_ref.is_none();
     let bound = match envelope.working_copy_ref {
         Some(path) => {
             path.is_absolute() && path == directory.join(format!("document.{}", manifest.ext))
@@ -726,7 +771,6 @@ pub(crate) fn decode(
         || payload.annotation_mutation_generation > MAX_SAFE
         || !held_fields_valid(&payload.held_fields, &payload.changed_fields)
         || !payload.metadata.is_empty()
-        || (payload.entities.is_empty() && metadata.is_empty())
     {
         return Err(UNSUPPORTED.into());
     }
@@ -737,11 +781,7 @@ pub(crate) fn decode(
     };
     let mut editors = BTreeMap::new();
     for draft in payload.drafts {
-        if !matches!(draft.kind, Kind::TextBox | Kind::Note | Kind::TextMarkup)
-            || draft.generation > MAX_SAFE
-            || draft.text.encode_utf16().count() > MAX_TEXT
-            || editors.insert(draft.annotation_id.clone(), draft).is_some()
-        {
+        if editors.insert(draft.annotation_id, draft.fields).is_some() {
             return Err(UNSUPPORTED.into());
         }
     }
@@ -786,37 +826,83 @@ pub(crate) fn decode(
         }
         let page = page(entity.page_index)
             .ok_or("Cannot locate an annotation in the recovered document")?;
-        validate(&entity, editor.as_ref(), page)?;
-        if let Some(editor) = editor {
-            let owner = editor.owner_tab_id.unwrap_or_else(|| tab.to_owned());
-            if entity.kind != editor.kind
-                || editor.canonical_revision != entity.revision
-                || owner.trim().is_empty()
-                || recovered.notes.contains_key(&owner)
-            {
-                return Err(UNSUPPORTED.into());
+        let mut style = Map::new();
+        let pending = has_pending_text(&entity);
+        if editor.is_some() && !pending && entity.kind == Kind::TextBox {
+            // The working bytes supply a reopened label's committed style.
+            // An unusable draft colour or size must not cost the user their text.
+            for (key, valid, fallback) in [
+                ("color", hex(entity.fields.get("color")), Value::Null),
+                (
+                    "fontSize",
+                    finite(entity.fields.get("fontSize")).is_some_and(|n| n > 0.),
+                    json!(14.),
+                ),
+            ] {
+                if !valid {
+                    entity.fields.insert(key.into(), fallback);
+                } else if entity.identity.pdf_ref.is_some() {
+                    style.insert(key.into(), entity.fields[key].clone());
+                }
             }
-            if let Some(marker) = editor.geometry.filter(|_| entity.kind == Kind::TextBox) {
-                entity.fields.insert("rect".into(), json!(marker));
-            }
-            // Markup is already on the page before its comment opens.
-            // Keep it even if the recovered editor is cancelled.
-            if entity.kind == Kind::TextMarkup {
-                recovered.entities.push(entity.clone());
-            }
-            recovered.notes.insert(
-                owner,
-                NoteDraft {
-                    base: entity.into(),
-                    text: editor.text,
-                    generation: editor.generation,
-                },
-            );
-        } else {
-            recovered.entities.push(entity);
         }
+        validate(&entity, page)?;
+        let Some(fields) = editor else {
+            recovered.entities.push(entity);
+            continue;
+        };
+        let fresh = entity.identity.pdf_ref.is_none();
+        if !native && fresh && pending {
+            return Err(UNSUPPORTED.into());
+        }
+        let editor = Editor::read(fields, &entity, page).filter(|editor| {
+            let owner = editor.owner_tab_id.as_deref().unwrap_or(tab);
+            !owner.trim().is_empty()
+                && !recovered.notes.contains_key(owner)
+                && (native || editor.style.is_none())
+        });
+        // Markup already exists when its comment opens. Next can also
+        // reopen a committed label or note before the first Save.
+        if entity.kind == Kind::TextMarkup || (native && pending) {
+            recovered.entities.push(entity.clone());
+        }
+        let Some(editor) = editor else {
+            if native && matches!(entity.kind, Kind::TextBox | Kind::Note) {
+                continue;
+            }
+            return Err(UNSUPPORTED.into());
+        };
+        if let Some(marker) = editor.geometry {
+            entity.fields.insert("rect".into(), json!(marker));
+        }
+        if entity.kind == Kind::TextBox
+            && fresh
+            && pending
+            && let Some(patch) = editor.style
+        {
+            if rgb(patch.get("color")).is_some() {
+                style.insert("color".into(), patch["color"].clone());
+            }
+            if finite(patch.get("fontSize")).is_some_and(|n| n > 0.) {
+                style.insert("fontSize".into(), patch["fontSize"].clone());
+            }
+        }
+        recovered.notes.insert(
+            editor.owner_tab_id.unwrap_or_else(|| tab.to_owned()),
+            NoteDraft {
+                base: entity.into(),
+                style,
+                text: editor.text,
+                generation: editor.generation,
+            },
+        );
     }
-    if !payload.changed_fields.is_empty() || !editors.is_empty() {
+    if !payload.changed_fields.is_empty()
+        || !editors.is_empty()
+        || (recovered.entities.is_empty()
+            && recovered.notes.is_empty()
+            && recovered.metadata.is_empty())
+    {
         return Err(UNSUPPORTED.into());
     }
     Ok(recovered)

@@ -25,6 +25,8 @@ actions!(
         CancelZoom,
         CommitSearch,
         PreviousSearch,
+        NextMatch,
+        PreviousMatch,
         CancelSearch,
         Backspace,
         Delete,
@@ -208,6 +210,7 @@ pub struct Field {
     bare: bool,
     font_size: f32,
     line_height: f32,
+    visible_lines: usize,
     align: TextAlign,
     font_family: Option<&'static str>,
 }
@@ -302,9 +305,25 @@ impl Field {
         field
     }
 
-    /// The containing note window or label row reserves the space for its own controls.
+    /// The containing note window reserves the space for its own controls.
     pub(crate) fn set_note_width(&mut self, available: Pixels) {
         self.width = (f32::from(available) - 12.).max(1.);
+    }
+
+    /// A FreeText field occupies the content area inside the PDF label.
+    pub(crate) fn set_label_layout(&mut self, content: gpui::Size<Pixels>, em: f32, ink: Hsla) {
+        self.bare = true;
+        self.width = f32::from(content.width).max(1.);
+        self.font_size = em;
+        self.line_height = 1.35 * em;
+        self.visible_lines = (f32::from(content.height) / self.line_height)
+            .round()
+            .max(1.) as usize;
+        self.ink = ink;
+    }
+
+    fn inline_label(&self) -> bool {
+        self.bare && matches!(self.mode, Mode::Draft | Mode::Pending)
     }
 
     pub fn search(text: &str, cx: &mut Context<Self>) -> Self {
@@ -417,6 +436,10 @@ impl Field {
             bare: false,
             font_size: FONT_SIZE,
             line_height: LINE_HEIGHT,
+            visible_lines: match mode {
+                Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => 1,
+                _ => VISIBLE_LINES,
+            },
             align: TextAlign::Left,
             font_family: None,
         }
@@ -465,6 +488,8 @@ impl Field {
             bare: self.bare,
             font_size: self.font_size,
             line_height: self.line_height,
+            visible_lines: self.visible_lines,
+            ink: self.ink,
             align: self.align,
             font_family: self.font_family,
             ..Self::new(self.focus_handle.clone(), self.mode, self.width)
@@ -819,8 +844,8 @@ impl Field {
     fn first_visible(&self, layout: &Layout<Piece>) -> usize {
         let caret = layout.line_for(self.head, self.affinity);
         self.first_line.clamp(
-            (caret + 1).saturating_sub(VISIBLE_LINES),
-            caret.min(layout.lines.len().saturating_sub(VISIBLE_LINES)),
+            (caret + 1).saturating_sub(self.visible_lines),
+            caret.min(layout.lines.len().saturating_sub(self.visible_lines)),
         )
     }
 
@@ -837,7 +862,7 @@ impl Field {
     }
 
     fn horizontal_scroll(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>) -> f32 {
-        if !self.bare {
+        if !self.bare || self.inline_label() {
             return 0.0;
         }
         let visible = f32::from(bounds.size.width).max(1.0);
@@ -919,36 +944,32 @@ impl Field {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
     }
 
-    /// Width of the longest visual line in em and the wrapped line count,
-    /// using the same faces and bidi layout as the editor.
-    pub(crate) fn measure_note(&self, window: &mut Window, width_em: f64) -> (f64, usize) {
-        let layout = lay_out(
-            window.text_system(),
-            &self.text,
-            (width_em as f32 * FONT_SIZE).max(1.),
-            self.direction,
-            None,
-            self.ink,
-            FONT_SIZE,
-            None,
-        );
+    /// Measure at the painted size. A fixed-size shape scaled to the current
+    /// zoom can wrap the last word onto a line the label did not reserve.
+    pub(crate) fn measure_note(&self, window: &mut Window, width_em: f64, em: f32) -> (f64, usize) {
+        let layout = self.layout_at(window, (width_em as f32 * em).max(1.), em);
         let widest = layout
             .lines
             .iter()
             .filter_map(|line| Some(line.clusters.last()?.right - line.clusters.first()?.left))
             .fold(0., f32::max);
-        (f64::from(widest / FONT_SIZE), layout.lines.len())
+        // The two-pixel caret straddles the end of the last cluster.
+        (f64::from((widest + 1.) / em), layout.lines.len())
     }
 
     fn layout(&self, window: &mut Window) -> Layout<Piece> {
+        self.layout_at(window, self.width, self.font_size)
+    }
+
+    fn layout_at(&self, window: &mut Window, width: f32, font_size: f32) -> Layout<Piece> {
         lay_out(
             window.text_system(),
             &self.text,
-            self.width,
+            width,
             self.direction,
             self.marked(),
             self.ink,
-            self.font_size,
+            font_size,
             self.font_family,
         )
     }
@@ -1305,7 +1326,9 @@ impl Render for Field {
             .is_a11y_active()
             .then(|| Rc::new(accessibility::Text::default()));
         let colors = colors(active_theme(cx));
-        self.ink = colors.text;
+        if !self.inline_label() {
+            self.ink = colors.text;
+        }
         let focused = self.focus_handle.is_focused(window);
         div()
             .id(id)
@@ -1658,15 +1681,7 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        let lines = if matches!(
-            field.mode,
-            Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
-        ) {
-            1
-        } else {
-            VISIBLE_LINES
-        };
-        style.size.height = px(field.line_height * lines as f32).into();
+        style.size.height = px(field.line_height * field.visible_lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1708,6 +1723,11 @@ impl Element for FieldElement {
         let focus_handle = field.focus_handle.clone();
         let selection = field.selection();
         let line_height = field.line_height;
+        let caret_color = if field.inline_label() {
+            field.ink
+        } else {
+            colors(active_theme(cx)).caret
+        };
         let scroll_x = field.horizontal_scroll(layout, bounds);
         let caret = layout.caret(field.head, field.affinity);
         window.handle_input(
@@ -1716,7 +1736,7 @@ impl Element for FieldElement {
             cx,
         );
         let line_top = |line| bounds.top() + px(line_y(line, self.first_line, line_height));
-        let visible = self.first_line..self.first_line + VISIBLE_LINES;
+        let visible = self.first_line..self.first_line + field.visible_lines;
         for (line, left, right) in layout.selection_rects(&selection) {
             if !visible.contains(&line) {
                 continue;
@@ -1734,7 +1754,7 @@ impl Element for FieldElement {
             .iter()
             .enumerate()
             .skip(self.first_line)
-            .take(VISIBLE_LINES)
+            .take(field.visible_lines)
         {
             for run in &line.runs {
                 for part in &run.payload.parts {
@@ -1757,7 +1777,7 @@ impl Element for FieldElement {
                     ),
                     size(px(2.0), px(line_height)),
                 ),
-                colors(active_theme(cx)).caret,
+                caret_color,
             ));
         }
         let layout = layout.clone();
@@ -1772,6 +1792,20 @@ impl Element for FieldElement {
             field.bounds = Some(bounds);
         });
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    // The macOS platform must be created on the main thread; its text
+    // system need not be.
+    #[cfg(target_os = "macos")]
+    let platform_text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    // A headless Windows platform has no real text system.
+    #[cfg(target_os = "windows")]
+    let platform_text = gpui_platform::current_platform(false).text_system();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let platform_text = gpui_platform::current_platform(true).text_system();
+    platform_text
 }
 
 /// The GPUI test harness stands in for a platform input method where a lane
@@ -1956,15 +1990,7 @@ mod tests {
     /// logical order. CI runs this on every desktop target.
     #[test]
     fn platform_shaping_agrees_with_the_layout() {
-        // The macOS platform must be created on the main thread; its text
-        // system need not be.
-        #[cfg(target_os = "macos")]
-        let platform_text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        // A headless Windows platform has no real text system.
-        #[cfg(target_os = "windows")]
-        let platform_text = gpui_platform::current_platform(false).text_system();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let platform_text = gpui_platform::current_platform(true).text_system();
+        let platform_text = test_text_system();
         let text_system = std::sync::Arc::new(gpui::TextSystem::new(platform_text));
         text_system
             .add_fonts(freetext_fonts())

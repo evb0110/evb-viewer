@@ -1188,6 +1188,24 @@ impl Geometry {
         (min, max)
     }
 
+    /// `scroll.left` with the content span `from..to` of `page` in view:
+    /// unchanged when it shows already, else moved the least that shows it
+    /// with `margin` beside it (its start, when it is wider than the view).
+    /// A page that fits the view does not move.
+    pub fn reveal_left(&self, scroll: Scroll, page: usize, [from, to]: [f64; 2]) -> f64 {
+        const MARGIN: f64 = 24.0;
+        let right = scroll.left + self.viewport_width;
+        let left = if from >= scroll.left && to <= right {
+            scroll.left
+        } else if from < scroll.left || to - from + MARGIN * 2.0 > self.viewport_width {
+            from - MARGIN
+        } else {
+            to + MARGIN - self.viewport_width
+        };
+        let (min, max) = self.visible_horizontal_bounds(scroll.top, Some(page));
+        clamp(left, min, max)
+    }
+
     /// The scroll that puts an anchor's page point at its viewport point,
     /// keeping the page on the edges `edge_hold` names.
     pub fn scroll_for_anchor(&self, anchor: &Anchor, edge_hold: Option<EdgeHold>) -> Scroll {
