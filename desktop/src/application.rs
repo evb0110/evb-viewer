@@ -339,6 +339,7 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, cx: &mut App) {
     }
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
+    update::set_empty_start(false, cx);
     update::interrupt_install(cx);
     let last = match cx
         .global_mut::<Workspace>()
@@ -628,6 +629,7 @@ pub fn run(
         // quickly and there are no tiles to follow. Resolve that first item
         // before presentation, within the same budget as any stalled batch.
         let (ready, first) = oneshot::channel();
+        let no_file_argument = paths.is_empty();
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
             queue: Queue::default(),
@@ -670,7 +672,7 @@ pub fn run(
             } else {
                 None
             };
-            session::start(options, initial, cx).await;
+            let empty_start = session::start(options, initial, cx).await;
             if !diagnostic
                 && crate::store::drill::fault() == Some("panic-after-start")
                 && cx.update(session::preserve).await
@@ -688,19 +690,36 @@ pub fn run(
             if !paths.is_empty() {
                 cx.update(|cx| submit(paths, cx));
             }
-            while let Some(event) = rx.next().await {
+            let handle_activation = |event, cx: &mut App| {
                 let paths = match event {
                     Activation::Urls(urls) => urls
                         .iter()
                         .map(|item| file_url(item).unwrap_or_default())
                         .collect(),
                     Activation::OverLimit { attempted } => {
-                        cx.update(|cx| report_limit(attempted as usize, cx));
-                        continue;
+                        update::set_empty_start(false, cx);
+                        report_limit(attempted as usize, cx);
+                        return true;
                     }
                     Activation::Reopen => Vec::new(),
                 };
-                cx.update(|cx| submit(paths, cx));
+                let requested = !paths.is_empty();
+                submit(paths, cx);
+                requested
+            };
+            // File associations can arrive before the startup window exists.
+            let mut empty_start = no_file_argument && empty_start;
+            cx.update(|cx| {
+                while let Ok(event) = rx.try_recv() {
+                    empty_start &= !handle_activation(event, cx);
+                }
+                if empty_start {
+                    update::set_empty_start(true, cx);
+                    cx.refresh_windows();
+                }
+            });
+            while let Some(event) = rx.next().await {
+                cx.update(|cx| handle_activation(event, cx));
             }
         })
         .detach();

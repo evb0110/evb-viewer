@@ -1305,7 +1305,12 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
 
 /// Opens the start-up windows: the claimed session, then the first activation into the window in
 /// front. Without a profile (diagnostic runs) only `initial` opens.
-pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx: &mut AsyncApp) {
+pub async fn start(
+    options: Options,
+    initial: Option<Result<Opened, Error>>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let mut empty_start = options.file.is_none() && initial.is_none();
     let store = cx.update(|cx| cx.global::<Session>().store.clone());
     let recovery = cx
         .background_executor()
@@ -1331,6 +1336,16 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
         match task.await {
             Ok((mut restore, checkpoints)) => {
+                empty_start &= restore.claim.unreadable.is_empty()
+                    && restore.claim.documents() == 0
+                    && restore.claim.windows.iter().all(|stored| {
+                        stored.directories.is_empty()
+                            && stored
+                                .workspace
+                                .not_reopened
+                                .as_ref()
+                                .is_none_or(Vec::is_empty)
+                    });
                 if !restore.claim.unreadable.is_empty() {
                     session_restore_issue = true;
                     let count = restore.claim.unreadable.len();
@@ -1359,6 +1374,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
                 });
             }
             Err(error) => {
+                empty_start = false;
                 session_restore_issue = true;
                 eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
                 cx.update(|cx| {
@@ -1522,6 +1538,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         });
     }
     finish_stable_import(cx);
+    empty_start
 }
 
 fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {
