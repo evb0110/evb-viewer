@@ -40,7 +40,6 @@ use std::{path::PathBuf, sync::Arc};
 
 const DEFAULT_CUSTOM_DPI: u32 = 300;
 const INSPECTOR_LABEL_WIDTH: f32 = 196.0;
-const PREVIEW_STAGE_HEIGHT: f32 = 320.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DpiChoice {
@@ -1440,7 +1439,7 @@ impl Viewer {
         &self,
         shell: &Dialog,
         dialog: &OptimizeDialog,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -1528,7 +1527,7 @@ impl Viewer {
             ));
         } else if let State::Ready(candidate, _) = &dialog.state {
             body = body.child(self.render_ready_section(
-                dialog, candidate, &strings, dark, theme, palette, scale, cx,
+                dialog, candidate, &strings, dark, theme, palette, scale, window, cx,
             ));
             let adjust_entity = entity.clone();
             footer_buttons.push(
@@ -1611,7 +1610,7 @@ impl Viewer {
                 );
             }
 
-            // Presets RadioCardGroup (Table variant)
+            // Preset radio cards
             let recommended = dialog.inspected().and_then(|found| found.recommended);
             let preset_cards: Vec<RadioCard<usize>> = PRESETS
                 .iter()
@@ -1658,7 +1657,8 @@ impl Viewer {
                             selected_preset,
                         )
                         .hide_legend(true)
-                        .variant(RadioCardVariant::Table)
+                        .variant(RadioCardVariant::Card)
+                        .compact(true)
                         .disabled(is_running)
                         .on_change(move |index, window, cx| {
                             preset_entity.update(cx, |viewer, cx| {
@@ -1836,7 +1836,6 @@ impl Viewer {
 
         let mut modal = ui::Dialog::new(&shell.focus, strings.text("optimizePdf.title").to_owned())
             .width(tokens::OPTIMIZE_DIALOG_MAX_WIDTH)
-            .scrollbar_gutter(false)
             .close_ring(false)
             .keyboard(false)
             .child(body);
@@ -2306,6 +2305,7 @@ impl Viewer {
         theme: Theme,
         palette: tokens::Palette,
         scale: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let s = |v: f32| px(v * scale);
@@ -2592,10 +2592,9 @@ impl Viewer {
             .full_width(false);
 
             if let Some(preview) = &dialog.preview {
-                inspect_disclosure =
-                    inspect_disclosure.child(self.render_preview_compare(
-                        dialog, preview, strings, theme, palette, scale, cx,
-                    ));
+                inspect_disclosure = inspect_disclosure.child(self.render_preview_compare(
+                    dialog, preview, strings, theme, palette, scale, window, cx,
+                ));
             }
             ready = ready.child(inspect_disclosure);
         }
@@ -2612,6 +2611,7 @@ impl Viewer {
         theme: Theme,
         palette: tokens::Palette,
         scale: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let s = |v: f32| px(v * scale);
@@ -2790,7 +2790,8 @@ impl Viewer {
             .child(page_control)
             .child(controls_row);
 
-        // Fixed-height stage so Loading / Ready / Unavailable / Zoom never shift dialog height.
+        // Keep the stage stable across preview states and zoom modes.
+        let stage_height = (window.viewport_size().height * 0.45).clamp(s(192.), s(448.));
         let panes: Vec<PreviewSide> = match preview.layout {
             PreviewLayout::SideBySide => vec![PreviewSide::Before, PreviewSide::After],
             PreviewLayout::BeforeAfter => vec![preview.side],
@@ -2803,13 +2804,11 @@ impl Viewer {
             .flex()
             .w_full()
             .min_w_0()
-            .h(px(PREVIEW_STAGE_HEIGHT * scale))
+            .h(stage_height)
             .p(s(tokens::SPACE_9XL))
             .gap(s(tokens::SPACE_9XL))
             .rounded(s(tokens::CONTROL_RADIUS))
-            .bg(rgba(palette.bg_muted))
-            .border_1()
-            .border_color(theme.border);
+            .bg(rgba(palette.bg_muted));
 
         for (pane_ix, pane) in panes.into_iter().enumerate() {
             let mut figure = div()
@@ -3592,7 +3591,10 @@ mod tests {
             header_open.size.width, header_closed.size.width,
             "dialog width must never jump when Inspect sample preview opens"
         );
-        assert_eq!(stage_loading.size.height, px(PREVIEW_STAGE_HEIGHT));
+        assert!(
+            (stage_loading.size.height - px(768. * 0.45)).abs() < px(1.),
+            "preview stage should fit 45% of the window: {stage_loading:?}"
+        );
 
         // Switching preview status to Unavailable keeps the exact same stage height and dialog width.
         cx.update(|_, cx| {
