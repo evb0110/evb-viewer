@@ -133,8 +133,8 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
 enum Drag {
     /// Pointer offset from the top of the scrollbar thumb.
     Thumb(f64),
-    /// The hand tool moves the pages with the pointer (A04).
-    Pan(gpui::Point<Pixels>),
+    /// The hand tool or middle mouse button moves the pages with the pointer (A04).
+    Pan(gpui::Point<Pixels>, MouseButton),
     /// Zoom to the dragged area (#2510), from where it started.
     Area(gpui::Point<Pixels>, gpui::Point<Pixels>),
 }
@@ -2145,6 +2145,14 @@ impl Viewer {
             cx.notify();
             return;
         }
+        if let Some(Drag::Pan(_, button)) = self.drag
+            && event.button == button
+        {
+            self.drag = None;
+            self.thumb_drag_tail = Some(Instant::now());
+            cx.notify();
+            return;
+        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -2162,7 +2170,7 @@ impl Viewer {
             if let Drag::Thumb(grab) = drag {
                 self.thumb_drag_tail = Some(Instant::now());
                 self.drag_thumb(event.position.y, grab);
-            } else if let Drag::Pan(_) = drag {
+            } else if let Drag::Pan(..) = drag {
                 self.thumb_drag_tail = Some(Instant::now());
             } else if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
@@ -2437,7 +2445,7 @@ impl Viewer {
             }
         }
         let motion = self.motion();
-        let thumb_drag = matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)));
+        let thumb_drag = matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(..)));
         let thumb_tail = self
             .thumb_drag_tail
             .is_some_and(|t| t.elapsed() < Duration::from_millis(200));
@@ -3314,7 +3322,7 @@ impl Viewer {
     }
 
     fn fast_motion(&self) -> bool {
-        matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(_)))
+        matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(..)))
             || self
                 .thumb_drag_tail
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
@@ -4000,13 +4008,13 @@ impl Render for Viewer {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .when(self.hand, |area| {
-                area.cursor(if matches!(self.drag, Some(Drag::Pan(_))) {
-                    gpui::CursorStyle::ClosedHand
-                } else {
-                    gpui::CursorStyle::OpenHand
-                })
+            .when(matches!(self.drag, Some(Drag::Pan(..))), |area| {
+                area.cursor(gpui::CursorStyle::ClosedHand)
             })
+            .when(
+                self.hand && !matches!(self.drag, Some(Drag::Pan(..))),
+                |area| area.cursor(gpui::CursorStyle::OpenHand),
+            )
             .when(
                 self.capture.active()
                     || self.area_armed

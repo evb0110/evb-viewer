@@ -187,6 +187,21 @@ impl Viewer {
                     .and_then(|doc| doc.text.target_at(event.position))
                     .filter(|target| !matches!(target, LinkTarget::External(_)))
                     .map(|target| (target, event.button, event.position));
+                if event.button == MouseButton::Middle {
+                    if !window.default_prevented()
+                        && viewer.document.is_some()
+                        && !viewer.capture.active()
+                        && viewer.drag.is_none()
+                    {
+                        window.prevent_default();
+                        window.focus(&viewer.focus, cx);
+                        viewer.wheel.fence();
+                        viewer.input("pan-start", json!({"middle": true}));
+                        viewer.drag = Some(Drag::Pan(event.position, MouseButton::Middle));
+                        cx.notify();
+                    }
+                    return;
+                }
                 if event.button != MouseButton::Left {
                     if event.button == MouseButton::Right {
                         window.prevent_default();
@@ -241,7 +256,7 @@ impl Viewer {
                 } else if viewer.hand {
                     viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
-                    viewer.drag = Some(Drag::Pan(event.position));
+                    viewer.drag = Some(Drag::Pan(event.position, MouseButton::Left));
                 } else if !select && viewer.sketch_from(event.position) {
                     viewer.input("sketch-start", json!({}));
                 } else if !select && viewer.stroke_from(event.position) {
@@ -281,6 +296,22 @@ impl Viewer {
                     }
                     return;
                 }
+                // Middle-button pan runs independently of left-button annotation tools.
+                if let Some(Drag::Pan(last, MouseButton::Middle)) = viewer.drag {
+                    if event.pressed_button == Some(MouseButton::Middle) {
+                        let delta = event.position - last;
+                        viewer.scroll_by(
+                            -f64::from(f32::from(delta.x)),
+                            -f64::from(f32::from(delta.y)),
+                        );
+                        viewer.drag = Some(Drag::Pan(event.position, MouseButton::Middle));
+                    } else {
+                        viewer.drag = None;
+                        viewer.thumb_drag_tail = Some(Instant::now());
+                    }
+                    cx.notify();
+                    return;
+                }
                 // When capture ended just before mouse-up, the first move
                 // without the button is our release. A later up is a no-op.
                 let editing = if event.dragging() {
@@ -300,13 +331,18 @@ impl Viewer {
                         viewer.drag_thumb(event.position.y, grab);
                         cx.notify();
                     }
-                    Some(Drag::Pan(last)) if event.dragging() => {
-                        let delta = event.position - last;
-                        viewer.scroll_by(
-                            -f64::from(f32::from(delta.x)),
-                            -f64::from(f32::from(delta.y)),
-                        );
-                        viewer.drag = Some(Drag::Pan(event.position));
+                    Some(Drag::Pan(last, button)) => {
+                        if event.pressed_button == Some(button) {
+                            let delta = event.position - last;
+                            viewer.scroll_by(
+                                -f64::from(f32::from(delta.x)),
+                                -f64::from(f32::from(delta.y)),
+                            );
+                            viewer.drag = Some(Drag::Pan(event.position, button));
+                        } else {
+                            viewer.drag = None;
+                            viewer.thumb_drag_tail = Some(Instant::now());
+                        }
                         cx.notify();
                     }
                     Some(Drag::Area(start, _)) => {
@@ -804,6 +840,101 @@ mod pointer_tests {
                 "😀"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn middle_button_drag_pans_in_select_and_annotation_modes_without_opening_links(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::editor::Tool;
+
+        let (dir, view, cx) = editable_tab("middle-button-pan", cx);
+        let [start, _] = mount(&view, cx, true);
+        cx.run_until_parked();
+
+        // Zoom in so both horizontal and vertical axes have scroll headroom.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom_to(super::super::Zoom::Manual(8.0), (0.0, 0.0));
+                viewer.scroll_by(40.0, 40.0);
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _events = cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.subscribe(&view, move |_, event: &super::super::TabEvent, _| {
+                if let super::super::TabEvent::OpenView { view, .. } = event {
+                    opened.borrow_mut().push(view.page());
+                }
+            })
+        });
+
+        let before = cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.hand, "starts in Select mode, not Hand mode");
+            viewer.scroll
+        });
+        let dragged = point(start.x - px(24.), start.y - px(32.));
+
+        // Middle-drag starting on the link (> 8 px) pans both axes and does NOT open a tab.
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        assert!(cx.read(|cx| matches!(
+            view.read(cx).drag,
+            Some(super::super::Drag::Pan(_, MouseButton::Middle))
+        )));
+        cx.simulate_mouse_move(dragged, MouseButton::Middle, Modifiers::none());
+        let after_select_pan = cx.read(|cx| view.read(cx).scroll);
+        assert!(
+            after_select_pan.left > before.left + 15.0 && after_select_pan.top > before.top + 20.0,
+            "middle-drag in Select mode must pan both axes: before={before:?} after={after_select_pan:?}"
+        );
+        cx.simulate_mouse_up(dragged, MouseButton::Middle, Modifiers::none());
+        assert!(cx.read(|cx| view.read(cx).drag.is_none()));
+        assert!(cx.read(|cx| !view.read(cx).hand));
+        assert!(
+            opened.borrow().is_empty(),
+            "middle-drag > 8 px on a link must pan instead of opening a new tab"
+        );
+
+        // Mouse move after release must not keep scrolling.
+        cx.simulate_mouse_move(
+            point(dragged.x - px(30.), dragged.y - px(30.)),
+            None,
+            Modifiers::none(),
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).scroll), after_select_pan);
+
+        // Middle-drag also pans while an annotation tool (Draw) is armed with a mouse,
+        // without drawing a stroke or disarming the tool.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.tool = Some(Tool::Draw);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let before_draw_pan = cx.read(|cx| view.read(cx).scroll);
+        let draw_drag = point(start.x + px(15.), start.y + px(20.));
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_move(draw_drag, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(draw_drag, MouseButton::Middle, Modifiers::none());
+        let after_draw_pan = cx.read(|cx| view.read(cx).scroll);
+        assert!(
+            after_draw_pan.top < before_draw_pan.top - 10.0,
+            "middle-drag while Draw is armed must pan: before={before_draw_pan:?} after={after_draw_pan:?}"
+        );
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+            assert!(viewer.editor.stroke.is_none());
+        });
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

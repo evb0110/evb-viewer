@@ -428,6 +428,7 @@ impl Viewer {
             .border_1()
             .border_color(note_theme.border)
             .when(!moving, |s| s.occlude())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(field_slot)
             .when_some(note_notice, |el, message| {
