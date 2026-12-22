@@ -737,8 +737,11 @@ pub(crate) fn present_in(
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     let from_disk = handle.is_some_and(|handle| {
         handle
-            .read(cx)
-            .is_ok_and(|workspace| workspace.dirty_split(opened.grant(), cx))
+            .update(cx, |workspace, _, cx| {
+                workspace.clear_open_failure(&opened.grant().path, cx);
+                workspace.dirty_split(opened.grant(), cx)
+            })
+            .unwrap_or(false)
     });
     if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
         let shown = handle
@@ -857,7 +860,7 @@ pub(crate) fn open_image_in(
                     cx,
                 );
                 let document = super::document::recovered(name, edits, Default::default(), cx);
-                open_shared_in(document, target, cx);
+                open_shared_in(document, &path, target, cx);
             }
             Err(error) => {
                 log(json!({"event": "open-failed", "error": error.code}), cx);
@@ -872,6 +875,7 @@ pub(crate) fn open_image_in(
 /// A document the application made opens in a new tab of the target pane (or front window), else in a new window.
 fn open_shared_in(
     document: Entity<SharedDocument>,
+    source: &Path,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
@@ -879,6 +883,7 @@ fn open_shared_in(
     match handle {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.clear_open_failure(source, cx);
                 workspace.open_shared(document, target_pane.as_deref(), window, cx);
                 window.activate_window();
             });

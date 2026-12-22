@@ -3115,7 +3115,14 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
     handle
         .update(&mut view, |w, window, cx| {
             let path = root.join(&long);
-            w.open_prepared(path, false, None, window, cx)
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+            w.open_document(opened, false, false, None, window, cx);
         })
         .unwrap();
     for _ in 0..3 {
@@ -3146,13 +3153,134 @@ fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppCont
         view.run_until_parked();
         let (tabs, error) = handle
             .update(&mut view, |w, _, cx| {
-                let tabs = w.agent_tabs().1;
-                (tabs.len(), tabs[0].3.read(cx).error_for_test())
+                let toasts = w.toasts();
+                let host = toasts.read(cx);
+                let error = host.ids().iter().any(|id| {
+                    host.item_for_test(id).is_some_and(|item| {
+                        item.details
+                            .as_ref()
+                            .is_some_and(|details| details.as_ref() == path.to_string_lossy())
+                    })
+                });
+                (w.agent_tabs().1.len(), error)
             })
             .unwrap();
         assert_eq!(tabs, 1, "{path:?} must not leave a tab");
-        assert!(error.is_some(), "{path:?} reports where the user is");
+        assert!(error, "{path:?} reports where the user is");
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let mut options = test_session(cx);
+        options.file = Some(root.path().join("missing.pdf"));
+        let error = crate::engine::Error::new("not-found", "Missing fixture");
+        window::open(options, vec![Seed::opened(Err(error))], None, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let workspace = workspaces(cx)[0].read(cx).unwrap();
+        let toasts = workspace.toasts();
+        let host = toasts.read(cx);
+        assert_eq!(host.dismissible_count(), 1);
+        let item = host.item_for_test(&host.ids()[0]).unwrap();
+        assert!(item.description.as_ref().unwrap().contains("missing.pdf"));
+        let tabs = workspace.agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let viewer = tabs[0].3.read(cx);
+        assert!(viewer.settled());
+        assert!(viewer.title(cx).is_empty());
+        assert!(viewer.file(cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) = window_of("open-failure-messages", &[], cx);
+    cx.executor().allow_parking();
+    let first = root.join("first.pdf");
+    let second = root.join("second.pdf");
+    let good = root.join("good.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let seed_pdf = |path: &std::path::Path, cx: &mut App| {
+        std::fs::write(path, b"%PDF-1.4\n").unwrap();
+        cx.global::<Session>()
+            .readers
+            .inert_pdf(path.to_owned(), page)
+    };
+    let good_reader = view.update(|_, cx| seed_pdf(&good, cx));
+    let wait_for_open = |view: &mut gpui::VisualTestContext| {
+        // The probe runs on its own thread.
+        for _ in 0..500 {
+            view.run_until_parked();
+            if view.update(|_, cx| crate::application::pending(cx)) == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("open results were never presented");
+    };
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    view.update(|_, cx| {
+        crate::application::present_for_test(cx);
+        crate::application::submit(vec![first.clone(), second.clone()], cx);
+    });
+    wait_for_open(&mut view);
+    let retry = view.update(|_, cx| {
+        let host = toasts.read(cx);
+        assert_eq!(host.dismissible_count(), 2);
+        let ids = host.ids();
+        for (id, name) in ids.iter().zip(["first.pdf", "second.pdf"]) {
+            let item = host.item_for_test(id).unwrap();
+            assert_eq!(item.title.as_ref(), "Failed to open file");
+            assert!(item.description.as_ref().unwrap().contains(name));
+            assert!(item.details.is_some());
+        }
+        host.item_for_test(&ids[0]).unwrap().actions[0]
+            .on_click
+            .clone()
+    });
+
+    // A repeat failure updates its card. A good file reuses the only tab.
+    view.update(|_, cx| crate::application::submit(vec![second.clone(), good.clone()], cx));
+    wait_for_open(&mut view);
+    cx.read(|cx| {
+        assert_eq!(toasts.read(cx).dismissible_count(), 2);
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].3.read(cx).opened_ok());
+    });
+
+    // Make only the first file readable, then use its original Retry action.
+    let first_reader = view.update(|window, cx| {
+        let reader = seed_pdf(&first, cx);
+        retry(window, cx);
+        reader
+    });
+    wait_for_open(&mut view);
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert_eq!(host.dismissible_count(), 1);
+        let ids = host.ids();
+        let item = host.item_for_test(&ids[0]).unwrap();
+        assert!(item.description.as_ref().unwrap().contains("second.pdf"));
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 2);
+    });
+    view.update(|window, cx| {
+        toasts.update(cx, |host, cx| assert_eq!(host.dismiss_all(window, cx), 1));
+        assert!(toasts.read(cx).is_empty());
+    });
+    drop((good_reader, first_reader));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3207,15 +3335,20 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
         let path = root.join("locked.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         crate::workspace::session::open_prepared(path, true, cx);
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 5, "a prepared open starts in a separate tab");
+        assert!(tabs.iter().any(|tab| tab.0 == &start));
     });
     view.run_until_parked();
-    let panes: Vec<String> = handle
-        .update(&mut view, |w, _, _| {
-            w.agent_tabs().1.iter().map(|tab| tab.1.clone()).collect()
+    handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert_eq!(tabs.len(), 4, "a failed prepared open leaves no tab");
+            assert!(tabs.iter().any(|tab| tab.0 == &start));
+            assert!(tabs.iter().all(|tab| tab.1 == tabs[0].1));
+            assert_eq!(w.toasts().read(cx).dismissible_count(), 1);
         })
         .unwrap();
-    assert_eq!(panes.len(), 5);
-    assert!(panes.iter().all(|pane| *pane == panes[0]));
     std::fs::remove_dir_all(root).unwrap();
 }
 

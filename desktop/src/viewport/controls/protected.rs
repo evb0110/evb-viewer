@@ -144,7 +144,7 @@ impl Viewer {
         if store.is_none() {
             // Without a profile there is no store to hold the working copy.
             self.status = Status::Empty;
-            self.open_error("errors.file.open", Some(path.to_owned()), cx);
+            self.report_open_failure("errors.file.open", Some(path.to_owned()), cx);
             self.open_failed(cx);
         }
         store
@@ -307,7 +307,7 @@ impl Viewer {
 
     fn fail_prepared(&mut self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
         self.status = Status::Empty;
-        self.open_error(key, Some(path), cx);
+        self.report_open_failure(key, Some(path), cx);
         self.open_failed(cx);
     }
 
@@ -856,9 +856,18 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
     cx: &mut gpui::TestAppContext,
 ) {
     let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("open-refusals", cx);
-    view.update(cx, |viewer, cx| {
+    let failures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let failures = failures.clone();
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if let TabEvent::FileOpenFailed { key, path } = event {
+                failures.borrow_mut().push((*key, path.clone()));
+            }
+        })
+    });
+    let expected = view.update(cx, |viewer, cx| {
         viewer.close(cx);
-        for (name, code, expected) in [
+        [
             ("missing.pdf", "not-found", "errors.file.openNotFound"),
             (
                 "locked.pdf",
@@ -892,7 +901,8 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
                 "errors.file.djvuRasterLimit",
             ),
             ("missing-engine.pdf", "io", "errors.file.open"),
-        ] {
+        ]
+        .map(|(name, code, key)| {
             let path = dir.join(name);
             viewer.options.file = Some(path.clone());
             viewer.opened(
@@ -900,13 +910,11 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
                 Err(Error::new(code, "raw engine detail")),
                 cx,
             );
-            assert_eq!(
-                viewer.controls.error,
-                Some((expected, Some(path))),
-                "{code}"
-            );
-        }
+            (key, path)
+        })
     });
+    cx.run_until_parked();
+    assert_eq!(failures.borrow().as_slice(), expected);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

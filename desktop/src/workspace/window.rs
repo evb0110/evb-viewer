@@ -52,7 +52,7 @@ use gpui::{
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
@@ -62,6 +62,10 @@ pub type AgentTabs<'a> = (
     Option<&'a String>,
     Vec<(&'a String, &'a String, bool, &'a Entity<Viewer>)>,
 );
+
+fn open_failure_id(path: &Path) -> String {
+    format!("open-failure-{path:?}")
+}
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
@@ -1800,9 +1804,79 @@ impl WorkspaceWindow {
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if let Some((_, viewer)) = self.pane_viewer(pane) {
-            viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+        match path {
+            Some(path) if !key.starts_with("errors.recent.") => {
+                self.report_open_failure(key, path, cx);
+            }
+            path => {
+                if let Some((_, viewer)) = self.pane_viewer(pane) {
+                    viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+                }
+            }
         }
+    }
+
+    fn report_open_failure(&self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("errors.file.open");
+        let reason = strings.text(if key == "errors.file.open" {
+            "errors.file.openDescription"
+        } else {
+            key
+        });
+        let name = format!(
+            "\u{2068}{}\u{2069}",
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+        );
+        let description = if reason.contains("{name}") {
+            reason.replace("{name}", &name)
+        } else {
+            format!("{name}: {reason}")
+        };
+        let details = path.display().to_string();
+        let copy = format!("{title}\n{description}\n{details}");
+        let mut item = ui::ToastItem::new(
+            open_failure_id(&path),
+            ui::ToastTone::Error,
+            title.to_owned(),
+        )
+        .description(description)
+        .details(details)
+        .copy_text(copy)
+        .lifetime(ui::ToastLifetime::QueuedFailure);
+        if path.is_absolute() {
+            let workspace = cx.weak_entity();
+            item = item.action(
+                ui::ToastAction::new(
+                    "retry-open",
+                    strings.text("common.retry").to_owned(),
+                    move |window, cx| {
+                        if let Some(handle) = WorkspaceHandle::of(window.window_handle())
+                            && let Ok(pane) = workspace
+                                .read_with(cx, |workspace, _| workspace.model.active_pane.clone())
+                        {
+                            crate::application::submit_in_pane(
+                                vec![path.clone()],
+                                crate::application::OpenTarget {
+                                    window: handle,
+                                    pane,
+                                },
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .primary(),
+            );
+        }
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    pub(super) fn clear_open_failure(&self, path: &Path, cx: &mut Context<Self>) {
+        self.toasts
+            .update(cx, |host, cx| host.remove(&open_failure_id(path), cx));
     }
 
     pub fn dirty_split(&self, grant: &crate::application::grant::Grant, cx: &App) -> bool {
@@ -1898,6 +1972,7 @@ impl WorkspaceWindow {
         let Some(tab) = tab else {
             return false;
         };
+        self.clear_open_failure(path, cx);
         self.activate(&tab, window, cx);
         window.activate_window();
         true
@@ -1914,7 +1989,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).vacant()
+            && viewer.read(cx).can_reuse_for_open()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
             self.activate(&tab, window, cx);
@@ -1963,7 +2038,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).vacant()
+            && viewer.read(cx).can_reuse_for_open()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
             self.activate(&tab, window, cx);
@@ -2036,6 +2111,19 @@ impl WorkspaceWindow {
                 }
                 self.reconcile_tab_lifecycle(cx);
             }
+            TabEvent::FileOpenFailed { key, path } => {
+                self.report_open_failure(key, path.clone(), cx);
+                if !self.restoring.contains(tab)
+                    && !self.moving(tab)
+                    && self.tabs.get(tab).is_some_and(|viewer| {
+                        let viewer = viewer.read(cx);
+                        viewer.can_reuse_for_open() && !viewer.unsaved(cx)
+                    })
+                {
+                    self.remove_tab(tab, window, cx);
+                }
+            }
+            TabEvent::FileOpened(path) => self.clear_open_failure(path, cx),
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::Chosen(index) => {
                 let surface = self.tabs.get(tab).map(Entity::entity_id);

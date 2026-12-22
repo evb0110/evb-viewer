@@ -69,6 +69,8 @@ pub enum ToastLifetime {
     Default,
     /// 10 s for failures.
     Failure,
+    /// Waits for a visible slot before its failure countdown begins.
+    QueuedFailure,
     /// 8 s for a saved file.
     SavedFile,
     /// Stays until explicitly dismissed or removed.
@@ -79,7 +81,7 @@ impl ToastLifetime {
     pub fn duration(self) -> Option<Duration> {
         match self {
             Self::Default => Some(DEFAULT_LIFETIME),
-            Self::Failure => Some(FAILURE_LIFETIME),
+            Self::Failure | Self::QueuedFailure => Some(FAILURE_LIFETIME),
             Self::SavedFile => Some(SAVED_FILE_LIFETIME),
             Self::Persistent => None,
         }
@@ -252,6 +254,15 @@ struct Entry {
     copied: bool,
 }
 
+impl Entry {
+    fn trimmable(&self) -> bool {
+        matches!(
+            self.item.lifetime,
+            ToastLifetime::Default | ToastLifetime::Failure | ToastLifetime::SavedFile
+        )
+    }
+}
+
 /// Per-window toast stack host.
 pub struct ToastHost {
     labels: ToastLabels,
@@ -399,7 +410,6 @@ impl ToastHost {
     }
 
     /// Programmatically remove a toast by `id` without invoking `on_dismiss`.
-    #[cfg(test)]
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.item.id.as_ref() != id);
@@ -490,18 +500,32 @@ impl ToastHost {
         cx.notify();
     }
 
+    fn queued_visibility(&self) -> impl FnMut(&Entry) -> bool + use<> {
+        let mut slots = MAX_TRANSIENT_CARDS.saturating_sub(
+            self.entries
+                .iter()
+                .filter(|entry| entry.trimmable())
+                .count(),
+        );
+        move |entry| {
+            if entry.item.lifetime != ToastLifetime::QueuedFailure {
+                return true;
+            }
+            let visible = slots > 0;
+            slots = slots.saturating_sub(1);
+            visible
+        }
+    }
+
     fn trim_transient(&mut self) {
-        let transient_count = self
+        let count = self
             .entries
             .iter()
-            .filter(|entry| entry.item.lifetime != ToastLifetime::Persistent)
+            .filter(|entry| entry.trimmable())
             .count();
-        if transient_count <= MAX_TRANSIENT_CARDS {
-            return;
-        }
-        let mut excess = transient_count - MAX_TRANSIENT_CARDS;
+        let mut excess = count.saturating_sub(MAX_TRANSIENT_CARDS);
         self.entries.retain(|entry| {
-            if excess > 0 && entry.item.lifetime != ToastLifetime::Persistent {
+            if excess > 0 && entry.trimmable() {
                 excess -= 1;
                 false
             } else {
@@ -515,7 +539,12 @@ impl ToastHost {
     }
 
     fn paused(&self) -> bool {
-        self.hovered || self.entries.iter().any(|entry| entry.expanded)
+        let mut visible = self.queued_visibility();
+        self.hovered
+            || self
+                .entries
+                .iter()
+                .any(|entry| visible(entry) && entry.expanded)
     }
 
     fn ensure_clock(&mut self, cx: &mut Context<Self>) {
@@ -556,8 +585,11 @@ impl ToastHost {
         let mut expired_callbacks = Vec::new();
         let mut changed = false;
         let mut kept = Vec::with_capacity(self.entries.len());
+        let mut visible = self.queued_visibility();
         for mut entry in self.entries.drain(..) {
-            if let Some(remaining) = entry.remaining {
+            if visible(&entry)
+                && let Some(remaining) = entry.remaining
+            {
                 if remaining <= elapsed {
                     changed = true;
                     if let Some(group) = entry.group {
@@ -708,9 +740,11 @@ impl Render for ToastHost {
         let labels = self.labels.clone();
         let show_dismiss_all = self.dismissible_count() >= 2;
 
+        let mut visible = self.queued_visibility();
         let cards: Vec<AnyElement> = self
             .entries
             .iter()
+            .filter(|entry| visible(entry))
             .map(|entry| {
                 let item = &entry.item;
                 let id = item.id.clone();
@@ -1207,6 +1241,33 @@ mod tests {
                 host.contains("recovery"),
                 "persistent stays until dismissed"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn queued_failures_keep_their_full_lifetime_until_shown(cx: &mut TestAppContext) {
+        let (toasts, visual) = setup(cx);
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                for index in 0..20 {
+                    host.push(
+                        ToastItem::new(index.to_string(), ToastTone::Error, "Open failed")
+                            .lifetime(ToastLifetime::QueuedFailure),
+                        cx,
+                    );
+                }
+                assert_eq!(host.dismissible_count(), 20);
+            });
+        });
+        visual.run_until_parked();
+        visual.background_executor.advance_clock(FAILURE_LIFETIME);
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            toasts.update(cx, |host, cx| {
+                assert_eq!(host.dismissible_count(), 15);
+                assert_eq!(host.remaining("5"), Some(FAILURE_LIFETIME));
+                assert_eq!(host.dismiss_all(window, cx), 15);
+            });
         });
     }
 

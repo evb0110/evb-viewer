@@ -493,6 +493,10 @@ impl Viewer {
             && self.controls.task_manager_page.is_none()
     }
 
+    pub(crate) fn can_reuse_for_open(&self) -> bool {
+        self.vacant() && !matches!(self.status, Status::Opening)
+    }
+
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.copy_notice = None;
@@ -606,11 +610,6 @@ impl Viewer {
                 }));
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn error_for_test(&self) -> Option<&'static str> {
-        self.controls.error.as_ref().map(|error| error.0)
     }
 
     pub(crate) fn open_error(
