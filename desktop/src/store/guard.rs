@@ -66,6 +66,14 @@ pub(super) fn installed_state(env: &Environment) -> Option<PathBuf> {
     roots(env).1.filter(|path| path.is_absolute())
 }
 
+/// The shipping Stable Electron profile directory on this system, when resolvable.
+pub fn stable_user_data(env: &Environment) -> Option<PathBuf> {
+    roots(env)
+        .0
+        .filter(|path| path.is_absolute())
+        .map(|dir| dir.join(USER_DATA_NAMES[0]))
+}
+
 /// Every folder an installed EVB Viewer may hold live state in, on this system.
 pub fn live_roots(env: &Environment) -> Vec<PathBuf> {
     let var = |key: &str| (env.var)(key).map(PathBuf::from);

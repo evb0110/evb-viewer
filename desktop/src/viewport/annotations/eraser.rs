@@ -67,13 +67,7 @@ impl Placed {
         entity: &Entity,
         mut test: impl FnMut(Position, Position) -> bool,
     ) -> bool {
-        let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
-        let closed = matches!(tool, "rectangle" | "circle")
-            || entity
-                .fields
-                .get("pdfSubtype")
-                .and_then(serde_json::Value::as_str)
-                == Some("Polygon");
+        let closed = super::shape_is_closed(entity);
         self.shape_paths(entity)
             .iter()
             .any(|path| match path.as_slice() {

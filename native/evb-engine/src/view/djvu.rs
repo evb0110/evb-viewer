@@ -5,15 +5,16 @@
 //! and target size.
 use super::Document;
 use crate::{
-    djvu_read::{DjvuReadTask, DjvuRenderMode, DjvuSource},
+    djvu_read::{component_inputs, ComponentInputs, DjvuReadTask, DjvuRenderMode, DjvuSource},
     Result,
 };
 use evb_djvu::{Mode, Rectangle, TileCache, TileKey};
 use evb_native_support::{job, NativeError, NativeErrorCode};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{self, Read, Seek, SeekFrom, Write},
     time::SystemTime,
 };
@@ -99,70 +100,116 @@ pub(super) struct Tile {
     pub(super) counters: Counters,
 }
 
-/// The file behind one authorized component, as it was at `open`.
+/// What a component's file was at `open`: length, modification time and, on
+/// Unix, its identity, so a replacement that preserves both is still refused.
+#[derive(PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+impl Stamp {
+    fn of(metadata: &Metadata) -> Option<Self> {
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            file: {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.dev(), metadata.ino())
+            },
+        })
+    }
+}
+
+/// One authorized component. `stamp` is `None` if it was unreadable at `open`.
 struct Component {
     name: String,
     path: String,
-    file: Option<(File, u64, SystemTime)>,
+    stamp: Option<Stamp>,
 }
 
 impl Component {
-    /// The component's open handle, refused when the file went missing, was
+    /// The component's stamp, refused when the file went missing, was
     /// replaced or changed after `open`.
-    fn file(&self) -> io::Result<(&File, u64)> {
-        let Some((file, len, modified)) = &self.file else {
+    fn stamp(&self) -> io::Result<&Stamp> {
+        let Some(stamp) = &self.stamp else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("The DjVu component {} is missing", self.name),
             ));
         };
-        let same = |metadata: fs::Metadata| {
-            metadata.len() == *len && metadata.modified().is_ok_and(|time| time == *modified)
-        };
-        if !same(file.metadata()?) || !fs::metadata(&self.path).is_ok_and(same) {
-            return Err(io::Error::other(format!(
-                "The DjVu component {} changed after the document was opened",
-                self.name
-            )));
+        self.check(fs::metadata(&self.path), stamp)?;
+        Ok(stamp)
+    }
+
+    fn check(&self, metadata: io::Result<Metadata>, stamp: &Stamp) -> io::Result<()> {
+        if metadata.ok().and_then(|m| Stamp::of(&m)).as_ref() == Some(stamp) {
+            return Ok(());
         }
-        Ok((file, *len))
+        Err(io::Error::other(format!(
+            "The DjVu component {} changed after the document was opened",
+            self.name
+        )))
     }
 }
+
+/// The last component read. An indirect book has a file per page, more than a
+/// process may hold open (256 for an app started from the macOS Dock).
+type OpenComponent = RefCell<Option<(usize, File)>>;
 
 /// Input 0 is the document, input `i` the `i`-th authorized component.
 struct Sources<'a> {
     document: &'a Document,
     components: &'a [Component],
+    current: &'a OpenComponent,
 }
 
 impl Sources<'_> {
-    fn input(&self, index: usize) -> io::Result<(&File, u64)> {
-        match index {
-            0 => Ok((&self.document.file, self.document.len)),
-            _ => self
-                .components
-                .get(index - 1)
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                .file(),
-        }
+    fn component(&self, index: usize) -> io::Result<&Component> {
+        self.components
+            .get(index - 1)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
     }
 }
 
 impl job::Host for Sources<'_> {
     fn input_len(&self, index: usize) -> io::Result<u64> {
-        Ok(self.input(index)?.1)
+        match index {
+            0 => Ok(self.document.len),
+            _ => Ok(self.component(index)?.stamp()?.len),
+        }
     }
 
     fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-        let (mut file, len) = self.input(index)?;
+        let len = self.input_len(index)?;
         if offset
             .checked_add(buffer.len() as u64)
             .is_none_or(|end| end > len)
         {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buffer)
+        let mut read = |mut file: &File| {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(buffer)
+        };
+        if index == 0 {
+            return read(&self.document.file);
+        }
+        let mut current = self.current.borrow_mut();
+        if let Some((open, file)) = current.as_ref() {
+            if *open == index {
+                return read(file);
+            }
+        }
+        current.take();
+        let component = self.component(index)?;
+        let file = File::open(&component.path)?;
+        // The path may have been replaced since `input_len` looked at it.
+        component.check(file.metadata(), component.stamp()?)?;
+        read(&current.insert((index, file)).1)
     }
 
     fn create(&self, _: &str) -> io::Result<Box<dyn Write + '_>> {
@@ -195,7 +242,8 @@ impl job::Host for Sources<'_> {
 
 pub(super) struct Session {
     components: Vec<Component>,
-    names: Vec<String>,
+    current: OpenComponent,
+    inputs: ComponentInputs,
     source: DjvuSource,
     tiles: TileCache,
     epoch: u64,
@@ -277,25 +325,24 @@ impl Session {
         let components = grants
             .into_iter()
             .map(|ComponentGrant { name, path }| {
-                let file = File::open(&path).ok().and_then(|file| {
-                    let metadata = file.metadata().ok()?;
-                    Some((file, metadata.len(), metadata.modified().ok()?))
-                });
-                Component { name, path, file }
+                let stamp = File::open(&path)
+                    .and_then(|file| file.metadata())
+                    .ok()
+                    .and_then(|metadata| Stamp::of(&metadata));
+                Component { name, path, stamp }
             })
             .collect::<Vec<_>>();
-        let names = components
-            .iter()
-            .map(|component| component.name.clone())
-            .collect::<Vec<_>>();
+        let inputs = component_inputs(components.iter().map(|component| component.name.as_str()));
+        let current = OpenComponent::default();
         let sources = Sources {
             document,
             components: &components,
+            current: &current,
         };
         let mut source = DjvuSource::open(&sources)?;
         let pages = (1..=source.page_count())
             .map(|page| {
-                let size = source.page_size(&sources, &names, page).ok()?;
+                let size = source.page_size(&sources, &inputs, page).ok()?;
                 Some(PageSize {
                     width: size.width,
                     height: size.height,
@@ -312,7 +359,8 @@ impl Session {
         };
         let session = Self {
             components,
-            names,
+            current,
+            inputs,
             source,
             tiles: TileCache::new(TILE_BUDGET),
             epoch,
@@ -362,10 +410,11 @@ impl Session {
         let sources = Sources {
             document,
             components: &self.components,
+            current: &self.current,
         };
-        let (source, names) = (&mut self.source, &self.names);
+        let (source, inputs) = (&mut self.source, &self.inputs);
         let tile = self.tiles.tile(key, request.rotation, rect, || {
-            source.page(&sources, names, key.page)
+            source.page(&sources, inputs, key.page)
         })?;
         let reply = Tile {
             x,
@@ -389,13 +438,15 @@ impl Session {
         let sources = Sources {
             document,
             components: &self.components,
+            current: &self.current,
         };
-        let report = self.source.answer(&sources, &self.names, task)?;
+        let report = self.source.answer(&sources, &self.inputs, task)?;
         Ok(serde_json::to_string(&report)?)
     }
 
     pub(super) fn release(&mut self) {
         self.tiles.release();
         self.source.clear();
+        self.current.take();
     }
 }

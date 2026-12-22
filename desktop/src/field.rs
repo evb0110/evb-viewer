@@ -617,7 +617,24 @@ impl Field {
     /// Hand one immutable draft to the worker. The engine decides whether
     /// the PDF appearance supports its glyphs, independently of UI fallback.
     pub fn begin_commit(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        if self.mode != Mode::Draft || self.composition.is_some() || self.text.trim().is_empty() {
+        self.begin_commit_with_empty(false, cx)
+    }
+
+    /// Commits a draft that is permitted to save empty text (clearing an
+    /// existing sticky note's or markup comment's contents while keeping it).
+    pub fn begin_commit_allow_empty(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.begin_commit_with_empty(true, cx)
+    }
+
+    fn begin_commit_with_empty(
+        &mut self,
+        allow_empty: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.mode != Mode::Draft
+            || self.composition.is_some()
+            || (!allow_empty && self.text.trim().is_empty())
+        {
             return None;
         }
         self.mode = Mode::Pending;
@@ -885,9 +902,11 @@ impl Field {
     }
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
         self.horizontal(false, true, window, cx);
+        self.write_primary(cx);
     }
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
         self.horizontal(true, true, window, cx);
+        self.write_primary(cx);
     }
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
         self.vertical(false, false, window, cx);
@@ -897,9 +916,11 @@ impl Field {
     }
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
         self.vertical(false, true, window, cx);
+        self.write_primary(cx);
     }
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
         self.vertical(true, true, window, cx);
+        self.write_primary(cx);
     }
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
         self.line_edge(false, false, window, cx);
@@ -909,13 +930,16 @@ impl Field {
     }
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
         self.line_edge(false, true, window, cx);
+        self.write_primary(cx);
     }
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.line_edge(true, true, window, cx);
+        self.write_primary(cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.select_everything(window, cx);
+        self.write_primary(cx);
     }
 
     /// Selects the whole text, as Ctrl+F leaves the search query.
@@ -989,21 +1013,83 @@ impl Field {
         )
     }
 
+    fn sanitize_paste(&self, text: &str) -> String {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if self.is_single_line() {
+            text.replace('\n', " ")
+        } else {
+            text
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_primary(&self, cx: &App) {
+        if self.composition.is_some() {
+            return;
+        }
+        let range = self.selection();
+        if !range.is_empty() {
+            cx.write_to_primary(ClipboardItem::new_string(self.text[range].to_string()));
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn write_primary(&self, _: &App) {}
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let text = if self.is_single_line() {
-                text.replace('\n', " ")
-            } else {
-                text
-            };
+            let text = self.sanitize_paste(&text);
             self.typing = false;
             self.edit(self.selection(), &text, window, cx);
             self.typing = false;
         }
+    }
+
+    /// Focuses the field, moves the caret to `position`, and inserts the Linux
+    /// PRIMARY selection without overwriting an existing selection.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn paste_primary_at(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        if let Some((offset, affinity)) = self.hit(position) {
+            self.goal_x = None;
+            self.set_caret(offset, affinity, false, window, cx);
+        } else {
+            let offset = self.head;
+            self.goal_x = None;
+            self.set_caret(offset, self.affinity, false, window, cx);
+        }
+        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+            let text = self.sanitize_paste(&text);
+            if !text.is_empty() {
+                self.typing = false;
+                let caret = self.head;
+                self.edit(caret..caret, &text, window, cx);
+                self.typing = false;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        cx.stop_propagation();
+        self.paste_primary_at(event.position, window, cx);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -1140,14 +1226,19 @@ impl Field {
                 self.drag = DragMode::Line(range.clone());
                 self.anchor = range.start;
                 self.set_caret(range.end, Affinity::Upstream, true, window, cx);
+                self.write_primary(cx);
             } else if event.click_count == 2 {
                 let range = self.word_range(offset, affinity);
                 self.drag = DragMode::Word(range.clone());
                 self.anchor = range.start;
                 self.set_caret(range.end, Affinity::Upstream, true, window, cx);
+                self.write_primary(cx);
             } else {
                 self.drag = DragMode::Char;
                 self.set_caret(offset, affinity, event.modifiers.shift, window, cx);
+                if event.modifiers.shift {
+                    self.write_primary(cx);
+                }
             }
         }
     }
@@ -1191,8 +1282,11 @@ impl Field {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.drag = DragMode::None;
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag != DragMode::None {
+            self.drag = DragMode::None;
+            self.write_primary(cx);
+        }
     }
 
     fn utf16(&self, offset: usize) -> usize {
@@ -1623,7 +1717,7 @@ impl Render for Field {
             self.ink = colors.text;
         }
         let focused = !self.disabled && self.focus_handle.is_focused(window);
-        div()
+        let el = div()
             .id(id)
             .role(
                 if matches!(
@@ -1676,8 +1770,10 @@ impl Render for Field {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .overflow_hidden()
+            .on_mouse_move(cx.listener(Self::on_mouse_move));
+        #[cfg(target_os = "linux")]
+        let el = el.on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down));
+        el.overflow_hidden()
             .when(self.bare, |el| el.flex_1().min_w_0().w_full())
             .when(!self.bare, |el| {
                 el.flex_none()
@@ -2579,6 +2675,195 @@ mod tests {
             cx.write_to_clipboard(ClipboardItem::new_string(payload.to_owned()));
             note.update(cx, |f, cx| f.paste(&Paste, window, cx));
             assert_eq!(note.read(cx).text(), "alpha\nbeta\ngamma\ndelta");
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn linux_middle_click_pastes_primary_at_click_position_and_stops_propagation(
+        cx: &mut TestAppContext,
+    ) {
+        struct MiddleHost {
+            field: Entity<Field>,
+            outer_middle_clicks: usize,
+        }
+
+        impl Render for MiddleHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(300.))
+                    .h(px(120.))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|host, _, _, _| {
+                            host.outer_middle_clicks += 1;
+                        }),
+                    )
+                    .child(self.field.clone())
+            }
+        }
+
+        // Single-line Search field: middle-click pastes PRIMARY with newlines
+        // flattened to spaces, inserts at the clicked position without
+        // overwriting an existing selection, and does not bubble to outer pan.
+        let (host, visual) = cx.add_window_view(|_, cx| MiddleHost {
+            field: cx.new(|cx| Field::inline_search("hello world", "Search".to_owned(), cx)),
+            outer_middle_clicks: 0,
+        });
+        let field = visual.update(|_, cx| host.read(cx).field.clone());
+        let insert_pos = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            // Select "hello" first to verify middle-click inserts at click
+            // position rather than wiping the selection.
+            field.update(cx, |f, cx| {
+                f.anchor = 0;
+                f.set_caret(5, Affinity::Downstream, true, window, cx);
+            });
+            cx.write_to_primary(ClipboardItem::new_string("dear\nfriend".to_owned()));
+            let f = field.read(cx);
+            let bounds = f.bounds.expect("field painted");
+            let layout = f.layout.as_ref().expect("field laid out");
+            let (line, x) = layout.caret(6, Affinity::Downstream);
+            point(
+                bounds.left() + px(x),
+                bounds.top() + px((line as f32 + 0.5) * f.line_height),
+            )
+        });
+        visual.simulate_mouse_down(insert_pos, MouseButton::Middle, gpui::Modifiers::none());
+        visual.simulate_mouse_up(insert_pos, MouseButton::Middle, gpui::Modifiers::none());
+        visual.update(|_, cx| {
+            assert_eq!(field.read(cx).text(), "hello dear friendworld");
+            assert_eq!(
+                host.read(cx).outer_middle_clicks,
+                0,
+                "middle-click inside text field must not bubble to outer handlers"
+            );
+        });
+
+        // Multiline Note field preserves line breaks from PRIMARY.
+        let (note, visual_note) =
+            cx.add_window_view(|_, cx| Field::note("top ", "Note".to_owned(), cx));
+        let note_pos = visual_note.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            cx.write_to_primary(ClipboardItem::new_string("line1\r\nline2".to_owned()));
+            let f = note.read(cx);
+            let bounds = f.bounds.expect("note painted");
+            point(bounds.right() - px(4.), bounds.top() + px(4.))
+        });
+        visual_note.simulate_mouse_down(note_pos, MouseButton::Middle, gpui::Modifiers::none());
+        visual_note.simulate_mouse_up(note_pos, MouseButton::Middle, gpui::Modifiers::none());
+        visual_note.update(|_, cx| {
+            assert_eq!(note.read(cx).text(), "top line1\nline2");
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn linux_user_selection_updates_primary_without_clobbering_on_programmatic_select(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(install);
+        let (field, visual) = cx.add_window_view(|_, cx| {
+            Field::inline_search("alpha beta gamma", "Search".to_owned(), cx)
+        });
+        let (alpha_pos, beta_start, beta_end) = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            cx.write_to_primary(ClipboardItem::new_string("from-other-app".to_owned()));
+            // Programmatic auto-select (as Ctrl+F / inline page focus do) must
+            // leave the user's PRIMARY selection intact.
+            field.update(cx, |f, cx| f.select_everything(window, cx));
+            assert_eq!(
+                cx.read_from_primary().and_then(|item| item.text()),
+                Some("from-other-app".to_owned())
+            );
+            field.update(cx, |f, cx| f.select_all_text(window, cx));
+            assert_eq!(
+                cx.read_from_primary().and_then(|item| item.text()),
+                Some("from-other-app".to_owned())
+            );
+
+            let f = field.read(cx);
+            let bounds = f.bounds.expect("field painted");
+            let layout = f.layout.as_ref().expect("field laid out");
+            let at = |offset| {
+                let (line, x) = layout.caret(offset, Affinity::Downstream);
+                point(
+                    bounds.left() + px(x),
+                    bounds.top() + px((line as f32 + 0.5) * f.line_height),
+                )
+            };
+            (at(2), at(6), at(10))
+        });
+
+        // Double-click selects word and writes PRIMARY.
+        visual.simulate_mouse_down(alpha_pos, MouseButton::Left, gpui::Modifiers::none());
+        visual.simulate_mouse_up(alpha_pos, MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.on_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: alpha_pos,
+                        modifiers: gpui::Modifiers::default(),
+                        click_count: 2,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+            assert_eq!(
+                cx.read_from_primary().and_then(|item| item.text()),
+                Some("alpha".to_owned())
+            );
+        });
+
+        // Mouse drag selection updates PRIMARY on release; collapsing selection
+        // with a plain click leaves PRIMARY intact.
+        visual.simulate_mouse_down(beta_start, MouseButton::Left, gpui::Modifiers::none());
+        visual.simulate_mouse_move(beta_end, MouseButton::Left, gpui::Modifiers::none());
+        visual.simulate_mouse_up(beta_end, MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_primary().and_then(|item| item.text()),
+                Some("beta".to_owned())
+            );
+        });
+
+        visual.simulate_mouse_down(alpha_pos, MouseButton::Left, gpui::Modifiers::none());
+        visual.simulate_mouse_up(alpha_pos, MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_primary().and_then(|item| item.text()),
+                Some("beta".to_owned()),
+                "collapsing selection must not clear PRIMARY"
+            );
+        });
+
+        // Explicit keyboard selection (Ctrl+A) writes PRIMARY.
+        visual.simulate_keystrokes("ctrl-a");
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_primary().and_then(|item| item.text()),
+                Some("alpha beta gamma".to_owned())
+            );
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[gpui::test]
+    fn non_linux_middle_click_does_not_paste_into_field(cx: &mut TestAppContext) {
+        let (field, visual) =
+            cx.add_window_view(|_, cx| Field::inline_search("keep", "Search".to_owned(), cx));
+        let pos = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string("ignored".to_owned()));
+            field.read(cx).bounds.expect("field painted").center()
+        });
+        visual.simulate_mouse_down(pos, MouseButton::Middle, gpui::Modifiers::none());
+        visual.simulate_mouse_up(pos, MouseButton::Middle, gpui::Modifiers::none());
+        visual.update(|_, cx| {
+            assert_eq!(field.read(cx).text(), "keep");
         });
     }
 }
