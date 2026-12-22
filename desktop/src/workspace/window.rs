@@ -3832,8 +3832,20 @@ impl WorkspaceWindow {
                 second,
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
-                let share = Node::shown_ratio(*ratio);
                 let horizontal = *orientation == Orientation::Horizontal;
+                let available_size = self
+                    .split_bounds
+                    .get(id)
+                    .map(|(_, b)| {
+                        let axis = if horizontal {
+                            f64::from(b.size.width)
+                        } else {
+                            f64::from(b.size.height)
+                        };
+                        (axis - f64::from(SASH)).max(0.0)
+                    })
+                    .unwrap_or(0.0);
+                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
@@ -3889,18 +3901,26 @@ impl WorkspaceWindow {
                     )
                     .on_key_down(cx.listener(
                         move |workspace, event: &gpui::KeyDownEvent, _, cx| {
-                            let step = if event.keystroke.modifiers.shift {
-                                0.1
-                            } else {
-                                0.05
-                            };
-                            let next = match (horizontal, event.keystroke.key.as_str()) {
-                                (true, "left") | (false, "up") => Some(current_ratio - step),
-                                (true, "right") | (false, "down") => Some(current_ratio + step),
-                                (_, "home") => Some(0.2),
-                                (_, "end") => Some(0.8),
-                                _ => None,
-                            };
+                            let m = event.keystroke.modifiers;
+                            let available_size = workspace
+                                .split_bounds
+                                .get(&key_split)
+                                .map(|(_, b)| {
+                                    let axis = if horizontal {
+                                        f64::from(b.size.width)
+                                    } else {
+                                        f64::from(b.size.height)
+                                    };
+                                    (axis - f64::from(SASH)).max(0.0)
+                                })
+                                .unwrap_or(0.0);
+                            let next = Node::step_ratio_for_key(
+                                current_ratio,
+                                available_size,
+                                horizontal,
+                                event.keystroke.key.as_str(),
+                                m.alt || m.control || m.platform,
+                            );
                             if let Some(next_ratio) = next {
                                 workspace.model.layout.set_ratio(&key_split, next_ratio);
                                 workspace.schedule_checkpoint(cx);
@@ -4181,16 +4201,22 @@ impl Render for WorkspaceWindow {
                 return;
             }
             if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
-                let ratio = match orientation {
-                    Orientation::Horizontal => {
-                        (event.position.x - bounds.origin.x) / bounds.size.width
-                    }
-                    Orientation::Vertical => {
-                        (event.position.y - bounds.origin.y) / bounds.size.height
-                    }
+                let (delta, axis) = match orientation {
+                    Orientation::Horizontal => (
+                        f64::from(event.position.x - bounds.origin.x),
+                        f64::from(bounds.size.width),
+                    ),
+                    Orientation::Vertical => (
+                        f64::from(event.position.y - bounds.origin.y),
+                        f64::from(bounds.size.height),
+                    ),
                 };
-                workspace.model.layout.set_ratio(&split, f64::from(ratio));
-                cx.notify();
+                let available = (axis - f64::from(SASH)).max(0.0);
+                if available > 0.0 {
+                    let ratio = Node::clamp_ratio_for_size(delta / available, available);
+                    workspace.model.layout.set_ratio(&split, ratio);
+                    cx.notify();
+                }
             }
         }))
         .on_mouse_up(
