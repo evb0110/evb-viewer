@@ -12,7 +12,7 @@ const MAX_DECODED_BYTES: usize = 80_000_000 * 4;
 pub(crate) fn placed_raster_decoded_bytes(bytes: &[u8], mime_type: &str) -> Result<u64> {
     if mime_type.eq_ignore_ascii_case("image/jpeg") {
         let info = parse_jpeg_info(bytes)?;
-        validate_dimensions(u32::from(info.width), u32::from(info.height))?;
+        validate_jpeg_dimensions(u32::from(info.width), u32::from(info.height))?;
         return Ok(0);
     }
     let mut decoder = png::Decoder::new_with_limits(
@@ -26,12 +26,21 @@ pub(crate) fn placed_raster_decoded_bytes(bytes: &[u8], mime_type: &str) -> Resu
     Ok(u64::from(header.width) * u64::from(header.height) * 4)
 }
 
+/// A placed JPEG keeps its own bytes and is never expanded here.
+fn validate_jpeg_dimensions(width: u32, height: u32) -> Result<()> {
+    validate_within(width, height, evb_image_codecs::MAX_PASSTHROUGH_JPEG_PIXELS)
+}
+
 fn validate_dimensions(width: u32, height: u32) -> Result<()> {
+    validate_within(width, height, MAX_IMAGE_PIXELS)
+}
+
+fn validate_within(width: u32, height: u32, max_pixels: u64) -> Result<()> {
     if width == 0
         || height == 0
         || width > MAX_IMAGE_EDGE
         || height > MAX_IMAGE_EDGE
-        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+        || u64::from(width) * u64::from(height) > max_pixels
     {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
@@ -69,7 +78,7 @@ pub(crate) fn build_placed_raster_streams(
 ) -> Result<(Stream, Option<Stream>)> {
     if image.mime_type.eq_ignore_ascii_case("image/jpeg") {
         let info = parse_jpeg_info(&bytes)?;
-        validate_dimensions(u32::from(info.width), u32::from(info.height))?;
+        validate_jpeg_dimensions(u32::from(info.width), u32::from(info.height))?;
         return Ok((build_jpeg_image_stream(bytes, &info), None));
     }
     if !image.mime_type.eq_ignore_ascii_case("image/png") {
@@ -241,7 +250,7 @@ pub(crate) fn placed_raster_source_identity(
             return Err("Unsupported JPEG sample interpretation".into());
         }
         let info = parse_jpeg_info(&stream.content)?;
-        validate_dimensions(u32::from(info.width), u32::from(info.height))?;
+        validate_jpeg_dimensions(u32::from(info.width), u32::from(info.height))?;
         if stream.dict.get(b"Subtype")?.as_name()? != b"Image"
             || stream.dict.get(b"Width")?.as_i64()? != i64::from(info.width)
             || stream.dict.get(b"Height")?.as_i64()? != i64::from(info.height)

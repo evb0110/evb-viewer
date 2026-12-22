@@ -1149,6 +1149,12 @@ pub(crate) fn read_oriented_jpeg_page(
     // so EXIF 5 (transpose) needs mirror + 270 CW (630) and EXIF 7 (transverse)
     // needs mirror + 90 CW (450).
     let rotation = [0, 360, 180, 540, 630, 90, 450, 270][usize::from(metadata.orientation - 1)];
+    // Only a sequential JPEG is checked without holding the whole picture.
+    let max_pixels = if metadata.progressive {
+        max_pixels.min(crate::DEFAULT_MAX_IMAGE_PIXELS)
+    } else {
+        max_pixels
+    };
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
     let color_space = match metadata.components {

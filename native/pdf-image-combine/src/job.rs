@@ -2,6 +2,7 @@ use crate::{
     image, name_has_extension, pdf, tiff_io, too_large_error, validate_image_page_width_points,
     Result, DEFAULT_MAX_IMAGE_PIXELS,
 };
+use evb_image_codecs::MAX_PASSTHROUGH_JPEG_PIXELS;
 use evb_native_support::job::{Host, Input};
 use std::{io::Write, path::Path};
 
@@ -105,7 +106,7 @@ pub fn write_images(
                                 if name_has_extension(name, &["jpeg", "jpg"]) {
                                     let (page, rotation) = image::read_oriented_jpeg_page(
                                         data,
-                                        DEFAULT_MAX_IMAGE_PIXELS,
+                                        MAX_PASSTHROUGH_JPEG_PIXELS,
                                         None,
                                     )?;
                                     Ok(vec![(page, rotation)])
@@ -187,7 +188,7 @@ pub fn write_images(
                 let data = host.input(index)?;
                 if name_has_extension(name, &["jpeg", "jpg"]) {
                     let (page, rotation) =
-                        image::read_oriented_jpeg_page(data, DEFAULT_MAX_IMAGE_PIXELS, None)?;
+                        image::read_oriented_jpeg_page(data, MAX_PASSTHROUGH_JPEG_PIXELS, None)?;
                     emit(page, rotation)?;
                 } else {
                     image::visit_image_pages_from_loaded_file_bytes(
