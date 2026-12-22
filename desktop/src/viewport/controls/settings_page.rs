@@ -2578,11 +2578,16 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         open_on_empty_tab(&view, cx);
 
-        // Scroll near bottom so Keyboard Shortcuts is in view.
+        // Scroll Keyboard Shortcuts into view; sections follow it.
+        let trigger = cx
+            .debug_bounds("settings-shortcuts-disclosure-trigger")
+            .expect("shortcuts trigger");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 if let Some(page) = viewer.controls.settings_page.as_ref() {
-                    page.scroll.scroll_to_bottom();
+                    let mut offset = page.scroll.offset();
+                    offset.y += px(450.) - trigger.center().y;
+                    page.scroll.set_offset(offset);
                 }
                 cx.notify();
             });

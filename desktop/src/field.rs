@@ -1402,8 +1402,8 @@ impl Field {
     /// can query new text before its first paint, so use the same calculation
     /// for both sets of coordinates.
     fn first_visible(&self, layout: &Layout<Piece>) -> usize {
-        if self.mode == Mode::Password {
-            self.wipe_secret();
+        if self.mode == Mode::Paragraph {
+            return 0;
         }
         let visible_lines = self.effective_visible_lines(layout.lines.len());
         let caret = layout.line_for(self.head, self.affinity);
@@ -2476,14 +2476,10 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        let lines = if field.mode == Mode::Paragraph {
-            field.layout(window).lines.len().max(1)
-        } else {
-            field.visible_lines
-        };
-        style.size.height = px(field.line_height * lines as f32).into();
         let visible_lines = if field.max_visible_lines.is_some() {
             field.effective_visible_lines(field.layout(window).lines.len())
+        } else if field.mode == Mode::Paragraph {
+            field.layout(window).lines.len().max(1)
         } else {
             field.visible_lines
         };

@@ -4440,7 +4440,7 @@ impl Render for WorkspaceWindow {
         let assistant = (!zen)
             .then(|| {
                 crate::assistant::panel::mount(
-                    active_tab_id,
+                    self.model.active_tab().cloned(),
                     self.active_viewer().cloned(),
                     window,
                     cx,
