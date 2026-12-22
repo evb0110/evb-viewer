@@ -78,7 +78,7 @@ fn animation(millis: f32) -> Animation {
 
 /// The y of the `--app-ease-out` curve at x. A cubic Bézier gives both as functions of its own
 /// parameter, so the parameter for x is searched first; x only grows with it.
-fn ease_out(x: f32) -> f32 {
+pub fn ease_out(x: f32) -> f32 {
     let [x1, y1, x2, y2] = EASE_OUT;
     let at = |a: f32, b: f32, t: f32| {
         let rest = 1. - t;
