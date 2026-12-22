@@ -109,6 +109,8 @@ pub struct NoteTheme {
     pub delete_bg: Hsla,
     pub delete_fg: Hsla,
     pub marker: Hsla,
+    pub pin_bg: Hsla,
+    pub pin_fg: Hsla,
 }
 
 /// `color-mix(in srgb, a, b t)`: Stable mixes these tab colours in OKLab; at
@@ -208,6 +210,8 @@ impl Theme {
             delete_bg: color(delete_bg),
             delete_fg: color(delete_fg),
             marker: color(accent),
+            pin_bg: mix(tokens.bg, accent, 0.20),
+            pin_fg: mix(tokens.text, accent, 0.58),
         }
     }
 }
@@ -274,9 +278,11 @@ mod tests {
         assert_eq!(dark.text, hex(0xe8dfc0ff));
         assert_eq!(dark.text_heading, hex(0xf0e8d0ff));
         assert_eq!(dark.delete_fg, hex(0xf08080ff));
-        // Header tint follows the note's accent colour.
+        // Header and pin tints follow the note's accent colour.
         let blue = Theme::note(false, Some([0x25, 0x63, 0xeb]));
         assert_ne!(light.title_bg, blue.title_bg);
         assert_ne!(light.border, blue.border);
+        assert_ne!(light.pin_bg, blue.pin_bg);
+        assert_ne!(light.pin_fg, blue.pin_fg);
     }
 }

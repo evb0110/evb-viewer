@@ -1284,7 +1284,6 @@ fn inline_label_style_keeps_the_draft_focused_and_escape_discards_every_change(
             assert_eq!(viewer.note_draft(cx).unwrap().text, "Original draft");
         });
     }
-    style_button(&view, cx, "style-width-more");
     cx.read(|cx| {
         let viewer = view.read(cx);
         let (_, edits) = viewer.edit_snapshot().unwrap();
@@ -1293,7 +1292,7 @@ fn inline_label_style_keeps_the_draft_focused_and_escape_discards_every_change(
         assert_eq!(saved["color"], "#111827");
         assert!(!edits.can_undo());
         assert_eq!(viewer.current_color(cx), Some("#a1b2c3"));
-        assert_eq!(viewer.style_controls(cx).unwrap().steppers[0].1.value, 22.);
+        assert_eq!(viewer.style_controls(cx).unwrap().steppers[0].1.value, 21.);
     });
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

@@ -422,6 +422,9 @@ impl Viewer {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
+        if let Some(note) = self.editor.sticky_draft() {
+            return note.annotation().fields.get("color")?.as_str();
+        }
         if self.editor.tool.is_some() || self.editor.selected.is_empty() {
             return Some(match self.editor.tool {
                 Some(tool) => self.tool_style(tool.action(), cx).0,
@@ -444,6 +447,10 @@ impl Viewer {
 
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
     pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
+        if self.editor.sticky_draft().is_some() {
+            self.recolor_sticky_draft(color, cx);
+            return;
+        }
         if self.editor.composing() {
             self.restyle_label("color", json!(color), cx);
             return;

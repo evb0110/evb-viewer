@@ -987,11 +987,54 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
             let Some(position) = rect_field(entity, "position") else {
                 return;
             };
-            let ink =
-                color(entity.fields.get("color"), alpha).unwrap_or(hsla(0.13, 1., 0.6, alpha));
             let corners = placed.corners(position);
-            fill(window, &corners, ink);
-            stroke_path(window, &corners, 1.0, true, hsla(0., 0., 0.2, alpha));
+            let mut cx_sum = 0.0_f32;
+            let mut cy_sum = 0.0_f32;
+            for corner in corners {
+                cx_sum += f32::from(corner.x);
+                cy_sum += f32::from(corner.y);
+            }
+            let center = point(px(cx_sum * 0.25), px(cy_sum * 0.25));
+            let radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
+            let note_theme =
+                crate::shell::theme::Theme::note(false, kinds::rgb(entity.fields.get("color")));
+            let circle: Vec<Point<Pixels>> = (0..24)
+                .map(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 24.0;
+                    point(
+                        center.x + px(angle.cos() * radius),
+                        center.y + px(angle.sin() * radius),
+                    )
+                })
+                .collect();
+            fill(window, &circle, note_theme.pin_bg.opacity(alpha));
+            stroke_path(window, &circle, 1.0, true, note_theme.border.opacity(alpha));
+            // Small circular note-bubble glyph inside the pin, matching Stable's `ph:chat-circle-text`.
+            let icon_r = radius * 0.48;
+            let icon_ink = note_theme.pin_fg.opacity(alpha);
+            let bubble: Vec<Point<Pixels>> = (0..16)
+                .map(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 16.0;
+                    point(
+                        center.x + px(angle.cos() * icon_r),
+                        center.y + px(angle.sin() * icon_r),
+                    )
+                })
+                .collect();
+            stroke_path(window, &bubble, 1.2, true, icon_ink);
+            let line_half = icon_r * 0.48;
+            for dy in [-icon_r * 0.22, icon_r * 0.22] {
+                stroke_path(
+                    window,
+                    &[
+                        point(center.x - px(line_half), center.y + px(dy)),
+                        point(center.x + px(line_half), center.y + px(dy)),
+                    ],
+                    1.1,
+                    false,
+                    icon_ink,
+                );
+            }
         }
         Kind::TextBox | Kind::PlacedImage => {
             // A FreeText note without its preview yet, or an image the engine will draw once saved.

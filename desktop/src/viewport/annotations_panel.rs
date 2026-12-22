@@ -116,6 +116,18 @@ fn format_stepper_value(stepper: Stepper, value: f64, mixed: bool, mixed_label: 
     }
 }
 
+fn format_selected_number(stepper: Stepper, value: f64, mixed: bool, mixed_label: &str) -> String {
+    if mixed {
+        mixed_label.to_owned()
+    } else if stepper.percent {
+        format!("{}", (value * 100.).round())
+    } else if value.fract() == 0. {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    }
+}
+
 impl Viewer {
     pub(super) fn annotations_panel(
         &mut self,
@@ -161,7 +173,8 @@ impl Viewer {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .gap_1()
+            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
+            .pb(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(tools)
             .child(
                 div()
@@ -575,8 +588,9 @@ impl Viewer {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .pt_1()
+            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
+            .pt(px(tokens::SPACE_3XL * scale))
+            .pb(px(tokens::SPACE_SM * scale))
             .border_t_1()
             .border_color(theme.border)
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
@@ -881,56 +895,33 @@ impl Viewer {
                         .into_any_element(),
                 );
             } else {
-                // Selected annotation: inline label, `-`, editable numeric button, `+`.
+                // Selected annotation: inline label + plain right-aligned numeric input
+                // (`.annotation-property-number` in `PdfAnnotationStyleEditor.vue`).
+                let field_label = labels.text(stepper.label).to_owned();
                 let shown =
-                    format_stepper_value(stepper, current.value, current.mixed, &mixed_label);
-                let less_id = stepper.less.0;
-                let more_id = stepper.more.0;
-                let less_entity = entity.clone();
-                let more_entity = entity;
-                let less_btn = ui::IconButton::new(
-                    SharedString::from(format!("panel-{less_id}")),
-                    "ph:minus",
-                    labels.text(stepper.less.1).to_owned(),
-                )
-                .size(step_size)
-                .icon_size(step_icon)
-                .radius(step_radius)
-                .bg(step_bg)
-                .hover_bg(step_hover_bg)
-                .hover_fg(theme.primary)
-                .disabled(!current.mixed && current.value <= stepper.min + 1e-6)
-                .on_click(move |_, _, cx| {
-                    less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
-                });
-                let more_btn = ui::IconButton::new(
-                    SharedString::from(format!("panel-{more_id}")),
-                    "ph:plus",
-                    labels.text(stepper.more.1).to_owned(),
-                )
-                .size(step_size)
-                .icon_size(step_icon)
-                .radius(step_radius)
-                .bg(step_bg)
-                .hover_bg(step_hover_bg)
-                .hover_fg(theme.primary)
-                .disabled(!current.mixed && current.value >= stepper.max - 1e-6)
-                .on_click(move |_, _, cx| {
-                    more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
-                });
+                    format_selected_number(stepper, current.value, current.mixed, &mixed_label);
+                let input_bg: Hsla = gpui::rgba(palette.bg).into();
                 let value_btn = div()
                     .id(SharedString::from(format!("panel-{}", stepper.field)))
+                    .debug_selector(move || {
+                        if stepper.percent {
+                            "panel-selected-opacity-input".into()
+                        } else {
+                            "panel-selected-width-input".into()
+                        }
+                    })
                     .role(Role::Button)
                     .keyboard_control(theme)
-                    .aria_label(name.clone())
+                    .aria_label(field_label.clone())
                     .cursor_text()
-                    .min_w(px(48.0 * scale))
+                    .w(px(tokens::ANNOTATION_PROPERTY_INPUT_WIDTH * scale))
                     .h(step_size)
                     .px(px(tokens::SPACE_LG * scale))
                     .rounded(step_radius)
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.elevated)
+                    .hover(move |s| s.border_color(theme.primary))
+                    .bg(input_bg)
                     .text_size(meta_size)
                     .text_color(if current.mixed {
                         theme.muted
@@ -939,7 +930,7 @@ impl Viewer {
                     })
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .justify_end()
                     .child(shown)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -961,27 +952,20 @@ impl Viewer {
                             div()
                                 .text_size(label_size)
                                 .text_color(theme.muted)
-                                .child(name),
+                                .child(field_label),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_SM * scale))
                                 .on_children_prepainted(
                                     move |bounds: Vec<Bounds<Pixels>>, _, cx| {
-                                        bounds_entity.update(cx, |v, _| {
-                                            v.style_buttons.extend(
-                                                [less_id, input_id, more_id]
-                                                    .into_iter()
-                                                    .zip(bounds),
-                                            );
-                                        });
+                                        if let Some(&rect) = bounds.first() {
+                                            bounds_entity.update(cx, |v, _| {
+                                                v.style_buttons.push((input_id, rect));
+                                            });
+                                        }
                                     },
                                 )
-                                .child(less_btn)
-                                .child(value_btn)
-                                .child(more_btn),
+                                .child(value_btn),
                         ),
                 );
                 if let Some(hint_key) = stepper.hint {
@@ -1266,7 +1250,7 @@ impl Viewer {
         div()
             .flex()
             .flex_col()
-            .gap(px(tokens::SPACE_3XL * scale))
+            .gap(px(tokens::SPACE_XL * scale))
             .children(rows)
             .into_any_element()
     }
@@ -1876,6 +1860,93 @@ mod tests {
             title_bounds.size.height
         );
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn selected_annotation_uses_plain_number_inputs_without_step_buttons(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("panel-plain-numbers", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let rect = crate::history::annotations::Entity {
+                    identity: crate::history::annotations::Identity {
+                        id: "rect-1".into(),
+                        pdf_ref: None,
+                    },
+                    kind: crate::history::annotations::Kind::Shape,
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: -1,
+                    deleted: false,
+                    author: None,
+                    materialized: false,
+                    fields: json!({
+                        "tool": "rectangle",
+                        "strokeColor": "#ef4444",
+                        "fill": "#ef4444",
+                        "strokeWidth": 0.0,
+                        "opacity": 1.0,
+                        "bounds": {"left": 0.2, "top": 0.2, "width": 0.2, "height": 0.1},
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                edits.import(vec![rect], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.editor.select(Some("rect-1".into()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let width_input = cx
+            .debug_bounds("panel-selected-width-input")
+            .expect("selected Stroke plain number input");
+        let opacity_input = cx
+            .debug_bounds("panel-selected-opacity-input")
+            .expect("selected Opacity plain number input");
+        assert!(
+            (f32::from(width_input.size.width) - super::tokens::ANNOTATION_PROPERTY_INPUT_WIDTH)
+                .abs()
+                <= 1.5,
+            "Stroke input width should match Stable 80 px, got {:?}",
+            width_input.size.width
+        );
+        assert!(
+            (f32::from(opacity_input.size.width) - super::tokens::ANNOTATION_PROPERTY_INPUT_WIDTH)
+                .abs()
+                <= 1.5,
+            "Opacity input width should match Stable 80 px, got {:?}",
+            opacity_input.size.width
+        );
+        let style_ids: Vec<&'static str> = cx.read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .map(|(id, _)| *id)
+                .collect()
+        });
+        assert!(style_ids.contains(&"style-width-input"));
+        assert!(style_ids.contains(&"style-opacity-input"));
+        for removed in [
+            "style-width-less",
+            "style-width-more",
+            "style-opacity-less",
+            "style-opacity-more",
+        ] {
+            assert!(
+                !style_ids.contains(&removed),
+                "selected annotation must not render stepper button {removed}"
+            );
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }
