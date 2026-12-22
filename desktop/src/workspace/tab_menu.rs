@@ -84,8 +84,6 @@ pub struct Context {
     pub can_split: bool,
     /// The tab's document has a file on disk.
     pub has_file: bool,
-    /// At least one closed document tab is available to reopen.
-    pub can_reopen_closed_tab: bool,
     /// The other windows, by title.
     pub others: Vec<(WorkspaceHandle, String)>,
 }
@@ -94,10 +92,7 @@ pub struct Context {
 pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String)> {
     use TabCommand::*;
     let can_close = !context.moving;
-    let mut commands = vec![NewTab];
-    if context.can_reopen_closed_tab {
-        commands.push(ReopenClosedTab);
-    }
+    let mut commands = vec![NewTab, ReopenClosedTab];
     if can_close {
         commands.push(Close);
     }
@@ -167,13 +162,8 @@ mod tests {
             can_split: true,
             ..Context::default()
         };
-        assert_eq!(kinds(&alone), [NewTab, Close, SplitRight, SplitDown]);
-        let with_closed = Context {
-            can_reopen_closed_tab: true,
-            ..alone.clone()
-        };
         assert_eq!(
-            kinds(&with_closed),
+            kinds(&alone),
             [NewTab, ReopenClosedTab, Close, SplitRight, SplitDown]
         );
         // The middle of three tabs of a saved PDF.
@@ -189,6 +179,7 @@ mod tests {
             kinds(&middle),
             [
                 NewTab,
+                ReopenClosedTab,
                 Close,
                 CloseOthers,
                 CloseToRight,
@@ -209,6 +200,7 @@ mod tests {
             kinds(&last),
             [
                 NewTab,
+                ReopenClosedTab,
                 Close,
                 CloseOthers,
                 RevealInFolder,
@@ -216,18 +208,22 @@ mod tests {
                 MoveToNewWindow
             ]
         );
-        // While a tab moves between windows, only New Tab and the file's commands stay.
+        // While a tab moves between windows, tab-closing and splitting are unavailable.
         let moving = Context {
             moving: true,
             ..middle
         };
-        assert_eq!(kinds(&moving), [NewTab, RevealInFolder, CopyPath]);
+        assert_eq!(
+            kinds(&moving),
+            [NewTab, ReopenClosedTab, RevealInFolder, CopyPath]
+        );
     }
 
     #[test]
     fn every_tab_command_maps_to_a_unified_gpui_action() {
         for command in [
             NewTab,
+            ReopenClosedTab,
             Close,
             CloseOthers,
             CloseToRight,

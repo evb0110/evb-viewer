@@ -1043,7 +1043,6 @@ impl WorkspaceWindow {
             moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
             can_split: self.model.can_split_pane(&pane.id),
             has_file: self.tabs[tab].read(cx).file(cx).is_some(),
-            can_reopen_closed_tab: session::has_closed_tabs(cx),
             others: session::workspaces(cx)
                 .into_iter()
                 .filter(|other| other.window_id() != me)
@@ -1057,6 +1056,8 @@ impl WorkspaceWindow {
                 .map(|(command, label)| {
                     let row = ChoiceRow {
                         label,
+                        disabled: command == TabCommand::ReopenClosedTab
+                            && !session::has_closed_tabs(cx),
                         icon: command.icon(),
                         section: command.section(),
                     };

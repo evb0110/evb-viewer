@@ -113,6 +113,7 @@ impl std::fmt::Debug for Dispatch {
 /// A row of a list the window shows on a view's menu (W17).
 pub(crate) struct ChoiceRow {
     pub label: String,
+    pub disabled: bool,
     /// A `ph:` icon name, or empty.
     pub icon: &'static str,
     /// Rows of one section sit between separators.
@@ -977,6 +978,7 @@ impl Viewer {
             }
             entries.push(
                 ui::MenuItem::new(Choice::Row(index), row.label)
+                    .disabled(row.disabled)
                     .icon(row.icon)
                     .into(),
             );
