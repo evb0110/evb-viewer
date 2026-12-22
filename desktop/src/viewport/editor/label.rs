@@ -1,8 +1,12 @@
 //! A clicked label sizes itself to the field. Dragging chooses the wrap
 //! width instead. Size both in the displayed page, then undo the view turn.
-use super::{Action, Context, Field, NoteDraft, PageBox, Pixels, Point, Viewer, Window};
+use super::{
+    Action, Context, Editor, Field, NoteDraft, PageBox, Pixels, Point, Settings, Theme, Viewer,
+    Window,
+};
 use crate::pilot_edit::geometry::{Rect, label_page, marker_point};
 use crate::pilot_edit::label_height;
+use gpui::{AnyElement, Focusable, MouseButton, div, prelude::*, px, size};
 
 #[derive(Clone, Copy)]
 pub(super) struct Label {
@@ -97,7 +101,119 @@ impl Label {
     }
 }
 
+impl Editor {
+    pub(in crate::viewport) fn editing_label(&self) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        (!draft.note.sticky_note()).then(|| draft.note.id())
+    }
+}
+
 impl Viewer {
+    /// Use the same per-view slice as a drag. Neither the saved glyphs nor
+    /// a pending appearance should show through the editable text.
+    pub(in crate::viewport) fn hide_edited_label(&mut self) {
+        if let Some(id) = self.editor.editing_label()
+            && let Some(doc) = &mut self.document
+            && doc
+                .edits
+                .as_ref()
+                .is_some_and(|edits| edits.get(id).is_some())
+        {
+            doc.refresh_slices(Some(&[id.to_owned()]));
+        }
+    }
+
+    pub(super) fn leave_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.editor.draft
+            && !draft.note.sticky_note()
+            && !draft.field.read(cx).is_composing()
+            && self.editor.style_entry.is_none()
+            && !self.controls.menu_open(cx)
+        {
+            self.finish_changed_note(window, cx);
+        }
+    }
+
+    pub(super) fn inline_label(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let draft = self.editor.draft.as_mut()?;
+        let field = &draft.field;
+        if draft.blur.is_none() {
+            draft.blur = Some(cx.on_blur(&field.focus_handle(cx), window, Self::leave_label));
+        }
+        let doc = self.document.as_ref()?;
+        let pane = self.page_hitbox.as_ref()?.bounds;
+        let fields = &draft.note.annotation().fields;
+        let font_size = fields.get("fontSize")?.as_f64()?;
+        let rect = if let Some(label) = draft.label {
+            label.layout(label.fit(field.read(cx), window))
+        } else {
+            // The reopened box retains its width. Preview growth in its
+            // reading direction without changing the linked edit's base.
+            let page = *doc.pages.get(draft.note.page() - 1)?;
+            let rotation = fields.get("rotation").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+            let upright = label_page(page, rotation);
+            let mut rect = draft.note.marker()?.label_in(page, upright);
+            let (_, w, h) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
+            let (_, lines) = field
+                .read(cx)
+                .measure_note(window, rect.width * w / font_size - 0.6);
+            rect.height = (label_height(lines) * font_size / h)
+                .max(rect.height)
+                .min(1.);
+            rect.top = rect.top.min(1. - rect.height);
+            rect.label_in(upright, page)
+        };
+        let (bounds, scale) = doc.label_bounds(&draft.note, rect)?;
+        let offset = bounds.origin - pane.origin;
+        let em = font_size as f32 * scale;
+        let ink = crate::viewport::annotations::color(fields.get("color"), 1.)
+            .unwrap_or_else(|| gpui::rgb(0x111827).into());
+        let content = size(
+            bounds.size.width - px(0.6 * em),
+            bounds.size.height - px(0.3 * em),
+        );
+        field.update(cx, |f, _| f.set_label_layout(content, em, ink));
+        let view = cx.entity();
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        Some(
+            div()
+                .on_children_prepainted(move |bounds, _, cx| {
+                    view.update(cx, |viewer, _| {
+                        viewer.edit_buttons.push(("note-field", bounds[0]))
+                    });
+                })
+                .id("label-editor")
+                .debug_selector(|| "label-editor".into())
+                .absolute()
+                .left(offset.x)
+                .top(offset.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .px(px(0.3 * em))
+                .py(px(0.15 * em))
+                .flex()
+                .occlude()
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .child(field.clone())
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(theme.primary),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(in crate::viewport) fn cancel_label(&mut self) -> bool {
         self.editor.placing.take().is_some()
     }
@@ -139,17 +255,9 @@ impl Viewer {
         self.open_draft(Ok(note), Some(label), window, cx)
     }
 
-    pub(in crate::viewport) fn label_preview(
-        &self,
-        window: &mut Window,
-        cx: &gpui::App,
-    ) -> Option<(usize, Rect)> {
-        if let Some(label) = self.editor.placing {
-            return label.preview(label.initial());
-        }
-        let draft = self.editor.draft.as_ref()?;
-        let label = draft.label?;
-        label.preview(label.fit(draft.field.read(cx), window))
+    pub(in crate::viewport) fn label_preview(&self) -> Option<(usize, Rect)> {
+        let label = self.editor.placing?;
+        label.preview(label.initial())
     }
 }
 

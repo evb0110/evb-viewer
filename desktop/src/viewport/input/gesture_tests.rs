@@ -820,14 +820,69 @@ fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAp
     cx.read(|cx| assert!(!view.read(cx).editor.composing()));
     cx.simulate_mouse_up(q, Left, Modifiers::none());
     cx.read(|cx| assert!(view.read(cx).editor.composing()));
+    cx.run_until_parked();
+    let empty = cx.debug_bounds("label-editor").expect("editor on the page");
     cx.simulate_input("Drag-sized label");
+    cx.run_until_parked();
+    let frame = cx.debug_bounds("label-editor").expect("editor on the page");
+    assert_eq!(p, at(&view, cx, 0.15, 0.2), "the editor moved the page");
+    assert!((frame.left() - p.x).abs() < px(1.) && (frame.top() - p.y).abs() < px(1.));
+    assert!((frame.right() - q.x).abs() < px(1.));
+    cx.simulate_click(frame.center(), Modifiers::none());
     cx.read(|cx| {
         assert_eq!(
             view.read(cx).note_draft(cx).unwrap().text,
             "Drag-sized label"
         )
     });
+    cx.simulate_keystrokes("end");
+    for _ in 0..6 {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("line");
+    }
+    cx.run_until_parked();
+    let taller = cx.debug_bounds("label-editor").unwrap();
+    let text = cx.read(|cx| view.read(cx).note_draft(cx).unwrap().text);
+    assert_eq!(text, "Drag-sized label\nline\nline\nline\nline\nline\nline");
+    assert!((taller.size.width - frame.size.width).abs() < px(1.));
+    // The first sentence may itself wrap. Each additional line adds 1.35 em.
+    let six_lines = empty.size.height * (6. * 1.35 / 1.65);
+    assert!((taller.size.height - frame.size.height - six_lines).abs() < px(3.));
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scroll_by(0., 38.);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("label-editor").unwrap();
+    assert!(moved.top() < taller.top());
+    assert!((moved.top() - at(&view, cx, 0.15, 0.2).y).abs() < px(1.));
     clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("inline-label-cancel", cx);
+    for typed in [false, true] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+        cx.run_until_parked();
+        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).editor.composing()));
+        if typed {
+            cx.simulate_input("never commit this");
+            cx.simulate_keystrokes("escape");
+        } else {
+            cx.simulate_click(at(&view, cx, 0.8, 0.22), Modifiers::none());
+        }
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+        clean(&view, cx);
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
