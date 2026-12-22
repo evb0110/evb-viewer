@@ -60,6 +60,9 @@ const CURRENT_BAR_WIDTH: f32 = 2.0;
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
 const SCROLLBAR_WIDTH: f32 = 10.0;
 const MIN_THUMB: f64 = 24.0;
+/// The page list keeps room for its smallest row, at 1x interface scale, however tall the
+/// footer below it wants to be.
+const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
 /// Default A4 portrait aspect ratio cap (`DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
 const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 /// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
@@ -415,6 +418,14 @@ pub(super) struct Rail {
     scroll: f32,
     /// The page the rail last followed into view.
     followed: usize,
+    /// Height the selection footer took from the rail when it appeared; zero without it.
+    bar_height: f32,
+    /// Whether the last layout had the selection footer below the rail.
+    bar_shown: bool,
+    /// The page just ticked, kept in view if the appearing footer would cover it.
+    ticked: Option<usize>,
+    /// How far past its end the list may stay scrolled, so that a leaving footer moves no row.
+    held: f32,
     /// Manual rail interaction cooldown deadline (700 ms, SB-T6).
     manual_cooldown_until: Option<Instant>,
     /// Programmatic auto-follow scroll guard deadline (160 ms, SB-T6).
@@ -511,6 +522,11 @@ impl Rail {
     /// The rail is not shown: it wants no thumbnails.
     pub(super) fn hide(&mut self) {
         self.items.clear();
+        self.shown = None;
+        self.bar_shown = false;
+        self.bar_height = 0.0;
+        self.ticked = None;
+        self.held = 0.0;
         self.wanted_visible.clear();
         self.wanted_overscan.clear();
         self.auto_scroll_task = None;
@@ -533,6 +549,39 @@ impl Rail {
         (thumb_height + f64::from(ROW_CHROME_Y))
             .ceil()
             .max(f64::from(ROW_MIN_HEIGHT))
+    }
+
+    /// Follows the selection footer in and out of the space below a rail now `height` tall.
+    fn settle_footer(&mut self, height: f32, previous: Option<f32>) {
+        let bar = !self.selection.pages.is_empty();
+        let ticked = self.ticked.take();
+        if bar == self.bar_shown {
+            if previous.is_some_and(|previous| previous != height) {
+                self.held = 0.0;
+            }
+            return;
+        }
+        self.bar_shown = bar;
+        if !bar {
+            self.bar_height = 0.0;
+            self.held = self.scroll;
+            return;
+        }
+        self.held = 0.0;
+        self.bar_height = previous.map_or(0.0, |previous| (previous - height).max(0.0));
+        let Some(index) = ticked
+            .and_then(|page| page.checked_sub(1))
+            .filter(|index| *index < self.page_count)
+        else {
+            return;
+        };
+        let top = self.row_top(index) - f64::from(self.scroll);
+        // A page that was out of sight before stays where it is.
+        if top >= f64::from(height + self.bar_height) {
+            return;
+        }
+        let covered = top + self.row_height - f64::from(height);
+        self.scroll += covered.min(top).max(0.0) as f32;
     }
 
     fn stride(&self) -> f64 {
@@ -727,13 +776,31 @@ impl Viewer {
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.rail.shown = Some(bounds);
+        let previous = self
+            .rail
+            .shown
+            .replace(bounds)
+            .map(|shown| f32::from(shown.size.height));
         let rail_w = f64::from(f32::from(bounds.size.width));
         let rail_h = f64::from(f32::from(bounds.size.height));
+        // The selection footer changes neither the size of the rows nor their width.
+        let bar_height = if self.rail.selection.pages.is_empty() {
+            0.0
+        } else if self.rail.bar_shown {
+            f64::from(self.rail.bar_height)
+        } else {
+            previous.map_or(0.0, |previous| (f64::from(previous) - rail_h).max(0.0))
+        };
+        let full_h = rail_h + bar_height;
         let aspect = self.sample_rail_aspect_ratio();
-        let preview_w = inline_preview_width(rail_w, rail_h, aspect);
+        let preview_w = inline_preview_width(rail_w, full_h, aspect);
         let prev_layout_key = self.rail.layout_key;
         self.ensure_rail_layout(preview_w, aspect);
+        if prev_layout_key != self.rail.layout_key {
+            self.rail.held = 0.0;
+        }
+        self.rail
+            .settle_footer(f32::from(bounds.size.height), previous);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
         let live_bucket_w = raster_width_bucket(preview_w, f64::from(scale_factor)).min(max_w);
         let resizing = self.sidebar_dragging();
@@ -748,7 +815,7 @@ impl Viewer {
         }
         let content = self.rail.content_height;
         let visible = rail_h;
-        let scrollbar_reserve = if content > visible {
+        let scrollbar_reserve = if content > full_h {
             f64::from(SCROLLBAR_WIDTH)
         } else {
             0.0
@@ -796,7 +863,12 @@ impl Viewer {
         }
 
         let max_scroll = (content - visible).max(0.0) as f32;
-        self.rail.scroll = self.rail.scroll.clamp(0.0, max_scroll);
+        self.rail.scroll = self.rail.scroll.clamp(0.0, max_scroll.max(self.rail.held));
+        self.rail.held = if self.rail.scroll > max_scroll {
+            self.rail.scroll
+        } else {
+            0.0
+        };
         let scroll = f64::from(self.rail.scroll);
         let policy = self.ledger.policy();
         let virtual_overscan = f64::from(policy.thumbnail_virtual_overscan_px);
@@ -1090,6 +1162,7 @@ impl Viewer {
         // SB-T9: Ctrl/Cmd+A selects all pages; Escape clears page selection.
         if primary && key.eq_ignore_ascii_case("a") && !m.shift && count > 0 {
             self.rail.selection.select_all(count);
+            self.rail.ticked = Some(self.page);
             self.rested = false;
             cx.notify();
             cx.stop_propagation();
@@ -1513,6 +1586,7 @@ impl Viewer {
                         }
                         let modifiers = event.modifiers();
                         viewer.rail.selection.click(page, modifiers);
+                        viewer.rail.ticked = Some(page);
                         // The selection shows: the next settled frame is a new rest.
                         viewer.rested = false;
                         if !(modifiers.shift || modifiers.control || modifiers.platform) {
@@ -1642,6 +1716,7 @@ impl Viewer {
                             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 viewer.rail.selection.toggle(page);
+                                viewer.rail.ticked = Some(page);
                                 viewer.rested = false;
                                 cx.notify();
                             }))
@@ -1709,7 +1784,7 @@ impl Viewer {
             .on_key_down(cx.listener(Self::rail_key))
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_h(px(RAIL_MIN_HEIGHT * ui_scale))
             .w_full()
             .overflow_hidden()
             // ED-31 / SB-T9: dropping combinable files onto the rail inserts at that slot.
@@ -2013,7 +2088,6 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h_0()
                 .w_full()
                 .gap_1()
                 // Selection actions live in the footer below the rail so checking page 1
@@ -2940,5 +3014,133 @@ mod tests {
             );
             assert_eq!(viewer.rail.reveal.visible_reveal_steps(), 1);
         });
+    }
+
+    /// Ticking the last page opens the footer under the list. The list scrolls only as far as
+    /// that page needs, and keeps its place when the footer leaves.
+    #[gpui::test]
+    fn the_selection_footer_covers_no_ticked_page_and_moves_nothing_on_leaving(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{layout::PageBox, shell::settings::PreferenceEdit};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-footer-reveal", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 6];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        // Window bounds of the last page's row and of the list.
+        let last = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let rail = &view.read(cx).rail;
+                let item = rail.items.iter().find(|item| item.page == 6).unwrap();
+                (item.row_bounds, rail.shown.unwrap())
+            })
+        };
+        for scale in [1.0, 1.25] {
+            let index = (0..8)
+                .find(|index| {
+                    cx.update(|_, cx| {
+                        Settings::set_preference(PreferenceEdit::UiScale(*index), cx);
+                        cx.global::<Settings>().active.scale() == scale
+                    })
+                })
+                .unwrap();
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(index), cx);
+                view.update(cx, |viewer, _| {
+                    viewer.rail.selection.clear();
+                    viewer.rail.held = 0.0;
+                    viewer.rail.scroll = f32::MAX;
+                });
+            });
+            settle(cx);
+            let (row, list) = last(cx);
+            let checkbox = |row: Bounds<Pixels>| {
+                point(
+                    row.right() - px(ROW_PAD_X + ROW_BORDER + CHECKBOX_TARGET_SIZE / 2.0),
+                    row.center().y,
+                )
+            };
+            cx.simulate_click(checkbox(row), gpui::Modifiers::none());
+            settle(cx);
+            let (ticked, shorter) = last(cx);
+            assert!(
+                shorter.size.height < list.size.height,
+                "{scale}: the footer"
+            );
+            assert!(
+                (ticked.bottom() - shorter.bottom()).abs() < px(1.),
+                "{scale}: the ticked page ends where the list does: {ticked:?} {shorter:?}"
+            );
+            assert_eq!(ticked.size, row.size, "{scale}: the row keeps its size");
+
+            cx.simulate_click(checkbox(ticked), gpui::Modifiers::none());
+            settle(cx);
+            let (unticked, whole) = last(cx);
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+            assert_eq!(whole.size.height, list.size.height, "{scale}");
+            assert_eq!(
+                unticked.origin, ticked.origin,
+                "{scale}: the list must not jump"
+            );
+
+            // Select All and Escape from the keyboard, with the last page current.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.sidebar_jump(6, cx);
+                });
+            });
+            settle(cx);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let focus = viewer.tab.sidebar.as_ref().unwrap().focuses.rail.clone();
+                    window.focus(&focus, cx);
+                    assert_eq!(viewer.page, 6);
+                    viewer.rail.held = 0.0;
+                    viewer.rail.scroll = f32::MAX;
+                    cx.notify();
+                });
+            });
+            settle(cx);
+            let (row, _) = last(cx);
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            });
+            settle(cx);
+            let (selected, shorter) = last(cx);
+            assert!(
+                selected.bottom() <= shorter.bottom() + px(1.),
+                "{scale}: keyboard"
+            );
+            assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.len() == 6));
+            assert!(selected.origin.y < row.origin.y, "{scale}: keyboard");
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert_eq!(last(cx).0.origin, selected.origin, "{scale}: Escape");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
