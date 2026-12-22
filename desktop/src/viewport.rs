@@ -4877,9 +4877,6 @@ impl Viewer {
         cx: &gpui::App,
     ) -> Vec<crate::ui::ToastItem> {
         let mut items = self.notice_toasts(tab_id, viewer, cx);
-        if let Some(ocr) = self.ocr_toast(tab_id, viewer, cx) {
-            items.push(ocr);
-        }
         if let Some(combine) = self.combine_toast(tab_id, viewer, cx) {
             items.push(combine);
         }

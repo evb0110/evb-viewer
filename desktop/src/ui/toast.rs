@@ -19,7 +19,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
     prelude::FluentBuilder as _, px, relative, rgba,
 };
-use gpui_component::{Icon, Sizable as _, Size};
+use gpui_component::{Icon, Sizable as _, Size, spinner::Spinner};
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
@@ -141,6 +141,7 @@ pub struct ToastItem {
     pub copy_text: Option<SharedString>,
     pub lifetime: ToastLifetime,
     pub dismissible: bool,
+    pub spinning: bool,
     pub actions: Vec<ToastAction>,
     /// Called once when explicitly dismissed (individually or via Dismiss all).
     pub on_dismiss: Option<WindowCallback>,
@@ -166,6 +167,7 @@ impl ToastItem {
                 ToastTone::Info | ToastTone::Success | ToastTone::Warning => ToastLifetime::Default,
             },
             dismissible: true,
+            spinning: false,
             actions: Vec::new(),
             on_dismiss: None,
             on_expire: None,
@@ -231,6 +233,7 @@ impl ToastItem {
         self.copy_text.hash(&mut hasher);
         self.lifetime.hash(&mut hasher);
         self.dismissible.hash(&mut hasher);
+        self.spinning.hash(&mut hasher);
         for action in &self.actions {
             action.id.hash(&mut hasher);
             action.label.hash(&mut hasher);
@@ -927,11 +930,17 @@ impl Render for ToastHost {
                             .flex_none()
                             .pt(px(tokens::SPACE_3XS))
                             .text_color(tone_color)
-                            .child(
+                            .child(if item.spinning {
+                                Spinner::new()
+                                    .icon(Icon::empty().path("ph:circle-notch"))
+                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
+                                    .into_any_element()
+                            } else {
                                 Icon::empty()
                                     .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
-                                    .path(item.tone.icon()),
-                            ),
+                                    .path(item.tone.icon())
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
