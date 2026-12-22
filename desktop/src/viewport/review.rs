@@ -32,7 +32,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
 pub(crate) const REVIEW_WIDTH_MIN: f32 = 280.0;
-pub(crate) const REVIEW_WIDTH_MAX: f32 = 720.0;
+pub(crate) const REVIEW_WIDTH_MAX: f32 = 1040.0;
 const REVIEW_MIN_VIEWER_WIDTH: f32 = 200.0;
 const REVIEW_MIN_NARROW_WIDTH: f32 = 120.0;
 /// Stable's `DocumentWorkspace.vue` vertical-stack threshold:
@@ -46,7 +46,6 @@ const REVIEW_PARAGRAPH_CHROME_X: f32 = 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_CELL_CHROME_X: f32 = 2.0 * tokens::SPACE_SM + 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_REGION_COL_MIN_WIDTH: f32 = 192.0; // Stable's 12rem
 const REVIEW_TABLE_COL_MIN_WIDTH: f32 = 96.0; // Stable's 6rem
-const REVIEW_DIRECTION_WIDTH: f32 = 124.0;
 const REVIEW_KEYBOARD_STEP: f32 = 16.0;
 const REVIEW_KEYBOARD_STEP_LARGE: f32 = 32.0;
 
@@ -114,7 +113,7 @@ enum State {
 pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
-    width: f32,
+    width: Option<f32>,
     /// Last measured width of the parent viewer body, for pane-bounded clamping.
     pane_width: f32,
     /// Active drag state: `(pointer_start_x, width_at_drag_start)`.
@@ -149,7 +148,7 @@ impl Default for Review {
     fn default() -> Self {
         Self {
             open: false,
-            width: REVIEW_WIDTH_DEFAULT,
+            width: None,
             pane_width: 0.0,
             dragging: None,
             laid_out_width: 0.0,
@@ -452,7 +451,15 @@ impl Viewer {
         if self.review_stacked(cx) {
             return self.review.pane_width.max(REVIEW_MIN_NARROW_WIDTH);
         }
-        clamp_review_width(self.review.width, self.review.pane_width)
+        let pane_width = self.review.pane_width;
+        let width = self.review.width.unwrap_or_else(|| {
+            if pane_width > 0.0 {
+                ((pane_width - REVIEW_SASH_WIDTH) * 0.5).round()
+            } else {
+                REVIEW_WIDTH_DEFAULT
+            }
+        });
+        clamp_review_width(width, pane_width)
     }
 
     pub(super) fn sync_review_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
@@ -487,8 +494,8 @@ impl Viewer {
         }
         let delta = f32::from(start_x - event.position.x);
         let next = clamp_review_width(start_width + delta, self.review.pane_width);
-        if (self.review.width - next).abs() >= 0.5 {
-            self.review.width = next;
+        if (self.review_effective_width(cx) - next).abs() >= 0.5 {
+            self.review.width = Some(next);
             self.sync_review_field_widths(cx);
             cx.notify();
         }
@@ -496,7 +503,7 @@ impl Viewer {
 
     pub(super) fn finish_review_drag(&mut self, cx: &mut Context<Self>) {
         if self.review.dragging.take().is_some() {
-            self.review.width = self.review_effective_width(cx).round();
+            self.review.width = self.review.width.map(f32::round);
             self.sync_review_field_widths(cx);
             cx.notify();
         }
@@ -1433,7 +1440,7 @@ impl Viewer {
         } else {
             tokens::TEXT_SIZE_TITLE_LG
         };
-        let xs_btn = px(tokens::CONTROL_HEIGHT_XS);
+        let xs_btn = px(tokens::CONTROL_HEIGHT_XS * scale);
         let sm_btn = px(tokens::CONTROL_HEIGHT_SM);
         let icon_sm = px(tokens::CONTROL_ICON_SM);
         let highlight_tool = |el: gpui::Div, tool: Tool| {
@@ -1592,7 +1599,6 @@ impl Viewer {
 
             let direction_control = highlight_tool(
                 div()
-                    .w(px(REVIEW_DIRECTION_WIDTH))
                     .flex_none()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -1602,6 +1608,8 @@ impl Viewer {
                             text(cx, "textReview.direction"),
                             cx,
                         )
+                        .compact()
+                        .fit_content()
                         .disabled(!editable || active_paragraph.is_none()),
                     ),
                 Tool::Direction,
@@ -1617,7 +1625,7 @@ impl Viewer {
                             "ph:arrow-counter-clockwise",
                             text(cx, "toolbar.undo"),
                         )
-                        .size(sm_btn)
+                        .size(xs_btn)
                         .icon_size(icon_sm)
                         .disabled(!can_undo)
                         .on_click(cx.listener(
@@ -1639,7 +1647,7 @@ impl Viewer {
                             "ph:arrow-clockwise",
                             text(cx, "toolbar.redo"),
                         )
-                        .size(sm_btn)
+                        .size(xs_btn)
                         .icon_size(icon_sm)
                         .disabled(!can_redo)
                         .on_click(cx.listener(
@@ -1660,12 +1668,12 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(sm_btn)
+                .h(xs_btn)
                 .px(px(tokens::SPACE_3XL))
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                .text_size(px(tokens::FONT_SIZE_XS * scale))
                 .text_color(theme.text)
                 .whitespace_nowrap()
                 .when(selected_tool == Some(Tool::Reset), |el| {
@@ -1723,7 +1731,7 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .gap(px(tokens::SPACE_SM))
-                .h(sm_btn)
+                .h(xs_btn)
                 .px(px(tokens::SPACE_6XL))
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .bg(theme.chrome)
@@ -1733,7 +1741,7 @@ impl Viewer {
                 } else {
                     theme.strong_border
                 })
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                .text_size(px(tokens::FONT_SIZE_XS * scale))
                 .text_color(theme.text)
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -1772,13 +1780,13 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(sm_btn)
+                .h(xs_btn)
                 .px(px(tokens::SPACE_6XL))
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .bg(theme.primary)
                 .border_1()
                 .border_color(theme.primary)
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                .text_size(px(tokens::FONT_SIZE_XS * scale))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(primary_fg)
                 .whitespace_nowrap()
@@ -2143,7 +2151,7 @@ impl Viewer {
                     _ => None,
                 };
                 if let Some(width) = next {
-                    viewer.review.width = width;
+                    viewer.review.width = Some(width);
                     viewer.sync_review_field_widths(cx);
                     cx.stop_propagation();
                     cx.notify();
@@ -2306,12 +2314,12 @@ mod tests {
         // Unknown pane width clamps to REVIEW_WIDTH_MIN..=REVIEW_WIDTH_MAX.
         assert_eq!(clamp_review_width(120.0, 0.0), REVIEW_WIDTH_MIN);
         assert_eq!(clamp_review_width(400.0, 0.0), 400.0);
-        assert_eq!(clamp_review_width(980.0, 0.0), REVIEW_WIDTH_MAX);
+        assert_eq!(clamp_review_width(1200.0, 0.0), REVIEW_WIDTH_MAX);
 
-        // Wide pane permits the full 280..=720 range.
+        // Wide pane permits the full width range.
         assert_eq!(clamp_review_width(200.0, 1280.0), REVIEW_WIDTH_MIN);
         assert_eq!(clamp_review_width(540.0, 1280.0), 540.0);
-        assert_eq!(clamp_review_width(900.0, 1280.0), REVIEW_WIDTH_MAX);
+        assert_eq!(clamp_review_width(1200.0, 1280.0), REVIEW_WIDTH_MAX);
 
         // Medium pane caps width so the document canvas keeps REVIEW_MIN_VIEWER_WIDTH.
         let medium_max = 600.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH;
@@ -2547,18 +2555,26 @@ mod tests {
                 window.draw(cx).clear(cx);
                 res
             });
-        assert_eq!(initial_w, REVIEW_WIDTH_DEFAULT);
+        assert_eq!(initial_w, 637.0);
         assert!(
             initial_span_w > initial_single_w * 1.5,
             "col_span=2 cell ({initial_span_w}) should be wider than col_span=1 cell ({initial_single_w})"
         );
 
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.sync_review_pane_width(900.0, cx);
+                assert_eq!(viewer.review_effective_width(cx), 447.0);
+            });
+        });
+
         // Dragging the left sash leftward widens the right-docked review panel and reflows Fields.
         let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
             let res = view.update(cx, |viewer, cx| {
+                viewer.sync_review_pane_width(1280.0, cx);
                 viewer.review.dragging = Some((px(500.0), viewer.review_effective_width(cx)));
                 let move_event = MouseMoveEvent {
-                    position: point(px(340.0), px(120.0)),
+                    position: point(px(440.0), px(120.0)),
                     pressed_button: Some(MouseButton::Left),
                     modifiers: Modifiers::default(),
                 };
@@ -2576,9 +2592,9 @@ mod tests {
             window.draw(cx).clear(cx);
             res
         });
-        assert_eq!(wider_w, 560.0);
-        assert!(wider_prose_w > initial_prose_w + 140.0);
-        assert!(wider_span_w > initial_span_w + 140.0);
+        assert_eq!(wider_w, 697.0);
+        assert!(wider_prose_w > initial_prose_w + 50.0);
+        assert!(wider_span_w > initial_span_w + 30.0);
 
         // Narrowing above the vertical-stack breakpoint clamps side-by-side width and reflows fields.
         let (clamped_w, clamped_prose_w, stacked_at_700) = cx.update(|_, cx| {
@@ -2613,7 +2629,7 @@ mod tests {
         assert!(stacked_at_500);
         assert_eq!(stacked_w, 500.0);
 
-        // Closing and reopening keeps the user's chosen width (560.0).
+        // Closing and reopening keeps the user's chosen width (697.0).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.review.pane_width = 1280.0;
@@ -2621,7 +2637,7 @@ mod tests {
                 assert!(!viewer.review_open());
                 viewer.toggle_review(window, cx);
                 assert!(viewer.review_open());
-                assert_eq!(viewer.review_effective_width(cx), 560.0);
+                assert_eq!(viewer.review_effective_width(cx), 697.0);
             });
         });
 
@@ -2676,14 +2692,14 @@ mod tests {
     #[gpui::test]
     fn review_header_rows_follow_interface_size(cx: &mut TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("review-header-rows", cx);
-        for (width, split_actions) in [(680., false), (500., true)] {
+        for (width, split_actions) in [(637., false), (447., true)] {
             cx.update(|window, cx| {
                 cx.update_global::<Settings, _>(|s, _| {
                     s.active.set_scale_override_for_test(Some(1.25))
                 });
-                window.resize(gpui::size(px(width), px(760.)));
                 view.update(cx, |viewer, cx| {
-                    viewer.review.pane_width = width;
+                    viewer.review.pane_width = 1280.0;
+                    viewer.review.width = Some(width);
                     ready_review_page(viewer, sample_page("Review text", None), window, cx);
                 });
                 window.draw(cx).clear(cx);
@@ -2695,6 +2711,8 @@ mod tests {
             if split_actions {
                 assert_eq!(actions.origin.x, tools.origin.x);
                 assert!(actions.origin.y > tools.origin.y);
+            } else {
+                assert_eq!(actions.origin.y, tools.origin.y);
             }
         }
         let _ = fs::remove_dir_all(dir);
@@ -2948,7 +2966,7 @@ mod tests {
                     cx.update_global::<Settings, _>(|s, _| s.active.dark = dark);
                     view.update(cx, |viewer, cx| {
                         viewer.review.pane_width = 1280.0;
-                        viewer.review.width = width;
+                        viewer.review.width = Some(width);
                         ready_review_page(viewer, page.clone(), window, cx);
                     });
                     window.draw(cx).clear(cx);
@@ -3387,7 +3405,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("review-draft-popover-content").is_some());
 
-        cx.simulate_click(point(px(20.0), px(20.0)), Modifiers::none());
+        cx.simulate_click(point(px(100.0), px(200.0)), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(view.read_with(cx, |viewer, cx| {
