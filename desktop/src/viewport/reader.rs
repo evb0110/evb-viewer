@@ -12,7 +12,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread,
@@ -56,6 +56,7 @@ pub(super) struct Reader {
     queue: Arc<Mutex<Queue>>,
     wake: mpsc::SyncSender<()>,
     pid: Arc<AtomicU32>,
+    restart_requested: Arc<AtomicBool>,
 }
 
 #[cfg(test)]
@@ -153,6 +154,7 @@ impl Readers {
         let (wake, receiver) = mpsc::sync_channel(1);
         let queue = Arc::new(Mutex::new(Queue::default()));
         let pid = Arc::new(AtomicU32::new(session.process_id().unwrap_or_default()));
+        let restart_requested = Arc::new(AtomicBool::new(false));
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
@@ -163,6 +165,7 @@ impl Readers {
             queue: queue.clone(),
             wake,
             pid: pid.clone(),
+            restart_requested: restart_requested.clone(),
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
@@ -172,7 +175,15 @@ impl Readers {
         thread::Builder::new()
             .name("evb-document-reader".into())
             .spawn(move || {
-                run(session, &grant, djvu_restart, &queue, receiver, &pid);
+                run(
+                    session,
+                    &grant,
+                    djvu_restart,
+                    &queue,
+                    receiver,
+                    &pid,
+                    &restart_requested,
+                );
                 drop(lease);
             })?;
         readers.push(Arc::downgrade(&reader));
@@ -197,10 +208,16 @@ impl Reader {
     }
 
     /// Count of in-flight and pending tile/text requests on this reader.
-    #[allow(dead_code)]
     pub(crate) fn active_requests(&self) -> usize {
         let guard = self.queue.lock().unwrap();
         guard.active.len() + guard.pending.len()
+    }
+
+    /// Requests a clean restart of the backing `evb-engine view` process on the
+    /// reader thread without disturbing the document's edits, page, or zoom.
+    pub(crate) fn restart(&self) {
+        self.restart_requested.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
     }
 
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
@@ -235,6 +252,7 @@ impl Reader {
             queue: Arc::new(Mutex::new(Queue::default())),
             wake,
             pid: Arc::new(AtomicU32::new(0)),
+            restart_requested: Arc::new(AtomicBool::new(false)),
         })
     }
 }
@@ -601,12 +619,40 @@ fn run(
     queue: &Mutex<Queue>,
     wake: mpsc::Receiver<()>,
     pid: &AtomicU32,
+    restart_requested: &AtomicBool,
 ) {
     let max_in_flight = PIPELINE_DEPTH;
     let mut serial = 0u64;
     let mut in_flight: VecDeque<InFlight> = VecDeque::new();
     while wake.recv().is_ok() {
         loop {
+            if restart_requested.swap(false, Ordering::AcqRel) {
+                let restarted = match &djvu_restart {
+                    None => grant.recheck().and_then(|()| session.restart()).is_ok(),
+                    Some(djvu) => restart_djvu(&mut session, grant, djvu).is_ok(),
+                };
+                if !restarted {
+                    drop(session);
+                    pid.store(0, Ordering::Release);
+                    in_flight.clear();
+                    let error = Error::new("restart-failed", "Could not restart page reader");
+                    let mut guard = queue.lock().unwrap();
+                    let q = &mut *guard;
+                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+                        deliver(batch.views, Err(error.clone()), None);
+                    }
+                    return;
+                }
+                pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+                in_flight.clear();
+                let mut guard = queue.lock().unwrap();
+                let active: Vec<Batch> = guard.active.drain(..).collect();
+                for batch in active.into_iter().rev() {
+                    if batch.wanted() {
+                        guard.pending.push_front(batch);
+                    }
+                }
+            }
             // Fill the pipeline with eligible tile requests up to max_in_flight.
             let mut send_error: Option<Error> = None;
             while in_flight.len() < max_in_flight {

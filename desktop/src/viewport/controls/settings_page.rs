@@ -455,6 +455,7 @@ impl Viewer {
         }
         self.controls.dialog = None;
         self.controls.combine_page = None;
+        self.controls.task_manager_page = None;
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
         } else if let Some(page) = &self.controls.settings_page {

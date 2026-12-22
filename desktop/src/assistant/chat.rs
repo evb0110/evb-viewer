@@ -540,6 +540,29 @@ impl Chats {
         }
     }
 
+    /// Stops a running or idle provider process while keeping the conversation
+    /// transcript and resumable session ID so the user can continue later.
+    pub fn stop_provider_process(&mut self, key: &Key) {
+        let Some(conversation) = self.conversations.get_mut(key) else {
+            return;
+        };
+        conversation
+            .cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(turn) = conversation.turn.take() {
+            self.scopes.unbind(&conversation.session_key, turn);
+        }
+        conversation.queued = None;
+        conversation.tool = None;
+        conversation.status = Status::Idle;
+        let process = conversation.process.clone();
+        thread::spawn(move || {
+            if let Some(mut session) = process.lock().unwrap().take() {
+                session.stop();
+            }
+        });
+    }
+
     /// Retire every provider instance when its document tab goes away.
     pub fn retain_documents(&mut self, live: &dyn Fn(&DocumentTab) -> bool) {
         let gone: Vec<Key> = self

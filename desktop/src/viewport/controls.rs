@@ -39,6 +39,7 @@ mod output;
 mod protected;
 mod settings_page;
 mod status_bar;
+mod task_manager_page;
 mod view;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -191,6 +192,8 @@ pub(super) struct Controls {
     settings_page: Option<settings_page::SettingsPage>,
     /// Combine Files to PDF rendered as a page inside this tab.
     combine_page: Option<combine::CombinePage>,
+    /// Task Manager rendered as a page inside this tab.
+    task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     /// Persistent focus handle for the status-bar update control so keyboard
@@ -220,6 +223,7 @@ impl Controls {
             closing: None,
             settings_page: None,
             combine_page: None,
+            task_manager_page: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
@@ -436,12 +440,14 @@ impl Viewer {
             && self.controls.dialog.is_none()
             && self.controls.settings_page.is_none()
             && self.controls.combine_page.is_none()
+            && self.controls.task_manager_page.is_none()
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
+        self.controls.task_manager_page = None;
         self.controls.recent_search = None;
         self.defaults(cx);
         self.scroll = Default::default();
@@ -1104,6 +1110,7 @@ impl Viewer {
             || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
+            || self.controls.task_manager_page.is_some()
             || self.scan_open()
             || self.controls.dialog.is_some()
         {
@@ -1239,6 +1246,7 @@ impl Viewer {
             || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
+            || self.controls.task_manager_page.is_some()
             || self.scan_open()
             || self.controls.dialog.is_some()
         {
@@ -1327,7 +1335,10 @@ impl Viewer {
     /// Keeps open inline toolbar editors synchronized with document state on render.
     pub(super) fn sync_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.page_editor.is_some() {
-            if self.pages().is_empty() || self.controls.settings_page.is_some() || self.scan_open()
+            if self.pages().is_empty()
+                || self.controls.settings_page.is_some()
+                || self.controls.task_manager_page.is_some()
+                || self.scan_open()
             {
                 self.close_page_editor(false, window, cx);
             } else {
@@ -1335,7 +1346,10 @@ impl Viewer {
             }
         }
         if self.controls.zoom_popover.is_some() {
-            if self.document.is_none() || self.controls.settings_page.is_some() || self.scan_open()
+            if self.document.is_none()
+                || self.controls.settings_page.is_some()
+                || self.controls.task_manager_page.is_some()
+                || self.scan_open()
             {
                 self.close_zoom_popover(false, window, cx);
             } else {
@@ -1679,7 +1693,7 @@ impl Viewer {
                 | CloseWindow
                 | Quit
                 | Close
-        ) || (matches!(action, Reader(Settings) | CombineFiles)
+        ) || (matches!(action, Reader(Settings) | CombineFiles | TaskManager)
             && !(self.document.is_none() && matches!(self.status, Status::Empty)));
         if workspace_only {
             self.record(json!({"event": "input", "kind": "command", "detail": detail}));
@@ -1884,6 +1898,13 @@ impl Viewer {
                 cx,
             ),
             CombineFiles => self.open_combine_page(window, cx),
+            TaskManager => {
+                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                    self.open_task_manager_page(window, cx);
+                } else {
+                    cx.emit(super::TabEvent::Workspace(Action::TaskManager));
+                }
+            }
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
@@ -2111,6 +2132,9 @@ impl Viewer {
             return true;
         }
         if self.controls.combine_page.is_some() && self.combine_key(event, window, cx) {
+            return true;
+        }
+        if self.controls.task_manager_page.is_some() && self.task_manager_key(event, window, cx) {
             return true;
         }
         if key == "escape" && !m.modified() {

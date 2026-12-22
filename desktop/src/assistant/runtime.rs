@@ -164,6 +164,92 @@ pub fn enabled(cx: &App) -> bool {
     cx.try_global::<Assistant>().is_some_and(|a| a.applied.0)
 }
 
+/// Read-only snapshot of running assistant programs and servers for Task Manager.
+#[derive(Clone, Debug)]
+pub struct TaskManagerAssistantInfo {
+    pub programs: Vec<AssistantProgramInfo>,
+    pub external_server: Option<AssistantServerInfo>,
+    pub embedded_server: Option<AssistantServerInfo>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssistantProgramInfo {
+    pub instance: String,
+    pub tab: String,
+    pub document: Option<u64>,
+    pub driver_label: &'static str,
+    pub pid: u32,
+    pub status: super::chat::Status,
+    pub tool: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssistantServerInfo {
+    pub port: u16,
+    pub active_requests: usize,
+}
+
+pub fn task_manager_info(cx: &App) -> TaskManagerAssistantInfo {
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return TaskManagerAssistantInfo {
+            programs: Vec::new(),
+            external_server: None,
+            embedded_server: None,
+        };
+    };
+    let mut programs = Vec::new();
+    if let Some(chats) = &assistant.chats {
+        for (key, conv) in &chats.conversations {
+            if let Some(pid) = conv.process_id() {
+                programs.push(AssistantProgramInfo {
+                    instance: key.instance.clone(),
+                    tab: key.owner.tab.clone(),
+                    document: key.owner.document,
+                    driver_label: conv.driver.label(),
+                    pid,
+                    status: conv.status.clone(),
+                    tool: conv.tool.clone(),
+                });
+            }
+        }
+    }
+    programs.sort_by(|a, b| a.instance.cmp(&b.instance).then_with(|| a.tab.cmp(&b.tab)));
+    let external_server = assistant
+        .external
+        .as_ref()
+        .map(|running| AssistantServerInfo {
+            port: running.server.port(),
+            active_requests: running.server.active_requests(),
+        });
+    let embedded_server = assistant.embedded.lock().ok().and_then(|guard| {
+        guard.as_ref().map(|running| AssistantServerInfo {
+            port: running.server.port(),
+            active_requests: running.server.active_requests(),
+        })
+    });
+    TaskManagerAssistantInfo {
+        programs,
+        external_server,
+        embedded_server,
+    }
+}
+
+/// Stops one running assistant provider CLI process while preserving its conversation transcript.
+pub fn stop_provider(instance: String, tab: String, document: Option<u64>, cx: &mut App) {
+    if !cx.has_global::<Assistant>() {
+        return;
+    }
+    let assistant = cx.global_mut::<Assistant>();
+    let key = super::chat::Key {
+        instance,
+        owner: super::chat::DocumentTab { tab, document },
+    };
+    if let Some(chats) = assistant.chats.as_mut() {
+        chats.stop_provider_process(&key);
+    }
+    cx.refresh_windows();
+}
+
 /// Installs the owner. `profile` is `None` for diagnostic runs: they get no
 /// server, provider or usage count.
 pub fn install(profile: Option<PathBuf>, automation: bool, cx: &mut App) {

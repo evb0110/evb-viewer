@@ -413,6 +413,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("menu.about"), commands::About),
         MenuItem::separator(),
         MenuItem::action(label("menu.acknowledgements"), commands::Acknowledgements),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.taskManager"), commands::TaskManager),
     ]);
     menus.push(Menu::new(label("menu.help")).items(help_items));
 

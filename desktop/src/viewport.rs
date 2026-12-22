@@ -128,6 +128,32 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
         .unwrap_or_else(|| Tier::for_memory(crate::ledger::host_memory()))
 }
 
+/// Snapshot of the process-wide raster reservation pool for Task Manager.
+pub(crate) fn pool_snapshot(
+    cx: &gpui::App,
+) -> Option<(crate::ledger::Policy, (u64, u64), (u64, u64), Option<Tier>)> {
+    let pool = &cx.try_global::<MemoryPool>()?.0;
+    Some((pool.policy(), pool.totals(), pool.peak(), pool.tier()))
+}
+
+/// Summary of one open document view for Task Manager sampling.
+#[derive(Clone, Debug)]
+pub(crate) struct TaskManagerDocInfo {
+    pub document_key: u64,
+    pub name: String,
+    pub is_djvu: bool,
+    pub page_count: usize,
+    pub current_page: usize,
+    pub file_bytes: u64,
+    pub reader_pid: Option<u32>,
+    pub reader_active_requests: usize,
+    pub mutating: bool,
+    pub tile_breakdown: crate::tiles::TileMemoryBreakdown,
+    pub preview_memory_bytes: u64,
+    pub preview_memory_budget_bytes: u64,
+    pub preview_disk_bytes: u64,
+}
+
 /// A pointer drag on the pages that is not a text selection.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
@@ -969,11 +995,87 @@ impl Viewer {
             return;
         }
         self.pane_visible = visible;
+        if !visible {
+            self.pause_task_manager_sampling();
+        }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
             // spent unrendered in the background does not count as a render stall.
             self.last_input = Instant::now();
         }
+    }
+
+    /// Snapshot of this viewer's open document and caches for Task Manager sampling.
+    pub(crate) fn task_manager_doc_info(&self, cx: &gpui::App) -> Option<TaskManagerDocInfo> {
+        let document = self.document.as_ref()?;
+        let shared = self.shared().map(|s| s.read(cx));
+        let document_key = shared.as_ref().map_or(document.id, |s| s.key);
+        let mutating = shared
+            .as_ref()
+            .is_some_and(|s| s.saving || s.paging || s.correcting);
+        let file_bytes = std::fs::metadata(&document.path).map_or(0, |m| m.len());
+        let preview_memory_budget_bytes = if document.preview_cache.is_some() {
+            crate::preview_cache::MAX_IN_MEMORY_BYTES as u64
+        } else {
+            0
+        };
+        Some(TaskManagerDocInfo {
+            document_key,
+            name: document.name.clone(),
+            is_djvu: matches!(document.source, Source::Djvu(_)),
+            page_count: document.pages.len(),
+            current_page: self.page,
+            file_bytes,
+            reader_pid: document.reader.pid(),
+            reader_active_requests: document.reader.active_requests(),
+            mutating,
+            tile_breakdown: document.tiles.memory_breakdown(),
+            preview_memory_bytes: document.preview_cached_jpeg_bytes as u64,
+            preview_memory_budget_bytes,
+            preview_disk_bytes: document
+                .preview_cache
+                .as_ref()
+                .map_or(0, |cache| cache.disk_bytes()),
+        })
+    }
+
+    /// Restarts this viewer's `evb-engine view` process cleanly while preserving page,
+    /// scroll position, zoom, and unsaved edits. Pass `restart_process = false` on linked
+    /// sibling views that share the same `Reader` so the process restarts once.
+    pub(crate) fn restart_page_reader(&mut self, restart_process: bool, cx: &mut Context<Self>) {
+        let Some(document) = self.document.as_mut() else {
+            return;
+        };
+        if restart_process {
+            document.reader.restart();
+        }
+        document.tiles.discard_settled(&mut self.ledger);
+        self.planned.clear();
+        self.rested = false;
+        cx.notify();
+    }
+
+    /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without
+    /// changing page, zoom, or unsaved edits. Returns the approximate bytes released.
+    pub(crate) fn free_rebuildable_caches(&mut self, cx: &mut Context<Self>) -> u64 {
+        let mut freed = 0u64;
+        if let Some(document) = self.document.as_mut() {
+            let before_used = self.ledger.used();
+            document.tiles.discard_settled(&mut self.ledger);
+            freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
+            document
+                .dropped_stand_ins
+                .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            document.thumbnail_stand_in_pages.clear();
+            freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
+            document.preview_cached_jpegs.clear();
+            document.preview_cached_jpeg_bytes = 0;
+            self.planned.clear();
+            self.rested = false;
+        }
+        self.scan.clear_caches();
+        cx.notify();
+        freed
     }
 
     pub(crate) fn should_log_stall(&self, now: Instant) -> bool {

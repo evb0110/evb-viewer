@@ -706,6 +706,14 @@ impl Viewer {
                 .text("combinePdf.title")
                 .to_owned();
         }
+        if self.is_task_manager_page() {
+            return cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("taskManager.title")
+                .to_owned();
+        }
         match (self.shared(), &self.document, &self.tab.cold) {
             (Some(shared), _, _) => shared.read(cx).name(),
             (None, Some(document), _) => document.name.clone(),
@@ -1498,7 +1506,11 @@ impl Viewer {
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
             self.controls.pane_width = width;
-            if self.document.is_none() || self.is_settings_page() || self.is_combine_page() {
+            if self.document.is_none()
+                || self.is_settings_page()
+                || self.is_combine_page()
+                || self.is_task_manager_page()
+            {
                 let entity = cx.entity();
                 cx.defer(move |cx| {
                     entity.update(cx, |_, cx| cx.notify());

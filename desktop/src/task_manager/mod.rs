@@ -43,7 +43,7 @@ pub enum ProcessKind {
     AssistantServer,
 }
 
-/// Safe action associated with the row's End button.
+/// Safe action associated with the row's End/Restart button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndAction {
     /// Restarts the document's `evb-engine view` process at the same page and zoom.
@@ -58,8 +58,6 @@ pub enum EndAction {
         tab: String,
         document: Option<u64>,
     },
-    /// Stops the idle embedded MCP loopback server (restarts on next turn).
-    StopEmbeddedServer,
 }
 
 /// UI-thread descriptor handed to the off-thread sampler on each tick.
@@ -68,20 +66,90 @@ pub struct RowDescriptor {
     /// Stable row identifier used to preserve row placement across ticks.
     pub id: String,
     pub kind: ProcessKind,
-    /// Localized plain-word name (without the document name, or full label when no document).
+    /// Localized plain-word primary title.
     pub label: String,
-    /// Optional document display name, kept separate so reports redact it by default.
+    /// Optional localized plain-word subtitle.
+    pub subtitle: String,
+    /// Optional document display name (kept separate so reports always omit it).
     pub document_name: Option<String>,
     /// Root OS PID for this row, or `None` for queued jobs and in-process servers.
     pub root_pid: Option<u32>,
-    /// True for in-process subsystems (e.g. embedded/external MCP loopback servers) whose
-    /// memory/CPU is already included in the `App` row.
+    /// True for in-process subsystems (e.g. assistant servers) whose memory/CPU is already
+    /// included in the `App` row.
     pub in_process: bool,
-    /// Plain-word description of current work.
+    /// Plain-word description of current work shown in the Activity column.
     pub activity: String,
-    /// Strictly `false` for the main app and anything that could lose unsaved edits.
+    /// Technical activity detail used in the plain-text diagnostic report (falls back to `activity`).
+    pub report_activity: Option<String>,
+    /// Strictly `false` for the main app, assistant servers, and anything that could lose edits.
     pub can_end: bool,
     pub end_action: Option<EndAction>,
+}
+
+/// Environment and document-aggregate metadata included in the plain-text diagnostic report.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportContext {
+    pub app_name: String,
+    pub app_version: String,
+    pub app_commit: String,
+    pub engine_version: Option<String>,
+    pub screen_scale: f32,
+    pub ui_scale: f32,
+    pub gpu_device: Option<String>,
+    pub gpu_driver: Option<String>,
+    pub open_document_count: usize,
+    pub open_document_pages: usize,
+    pub open_document_bytes: u64,
+}
+
+/// Probes `evb-engine --version` once off the UI thread. Never called while Task Manager is closed.
+pub fn probe_engine_version() -> Option<String> {
+    let engine = crate::engine::engine_path().ok()?;
+    let output = std::process::Command::new(engine)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Reads the active graphics adapter and driver strings when reported by the platform window.
+pub fn gpu_info(window: &gpui::Window) -> (Option<String>, Option<String>) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+        let device = MTLCopyAllDevices()
+            .iter()
+            .min_by_key(|device| (device.isRemovable(), !device.isLowPower()))
+            .map(|device| device.name().to_string());
+        (device, Some("Metal".into()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match window.gpu_specs() {
+            Some(gpu) => {
+                let device = (!gpu.device_name.trim().is_empty()).then_some(gpu.device_name);
+                let driver = match (
+                    gpu.driver_name.trim().is_empty(),
+                    gpu.driver_info.trim().is_empty(),
+                ) {
+                    (false, false) => Some(format!("{} ({})", gpu.driver_name, gpu.driver_info)),
+                    (false, true) => Some(gpu.driver_name),
+                    (true, false) => Some(gpu.driver_info),
+                    (true, true) => None,
+                };
+                (device, driver)
+            }
+            None => (None, None),
+        }
+    }
 }
 
 /// Sampled values for one row.
@@ -449,23 +517,44 @@ fn compare_rows(a: &RowSample, b: &RowSample, column: SortColumn, descending: bo
     directed.then_with(|| a.descriptor.id.cmp(&b.descriptor.id))
 }
 
-/// Builds a local plain-text report for the clipboard. Document names are replaced with
-/// anonymized placeholders (`Document 1`, `Document 2`, ...) unless `include_document_names`
-/// is explicitly true.
+/// Builds a local plain-text report for the clipboard. Document names are always omitted
+/// for privacy and replaced with consistent placeholders (`Document 1`, `Document 2`, ...).
 pub fn format_report(
     snapshot: &Snapshot,
-    app_name: &str,
-    app_version: &str,
-    include_document_names: bool,
+    ctx: &ReportContext,
     format_bytes: impl Fn(u64) -> String,
 ) -> String {
-    let mut out = String::with_capacity(1024);
-    let _ = writeln!(out, "{app_name} {app_version} - Task Manager Report");
+    let mut out = String::with_capacity(1536);
     let _ = writeln!(
         out,
-        "Platform: {} ({})",
+        "{} {} (commit {}) - Task Manager Report",
+        ctx.app_name, ctx.app_version, ctx.app_commit
+    );
+    let _ = writeln!(out, "Document names omitted for privacy.");
+    let engine = ctx.engine_version.as_deref().unwrap_or("unknown");
+    let _ = writeln!(out, "Engine: {engine}");
+    let _ = writeln!(
+        out,
+        "System: {} ({})",
         std::env::consts::OS,
         std::env::consts::ARCH
+    );
+    let _ = writeln!(
+        out,
+        "Display scale: {:.2}x (UI scale: {:.2}x)",
+        ctx.screen_scale, ctx.ui_scale
+    );
+    if ctx.gpu_device.is_some() || ctx.gpu_driver.is_some() {
+        let device = ctx.gpu_device.as_deref().unwrap_or("unknown");
+        let driver = ctx.gpu_driver.as_deref().unwrap_or("unknown");
+        let _ = writeln!(out, "Graphics: {device} | Driver: {driver}");
+    }
+    let _ = writeln!(
+        out,
+        "Open documents: {} ({} pages, {} total)",
+        ctx.open_document_count,
+        ctx.open_document_pages,
+        format_bytes(ctx.open_document_bytes)
     );
     let _ = writeln!(out, "Memory metric: {}", snapshot.metric.as_str());
     let host_total = snapshot
@@ -485,7 +574,7 @@ pub fn format_report(
         .unwrap_or("unknown");
     let _ = writeln!(
         out,
-        "System memory: {host_avail} available / {host_total} total ({} logical CPUs)",
+        "System memory: {host_avail} free / {host_total} total ({} logical CPUs)",
         snapshot.caches.logical_cpus
     );
     let _ = writeln!(
@@ -494,37 +583,55 @@ pub fn format_report(
         snapshot.caches.performance_mode.as_str()
     );
     let _ = writeln!(out);
-    let _ = writeln!(out, "Processes ({} total):", snapshot.total_process_count);
+    let _ = writeln!(
+        out,
+        "Processes ({} OS processes):",
+        snapshot.total_process_count
+    );
 
     let mut anonymized: HashMap<String, usize> = HashMap::new();
     let mut next_doc = 1usize;
 
     for row in &snapshot.rows {
         let name = match &row.descriptor.document_name {
-            Some(doc) if include_document_names => format!("{} ({doc})", row.descriptor.label),
             Some(doc) => {
                 let n = *anonymized.entry(doc.clone()).or_insert_with(|| {
                     let current = next_doc;
                     next_doc += 1;
                     current
                 });
-                format!("{} (Document {n})", row.descriptor.label)
+                let base = if row.descriptor.label == *doc {
+                    match row.descriptor.kind {
+                        ProcessKind::PageReader => "Page reader",
+                        _ => "Document",
+                    }
+                } else {
+                    row.descriptor.label.as_str()
+                };
+                format!("{base} (Document {n})")
             }
             None => row.descriptor.label.clone(),
         };
-        let mem = row
-            .memory_bytes
-            .map(&format_bytes)
-            .unwrap_or_else(|| "-".into());
-        let cpu = row
-            .cpu_percent
-            .map(|v| format!("{v:.1}%"))
-            .unwrap_or_else(|| "-".into());
-        let _ = writeln!(
-            out,
-            "  {name} | Memory: {mem} | CPU: {cpu} | {}",
-            row.descriptor.activity
-        );
+        let mem = if row.descriptor.in_process {
+            "in the app".into()
+        } else {
+            row.memory_bytes
+                .map(&format_bytes)
+                .unwrap_or_else(|| "-".into())
+        };
+        let cpu = if row.descriptor.in_process {
+            "in the app".into()
+        } else {
+            row.cpu_percent
+                .map(|v| format!("{v:.1}%"))
+                .unwrap_or_else(|| "-".into())
+        };
+        let activity = row
+            .descriptor
+            .report_activity
+            .as_deref()
+            .unwrap_or(&row.descriptor.activity);
+        let _ = writeln!(out, "  {name} | Memory: {mem} | CPU: {cpu} | {activity}");
     }
     let total_cpu = snapshot
         .total_cpu_percent
@@ -583,11 +690,15 @@ mod tests {
                 id: id.into(),
                 kind,
                 label: label.into(),
+                subtitle: String::new(),
                 document_name: doc.map(str::to_owned),
                 root_pid: None,
                 in_process: mem.is_none(),
                 activity: "Idle".into(),
-                can_end: kind != ProcessKind::App && kind != ProcessKind::DocumentMutationJob,
+                report_activity: None,
+                can_end: kind != ProcessKind::App
+                    && kind != ProcessKind::DocumentMutationJob
+                    && kind != ProcessKind::AssistantServer,
                 end_action: None,
             },
             pids: Vec::new(),
@@ -610,10 +721,12 @@ mod tests {
                         id: "app".into(),
                         kind: ProcessKind::App,
                         label: "EVB Viewer Next".into(),
+                        subtitle: String::new(),
                         document_name: None,
                         root_pid: Some(self_pid),
                         in_process: false,
                         activity: "Idle".into(),
+                        report_activity: None,
                         can_end: false,
                         end_action: None,
                     },
@@ -621,12 +734,14 @@ mod tests {
                         id: "mcp:embedded".into(),
                         kind: ProcessKind::AssistantServer,
                         label: "Assistant server".into(),
+                        subtitle: String::new(),
                         document_name: None,
                         root_pid: None,
                         in_process: true,
-                        activity: "Listening".into(),
-                        can_end: true,
-                        end_action: Some(EndAction::StopEmbeddedServer),
+                        activity: "Active".into(),
+                        report_activity: Some("MCP 127.0.0.1:54321".into()),
+                        can_end: false,
+                        end_action: None,
                     },
                 ],
                 CacheSummary::default(),
@@ -653,10 +768,12 @@ mod tests {
                     id: "app".into(),
                     kind: ProcessKind::App,
                     label: "EVB Viewer Next".into(),
+                    subtitle: String::new(),
                     document_name: None,
                     root_pid: Some(self_pid),
                     in_process: false,
                     activity: "Idle".into(),
+                    report_activity: None,
                     can_end: false,
                     end_action: None,
                 }],
@@ -733,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn report_redacts_document_names_unless_opted_in() {
+    fn report_always_omits_document_names_and_includes_environment_metadata() {
         let snap = Snapshot {
             sampled_at: Instant::now(),
             metric: MemoryMetric::Pss,
@@ -749,7 +866,7 @@ mod tests {
                 row(
                     "doc1",
                     ProcessKind::PageReader,
-                    "Page reader",
+                    "SecretTaxReturn.pdf",
                     Some("SecretTaxReturn.pdf"),
                     Some(2 * 1024 * 1024),
                     Some(0.4),
@@ -762,6 +879,14 @@ mod tests {
                     Some(3 * 1024 * 1024),
                     Some(140.0),
                 ),
+                row(
+                    "mcp:ext",
+                    ProcessKind::AssistantServer,
+                    "Assistant server",
+                    None,
+                    None,
+                    None,
+                ),
             ],
             total_memory_bytes: 6 * 1024 * 1024,
             total_cpu_percent: Some(142.9),
@@ -773,13 +898,30 @@ mod tests {
                 ..CacheSummary::default()
             },
         };
+        let ctx = ReportContext {
+            app_name: "EVB Viewer Next".into(),
+            app_version: "0.1.0".into(),
+            app_commit: "abc123def456".into(),
+            engine_version: Some("evb-engine 0.1.0".into()),
+            screen_scale: 2.0,
+            ui_scale: 1.0,
+            gpu_device: Some("Test GPU".into()),
+            gpu_driver: Some("Vulkan 1.3".into()),
+            open_document_count: 1,
+            open_document_pages: 42,
+            open_document_bytes: 987_654,
+        };
         let fmt = |b: u64| format!("{b} B");
-        let redacted = format_report(&snap, "EVB Viewer Next", "0.1.0", false, fmt);
-        assert!(!redacted.contains("SecretTaxReturn.pdf"));
-        assert!(redacted.contains("Page reader (Document 1)"));
-        assert!(redacted.contains("OCR (Document 1)"));
-
-        let named = format_report(&snap, "EVB Viewer Next", "0.1.0", true, fmt);
-        assert!(named.contains("SecretTaxReturn.pdf"));
+        let report = format_report(&snap, &ctx, fmt);
+        assert!(!report.contains("SecretTaxReturn.pdf"));
+        assert!(report.contains("Document names omitted for privacy."));
+        assert!(report.contains("commit abc123def456"));
+        assert!(report.contains("Engine: evb-engine 0.1.0"));
+        assert!(report.contains("Display scale: 2.00x"));
+        assert!(report.contains("Graphics: Test GPU | Driver: Vulkan 1.3"));
+        assert!(report.contains("Open documents: 1 (42 pages, 987654 B total)"));
+        assert!(report.contains("Page reader (Document 1)"));
+        assert!(report.contains("OCR (Document 1)"));
+        assert!(report.contains("Memory: in the app | CPU: in the app"));
     }
 }
