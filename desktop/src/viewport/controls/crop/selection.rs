@@ -1,7 +1,7 @@
 //! The first step of Crop uses the same placements and inverse PDF transform as annotations.
 //! Read the full page geometry (`mediaBox`, `cropBox`, `rotation`, `userUnit`) for the drawn
 //! page, since the placement describes its visible CropBox.
-use super::{CropDialog, Dialog, Panel, Scope, Viewer, format_points, text};
+use super::{CropDialog, Dialog, Panel, Viewer, text};
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -40,7 +40,6 @@ impl Stage {
 
 /// Display unit for crop margins and live dimensions, matching Stable's `TCropUnit`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) enum Unit {
     #[default]
     Pt,
@@ -49,7 +48,6 @@ pub(super) enum Unit {
 }
 
 impl Unit {
-    #[allow(dead_code)]
     pub(super) const ALL: [Self; 3] = [Self::Pt, Self::Mm, Self::In];
 
     pub(super) fn points_to_unit(self, pts: f64) -> f64 {
@@ -60,7 +58,6 @@ impl Unit {
         }
     }
 
-    #[allow(dead_code)]
     pub(super) fn unit_to_points(self, value: f64) -> f64 {
         match self {
             Self::Pt => value,
@@ -69,7 +66,6 @@ impl Unit {
         }
     }
 
-    #[allow(dead_code)]
     pub(super) fn step(self) -> f64 {
         match self {
             Self::Pt | Self::Mm => 1.0,
@@ -106,7 +102,6 @@ pub(super) struct PdfBox {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)]
 pub(super) struct NormalizedRect {
     pub x: f64,
     pub y: f64,
@@ -152,7 +147,6 @@ fn to_display_normalized_point(x: f64, y: f64, media_box: PdfBox, rotation: u16)
 
 /// Maps an unrotated PDF box into normalized display coordinates (`0..=1`),
 /// matching Stable's `boxToDisplayNormalizedRect` (`app/utils/pdfCropCoordinates.ts`).
-#[allow(dead_code)]
 pub(super) fn box_to_display_normalized_rect(
     box_rect: PdfBox,
     media_box: PdfBox,
@@ -247,7 +241,6 @@ impl Geometry {
     }
 
     /// Display aspect ratio (`width / height`), accounting for quarter turns.
-    #[allow(dead_code)]
     pub(super) fn display_aspect_ratio(&self) -> f64 {
         let quarter = matches!(normalize_crop_rotation(self.rotation), 90 | 270);
         let width = if quarter {
@@ -266,14 +259,12 @@ impl Geometry {
     }
 
     /// Normalized display rect of the existing `cropBox` if present (`previewCurrentStyle`).
-    #[allow(dead_code)]
     pub(super) fn current_crop_preview(&self) -> Option<NormalizedRect> {
         self.crop_box
             .map(|crop_box| box_to_display_normalized_rect(crop_box, self.media_box, self.rotation))
     }
 
     /// Normalized display rect for physical point margins `[top, bottom, left, right]`.
-    #[allow(dead_code)]
     pub(super) fn margins_preview(&self, physical_margins: [f64; 4]) -> NormalizedRect {
         let unit = if self.user_unit > 0.0 {
             self.user_unit
@@ -439,19 +430,10 @@ impl Viewer {
                     cx.notify();
                     return;
                 };
-                let Some((_, crop)) = viewer.crop_dialog() else {
-                    return;
-                };
-                crop.sizes[page - 1] = (
-                    geometry.media_box.width * geometry.user_unit,
-                    geometry.media_box.height * geometry.user_unit,
-                );
-                crop.geometry = Some(geometry);
-                crop.margins = geometry
+                let margins_pt = geometry
                     .margins(first, last)
-                    .map(|value| format_points((value * 100.).round() / 100.));
-                crop.scope = Scope::Current;
-                crop.stage = Stage::Edit;
+                    .map(|value| (value * 100.).round() / 100.);
+                viewer.enter_crop_edit(page, geometry, margins_pt, window, cx);
                 viewer.rested = false;
                 viewer.record(json!({"event": "crop-selected", "page": page}));
                 cx.notify();
