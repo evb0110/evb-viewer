@@ -185,6 +185,10 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let strings = active.strings.clone();
+        let width = crate::ui::content_size(window).width;
+        // PdfStatusBar.vue hides file and zoom metrics in the compact row.
+        let compact = width <= px(640.);
+        let show_save_label = width > px(800.);
 
         let is_start_tool =
             self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page();
@@ -204,6 +208,7 @@ impl Viewer {
         let folder_icon_size = 13.5 * scale;
         let mut folder_btn = div()
             .id("status-show-in-folder")
+            .debug_selector(|| "status-show-in-folder".into())
             .role(Role::Button)
             .aria_label(SharedString::from(show_in_folder_label.clone()))
             .flex_none()
@@ -245,6 +250,7 @@ impl Viewer {
         let path_tip = full_path.unwrap_or_else(|| display_name.clone());
         let path_label = div()
             .id("status-file-path")
+            .debug_selector(|| "status-file-path".into())
             .flex_initial()
             .min_w_0()
             .max_w(px(512. * scale))
@@ -265,7 +271,7 @@ impl Viewer {
         let mut metrics = div().flex_none().flex().items_center().gap(px(10. * scale));
 
         let mut has_metric = false;
-        if has_document && !visual_pending {
+        if has_document && !visual_pending && !compact {
             let size_text = match self.document_file_bytes(cx) {
                 Some(bytes) => strings
                     .text("status.fileSizeValue")
@@ -275,6 +281,7 @@ impl Viewer {
             metrics = metrics.child(
                 div()
                     .id("status-file-size")
+                    .debug_selector(|| "status-file-size".into())
                     .whitespace_nowrap()
                     .child(size_text),
             );
@@ -287,6 +294,7 @@ impl Viewer {
             metrics = metrics.child(divider(theme, scale)).child(
                 div()
                     .id("status-zoom")
+                    .debug_selector(|| "status-zoom".into())
                     .min_w(px(74. * scale))
                     .whitespace_nowrap()
                     .child(zoom_text),
@@ -310,6 +318,7 @@ impl Viewer {
             let target = focus.document;
             let mut save_btn = div()
                 .id("status-save-state")
+                .debug_selector(|| "status-save-state".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(aria_label))
                 .flex_none()
@@ -321,12 +330,15 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_SM))
                 .text_color(tint)
                 .children(icon_svg(icon_name, 13.5 * scale, tint))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .whitespace_nowrap()
-                        .child(label),
-                );
+                .when(show_save_label, |button| {
+                    button.child(
+                        div()
+                            .max_w(px(192. * scale))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .truncate()
+                            .child(label),
+                    )
+                });
             if actionable {
                 save_btn = save_btn
                     .keyboard_control(theme)
@@ -371,6 +383,7 @@ impl Viewer {
 
             let mut control = div()
                 .id("status-update")
+                .debug_selector(|| "status-update".into())
                 .track_focus(&focus)
                 .flex()
                 .items_center()
@@ -468,7 +481,8 @@ impl Viewer {
             .border_color(theme.border)
             .text_color(theme.muted)
             .text_size(px(tokens::STATUSBAR_FONT_SIZE * scale))
-            .child(left)
+            .when(!compact, |bar| bar.child(left))
+            .when(compact, |bar| bar.justify_end())
             .child(metrics)
             .into_any_element()
     }
