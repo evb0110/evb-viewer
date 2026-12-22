@@ -1,7 +1,7 @@
 //! EVB-specific appearance selection & slice hooks (adding live FreeText
 //! `edits`, `stamp` extraction, and full EVB `flatten_viewer_appearances` on
 //! top of `evb_pdf_reader`'s shared slice pipeline).
-use super::{stamp, Reference, ViewerIndexes, ViewerSourceSession};
+use super::{stamp, Reference, ViewerSourceSession};
 use crate::pdf_source::{ByteSource, TargetedLoader};
 use crate::print_layout::flatten_viewer_appearances;
 use crate::types::{
@@ -17,7 +17,7 @@ use evb_pdf_reader::pdf_source::viewer::layers;
 use evb_pdf_reader::pdf_source::viewer::slice;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 #[path = "viewer_edits.rs"]
@@ -77,14 +77,7 @@ pub(crate) fn evb_read_viewer_slice_with_prefix<S: ByteSource>(
     tail: &[u8],
     prefix_len: usize,
 ) -> Result<Vec<u8>> {
-    read_selected_slice(
-        &session.source,
-        session.len,
-        &mut session.indexes,
-        page_number,
-        tail,
-        prefix_len,
-    )
+    read_selected_slice(session, page_number, tail, prefix_len, None)
 }
 
 /// Flatten visible appearances for document jobs under the requested rendering intent.
@@ -100,6 +93,7 @@ pub fn page_slice<S: ByteSource>(
     let hooks = EvbSliceHooks {
         options: &options,
         source: &session.source,
+        file_scan: None,
     };
     slice::read_selected_page_slice(
         &session.source,
@@ -112,14 +106,14 @@ pub fn page_slice<S: ByteSource>(
     )
 }
 
-fn read_selected_slice<B: ByteSource + ?Sized>(
-    source: &B,
-    len: u64,
-    indexes: &mut ViewerIndexes,
+pub(crate) fn read_selected_slice<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
     page_number: u32,
     tail: &[u8],
     prefix_len: usize,
+    file_scan: Option<&Cell<Option<slice::FileScan>>>,
 ) -> Result<Vec<u8>> {
+    let (source, len, indexes) = (&session.source, session.len, &mut session.indexes);
     if tail.len() > edits::MAX_EDITS_TAIL_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
@@ -174,6 +168,7 @@ fn read_selected_slice<B: ByteSource + ?Sized>(
     let hooks = EvbSliceHooks {
         options: &options,
         source,
+        file_scan,
     };
     slice::read_selected_page_slice(
         source,
@@ -189,9 +184,14 @@ fn read_selected_slice<B: ByteSource + ?Sized>(
 pub(super) struct EvbSliceHooks<'a, B: ByteSource + ?Sized> {
     pub(super) options: &'a EvbSliceOptions,
     pub(super) source: &'a B,
+    pub(super) file_scan: Option<&'a Cell<Option<slice::FileScan>>>,
 }
 
 impl<B: ByteSource + ?Sized> SliceHooks for EvbSliceHooks<'_, B> {
+    fn file_scan(&self) -> Option<&Cell<Option<slice::FileScan>>> {
+        self.file_scan
+    }
+
     fn print(&self) -> bool {
         self.options.print()
     }

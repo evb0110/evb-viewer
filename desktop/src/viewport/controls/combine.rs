@@ -885,7 +885,12 @@ impl Viewer {
                     .px(px(tokens::SPACE_5XL * scale))
                     .py(px(tokens::SPACE_SM * scale))
                     .rounded(px(tokens::CONTROL_RADIUS))
-                    .when(outlined, |s| s.border_1().border_color(theme.border))
+                    .border_1()
+                    .border_color(if outlined {
+                        theme.border
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                     .text_color(theme.text)
                     .children(icon_svg(icon, 13.5 * scale, theme.muted))
@@ -1147,21 +1152,23 @@ impl Viewer {
                     .pl(px(tokens::SPACE_10XL * scale))
                     .pr(px(tokens::SPACE_7XL * scale))
                     .py(px(tokens::SPACE_2XL * scale))
-                    .when(!is_last && !is_dragging && !is_drop_target, |s| {
-                        s.border_b_1().border_color(divider)
+                    .relative()
+                    .when(!is_last, |s| s.border_b_1().border_color(divider))
+                    // The drag outline is an overlay, so it never moves the row's content.
+                    .when(is_dragging || is_drop_target, |s| {
+                        s.rounded(px(tokens::CONTROL_RADIUS)).child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .bottom(px(if is_last { 0. } else { -1. }))
+                                .border_1()
+                                .border_color(theme.primary)
+                                .rounded(px(tokens::CONTROL_RADIUS)),
+                        )
                     })
-                    .when(is_drop_target, |s| {
-                        s.border_1()
-                            .border_color(theme.primary)
-                            .rounded(px(tokens::CONTROL_RADIUS))
-                    })
-                    .when(is_dragging, |s| {
-                        s.border_1()
-                            .border_color(theme.primary)
-                            .rounded(px(tokens::CONTROL_RADIUS))
-                            .bg(theme.overlay)
-                            .opacity(0.85)
-                    })
+                    .when(is_dragging, |s| s.bg(theme.overlay).opacity(0.85))
                     .when(selected && !is_dragging, |s| s.bg(theme.hover))
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(
@@ -1742,8 +1749,18 @@ mod tests {
             .center();
 
         // Start dragging row 0, drag over row 2, then release outside the workbench.
+        let resting = ["combine-drag-0", "combine-drag-2"].map(|id| cx.debug_bounds(id).unwrap());
         cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let marked = ["combine-drag-0", "combine-drag-2"].map(|id| cx.debug_bounds(id).unwrap());
+        for (before, after) in resting.iter().zip(&marked) {
+            assert!(
+                (before.left() - after.left()).abs() <= px(0.5)
+                    && (before.top() - after.top()).abs() <= px(0.5),
+                "dragging moved a row's content: {before:?} {after:?}"
+            );
+        }
         cx.simulate_mouse_move(outside, MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_up(outside, MouseButton::Left, gpui::Modifiers::none());
         cx.run_until_parked();
