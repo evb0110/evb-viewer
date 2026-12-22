@@ -895,7 +895,8 @@ impl Viewer {
                     .items_center()
                     .justify_between()
                     .gap(pad(tokens::SPACE_6XL))
-                    .min_h(pad(tokens::COMPACT_LIST_ROW_HEIGHT))
+                    // Stable `--app-compact-list-row-height: 56px` is unscaled px across UI scales.
+                    .min_h(px(tokens::COMPACT_LIST_ROW_HEIGHT))
                     .hover(move |s| s.bg(subtle_hover))
                     .when(selected, |s| {
                         s.shadow(inset_focus_ring(
@@ -962,7 +963,8 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap(pad(tokens::SPACE_6XL))
-            .min_h(pad(tokens::COMPACT_LIST_ROW_HEIGHT))
+            // Stable `--app-compact-list-row-height: 56px` is unscaled px across UI scales.
+            .min_h(px(tokens::COMPACT_LIST_ROW_HEIGHT))
             .py(pad(tokens::SPACE_3XL))
             .border_t_1()
             .border_color(theme.border)
@@ -1954,6 +1956,7 @@ impl Viewer {
             );
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(tokens::OCR_DIALOG_MAX_WIDTH)
+            .description_size(tokens::TEXT_SIZE_KICKER)
             .header_border(false)
             .scrollbar_gutter(false)
             .body_vertical_padding(0.0, tokens::SPACE_3XL)
