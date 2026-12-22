@@ -38,6 +38,40 @@ fn scaled_crop_is_the_same_upright_region_in_rgb_and_rgba() {
 }
 
 #[test]
+fn enlarged_rectangles_equal_the_full_page_render() {
+    let mut doc = Document::open(PHOTO).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    // Larger in both directions, and larger in one only.
+    for (width, height) in [(1973, 1807), (1973, 101), (101, 1807)] {
+        let mut opts = RenderOptions {
+            target_width: Some(width),
+            target_height: Some(height),
+            ..Default::default()
+        };
+        let full = render(page, &opts).unwrap().unwrap();
+        for (x, y, w, h) in [
+            (0, 0, 64, 64),
+            (37, 29, 53, 41),
+            (width - 33, 3, 33, 17),
+            (width - 1, height - 1, 1, 1),
+        ] {
+            opts.rect = Some(Rectangle {
+                x,
+                y,
+                width: w,
+                height: h,
+            });
+            let crop = render(page, &opts).unwrap().unwrap();
+            assert_eq!((crop.width, crop.height), (w, h));
+            for (row, got) in crop.bytes.chunks_exact(w * 3).enumerate() {
+                let start = ((y + row) * width + x) * 3;
+                assert_eq!(got, &full.bytes[start..start + w * 3]);
+            }
+        }
+    }
+}
+
+#[test]
 fn mask_bits_are_msb_first_and_aligned_to_the_color_raster() {
     let mut doc = Document::open(LAYERED).unwrap();
     let page = doc.page(1, |_| unreachable!()).unwrap();
