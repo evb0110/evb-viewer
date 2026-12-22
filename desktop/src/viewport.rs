@@ -684,8 +684,9 @@ pub struct Viewer {
     /// First layout in prepaint populated a previously-zero `viewport`, so one
     /// follow-up render is needed for the toolbar zoom label to leave `"–"`.
     needs_chrome_sync: bool,
-    /// Shared 300 ms reveal-delay trackers so fast loads never flash indicators.
+    /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
+    busy_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
     search_loading: DelayedLoading,
@@ -885,6 +886,7 @@ impl Viewer {
             export: Default::default(),
             needs_chrome_sync: false,
             opening_delay: DelayedLoading::default(),
+            busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
@@ -1853,6 +1855,7 @@ impl Viewer {
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
         self.zoom_timer = None;
         self.relayout_around(focus, |viewer| viewer.zoom = zoom);
@@ -2003,6 +2006,7 @@ impl Viewer {
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
         self.wheel.fence();
+        self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
         self.scroll_delta(dx, dy, None);
     }
@@ -2013,6 +2017,7 @@ impl Viewer {
         };
         if dx != 0.0 || dy != 0.0 {
             self.resize_anchor = None;
+            self.editor.note_tooltip.dismiss_on_viewport_change();
         }
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         if !self.continuous {
@@ -2060,6 +2065,7 @@ impl Viewer {
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
+        self.dismiss_note_tooltip(cx);
         self.cancel_reveal();
         self.input(
             "wheel",
@@ -2096,6 +2102,7 @@ impl Viewer {
             && self.geometry.is_some()
         {
             self.wheel.zoom(Instant::now());
+            self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
@@ -2117,7 +2124,9 @@ impl Viewer {
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
+        self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_to(Zoom::Manual(next), pointer);
+        crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
             self.zoom_settles = Some(Instant::now() + grace);
             let wait = cx.background_executor().timer(grace);
@@ -2237,28 +2246,36 @@ impl Viewer {
             "key",
             json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
-        if let Some(doc) = &mut self.document {
-            if key == "tab" && !modifiers.function {
-                if let Some(area) = &self.page_hitbox
-                    && doc.text.step_link(modifiers.shift, area.bounds)
-                {
+        if key == "tab" && !modifiers.function {
+            if let Some(bounds) = self.page_hitbox.as_ref().map(|area| area.bounds) {
+                let stepped_link = self
+                    .document
+                    .as_mut()
+                    .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
+                if stepped_link {
+                    self.editor.note_tooltip.clear_keyboard();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if self.step_note_marker(modifiers.shift, bounds, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
-                return;
             }
-            if let Some(link) = doc.text.leave_link() {
-                cx.notify();
-                if key == "enter" || key == "escape" {
-                    if key == "enter"
-                        && !event.is_held
-                        && let Some(target) = doc.text.link_target(link)
-                    {
-                        self.activate_link(target, "keyboard", cx);
-                    }
-                    cx.stop_propagation();
-                    return;
+            return;
+        }
+        if let Some(doc) = &mut self.document
+            && let Some(link) = doc.text.leave_link()
+        {
+            cx.notify();
+            if key == "enter" || key == "escape" {
+                if key == "enter"
+                    && !event.is_held
+                    && let Some(target) = doc.text.link_target(link)
+                {
+                    self.activate_link(target, "keyboard", cx);
                 }
+                cx.stop_propagation();
+                return;
             }
         }
         if key == "escape" && self.cancel_annotation() {
@@ -2279,6 +2296,7 @@ impl Viewer {
             }
             "escape" => {
                 self.editor.disarm();
+                self.dismiss_note_tooltip(cx);
                 self.area_armed = false;
                 self.drag = None;
                 self.entry.clear();
@@ -2299,7 +2317,7 @@ impl Viewer {
                         px(self.origin.0 + (self.viewport.0 / 2.0) as f32),
                         px(self.origin.1 + (self.viewport.1 / 2.0) as f32),
                     );
-                    self.note_pointer(centre, window, cx);
+                    self.note_pointer(centre, false, window, cx);
                     self.finish_label(centre, window, cx);
                 }
                 self.entry.clear();
@@ -3833,7 +3851,7 @@ impl Viewer {
 
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
     /// across opening, search, and scan preview so fast loads never flash.
-    fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
         let opening_active = application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
             || (matches!(self.status, Status::Presenting)
@@ -3844,6 +3862,8 @@ impl Viewer {
                     .as_ref()
                     .is_some_and(|doc| !doc.source.unavailable(self.page)));
         self.opening_delay.active(opening_active, cx);
+        let busy_active = self.raw_busy_or_saving(cx);
+        self.busy_loading.active(busy_active, cx);
         let searching = self.found().is_some_and(|f| f.searching);
         self.search_loading.active(searching, cx);
         let scan_pending = self.scan_preview_pending();
@@ -4181,7 +4201,8 @@ impl Render for Viewer {
             .children(opening)
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
-            .children(self.note_window(cx));
+            .children(self.note_window(cx))
+            .children(self.note_marker_tooltip(window, cx));
         div()
             .id("viewer")
             .when(!reading && conversion.is_none(), |view| {
