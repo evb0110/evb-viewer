@@ -17,6 +17,7 @@ use crate::{
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
         theme::{KeyboardControl, Theme},
     },
+    ui::tokens,
     workspace::{
         checkpoint::TabState,
         close::{Changes, Scope},
@@ -1879,10 +1880,15 @@ impl Viewer {
         });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
+            let ring = self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|sidebar| sidebar.focuses.list.is_focused(window));
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(cx),
+                self.results_element(ring, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -1959,9 +1965,7 @@ impl Viewer {
                     let mut search_input = crate::ui::text_field(
                         &query,
                         "sidebar-search-input",
-                        strings
-                            .text("documentSourceSidebar.searchPlaceholder")
-                            .to_owned(),
+                        strings.text("search.placeholder").to_owned(),
                         cx,
                     )
                     .icon(Some("ph:magnifying-glass"))
@@ -1988,10 +1992,14 @@ impl Viewer {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .gap_2()
-                            .px_2()
-                            .pb_2()
-                            .child(search_input)
+                            // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                    .py(px(tokens::SPACE_3XL * scale))
+                                    .child(search_input),
+                            )
                             .children(body),
                     )
                 })
