@@ -27,6 +27,10 @@ fn read_selected_page_slice<S: ByteSource>(
     options: &appearances::SliceOptions,
 ) -> Result<Vec<u8>> {
     let mut session = ViewerSourceSession::request(source, len)?;
+    let hooks = appearances::EvbSliceHooks {
+        options,
+        source: &session.source,
+    };
     super::read_selected_page_slice(
         &session.source,
         len,
@@ -34,7 +38,7 @@ fn read_selected_page_slice<S: ByteSource>(
         page_number,
         max_bytes,
         prefix_len,
-        options,
+        &hooks,
     )
 }
 
@@ -2542,4 +2546,95 @@ fn shared_page_images_are_pruned_around_annotation_appearances() {
         vec![stamp(doc, normal)]
     });
     assert_eq!(kept(&slice).len(), 16);
+}
+
+/// Flattened viewer/print annotations must always paint in clean page space,
+/// even when the underlying page content has unmatched `Q` (stack underflow) or
+/// multiple unclosed `q` operators leaving a non-identity CTM active.
+#[test]
+fn flatten_viewer_appearances_isolates_unbalanced_page_graphics_state() {
+    use evb_pdf_tile::{SinglePageSlice, TileBackground};
+
+    for (label, page_content) in [
+        (
+            "unmatched Q underflow with trailing CTM",
+            b"Q 0.5 0 0 0.5 100 100 cm 0 0 1 rg 0 0 40 40 re f".as_slice(),
+        ),
+        (
+            "nested unclosed q with active CTM",
+            b"q 0.5 0 0 0.5 100 100 cm q 0 0 1 rg 0 0 40 40 re f".as_slice(),
+        ),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let content = doc.add_object(Stream::new(Dictionary::new(), page_content.to_vec()));
+        let normal = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 40.into(), 40.into()],
+            },
+            b"1 0 0 rg 0 0 40 40 re f".to_vec(),
+        ));
+        let stamp = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![10.into(), 10.into(), 50.into(), 50.into()],
+            "F" => 4_i64,
+            "AP" => dictionary! { "N" => normal },
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {},
+            "Contents" => content,
+            "Annots" => vec![stamp.into()],
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1_i64 },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let pdf = save_pdf(&mut doc);
+
+        let slice = appearances::read_viewer_slice(
+            pdf.as_slice(),
+            pdf.len() as u64,
+            1,
+            br#"{"intent":"display"}"#,
+        )
+        .unwrap();
+        let mut page = SinglePageSlice::open(slice).unwrap();
+        let rgba = page
+            .render_tile(
+                200,
+                200,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 200.0],
+            )
+            .unwrap();
+        let px = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * 200 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+
+        // Stamp Rect [10, 10, 50, 50] in PDF space -> center (30, 30) -> device (30, 170).
+        let annot_center = px(30, 170);
+        assert!(
+            annot_center[0] > 220 && annot_center[1] < 30 && annot_center[2] < 30,
+            "{label}: expected red stamp at intended (30, 170), got {annot_center:?}"
+        );
+        // Page's own blue rect [0, 0, 40, 40] under (0.5, 0.5, +100, +100) -> PDF [100..120, 100..120]
+        // -> center (110, 110) -> device (110, 90). Must remain blue, not overwritten by a displaced red stamp.
+        let page_rect_center = px(110, 90);
+        assert!(
+            page_rect_center[2] > 220 && page_rect_center[0] < 30 && page_rect_center[1] < 30,
+            "{label}: expected blue page rect at (110, 90), got {page_rect_center:?}"
+        );
+    }
 }

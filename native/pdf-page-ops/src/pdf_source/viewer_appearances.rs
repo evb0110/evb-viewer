@@ -97,6 +97,10 @@ pub fn page_slice<S: ByteSource>(
         intent,
         ..Default::default()
     };
+    let hooks = EvbSliceHooks {
+        options: &options,
+        source: &session.source,
+    };
     slice::read_selected_page_slice(
         &session.source,
         session.len,
@@ -104,7 +108,7 @@ pub fn page_slice<S: ByteSource>(
         page_number,
         MAX_SLICE_BYTES,
         0,
-        &options,
+        &hooks,
     )
 }
 
@@ -167,6 +171,10 @@ fn read_selected_slice<B: ByteSource + ?Sized>(
         let prepared = edits::prepare_slice_edits(slice_edits)?;
         *options.prepared_edits.borrow_mut() = Some(prepared);
     }
+    let hooks = EvbSliceHooks {
+        options: &options,
+        source,
+    };
     slice::read_selected_page_slice(
         source,
         len,
@@ -174,11 +182,64 @@ fn read_selected_slice<B: ByteSource + ?Sized>(
         page_number,
         MAX_SLICE_BYTES,
         prefix_len,
-        &options,
+        &hooks,
     )
 }
 
-impl SliceHooks for EvbSliceOptions {
+pub(super) struct EvbSliceHooks<'a, B: ByteSource + ?Sized> {
+    pub(super) options: &'a EvbSliceOptions,
+    pub(super) source: &'a B,
+}
+
+impl<B: ByteSource + ?Sized> SliceHooks for EvbSliceHooks<'_, B> {
+    fn print(&self) -> bool {
+        self.options.print()
+    }
+
+    fn has_edits(&self) -> bool {
+        self.options.has_edits()
+    }
+
+    fn layer_config(&self) -> layers::LayerConfig {
+        self.options.layer_config()
+    }
+
+    fn select<S: ByteSource + ?Sized>(
+        &self,
+        target: &mut TargetedLoader<'_, '_, S>,
+        page_id: ObjectId,
+        page_number: u32,
+        page: &mut Dictionary,
+    ) -> Result<()> {
+        self.options.select_impl(target, page_id, page_number, page)
+    }
+
+    fn apply_edits(
+        &self,
+        document: &mut Document,
+        page_id: ObjectId,
+        max_bytes: usize,
+    ) -> Result<()> {
+        self.options.apply_edits_impl(document, page_id, max_bytes)
+    }
+
+    fn flatten_appearances(
+        &self,
+        document: &mut Document,
+        page_id: ObjectId,
+        source_streams: &HashMap<ObjectId, (u64, u64)>,
+    ) -> Result<()> {
+        flatten_viewer_appearances(
+            document,
+            page_id,
+            source_streams,
+            self.options.print(),
+            self.source,
+        )
+    }
+}
+
+impl EvbSliceOptions {
     fn print(&self) -> bool {
         self.intent == Intent::Print
     }
@@ -195,7 +256,7 @@ impl SliceHooks for EvbSliceOptions {
         layers::LayerConfig::new(self.layer_policy, intent)
     }
 
-    fn select<S: ByteSource + ?Sized>(
+    fn select_impl<S: ByteSource + ?Sized>(
         &self,
         target: &mut TargetedLoader<'_, '_, S>,
         page_id: ObjectId,
@@ -385,7 +446,7 @@ impl SliceHooks for EvbSliceOptions {
         Ok(())
     }
 
-    fn apply_edits(
+    fn apply_edits_impl(
         &self,
         document: &mut Document,
         page_id: ObjectId,
@@ -396,15 +457,6 @@ impl SliceHooks for EvbSliceOptions {
             return Ok(());
         };
         edits::apply_prepared_edits(prepared, document, page_id, max_bytes)
-    }
-
-    fn flatten_appearances(
-        &self,
-        document: &mut Document,
-        page_id: ObjectId,
-        source_streams: &HashMap<ObjectId, (u64, u64)>,
-    ) -> Result<()> {
-        flatten_viewer_appearances(document, page_id, source_streams, self.print())
     }
 }
 
