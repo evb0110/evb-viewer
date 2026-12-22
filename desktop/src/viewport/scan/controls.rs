@@ -3369,6 +3369,7 @@ impl Viewer {
                                 ],
                                 options.reading_order,
                             )
+                            .equal_widths(true)
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);

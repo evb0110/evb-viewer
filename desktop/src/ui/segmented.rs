@@ -323,7 +323,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
                 .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
+                .when(equal_widths && !is_tabs, |el| {
+                    el.whitespace_normal().text_center()
+                })
+                .when(!equal_widths || is_tabs, |el| el.whitespace_nowrap())
                 .when(!is_tabs && equal_widths && ix > 0, |el| {
                     el.border_l_1().border_color(field_border)
                 })

@@ -2106,6 +2106,7 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .overflow_hidden()
                 .p(px(tokens::SPACE_9XL * scale))
                 .child(main_canvas)
                 .children(caption)
