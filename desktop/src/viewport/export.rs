@@ -95,6 +95,34 @@ impl Viewer {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
     }
 
+    /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
+    /// success toast (Success tone + Show in folder) rather than the editor error toast.
+    pub(super) fn extracted_pages_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("pageOps.extractPages")
+            .to_owned();
+        let line = if name.is_empty() {
+            title
+        } else {
+            format!("{title} · {name}")
+        };
+        self.editor.feedback_key("");
+        self.export.outcome = Some(ExportOutcome {
+            line,
+            warn: false,
+            retry: None,
+            reveal: Some(path),
+        });
+        self.record(serde_json::json!({"event": "pages-extracted"}));
+    }
+
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
     /// chosen on the bytes of `generation` (§7 DOCX page scope).
     pub(super) fn export_docx_pages(
