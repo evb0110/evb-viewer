@@ -157,7 +157,7 @@ pub struct Window {
 pub struct Coverage {
     pub page_count: u32,
     pub pages_scanned: u32,
-    /// A page or the whole text passed the index's size limit.
+    /// The document's text passed the index's total size limit.
     pub truncated: bool,
     /// Some page's text could not be read.
     #[serde(default)]
@@ -328,14 +328,13 @@ struct Worker<'a> {
     work: &'a Work,
 }
 
-/// `text` as the index takes it after `total_bytes` of earlier pages: past
-/// either limit the page is over budget, and the index ends there.
+/// Oversized pages are skipped. Only the total text budget ends the index.
 fn budgeted(text: PageText, total_bytes: &mut usize) -> PageText {
     match text {
-        PageText::Text { text, .. }
-            if text.len() > text::MAX_PAGE_TEXT_BYTES
-                || *total_bytes + text.len() > MAX_TOTAL_TEXT_BYTES =>
-        {
+        PageText::Text { text, .. } if text.len() > text::MAX_PAGE_TEXT_BYTES => {
+            PageText::Unavailable
+        }
+        PageText::Text { text, .. } if *total_bytes + text.len() > MAX_TOTAL_TEXT_BYTES => {
             PageText::OverBudget
         }
         PageText::Text { text, incomplete } => {
@@ -865,7 +864,7 @@ impl Worker<'_> {
             decoded.insert(
                 page.page_number,
                 if text.len() > text::MAX_PAGE_TEXT_BYTES {
-                    PageText::OverBudget
+                    PageText::Unavailable
                 } else {
                     PageText::Text {
                         text,

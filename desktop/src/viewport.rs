@@ -2398,6 +2398,10 @@ impl Viewer {
                 self.entry.pop();
             }
             "escape" => {
+                if self.search_visible() && self.cancel_search_run(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 self.editor.disarm();
                 self.dismiss_note_tooltip(cx);
                 self.area_armed = false;
