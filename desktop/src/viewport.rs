@@ -1772,6 +1772,7 @@ impl Viewer {
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.export = Default::default();
+        self.close_optimize();
         self.editor = editor::Editor::default();
         self.detach(discarded, cx);
         self.close_session(cx);
@@ -5080,6 +5081,7 @@ impl Viewer {
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
+        items.extend(self.optimize_toast(tab_id, viewer, cx));
         if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
             items.push(equalize);
         }
