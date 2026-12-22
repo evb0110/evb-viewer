@@ -1637,20 +1637,35 @@ impl Viewer {
             };
             let preset_entity = entity.clone();
             body = body.child(
-                RadioCardGroup::new(
-                    "optimize-presets",
-                    strings.text("optimizePdf.presetLabel").to_owned(),
-                    preset_cards,
-                    selected_preset,
-                )
-                .variant(RadioCardVariant::Table)
-                .compact(true)
-                .disabled(is_running)
-                .on_change(move |index, window, cx| {
-                    preset_entity.update(cx, |viewer, cx| {
-                        viewer.optimize_select_preset(index, window, cx);
-                    });
-                }),
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                            .line_height(relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(theme.muted)
+                            .child(strings.text("optimizePdf.presetLabel").to_owned()),
+                    )
+                    .child(
+                        RadioCardGroup::new(
+                            "optimize-presets",
+                            strings.text("optimizePdf.presetLabel").to_owned(),
+                            preset_cards,
+                            selected_preset,
+                        )
+                        .hide_legend(true)
+                        .variant(RadioCardVariant::Table)
+                        .disabled(is_running)
+                        .on_change(move |index, window, cx| {
+                            preset_entity.update(cx, |viewer, cx| {
+                                viewer.optimize_select_preset(index, window, cx);
+                            });
+                        }),
+                    ),
             );
 
             // Guarantee note
