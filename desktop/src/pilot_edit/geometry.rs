@@ -68,7 +68,26 @@ impl Rect {
     }
 
     pub(crate) fn from_pdf(page: PageBox, [l, b, r, t]: [f64; 4]) -> Result<Self, Error> {
-        markers(page, &[[l, t, r, t, l, b, r, b]]).map(|(bounds, _)| bounds)
+        if !(l < r && b < t) || ![l, b, r, t].iter().all(|n| n.is_finite()) {
+            return Err(Error::new(
+                "selection",
+                "Highlight requires rectangular PDF quads",
+            ));
+        }
+        let ([a, b_m, c, d, e, f], w, h) =
+            page_transform(page.view_box, page.user_unit, 1.0, page.rotation);
+        let point = |x, y| ((a * x + c * y + e) / w, (b_m * x + d * y + f) / h);
+        let (x, y) = point(l, t);
+        let (u, v) = point(r, b);
+        if ![x, y, u, v].iter().all(|n| (0.0..=1.0).contains(n)) {
+            return Err(Error::new("selection", "Highlight outside the page"));
+        }
+        Ok(Self {
+            left: x.min(u),
+            top: y.min(v),
+            width: (u - x).abs(),
+            height: (v - y).abs(),
+        })
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -157,34 +176,57 @@ impl Rect {
 pub(crate) fn markers(page: PageBox, quads: &[[f64; 8]]) -> Result<(Rect, Vec<Rect>), Error> {
     let ([a, b, c, d, e, f], w, h) =
         page_transform(page.view_box, page.user_unit, 1.0, page.rotation);
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(Error::new("selection-empty", "Select text to highlight"));
+    }
     let point = |x, y| ((a * x + c * y + e) / w, (b * x + d * y + f) / h);
     let mut lines = Vec::new();
-    for &[x0, y0, x1, y1, x2, y2, x3, y3] in quads {
-        // SaveMutations takes rectangles in the turned crop box. A skewed
-        // quad cannot round-trip through that representation.
-        if !(x0 < x1 && y0 > y2 && x0 == x2 && x1 == x3 && y0 == y1 && y2 == y3) {
-            return Err(Error::new(
-                "selection",
-                "Highlight requires rectangular PDF quads",
-            ));
+    for &quad in quads {
+        if !quad.iter().all(|n| n.is_finite()) {
+            continue;
         }
-        let (x, y) = point(x0, y0);
-        let (u, v) = point(x3, y3);
-        if ![x, y, u, v].iter().all(|n| (0.0..=1.0).contains(n)) {
-            return Err(Error::new("selection", "Highlight outside the page"));
+        let [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
+        let corners = [point(x0, y0), point(x1, y1), point(x2, y2), point(x3, y3)];
+        if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        let min_x = corners
+            .iter()
+            .map(|(x, _)| *x)
+            .fold(f64::INFINITY, f64::min);
+        let max_x = corners
+            .iter()
+            .map(|(x, _)| *x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_y = corners
+            .iter()
+            .map(|(_, y)| *y)
+            .fold(f64::INFINITY, f64::min);
+        let max_y = corners
+            .iter()
+            .map(|(_, y)| *y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let left = min_x.clamp(0.0, 1.0);
+        let right = max_x.clamp(0.0, 1.0);
+        let top = min_y.clamp(0.0, 1.0);
+        let bottom = max_y.clamp(0.0, 1.0);
+        let width = right - left;
+        let height = bottom - top;
+        if !(width > 1e-9 && height > 1e-9) {
+            continue;
         }
         lines.push(Rect {
-            left: x.min(u),
-            top: y.min(v),
-            width: (u - x).abs(),
-            height: (v - y).abs(),
+            left,
+            top,
+            width,
+            height,
         });
     }
     let bounds = lines
         .iter()
         .copied()
         .reduce(Rect::union)
-        .ok_or_else(|| Error::new("selection", "Select text to highlight"))?;
+        .ok_or_else(|| Error::new("selection-empty", "Select text to highlight"))?;
     Ok((bounds, lines))
 }
 
